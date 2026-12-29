@@ -2101,16 +2101,10 @@
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
     "botMovedComposer": "This Bot has moved to another computer. The chat stays here and can only be read.",
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    "archivedComposer": "Archived, only here to read",
-    "leftBotChatComposer": "“{{bot}}” moved to {{host}}. You can read this chat but not continue it.",
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    "archivedComposer": "This session is archived and no longer takes messages.",
-=======
     "archivedComposer": "This session is archived.",
     "autoArchivedLine": "Summary sent to Inbox, session archived",
     "archivedReplyPlaceholder": "Say something to restore and keep going…",
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    "leftBotChatComposer": "“{{bot}}” moved to {{host}}. You can read this chat but not continue it.",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",
     "restore": "Restore",
     "restoreProject": "Restore project",
@@ -2159,9 +2153,9 @@
     "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
   },
   "remoteCompat": {
-    "hostTooOld": "That computer needs Kettu {{version}} or newer for this action. Update Kettu there and try again.",
-    "hostTooOldNamed": "Update Kettu on “{{host}}” to {{version}} or newer to use this action.",
-    "hostTooOldNamedVersion": "“{{host}}” is running Kettu {{currentVersion}}, which does not support this action yet. Update Kettu on “{{host}}” to {{version}} or newer."
+    "hostTooOld": "That computer needs Yuyu Code {{version}} or newer for this action. Update Yuyu Code there and try again.",
+    "hostTooOldNamed": "Update Yuyu Code on “{{host}}” to {{version}} or newer to use this action.",
+    "hostTooOldNamedVersion": "“{{host}}” is running Yuyu Code {{currentVersion}}, which does not support this action yet. Update Yuyu Code on “{{host}}” to {{version}} or newer."
   },
   "continueTurn": {
     "continue": "Continue",

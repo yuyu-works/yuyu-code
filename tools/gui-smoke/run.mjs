@@ -97,18 +97,9 @@ writeFileSync(
     updates: { automatic: 'off' },
   }),
 )
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 // Seed a couple of settled Inbox messages so the Inbox sidebar entry is visible (an empty Inbox
 // hides its entry) and `walkPages()` verifies the active Overview or Inbox view in both packaged
 // and unpackaged builds.
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-// Seed a couple of settled Inbox messages so the Inbox sidebar entry is visible (an empty Inbox
-// hides its entry) and `walkPages()` always opens and verifies the Inbox view in both packaged
-// and unpackaged builds.
-=======
-// Seed a couple of settled Inbox messages so `walkPages()` verifies both the Overview tab and the
-// embedded Inbox tab (with real message rows) in both packaged and unpackaged builds.
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 const smokeNow = Date.now()
 mkdirSync(join(data, 'state'), { recursive: true })
 writeFileSync(
@@ -313,7 +304,6 @@ async function walkOnboarding() {
   })
 }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 async function checkOverview() {
   const region = page.locator('[data-kettu-region="overview"]')
   await region.waitFor()
@@ -322,60 +312,30 @@ async function checkOverview() {
   } else {
     await page.locator('.k-ib-row').first().waitFor()
   }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-async function verifyOverviewPage() {
-  await page.locator('[data-kettu-region="overview"]').waitFor()
-  await page.getByRole('tab', { name: /inbox|收件箱/i }).click()
-  await page.locator('[data-kettu-region="overview-inbox"]').waitFor()
-  await page.locator('.k-ib-row').first().waitFor()
-  await page.getByRole('tab', { name: /overview|总览/i }).click()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 }
 
 async function walkPages() {
   if (sidebar === 'activity') {
     await step('page: newSession', () => page.locator('[data-ab-item="newSession"]').click())
+    // Wait for the seeded Inbox messages to hydrate so the Inbox entry is never silently skipped.
     await page.locator('button[data-page="overview"]').waitFor({ timeout: 10_000 })
     const ids = await page
       .locator('button[data-page]')
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-page') ?? ''))
     if (ids.length === 0) throw new Error('the activity bar shows no pages')
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     if (!ids.includes('overview'))
       throw new Error('the activity bar skipped the Overview or Inbox page')
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (!ids.includes('overview')) throw new Error('the activity bar skipped the Inbox page')
-=======
-    if (!ids.includes('overview')) throw new Error('the activity bar skipped the Overview page')
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     for (const id of ids) {
       await step(`page: ${id}`, async () => {
         await page.locator(`button[data-page="${id}"]`).click()
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         if (id === 'overview') {
           await checkOverview()
         }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        if (id === 'overview') {
-          await page.locator('[data-kettu-region="overview"]').waitFor()
-          await page.locator('.k-ib-row').first().waitFor()
-        }
-=======
-        if (id === 'overview') await verifyOverviewPage()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       })
     }
     return
   }
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   const overviewPattern = /overview|总览|inbox|收件箱/i
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  const inboxPattern = /inbox|收件箱/i
-  await page.locator(CLASSIC_PAGES).filter({ hasText: inboxPattern }).first().waitFor({
-=======
-  const overviewPattern = /overview|总览/i
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   await page.locator(CLASSIC_PAGES).filter({ hasText: overviewPattern }).first().waitFor({
     timeout: 10_000,
   })
@@ -384,30 +344,14 @@ async function walkPages() {
     .evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').trim()))
   if (names.length === 0) throw new Error('the sidebar shows no pages')
   if (!names.some((name) => overviewPattern.test(name))) {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     throw new Error('the sidebar skipped the Overview or Inbox page')
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  if (!names.some((name) => inboxPattern.test(name))) {
-    throw new Error('the sidebar skipped the Inbox page')
-=======
-    throw new Error('the sidebar skipped the Overview page')
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
   for (const [index, name] of names.entries()) {
     await step(`page: ${name || index + 1}`, async () => {
       await page.locator(CLASSIC_PAGES).nth(index).click()
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       if (overviewPattern.test(name)) {
         await checkOverview()
       }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      if (inboxPattern.test(name)) {
-        await page.locator('[data-kettu-region="overview"]').waitFor()
-        await page.locator('.k-ib-row').first().waitFor()
-      }
-=======
-      if (overviewPattern.test(name)) await verifyOverviewPage()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     })
   }
 }

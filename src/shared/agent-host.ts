@@ -1873,9 +1873,9 @@ export interface SessionPullRequest {
 }
 
 import type {
-  AutoArchiveSummaryPayload,
   SessionAutoArchived,
   SessionSendParams,
+  SessionToolArchiveParams,
 } from './session-auto-archive'
 export type { SessionAutoArchived } from './session-auto-archive'
 export interface SessionSummary {
@@ -4322,12 +4322,7 @@ export interface HostContract
    * `ifUnused` refuses with `conflict` while someone may still go on with the session here.
    */
   'sessions.toolArchive': {
-    params: {
-      sessionId: string
-      subSessions?: boolean
-      ifUnused?: boolean
-      summary?: AutoArchiveSummaryPayload
-    }
+    params: SessionToolArchiveParams
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */

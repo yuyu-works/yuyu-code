@@ -40,6 +40,16 @@ export function isUnsupportedRemoteMethodError(error: unknown): boolean {
   return RAW_UNKNOWN_METHOD_RE.test(formatPortErrorMessage(error).trim())
 }
 
+// A host can reject a particular action without lacking the RPC. Cancelling the turn in
+// that case would interrupt work the user only meant to pause.
+function isMissingGoalAction(error: unknown): boolean {
+  const code = portErrorCode(error)
+  if (code !== null && code !== 'unknown_method' && code !== 'unsupported') return false
+  const message = formatPortErrorMessage(error).trim()
+  if (!RAW_UNKNOWN_METHOD_RE.test(message)) return code === 'unknown_method'
+  return /^unknown method(?:[: ]+(['"`]?)sessions\.goalAction\1)?\.?$/i.test(message)
+}
+
 export interface CompatGoalActionInput {
   action: SessionGoalAction
   callGoalAction(): Promise<unknown>
@@ -58,10 +68,7 @@ export async function runCompatGoalAction(
     await input.callGoalAction()
     return { fallback: null }
   } catch (error) {
-    if (
-      isUnsupportedRemoteMethodError(error) &&
-      (input.action === 'pause' || input.action === 'cancel')
-    ) {
+    if (isMissingGoalAction(error) && (input.action === 'pause' || input.action === 'cancel')) {
       await input.callCancelFallback()
       return { fallback: 'cancel' }
     }

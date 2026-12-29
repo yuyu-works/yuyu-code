@@ -2300,8 +2300,6 @@
       "failedTitle": "Couldn’t remove {{name}}",
       "trashFailedTitle": "Couldn’t move folder to Trash",
       "trashFailedBody": "{{name}}’s managed config folder could not be moved to Trash, so the agent was kept in your list. Choose how to continue:",
-      "trashFailedWarning": "Permanently deleting the folder removes its sign-in and local config immediately and cannot be restored from Trash.",
-      "deletePermanently": "Delete permanently & remove",
       "keepFolderAndRemove": "Keep folder & remove from list",
       "chooseFallback": "Choose fallback…"
     },
