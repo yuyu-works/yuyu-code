@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeTeamCbor, parseTeamCommit } from '../main/ets/index.ts';
+import { TEAM_REQUEST_BUDGET } from '../main/ets/team/TeamHttp.ts';
 import { ADMIN, askToJoin, fields, LEAD, MEMBER, person } from './team-world.mjs';
 import { base64Of, bytesOf, hexOf, idBytes } from './team-ids.mjs';
 import { reply } from './company-server.mjs';
@@ -318,6 +319,54 @@ test('somebody who has lost every device gets back what they could read, and not
   }
   // The newest of the team came with the commits, so what was sent ends before those.
   assert.deepEqual(sent[0], [world.team.state.epoch - 2, world.team.state.epoch - 3].filter((epoch) => epoch >= before.epoch));
+});
+
+test('a large team delivers both team and project history before reading resources', async () => {
+  const team = await ownersPhone();
+  const { world, phone, chen, chenComputer, settlement } = team;
+  await world.revoke(chenComputer);
+  const next = await newcomer(world, chen);
+  const { requestId, seen, groups } = await compare(team, next);
+  await phone.approve(seen, groups);
+  await world.join(person('何佳'));
+  await world.refresh(settlement);
+  await sayYes(world, next);
+  for (let i = 0; i < 54; i++) await world.addProject('P' + i);
+  world.seen.length = 0;
+  await phone.sync.refresh();
+  const firstRead = world.seen.findIndex(({ path }) => path.endsWith('/resources'));
+  for (const id of [world.teamId, settlement.project]) {
+    const sent = world.seen.findIndex(isPost(id + '/envelopes'));
+    assert.ok(sent >= 0 && (firstRead === -1 || sent < firstRead), id);
+  }
+  const { deviceId } = world.request(requestId);
+  assert.deepEqual(epochsFor(world.team, deviceId).sort((a, b) => a - b), [2, 3, 4, 5]);
+  assert.ok(world.seen.length <= TEAM_REQUEST_BUDGET);
+});
+
+test('splitting a team conflict leaves room for a project to finish its checks and upload', async () => {
+  const team = await ownersPhone();
+  const { world, phone, chen, chenComputer } = team;
+  await world.revoke(chenComputer);
+  const next = await newcomer(world, chen);
+  const { seen, groups } = await compare(team, next);
+  await phone.approve(seen, groups);
+  await sayYes(world, next);
+  const sendingTeam = isPost(world.teamId + '/envelopes');
+  const create = phone.sync.refreshApi.bind(phone.sync);
+  phone.sync.refreshApi = (...args) => {
+    const api = create(...args);
+    world.answer = async (request) => {
+      if (!sendingTeam(request)) return null;
+      api.asked = TEAM_REQUEST_BUDGET - 6;
+      return reply(409, { error: 'team_conflict' });
+    };
+    return api;
+  };
+  world.seen.length = 0;
+  await phone.sync.refresh();
+  assert.equal(world.seen.filter(sendingTeam).length, 1);
+  assert.equal(world.seen.filter((r) => isPost('envelopes')(r) && r.path.includes('/projects/')).length, 1);
 });
 
 test('that somebody was in the team before is something the user has to have seen', async () => {

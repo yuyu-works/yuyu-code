@@ -145,7 +145,10 @@ function removeFromBatch(progress: TeamProjectBackfill, sealed: TeamSealedKey[])
 // A full slot can become available later. Retry it separately, at most twice after the first conflict.
 const MAX_CONFLICTS = 3;
 const RETRY_MS = 60_000;
-const SUBMIT_REQUESTS = 4;
+// The team head, pending changes and the post. A project also needs its own head.
+const TEAM_SUBMIT = 3;
+const PROJECT_SUBMIT = TEAM_SUBMIT + 1;
+const PROJECT_TURN = PROJECT_SUBMIT + 2;
 
 /** Only a confirmed departure reopens slots that background work has stopped attempting. */
 export function shelvedDeliveries(content: TeamSavedContent, scope: string | null): TeamProjectBackfill[] {
@@ -197,7 +200,7 @@ export class TeamUpkeep {
     for (const one of this.content.owed) {
       const device = team.state.devices.get(teamHex(one.deviceId));
       // Its approval may get into the record a little later.
-      if (device === undefined ? one.until > this.now : await this.lacksKeys(device, one, team)) {
+      if (device === undefined ? one.until > this.now : this.lacksKeys(device, one, team)) {
         owed.push(one);
       }
     }
@@ -211,7 +214,7 @@ export class TeamUpkeep {
 
   /** Leave room for the project record, one key page, both heads, rekeys and the upload. */
   get canContinue(): boolean {
-    return !this.stopped && this.api.hasRoom(SUBMIT_REQUESTS + 2);
+    return !this.stopped && this.api.hasRoom(PROJECT_TURN);
   }
 
   needsProject(scope: string, team: TeamRecord): boolean {
@@ -226,7 +229,7 @@ export class TeamUpkeep {
   }
 
   /** A single gate for keys owed by this phone and for those it can supply for another phone. */
-  async deliverProject(scope: string, team: TeamRecord): Promise<void> {
+  async deliver(scope: string, team: TeamRecord): Promise<void> {
     if (!this.end.writable.has(scope) || !this.isReady(scope) || !this.isReady('')) return;
     for (const owed of this.content.owed) {
       const device = team.state.devices.get(teamHex(owed.deviceId));
@@ -236,7 +239,7 @@ export class TeamUpkeep {
         owed.done.push(scope);
       }
     }
-    if (!this.stopped) await this.isDone((): Promise<boolean> => this.backfill(scope, team));
+    if (scope.length > 0 && !this.stopped) await this.isDone((): Promise<boolean> => this.backfill(scope, team));
   }
 
   /** The user can change it while something here waits, which puts another one in its place. */
@@ -264,15 +267,12 @@ export class TeamUpkeep {
     }
   }
 
-  /** Hands a device what it lacks, if it was this one that let it in. True while some of that is still to come. */
-  private async lacksKeys(device: TeamDevice, owed: TeamOwedKeys, team: TeamRecord): Promise<boolean> {
+  /** Prune only after all projects have been read. The deliveries ran before the resource reads. */
+  private lacksKeys(device: TeamDevice, owed: TeamOwedKeys, team: TeamRecord): boolean {
     if (device.revoked || encodeHex(team.commits[device.added].commit.signer) !== teamHex(this.own.id)) {
       return false;
     }
     const scopes = ['', ...this.content.view.projects.map(({ id }: TeamProject): string => id)];
-    if (!owed.done.includes('') && await this.isDone((): Promise<boolean> => this.handOver('', device, team, owed))) {
-      owed.done.push('');
-    }
     return !this.end.isTeamRead || scopes.some((scope: string): boolean => !owed.done.includes(scope));
   }
 
@@ -292,7 +292,7 @@ export class TeamUpkeep {
       return false;
     }
     const last = epochBefore(record, device.added);
-    if (scope.length > 0 && !this.allowed(device)) return false;
+    if (!this.allowed(device)) return false;
     // A second grant cannot inherit the previous grant's unfinished deliveries.
     const first = Math.max(since, record.state.members.get(this.me)?.epoch ?? Infinity);
     if (first > last) return true;
@@ -412,8 +412,7 @@ export class TeamUpkeep {
     const team = this.work.records.get('');
     const project = this.work.records.get(scope);
     if (team === undefined || project === undefined || !this.end.isTeamRead || this.end.isBehind ||
-      !this.end.writable.has(scope) || project.state.recovering ||
-      !this.api.hasRoom(SUBMIT_REQUESTS + (split ? 2 : 0))) return false;
+      !this.end.writable.has(scope) || project.state.recovering) return false;
     if (split) {
       // A concurrent suspension can precede its signed entry.
       this.people = await this.api.members(this.work.teamId);
@@ -439,8 +438,11 @@ export class TeamUpkeep {
     scope: string, keys: TeamSealedKey[], progress: TeamProjectBackfill, ownApproval: boolean = false,
     split: boolean = false, current?: () => boolean
   ): Promise<void> {
-    if (current !== undefined && !this.api.hasRoom(SUBMIT_REQUESTS + 2)) throw new TeamObstacle('too-often');
-    if (this.stopped || ((scope.length > 0 || current !== undefined) && !await this.maySend(scope, keys, split))) {
+    // Even repeated splits of a team batch must leave one project its full turn.
+    const reserve = scope === '' && current === undefined && this.lists.projects.length > 0 ? PROJECT_TURN : 0;
+    const cost = (scope === '' ? TEAM_SUBMIT : PROJECT_SUBMIT) + (split ? 2 : 0);
+    if (!this.api.hasRoom(cost + reserve)) throw new TeamRequestError('later', 'enough');
+    if (this.stopped || !await this.maySend(scope, keys, split)) {
       if (current !== undefined) throw new TeamObstacle('paused');
       throw new TeamRequestError('later', 'changed');
     }

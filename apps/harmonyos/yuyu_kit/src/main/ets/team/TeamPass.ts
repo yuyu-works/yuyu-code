@@ -69,7 +69,7 @@ export interface TeamPassEnd {
   isTeamRead: boolean;
   /** The scopes whose record came whole, also those of projects that nobody has set up yet. */
   records: Set<string>;
-  /** Listed projects with current records and no pending change that blocks writes. */
+  /** Verified scopes eligible for a final check before delivery, including '' for the team. */
   writable: Set<string>;
 }
 
@@ -1075,7 +1075,6 @@ export class TeamPass {
     if (deliver === undefined || !deliver() || this.options.listing === null || this.isRestoring ||
       !this.whole.has('') || this.isPaused('') || this.unread.has('') || this.behind.size > 0) return;
     const listed = this.lists.projects.filter((row: TeamProjectRow): boolean => !this.unlisted.has(row.id));
-    if (listed.length === 0) return;
     // On a new phone even the first receipt must have a durable home before reading any resources.
     if (this.work.content === null) {
       this.work.content = await this.contentOf(team, {
@@ -1087,6 +1086,9 @@ export class TeamPass {
       api: this.api, accountId: this.place.accountId, work: this.work, now, keep,
       end: this.end(this.work.content, null), lists: this.lists,
     });
+    // Do not let the resource reads consume the team's turn, even if there are no listed projects.
+    this.writable.add('');
+    if (deliver()) await upkeep.deliver('', team);
     const start = Math.max(0, listed.findIndex((row: TeamProjectRow): boolean =>
       row.id === this.work.content?.nextDelivery));
     for (let n = 0; n < listed.length; n++) {
@@ -1101,7 +1103,7 @@ export class TeamPass {
       if (checked === null || checked.effective.pauseWrites || this.isPaused(id) ||
         this.unread.has(id) || this.behind.has(id) || !deliver()) continue;
       this.writable.add(id);
-      await upkeep.deliverProject(id, team);
+      await upkeep.deliver(id, team);
     }
   }
 
