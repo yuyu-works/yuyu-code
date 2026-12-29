@@ -941,6 +941,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       skills: {
         disabledBuiltinSkills: file.marketplace.disabledBuiltinSkills ?? [],
         refs: skillRefs,
+        customRefs: file.marketplace.skills.filter((skill) => skill.source === 'local'),
         ...(hostSnapshot ? { custom: hostSnapshot.customSkills } : {}),
       },
       mcp: {
@@ -1880,9 +1881,9 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     for (const { upsert, item: mcpItem } of mcpServerUpserts) {
       const list = ensureMcpServers()
-      const existing = [...(originals?.servers ?? []), ...list].find(
-        (item) => item.id === mcpItem.id,
-      )
+      const kept = list.find((item) => item.id === mcpItem.id)
+      const existing = originals?.servers?.find((item) => item.id === mcpItem.id) ?? kept
+      const projects = (kept ?? existing)?.projects
       const { spec, missing } = keepSpecSecrets(
         structuredClone(mcpItem.spec),
         existing?.spec,
@@ -1899,9 +1900,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         on: mcpItem.on,
         ...(mcpItem.run !== undefined ? { run: structuredClone(mcpItem.run) } : {}),
         ...(mcpItem.toolsOff !== undefined ? { toolsOff: [...mcpItem.toolsOff] } : {}),
-        ...(existing?.projects !== undefined
-          ? { projects: structuredClone(existing.projects) }
-          : {}),
+        ...(projects ? { projects: structuredClone(projects) } : {}),
         ...(existing?.importedFrom !== undefined
           ? { importedFrom: structuredClone(existing.importedFrom) }
           : {}),
@@ -1958,6 +1957,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     // 确保 host:settings 推送到达时磁盘目录已就绪，且不产生悬空路径。
     const customSkillRes = await applySyncedCustomSkillUpserts({
       upserts: customSkillUpserts,
+      originals: originals?.skills,
       itemIds: customSkillUpsertIds,
       currentSkills: nextSkillRefs ?? current.marketplace.skills,
       ensureList: ensureSkillRefs,

@@ -78,8 +78,10 @@ function localParts(
   list: readonly MarketSkill[],
   id: string,
   name: string,
+  originals?: readonly MarketSkill[],
 ): Pick<MarketSkill, 'displayName' | 'projects'> {
-  const kept = list.find((skill) => skill.id === id)
+  // An existing entry without projects means the user chose every project here.
+  const kept = list.find((skill) => skill.id === id) ?? originals?.find((skill) => skill.id === id)
   return {
     ...(kept?.displayName !== undefined && kept.name === name
       ? { displayName: kept.displayName }
@@ -132,7 +134,7 @@ export function applySyncedSkillRefUpserts(params: {
     const nextEntry: MarketSkill = {
       id: skillItem.id,
       name: skillItem.name,
-      ...localParts(list, skillItem.id, skillItem.name),
+      ...localParts(list, skillItem.id, skillItem.name, params.originals),
       description: skillItem.description,
       source: skillItem.source,
       origin:
@@ -174,6 +176,7 @@ export function applySyncedSkillRefUpserts(params: {
  */
 export async function applySyncedCustomSkillUpserts(params: {
   upserts: readonly HostSyncCustomSkillItem[]
+  originals?: readonly MarketSkill[]
   itemIds: readonly string[]
   currentSkills: readonly MarketSkill[]
   ensureList: () => MarketSkill[]
@@ -275,7 +278,7 @@ export async function applySyncedCustomSkillUpserts(params: {
       const entry: MarketSkill = {
         id: applied.id,
         name: applied.name,
-        ...localParts(list, applied.id, applied.name),
+        ...localParts(list, applied.id, applied.name, params.originals),
         description: applied.description,
         source: 'local',
         origin: applied.managedDir,
