@@ -409,7 +409,11 @@ class BotAndSessionComposerParityTest {
                     SideChatRoute.CODEX,
                     entries = if (answer) listOf(reply) else emptyList(),
                 ),
-                commands = if (sid == "agent") listOf(SlashCommand("btw", "Agent command")) else emptyList(),
+                commands = when (sid) {
+                    "agent" -> listOf(SlashCommand("btw", "Agent command"))
+                    "prefixed" -> listOf(SlashCommand("/btw", "Agent command"))
+                    else -> emptyList()
+                },
             )
         }
         val channel = FixtureChannel()
@@ -455,10 +459,11 @@ class BotAndSessionComposerParityTest {
             }
             assertTrue(channel.recorded.none { it.method == "sessions.queue" || it.method == "sessions.steer" })
 
-            for (sid in listOf("legacy", "agent", "channel", "work", "prefix")) {
+            for (sid in listOf("legacy", "agent", "prefixed", "channel", "work", "prefix")) {
                 val kind = if (sid == "channel") BotChatKind.CHANNEL else BotChatKind.USER
                 val model = host.sessionModel(sid)
                 model.open()
+                if (sid == "prefixed") assertEquals("btw", model.state.value.agentBtw?.name)
                 model.updateDraft(if (sid == "prefix") "/btwx question" else "/btw question")
                 val chat = BotChat("chat", kind, sessionId = sid)
                 assertEquals(BotDraftRoute.MAIN, model.sendBotDraft(chat, steerNow = false))

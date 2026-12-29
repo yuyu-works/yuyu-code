@@ -17,7 +17,10 @@ internal fun SessionUiState.botSideChat(chat: BotChat?): SideChatView? {
 }
 
 internal val SessionUiState.agentBtw: SlashCommand?
-    get() = sessionView?.commands?.firstOrNull { it.name.removePrefix("/") == "btw" }
+    get() {
+        val command = sessionView?.commands?.firstOrNull { it.name.removePrefix("/") == "btw" } ?: return null
+        return if (command.name == "btw") command else command.copy(name = "btw")
+    }
 
 private val btw = Regex("""/btw(?:\s+([\s\S]*))?""")
 
