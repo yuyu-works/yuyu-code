@@ -27820,8 +27820,33 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       if (!isReactEl(node)) return out
       if (match(node)) out.push(node)
+      // The attachment chips now render in a child of StepActionComposer.
+      if (typeof node.type === 'function' && node.type.name === 'StepDraftAttachments') {
+        const render = node.type as (props: ReactEl['props']) => unknown
+        collectElements(render(node.props), match, out)
+      }
       if ('children' in node.props) collectElements(node.props.children, match, out)
       return out
+    }
+
+    // yuyu: The shallow composer tree stops at StepDraftAttachments. Check the draft
+    // passed to that component and render it so even an empty list is tested for real.
+    function expectStepAttachments(composer: ReactEl, names: string[]) {
+      const lists = collectElements(
+        composer,
+        (el) => typeof el.type === 'function' && el.type.name === 'StepDraftAttachments',
+      )
+      expect(lists).toHaveLength(1)
+      const { type, props } = lists[0]!
+      expect(props.attachments).toMatchObject(names.map((name) => ({ attachment: { name } })))
+      const List = type as (props: Record<string, unknown>) => ReactEl | null
+      const list = mountComponent(() => List(props))
+      try {
+        const chips = collectElements(list.current, (el) => typeof el.props.children === 'string')
+        expect(chips.map((el) => el.props.children)).toEqual(names)
+      } finally {
+        list.unmount()
+      }
     }
 
     /**
@@ -28567,8 +28592,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         composer.rerender()
 
         // Toggle details on wide and narrow layouts: both text and attachment chip survive.
+        expectStepAttachments(composer.current, ['notes.md'])
         toggleInspector()
         toggleInspector()
+        expectStepAttachments(composer.current, ['notes.md'])
         narrow = true
         page.rerender()
         syncComposer()
@@ -28576,9 +28603,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         toggleInspector()
 
         expect(readTextarea().props.value).toBe('first msg')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['notes.md'])
 
         // Start sending to the running step, then type a follow-up while sessions.queue is in flight.
         const sendPromise = (readSendButton().props.onClick as () => Promise<void>)()
@@ -28595,9 +28620,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // Newer text typed mid-flight and unsubmitted attachments are both preserved.
         expect(readTextarea().props.value).toBe('follow-up while sending')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'notes.md'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['notes.md'])
       } finally {
         composer.unmount()
         page.unmount()
@@ -28749,6 +28772,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         )
         composer.rerender()
 
+        expectStepAttachments(composer.current, ['spec.md'])
         const retriggerSend1 = (readSendButton().props.onClick as () => Promise<void>)()
         await flushMicrotasks()
         composer.rerender()
@@ -28770,9 +28794,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
 
         // 'second' is preserved while the submitted attachment is cleared.
         expect(readTextarea().props.value).toBe('second')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'spec.md'),
-        ).toHaveLength(0)
+        expectStepAttachments(composer.current, [])
 
         // 5. Completed step (`tasks.retriggerStep`): clear -> retype identical text mid-flight preserves draft.
         retriggerDeferred = deferred<TaskView>()
@@ -28937,18 +28959,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await flushMicrotasks()
         composer.rerender()
 
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['sample.txt'])
         expect(readSendButton().props.disabled).toBe(false)
 
         // 2. Switch to running local step (step-2, state=working):
         //    step-1's sample.txt must NOT leak, Send stays disabled, and neither click nor Enter
         //    submits an empty sessions.queue payload.
         selectStep('step-2')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
-        ).toHaveLength(0)
+        expectStepAttachments(composer.current, [])
         expect(readSendButton().props.disabled).toBe(true)
 
         await (readSendButton().props.onClick as () => Promise<void>)()
@@ -29013,6 +29031,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         ])
         // After text clears (keeping step-2's residual attachment), Send immediately disables again.
         expect(readTextarea().props.value).toBe('')
+        expectStepAttachments(composer.current, ['sample.txt'])
         expect(readSendButton().props.disabled).toBe(true)
 
         // 4. Async upload started on step-1 before switching to step-2 lands ONLY on step-1.
@@ -29029,19 +29048,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         await uploadPromise
         await flushMicrotasks()
         composer.rerender()
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
-        ).toHaveLength(0)
+        expectStepAttachments(composer.current, ['sample.txt'])
         expect(readSendButton().props.disabled).toBe(true)
 
         // 5. Switch back to step-1: its attachments are preserved and can retrigger without text.
         selectStep('step-1')
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'sample.txt'),
-        ).toHaveLength(1)
-        expect(
-          collectElements(composer.current, (el) => el.props.children === 'late.txt'),
-        ).toHaveLength(1)
+        expectStepAttachments(composer.current, ['sample.txt', 'late.txt'])
         expect(readSendButton().props.disabled).toBe(false)
 
         // If step-1 transitions to running local in the store right before a stale click fires,

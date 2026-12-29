@@ -124,6 +124,7 @@
           "status": "pending", "content": [], "locations": [],
           "permission": {
             "requestId": "request-1",
+            "version": 1,
             "options": [
               {"id": "allow-once", "name": "Allow once", "kind": "allow_once"},
               {"id": "allow-always", "name": "Always allow", "kind": "allow_always"},
@@ -209,6 +210,7 @@
           "status": "pending", "content": [], "locations": [],
           "permission": {
             "requestId": "request-1",
+            "version": 1,
             "options": [
               {"id": "allow-once", "name": "Allow once", "kind": "allow_once"},
               {"id": "allow-always", "name": "Always allow", "kind": "allow_always"},
