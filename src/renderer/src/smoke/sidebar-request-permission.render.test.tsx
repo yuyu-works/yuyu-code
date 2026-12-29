@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef, Profiler } from 'react'
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest'
@@ -14,6 +13,7 @@ import type {
 import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import inboxStyles from '@renderer/features/inbox/inbox.css?inline'
 import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { useTasksStore } from '@renderer/stores/tasks'
@@ -229,11 +229,22 @@ it('lets a wrapped command and its final directory scroll with the whole request
   const command = 'run ' + '文件夹/'.repeat(70) + 'last-directory'
   await show(item({}, { rawInput: command }))
   fireEvent.click(button('Show full request')!)
-  expect(text()).toContain('last-directory')
-  const inboxCss = readFileSync('src/renderer/src/features/inbox/inbox.css', 'utf8')
-  const rule = inboxCss.match(/\.k-ib-ask__code\s*\{([^}]+)\}/)?.[1]
-  expect(rule).toContain('pre-wrap')
-  expect(rule).not.toMatch(/max-height|overflow(?:-y)?:\s*(auto|scroll)/)
+  const code = [document.body, ...getProtectedOverlayRoots()]
+    .flatMap((root) => [...root.querySelectorAll('.k-ib-ask__code')])
+    .find((el) => el.textContent?.includes('last-directory'))
+  assert(code)
+  const sheet = document.createElement('style')
+  sheet.textContent = inboxStyles
+  const root = code.getRootNode()
+  ;(root instanceof ShadowRoot ? root : document.head).append(sheet)
+  try {
+    const style = getComputedStyle(code)
+    expect(style.whiteSpace).toBe('pre-wrap')
+    expect(style.maxHeight || 'none').toBe('none')
+    expect(style.overflowY || 'visible').toBe('visible')
+  } finally {
+    sheet.remove()
+  }
 })
 
 it('requires revealing the complete marked command and extra text first', async () => {
