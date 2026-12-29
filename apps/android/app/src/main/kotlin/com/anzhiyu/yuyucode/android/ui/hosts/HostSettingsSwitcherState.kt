@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.hosts
 
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.UsageLogStatus
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 
@@ -167,4 +168,40 @@ internal class UsageReimport(
                 latest.found == true && latest.locations.sorted() == log.locations.sorted() &&
                     latest.rows == log.rows && latest.first == log.first && latest.last == log.last
             } == true
+}
+
+/** Draft state for Settings -> General -> Light model -> Pinned model. */
+internal data class PinnedLightModelDraft(
+    val agentId: String = "",
+    val savedAgentId: String = "",
+    val savedModel: String = "",
+    val modelDraft: String = "",
+) {
+    /** Saved model only applies while the chip for the saved agent is selected. */
+    val savedModelForSelectedAgent: String
+        get() = if (agentId.isNotBlank() && agentId == savedAgentId) savedModel.trim() else ""
+
+    /** Effective model ID to save: typed draft wins, falling back to saved model only for the same agent. */
+    val effectiveModelToSave: String
+        get() = modelDraft.trim().ifEmpty { savedModelForSelectedAgent }
+
+    fun withSaved(agentId: String, model: String): PinnedLightModelDraft = PinnedLightModelDraft(
+        agentId = agentId,
+        savedAgentId = agentId,
+        savedModel = model,
+        modelDraft = draftForSavedModel(model),
+    )
+
+    fun selectAgent(nextAgentId: String): PinnedLightModelDraft {
+        if (nextAgentId == agentId) return this
+        val nextDraft = if (nextAgentId == savedAgentId) draftForSavedModel(savedModel) else ""
+        return copy(agentId = nextAgentId, modelDraft = nextDraft)
+    }
+
+    fun withDraft(nextDraft: String): PinnedLightModelDraft = copy(modelDraft = nextDraft)
+
+    companion object {
+        internal fun draftForSavedModel(model: String): String =
+            if (AgentProviderRouting.decodeProviderModelChoice(model.trim()) != null) "" else model
+    }
 }
