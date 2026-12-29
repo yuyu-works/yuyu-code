@@ -175,6 +175,26 @@ import Testing
     return service
   }
 
+  @Test func aSilentNodeLeavesTimeForOneMainAttempt() async throws {
+    let f = Fixture()
+    let service = try await nodeOnly(f)
+    let silent = Socket(answering: { try await Task.sleep(for: .seconds(6)) })
+    let main = Socket()
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service,
+      open: { url, _ in url.host() == URL(string: f.main)?.host() ? main : silent })
+    let response = try await access.dial(
+      id: Self.host, timeout: .seconds(2), stagger: .zero,
+      plan: { ([f.node, RelayEndpoint(origin: f.main)], .auto) })
+    guard case .joined(let connected, let origin) = response.result else {
+      Issue.record("A silent node exhausted the entire dial budget"); return
+    }
+    connected.close()
+    #expect(origin == f.main)
+    #expect(silent.tokens == [nodeToken("hk-1", "kr1.short")])
+    #expect(main.tokens == ["access"])
+  }
+
   @Test(arguments: [false, true])
   func afterNodeFailureTheMainGetsOneAttemptOnlyIfInThePlan(includeMain: Bool) async throws {
     let f = Fixture()
