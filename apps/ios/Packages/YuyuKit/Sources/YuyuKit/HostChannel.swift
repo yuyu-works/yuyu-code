@@ -134,31 +134,6 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     self.unsentLocally = unsentLocally
   }
 
-  // `unsentLocally` is a local transport observation and does not change wire error identity.
-  public static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.code == rhs.code && lhs.message == rhs.message && lhs.reason == rhs.reason
-      && lhs.params == rhs.params && lhs.key == rhs.key
-      && lhs.officialRelayRestricted == rhs.officialRelayRestricted
-      && lhs.p2pReason == rhs.p2pReason && lhs.dataLaneFailure == rhs.dataLaneFailure
-      && lhs.retryAfterMs == rhs.retryAfterMs && lhs.marketCode == rhs.marketCode
-      && lhs.problems == rhs.problems && lhs.reply == rhs.reply
-  }
-
-  public func hash(into hasher: inout Hasher) {
-    hasher.combine(code)
-    hasher.combine(message)
-    hasher.combine(reason)
-    hasher.combine(params)
-    hasher.combine(key)
-    hasher.combine(officialRelayRestricted)
-    hasher.combine(p2pReason)
-    hasher.combine(dataLaneFailure)
-    hasher.combine(retryAfterMs)
-    hasher.combine(marketCode)
-    hasher.combine(problems)
-    hasher.combine(reply)
-  }
-
   /// The connection went before the answer came. The channel says so as a change of state too.
   public var isConnectionLost: Bool { reply == nil && (code == "offline" || code == "host_restarted") }
 
