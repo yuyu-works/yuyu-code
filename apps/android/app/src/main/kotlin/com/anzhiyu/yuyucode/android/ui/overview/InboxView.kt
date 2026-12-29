@@ -126,6 +126,10 @@ private fun BotWorkRequestEntry.matchesWorkLink(
     return forwardedId == id || (hostId != chatHost && forwardedId == forwardedBotWorkRequestId(hostId, sessionId, id))
 }
 
+/** The global waiting bar sends an empty host. Only the embedded inbox inherits the filter. */
+internal fun inboxHostScope(hostId: String?, parentId: String?, currentHost: String?): String? =
+    if (hostId == null && parentId.isNullOrBlank()) currentHost else hostId?.takeIf { it.isNotBlank() }
+
 internal fun resolveInboxTarget(
     targets: List<InboxTarget>,
     hostId: String?,
@@ -235,8 +239,9 @@ internal fun InboxView(
             work?.matchesWorkLink(it.host.id, hostId, parentId, sessionId) == true
         }?.host?.id
     }
-    val scopedHost = chatHost ?: hostId?.takeIf { it.isNotBlank() }
-        ?: if (parentId.isNullOrBlank()) resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }.second else null
+    val scopedHost = chatHost ?: inboxHostScope(
+        hostId, parentId, resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }.second,
+    )
     val hosts = ui.hosts.filter { scopedHost == null || it.id == scopedHost }
     val hostPairs = hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
     val outputs = hosts.associate { it.id to it.sessionOutputs.collectAsState().value }
@@ -561,6 +566,9 @@ private fun InboxSenderThread.senderName(state: HostUiState, snapshot: RequestSt
     return source?.takeIf { it.isNotBlank() } ?: latest.taskTitle.ifBlank { latest.agentName ?: latest.title }
 }
 
+internal fun inboxProjectChoices(projects: List<String>, active: String?): List<String?> =
+    if (projects.size > 1 || active != null) listOf(null) + projects else emptyList()
+
 @Composable
 private fun InboxToolbar(
     projects: List<String>,
@@ -574,7 +582,8 @@ private fun InboxToolbar(
     val colors = Palette.colors
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) InboxIcon(YuyuIcon.Back, YuyuStrings.t("Back"), onBack)
-        if (projects.size > 1) {
+        val choices = inboxProjectChoices(projects, active)
+        if (choices.isNotEmpty()) {
             Box(Modifier.weight(1f)) {
                 var filtering by remember { mutableStateOf(false) }
                 YuyuButton(
@@ -585,13 +594,9 @@ private fun InboxToolbar(
                     onClick = { filtering = true },
                 )
                 DropdownMenu(filtering, onDismissRequest = { filtering = false }) {
-                    DropdownMenuItem(
-                        text = { Text(YuyuStrings.t("All projects"), color = colors.ink) },
-                        onClick = { filtering = false; onProject(null) },
-                    )
-                    projects.forEach { path ->
+                    choices.forEach { path ->
                         DropdownMenuItem(
-                            text = { Text(path, color = colors.ink) },
+                            text = { Text(path ?: YuyuStrings.t("All projects"), color = colors.ink) },
                             onClick = { filtering = false; onProject(path) },
                         )
                     }

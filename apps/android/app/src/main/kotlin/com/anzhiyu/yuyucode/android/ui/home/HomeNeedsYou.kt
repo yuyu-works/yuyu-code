@@ -547,11 +547,12 @@ internal fun LazyListScope.homeNeedsYouItems(
 
     item(key = "home_needs_you_header", contentType = "home_needs_you_header") {
         val colors = Palette.colors
+        val hostId = if (several) "" else items.first().hostId
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { heading() }
-                .clickable { onOpen(AppRoute.OverviewDetail("", "")) }
+                .clickable { onOpen(AppRoute.OverviewDetail(hostId, "")) }
                 .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),

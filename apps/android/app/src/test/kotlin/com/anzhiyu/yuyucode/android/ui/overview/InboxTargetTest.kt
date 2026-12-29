@@ -41,6 +41,23 @@ class InboxTargetTest {
     private val targets = listOf(one, two, otherSession, message)
 
     @Test
+    fun globalWaitingLinksDoNotInheritTheCurrentComputerFilter() {
+        assertNull(inboxHostScope("", "", "home"))
+        assertEquals("home", inboxHostScope(null, null, "home"))
+        assertEquals("other", inboxHostScope("other", "", "home"))
+        assertEquals("other", inboxHostScope("other", "request:permit", "home"))
+        assertNull(inboxHostScope(null, "request:permit", "home"))
+    }
+
+    @Test
+    fun theLastProjectFilterCanBeClearedToRevealRequestsWithoutAProject() {
+        assertEquals(listOf(null, "/a", "/b"), inboxProjectChoices(listOf("/a", "/b"), null))
+        assertEquals(listOf(null, "/a"), inboxProjectChoices(listOf("/a"), "/a"))
+        assertTrue(inboxProjectChoices(listOf("/a"), null).isEmpty())
+        assertTrue(inboxProjectChoices(emptyList(), null).isEmpty())
+    }
+
+    @Test
     fun matchingRequiresTheSpecificHostAndSession() {
         assertEquals("first", resolveInboxTarget(targets, "home", "request:permit", "s1"))
         assertEquals("third", resolveInboxTarget(targets, "home", "request:tool", "s2"))
