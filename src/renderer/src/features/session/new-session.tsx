@@ -1215,6 +1215,7 @@ function DraftComposer({
   const {
     commands: reported,
     loading: commandsLoading,
+    failed: commandsFailed,
     retry: retryCommands,
   } = usePreparedCommands(hostId, agentId)
   const opening = useAgentOptionsStore((s) => {
@@ -1244,7 +1245,9 @@ function DraftComposer({
         ? 'chooseProject'
         : opening || commandsLoading
           ? 'loading'
-          : null
+          : commandsFailed
+            ? 'failed'
+            : null
   const stash = usePromptStash({ box, hostId, disabled: submitting })
   const displacedRef = useRef<DisplacedTargetDraft | null>(null)
   const restoreStashedRef = useRef(stash.restoreEntry)
