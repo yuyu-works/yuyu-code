@@ -344,6 +344,15 @@ test('copy, Markdown export, find, and previews strip ui fences and settings', (
   assert.ok(!lastMsg.includes('```ui'));
 });
 
+test('reply card cells keep numbered filenames and decimal labels', () => {
+  const body = '| File | Caption |\n|---|---|\n| 1.png | A |\n| 2.png | B |';
+  assert.deepEqual(ReplyCard.parse('gallery', body, true).galleryItems().map(item => item.path), ['1.png', '2.png']);
+  assert.ok(ReplyCard.parse('files', body, true).markdown().includes('2.png'));
+  const chart = '| Time | Value |\n|---|---|\n| 1.5 | A |\n| 2.5 | B |';
+  assert.ok(ReplyCard.parse('chart', chart, true).markdown().includes('1.5'));
+  assert.ok(!ReplyCard.parse('choice', '| Choice |\n|---|\n| 1. A |\n| 2. B |', true).markdown().includes('1. A'));
+});
+
 test('ReplyCard.galleryItems extracts paths, captions, and details only for gallery cards', () => {
   const gallery = ReplyCard.parse('gallery', [
     'title: Sidebar comparison',
