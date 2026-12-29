@@ -173,7 +173,10 @@ internal fun resolveBotWorkExecutionLevel(
     request: BotRequest?,
     config: List<ConfigOption>? = null,
 ): BotGrantLevel? {
-    request?.level?.let { return it }
+    val modeOpt = config?.firstOrNull { it.category == ConfigOption.Category.MODE }
+    val modeVal = (modeOpt?.value as? ConfigValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() }
+    val kimiLevel = BotPermissionMode.kimiLevel(agentId, modeVal.orEmpty())
+    request?.level?.let { return if (kimiLevel != null) BotGrantLevel.minLevel(it, kimiLevel) else it }
     request?.scope?.level?.let { scopeLevel ->
         return when (scopeLevel) {
             PermissionScope.Level.READ -> BotGrantLevel.READ
@@ -181,11 +184,11 @@ internal fun resolveBotWorkExecutionLevel(
             PermissionScope.Level.COMMANDS -> BotGrantLevel.COMMANDS
         }
     }
-    val modeOpt = config?.firstOrNull { it.category == ConfigOption.Category.MODE }
-    val modeVal = (modeOpt?.value as? ConfigValue.Text)?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (modeVal == null) return null
     val lower = modeVal.lowercase(Locale.ROOT)
     if (lower == "plan" || lower == "read-only" || lower == "read") return BotGrantLevel.READ
-    if (BotPermissionMode.isFullAccess(modeVal)) return BotGrantLevel.FULL
+    if (kimiLevel != null) return kimiLevel
+    if (BotPermissionMode.isFullAccess(modeVal, agentId)) return BotGrantLevel.FULL
     return when (BotPermissionMode.harness(agentId)) {
         "claude-code" -> when (modeVal) {
             "auto" -> BotGrantLevel.COMMANDS

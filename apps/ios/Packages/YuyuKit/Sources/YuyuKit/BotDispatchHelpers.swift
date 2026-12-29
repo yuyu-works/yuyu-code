@@ -729,8 +729,11 @@ public enum BotWorkApprovalRouting {
   public static func executionLevel(
     agentId: String, request: BotRequest?, config: [ConfigOption]? = nil
   ) -> BotGrantLevel? {
+    let mode = config?.first(where: { $0.category == .mode })?.stringValue?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let kimiLevel = BotPermissionMode.kimiLevel(agentId: agentId, mode: mode ?? "")
     if let level = request?.level {
-      return level
+      return kimiLevel.map { BotGrantLevel.minLevel(level, $0) } ?? level
     }
     if let scopeLevel = request?.scope.level {
       switch scopeLevel {
@@ -739,18 +742,13 @@ public enum BotWorkApprovalRouting {
       case .commands: return .commands
       }
     }
-    guard
-      let modeVal = config?.first(where: { $0.category == .mode })?.stringValue?
-        .trimmingCharacters(in: .whitespacesAndNewlines),
-      !modeVal.isEmpty
-    else {
-      return nil
-    }
+    guard let modeVal = mode, !modeVal.isEmpty else { return nil }
     let lower = modeVal.lowercased()
     if lower == "plan" || lower == "read-only" || lower == "read" {
       return .read
     }
-    if BotPermissionMode.isFullAccess(modeVal) {
+    if let kimiLevel { return kimiLevel }
+    if BotPermissionMode.isFullAccess(modeVal, agentId: agentId) {
       return .full
     }
     switch BotPermissionMode.harness(of: agentId) {

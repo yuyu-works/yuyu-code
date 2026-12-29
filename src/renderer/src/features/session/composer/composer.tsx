@@ -738,6 +738,7 @@ const PromptBoxTop = memo(function PromptBoxTop({
           <ModeSwitchStrip
             key="mode-switch"
             pending={mode.pending}
+            agentId={currentAgentId}
             modeName={choiceWords(mode, mode.pending.value) ?? mode.pending.value}
             onCancel={() => onCancelModeSwitch(mode.id, String(mode.value))}
           />
@@ -1633,6 +1634,7 @@ function ComposerInner({
     ...(botModeOptions ?? {}),
     isDisabled: (choice) => Boolean(keptPage || handover || botModeOptions?.isDisabled?.(choice)),
     scopeKey: optionScopeKey,
+    agentId: modeAgentId,
   })
   const modeControl = side?.mode ?? ownModeControl
 
@@ -3749,7 +3751,7 @@ function ComposerInner({
           isScratch={isScratch}
           sessionTitleText={session.title}
           agentId={session.agentId}
-          originFullAccess={typeof mode?.value === 'string' && isFullAccessMode(mode.value)}
+          originFullAccess={isFullAccessMode(mode?.value, modeAgentId)}
           initialTask={crossHostDraft.task}
           onDelegated={() => {
             // Clear the origin draft only if it was prefilled and has not been modified since.

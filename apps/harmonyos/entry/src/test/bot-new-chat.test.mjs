@@ -43,6 +43,7 @@ const parts = {
   ...kit, joinDraftText, pendingErrorMessage, personalAgentCopy, scaledFont: (size) => size,
   friendlyErrorWords, LengthMetrics: { vp: size => size },
   botStarterSuggestions: () => [], isFullAccessMode: () => false, modeIconOf: () => 'mode',
+  modeNameOf: (_, name) => name,
   firstMessageDraftId,
   BotChatSwitcherSheet: (props) => { switcher = props; },
   SessionDetailPage: (props) => { session = props.sessionId; },

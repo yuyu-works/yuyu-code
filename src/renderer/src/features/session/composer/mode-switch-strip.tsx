@@ -1,10 +1,11 @@
 import { motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import type { AgentId } from '@shared/agents'
 import type { PendingConfig } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { fadeExit } from '@renderer/lib/motion'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { MODE_GLYPH, modeLook } from './modes'
+import { MODE_GLYPH, kimiModeLabel, modeLook } from './modes'
 import { Notice } from './notice'
 
 /**
@@ -12,17 +13,21 @@ import { Notice } from './notice'
  */
 export function ModeSwitchStrip({
   pending,
-  modeName,
+  modeName: name,
+  agentId,
   onCancel,
 }: {
   pending: PendingConfig
   /** 目标权限模式的展示名称。 */
   modeName: string
+  /** Agent owning this mode option, used for harness-specific mode semantics. */
+  agentId?: AgentId
   /** 取消挂起切换的回调；正在重启切换时不展示按钮。 */
   onCancel?: () => void
 }) {
   const { t } = useTranslation('composer')
-  const look = modeLook(pending.value)
+  const look = modeLook(pending.value, agentId)
+  const modeName = kimiModeLabel(pending.value, agentId) ?? name
   const message =
     pending.wait === 'restarting'
       ? t('controls.modeSwitching', { mode: modeName })

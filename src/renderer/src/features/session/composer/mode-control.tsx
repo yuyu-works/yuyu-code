@@ -1,11 +1,12 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { AgentId } from '@shared/agents'
 import type { ChatComposerProps, ComposerMode } from '@renderer/components/affect/chat-composer'
 import { nameWords } from '@renderer/lib/host-words'
 import { formatShortcut } from '@renderer/lib/platform'
 import { Glyph } from '@renderer/features/shell/glyph'
 import type { SelectOption } from './levels'
-import { MODE_GLYPH, modeLook, nextMode } from './modes'
+import { MODE_GLYPH, kimiModeLabel, modeLook, nextMode } from './modes'
 import { useOptionNames } from './option-names'
 import { useSelectPick, type Select } from './use-pick'
 
@@ -17,6 +18,8 @@ export interface ModeControlOptions {
   foot?: ReactNode
   /** Owner scope key isolating optimistic picks across host, agent, and session switches. */
   scopeKey?: string
+  /** Agent owning this permission mode option, used for harness-specific mode semantics. */
+  agentId?: AgentId
 }
 
 export type ModeControlProps = Pick<
@@ -73,14 +76,15 @@ export function useModeControl(
         : t('controls.modePendingTurnShort')
     : null
   const isDisabled = options?.isDisabled
+  const agentId = options?.agentId
   const enabledChoices = option.choices.filter((choice) => !isDisabled?.(choice.value))
   const approvalModes: ComposerMode[] = option.choices.map((choice, index) => {
-    const look = modeLook(choice.value)
+    const look = modeLook(choice.value, agentId)
     const disabled = isDisabled?.(choice.value) === true
     const note = pending && choice.value === pending.value && pendingHint ? pendingHint : undefined
     return {
       id: choice.value,
-      label: names.choice(nameWords(choice)),
+      label: kimiModeLabel(choice.value, agentId) ?? names.choice(nameWords(choice)),
       icon: <Glyph icon={MODE_GLYPH[look]} />,
       ...(note ? { note } : {}),
       ...(look === 'full' ? { tone: 'alert' as const } : {}),
@@ -102,7 +106,7 @@ export function useModeControl(
             stepped.current.from === reported
               ? stepped.current.to
               : reported
-          const next = nextMode(enabledChoices, current)
+          const next = nextMode(enabledChoices, current, agentId)
           if (next === undefined || next === current) return true
           stepped.current = { scopeKey, optionId: option.id, from: reported, to: next }
           pick(next)

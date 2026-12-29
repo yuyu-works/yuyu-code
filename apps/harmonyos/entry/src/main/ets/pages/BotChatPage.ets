@@ -24,6 +24,7 @@ import {
   isBotChatOutsideGroup,
   isBotDefaultChat,
   isBotPermissionModeAllowed,
+  kimiModeKind,
   picksFullAccess,
   routableBots,
   modelNameOnly,
@@ -89,7 +90,7 @@ import { BotQuickDispatchSheet } from '../components/BotQuickDispatchSheet';
 import { BotShareQueueCard } from '../components/BotShareQueueCard';
 import { BotPausedCallsSheet } from '../components/BotV2Parts';
 import { YuyuIcon } from '../components/YuyuIcon';
-import { isFullAccessMode, modeIconOf } from '../components/ModeMenuCard';
+import { isFullAccessMode, modeIconOf, modeNameOf } from '../components/ModeMenuCard';
 import { SlowConnectionBanner } from '../components/SlowConnectionBanner';
 import { TurnDots } from '../components/TurnDots';
 import { personalAgentCopy, YuyuPersonalAgentCopy } from '../yuyu/YuyuPersonalAgentText';
@@ -776,7 +777,8 @@ export struct BotChatPage {
   private effectiveModeLabel(): string {
     const val = this.effectiveModeValue();
     const hit = this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val);
-    return wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
+    const name = wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
+    return modeNameOf(val, name, this.effectiveAgentId(), this.lang());
   }
 
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
@@ -919,8 +921,11 @@ export struct BotChatPage {
     const ceiling = this.chatCeiling();
     if (this.pickedMode.length > 0 && ceiling !== '' && ceiling !== 'full' &&
       !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling)) {
-      this.pickedMode = '';
-      this.keepFirstOptions();
+      // A draft saved when Kimi auto was misclassified must not silently fall back on retry.
+      if (kimiModeKind(this.effectiveAgentId(), this.pickedMode) !== 'full') {
+        this.pickedMode = '';
+        this.keepFirstOptions();
+      }
       this.sendError = this.modeFooterNote();
       return;
     }
@@ -1164,9 +1169,9 @@ export struct BotChatPage {
   private async pickFirstMode(choice: ConfigChoice): Promise<void> {
     if (this.isModeChoiceLocked(choice)) return;
     const current = this.effectiveModeValue();
-    if (picksFullAccess(this.modeConfig(), choice.value, current)) {
+    const agent = this.effectiveAgentId();
+    if (picksFullAccess(this.modeConfig(), choice.value, current, agent)) {
       const draft = this.firstDraftId;
-      const agent = this.effectiveAgentId();
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||
         this.closed || this.firstDraftId !== draft || this.effectiveAgentId() !== agent ||
         this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
@@ -1183,7 +1188,8 @@ export struct BotChatPage {
       const locked = this.isModeChoiceLocked(choice);
       return {
         key: `mode-${choice.value}`,
-        label: wordedText(choice.nameMessage, choice.name, this.lang()) + (locked ? ' 🔒' : ''),
+        label: modeNameOf(choice.value, wordedText(choice.nameMessage, choice.name, this.lang()),
+          this.effectiveAgentId(), this.lang()) + (locked ? ' 🔒' : ''),
         selected: active === choice.value,
         enabled: !locked,
         action: (): void => {
@@ -1906,15 +1912,15 @@ export struct BotChatPage {
             if (this.modeConfig() !== undefined && this.modeConfig()!.choices.length > 0) {
               Row({ space: 4 }) {
                 YuyuIcon({
-                  icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName()),
+                  icon: modeIconOf(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId()),
                   iconSize: 15,
-                  tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
+                  tint: isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId())
                     ? this.palette.dangerStrong : this.palette.ink,
                 });
                 Text(this.effectiveModeLabel())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName())
+                  .fontColor(isFullAccessMode(this.effectiveModeValue(), this.effectiveModeName(), this.effectiveAgentId())
                     ? this.palette.dangerStrong : this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })

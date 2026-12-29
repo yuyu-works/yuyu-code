@@ -89,6 +89,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
+import com.anzhiyu.yuyucode.android.ui.composer.kimiModeName
 import com.anzhiyu.yuyucode.android.ui.composer.pickMode
 import com.anzhiyu.yuyucode.android.ui.files.buildHighlightedLines
 import com.anzhiyu.yuyucode.android.ui.home.isWorking
@@ -1109,12 +1110,14 @@ fun NewSubSessionScreen(
                                         RoundedCornerShape(9.dp),
                                     )
                                     .clickable {
-                                        scope.pickMode(app.lock, choice, currentModeVal) { selectedModeValue = choice.value }
+                                        scope.pickMode(app.lock, selectedAgentId, choice, currentModeVal) {
+                                            selectedModeValue = choice.value
+                                        }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = choice.shownName,
+                                    text = kimiModeName(selectedAgentId, choice.value) ?: choice.shownName,
                                     style = YuyuType.tag.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
                                     color = if (active) colors.primaryInk else colors.ink,
                                 )

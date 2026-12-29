@@ -678,6 +678,28 @@ describe('ACP v2 connection end-to-end', () => {
     }
   })
 
+  it.each([
+    ['auto', true, 0],
+    ['yolo', true, 1],
+    ['auto', false, 1],
+  ] as const)('checks Kimi %s with owner-direct %s', async (mode, direct, requests) => {
+    const createAgent = await loadFakeV2Agent()
+    const { hooks } = makeHooks({ agentId: 'kimi' })
+    const conn = AcpV2Connection.connect(inProcessTransport(createAgent()), hooks)
+    try {
+      await conn.initialize('1.0.0')
+      const { sessionId } = await conn.newSession('/repo')
+      const state = makeTarget({ onPermission: async () => ({ optionId: 'deny' }) })
+      conn.register(sessionId, { ...state.target, isOwnerDirect: () => direct })
+      const config = await conn.setConfigOption(sessionId, 'mode', mode)
+      state.target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+      await conn.prompt(sessionId, [{ type: 'text', text: '[v2:permission-command]' }])
+      expect(state.permissions).toHaveLength(requests)
+    } finally {
+      conn.close()
+    }
+  })
+
   it.each(['antigravity', 'gemini'] as const)(
     'limits delegated Full access command approval to agy (%s)',
     async (agentId) => {

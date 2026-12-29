@@ -147,6 +147,8 @@ import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.AutoCompactSettings
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.CardWindow
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
@@ -2238,6 +2240,7 @@ internal fun pendingModeBannerMessage(pending: ConfigOption.Pending, modeName: S
 
 @Composable
 fun PermissionModeSheet(
+    agentId: String?,
     option: ConfigOption,
     running: Boolean,
     onSelect: (String) -> Unit,
@@ -2255,8 +2258,9 @@ fun PermissionModeSheet(
     val pendingHint = remember(pending, YuyuStrings.currentLocale) {
         pending?.let(::pendingConfigShortHint)
     }
-    val plainChoices = remember(choices) { choices.filterNot { isFullAccessMode(it.value, it.name) } }
-    val dangerChoices = remember(choices) { choices.filter { isFullAccessMode(it.value, it.name) } }
+    val (dangerChoices, plainChoices) = remember(choices, agentId) {
+        choices.partition { BotPermissionMode.isFullAccess(it.value, agentId, it.name) }
+    }
     val locked = option.idleOnly == true && running
 
     FloatingComposerMenuDialog(
@@ -2284,6 +2288,7 @@ fun PermissionModeSheet(
                 val allowed = isAllowed?.invoke(ch.value) ?: true
                 val rowPendingHint = if (pending?.value == ch.value) pendingHint else null
                 PermissionModeRow(
+                    agentId = agentId,
                     choice = ch,
                     selected = currentVal == ch.value,
                     pendingHint = rowPendingHint,
@@ -2311,6 +2316,7 @@ fun PermissionModeSheet(
                     val allowed = isAllowed?.invoke(ch.value) ?: true
                     val rowPendingHint = if (pending?.value == ch.value) pendingHint else null
                     PermissionModeRow(
+                        agentId = agentId,
                         choice = ch,
                         selected = currentVal == ch.value,
                         pendingHint = rowPendingHint,
@@ -2371,6 +2377,7 @@ fun PermissionModeSheet(
 
 @Composable
 private fun PermissionModeRow(
+    agentId: String?,
     choice: ConfigOption.Choice,
     selected: Boolean,
     pendingHint: String? = null,
@@ -2413,14 +2420,14 @@ private fun PermissionModeRow(
             contentAlignment = Alignment.Center,
         ) {
             YuyuIconView(
-                icon = permissionModeIcon(choice.value, choice.name),
+                icon = permissionModeIcon(agentId, choice.value, choice.name),
                 size = 17.dp,
                 tint = if (dangerous) colors.dangerStrong else colors.iconInk,
             )
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
-                text = choice.shownName,
+                text = kimiModeName(agentId, choice.value) ?: choice.shownName,
                 style = YuyuType.body.copy(
                     fontSize = 15.sp,
                     fontWeight = if (selected || isPending) FontWeight.Medium else FontWeight.Normal,
@@ -3568,29 +3575,33 @@ internal fun resolveModelVendorMark(choice: ConfigOption.Choice, agentId: String
     return agentId
 }
 
-internal fun isFullAccessMode(value: String, name: String): Boolean {
-    val text = "$value $name".lowercase(Locale.ROOT)
-    return listOf("bypass", "full", "yolo", "danger").any { it in text }
-}
+internal fun kimiModeName(agentId: String?, value: String): String? =
+    when (BotPermissionMode.kimiLevel(agentId, value)) {
+        BotGrantLevel.FULL -> YuyuStrings.t("Full access")
+        BotGrantLevel.COMMANDS -> YuyuStrings.t("Auto")
+        else -> null
+    }
 
 /** Picks a permission mode at once, or Full access once verified when the user asked for that. */
 internal fun CoroutineScope.pickMode(
     lock: AppLockController?,
+    agentId: String?,
     choice: ConfigOption.Choice,
     current: String?,
     pick: () -> Unit,
 ) {
-    if (lock == null || choice.value == current || !isFullAccessMode(choice.value, choice.name)) {
+    if (lock == null || choice.value == current || !BotPermissionMode.isFullAccess(choice.value, agentId, choice.name)) {
         pick()
         return
     }
     launch { if (lock.mayChooseFullAccess()) pick() }
 }
 
-internal fun permissionModeIcon(value: String, name: String): YuyuIcon {
+internal fun permissionModeIcon(agentId: String?, value: String, name: String): YuyuIcon {
     val text = "$value $name".lowercase(Locale.ROOT)
     return when {
-        isFullAccessMode(value, name) -> YuyuIcon.Alert
+        BotPermissionMode.isFullAccess(value, agentId, name) -> YuyuIcon.Alert
+        BotPermissionMode.kimiLevel(agentId, value) == BotGrantLevel.COMMANDS -> YuyuIcon.ShieldCheck
         "plan" in text || "read" in text -> YuyuIcon.Eye
         "accept" in text || "edit" in text -> YuyuIcon.Edit
         "auto" in text -> YuyuIcon.ShieldCheck

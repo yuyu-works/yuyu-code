@@ -42,7 +42,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
+import { MODE_GLYPH, kimiModeLabel, modeLook } from '@renderer/features/session/composer/modes'
 import { Markdown } from '@renderer/features/session/markdown'
 import { useAutoPoolCatalog } from '@renderer/features/session/new-session/workflow-auto-pool'
 import { ModelWords } from '@renderer/features/agents/model-words'
@@ -640,17 +640,17 @@ function StepDetailBody({
   const effectivePermissionLevel = stepPermissionOverride ?? taskPermissionLevel
   const effectivePermissionLook = effectivePermissionLevel
     ? modeLook(effectivePermissionLevel)
-    : modeLook(view.permission?.mode)
+    : modeLook(view.permission?.mode, view.permission?.agentId)
   const effectivePermissionFull =
     effectivePermissionLevel === 'full-access' ||
-    (effectivePermissionLevel === null && isFullAccessMode(view.permission?.mode))
+    (effectivePermissionLevel === null && isFullAccessMode(view.permission?.mode, view.permission?.agentId))
   const permissionText = stepPermissionOverride
     ? t('inspector.permissionStepOverride', {
         mode: t(`session:workflow.permission.modes.${stepPermissionOverride}.name`),
       })
     : taskPermissionLevel
       ? t(`session:workflow.permission.modes.${taskPermissionLevel}.name`)
-      : (view.permission?.mode ?? t('inspector.permissionDefault'))
+      : (kimiModeLabel(view.permission?.mode, view.permission?.agentId) ?? view.permission?.mode ?? t('inspector.permissionDefault'))
   const variant =
     summary.state === 'done'
       ? 'success'

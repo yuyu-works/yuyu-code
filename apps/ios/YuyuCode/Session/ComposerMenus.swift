@@ -6,28 +6,33 @@ import SwiftUI
 /// A mode's icon, from its value or name: ask, accept edits, plan, auto or full access.
 enum ModeIcon {
   /// The mode's icon.
-  static func icon(_ value: String, name: String = "") -> ImageResource {
+  static func icon(_ value: String, name: String, agentId: String) -> ImageResource {
     let text = "\(value) \(name)".lowercased()
-    if isFullAccess(value, name: name) { return .alert }
+    if BotPermissionMode.isFullAccess(value, agentId: agentId, name: name) { return .alert }
+    if BotPermissionMode.kimiLevel(agentId: agentId, mode: value) == .commands { return .shieldCheck }
     if text.contains("plan") || text.contains("read") { return .eye }
     if text.contains("accept") { return .edit }
     if text.contains("auto") { return .shieldCheck }
     return .shield
   }
 
-  /// A mode that never asks, which the menu draws in red and allows only after Face ID when the
-  /// app lock asks for it.
-  static func isFullAccess(_ value: String, name: String = "") -> Bool {
-    let text = "\(value) \(name)".lowercased()
-    return ["bypass", "full", "yolo", "danger"].contains { text.contains($0) }
+  nonisolated static func kimiLabel(_ value: String, agentId: String) -> String? {
+    switch BotPermissionMode.kimiLevel(agentId: agentId, mode: value) {
+    case .full: return String(localized: "Full access")
+    case .commands: return String(localized: "Auto")
+    default: return nil
+    }
   }
 
   /// The mode in a word or two for the composer's button: Ask, Accept edits, Plan, Auto or Full
   /// access; its own name, as shown, for a mode only its agent has.
-  static func shortLabel(_ value: String, name: String, shownName: String) -> String {
+  static func shortLabel(_ value: String, name: String, shownName: String, agentId: String) -> String {
     let raw = value.lowercased()
     let lower = "\(value) \(name)".lowercased()
-    if isFullAccess(value, name: name) { return String(localized: "Full access") }
+    if let label = kimiLabel(value, agentId: agentId) { return label }
+    if BotPermissionMode.isFullAccess(value, agentId: agentId, name: name) {
+      return String(localized: "Full access")
+    }
     if lower.contains("plan") || lower.contains("read-only") || lower.contains("read only") {
       return String(localized: "Plan")
     }
@@ -41,6 +46,12 @@ enum ModeIcon {
       return String(localized: "Ask")
     }
     return shownName
+  }
+}
+
+extension ConfigOption {
+  func shownModeName(for agentId: String) -> String {
+    ModeIcon.kimiLabel(stringValue ?? "", agentId: agentId) ?? shownValueName
   }
 }
 
@@ -72,14 +83,15 @@ enum ModeSwitchCopy {
 /// The mode button: its icon and short label, or the icon alone where the row needs the room.
 struct ModeChipLabel: View {
   let mode: ConfigOption
+  let agentId: String
   var compact = false
 
   var body: some View {
     let raw = mode.stringValue ?? ""
-    let full = ModeIcon.isFullAccess(raw, name: mode.valueName)
-    let label = ModeIcon.shortLabel(raw, name: mode.valueName, shownName: mode.shownValueName)
+    let full = BotPermissionMode.isFullAccess(raw, agentId: agentId, name: mode.valueName)
+    let label = ModeIcon.shortLabel(raw, name: mode.valueName, shownName: mode.shownValueName, agentId: agentId)
     HStack(spacing: 5) {
-      Image(icon: ModeIcon.icon(raw, name: mode.valueName))
+      Image(icon: ModeIcon.icon(raw, name: mode.valueName, agentId: agentId))
         .font(Typography.icon(17))
       if !compact { Text(verbatim: label).font(Typography.scaled(15, relativeTo: .subheadline)).fixedSize() }
     }
@@ -93,22 +105,29 @@ enum ModeMenu {
   /// Some modes may be held, such as those over the ceiling of a Bot's chat; `limits` then leads to
   /// where the ceiling is set.
   static func items(
-    _ option: ConfigOption, running: Bool = false, isDisabled: ((String) -> Bool)? = nil,
+    _ option: ConfigOption, agentId: String, running: Bool = false, isDisabled: ((String) -> Bool)? = nil,
     limits: (title: String, open: () -> Void)? = nil, pick: @escaping (String) -> Void
   ) -> [PopItem] {
     let choices = option.choices ?? []
-    let full = choices.filter { ModeIcon.isFullAccess($0.value, name: $0.name) }
+    func isFull(_ choice: ConfigOption.Choice) -> Bool {
+      BotPermissionMode.isFullAccess(choice.value, agentId: agentId, name: choice.name)
+    }
+    let full = choices.filter { isFull($0) }
     let held = option.idleOnly == true && running
-    var items = choices.filter { !ModeIcon.isFullAccess($0.value, name: $0.name) }.map { choice in
+    var items = choices.filter { !isFull($0) }.map { choice in
       row(
-        choice, in: option, title: choice.shownName, icon: ModeIcon.icon(choice.value, name: choice.name),
+        choice, in: option, title: ModeIcon.kimiLabel(choice.value, agentId: agentId) ?? choice.shownName,
+        icon: ModeIcon.icon(choice.value, name: choice.name, agentId: agentId),
         full: false, disabled: held || isDisabled?(choice.value) == true, pick: pick)
     }
     if !full.isEmpty {
       if !items.isEmpty { items.append(.line) }
       items += full.map { choice in
         row(
-          choice, in: option, title: full.count == 1 ? String(localized: "Full access") : choice.shownName,
+          choice, in: option,
+          title: full.count == 1
+            ? String(localized: "Full access")
+            : ModeIcon.kimiLabel(choice.value, agentId: agentId) ?? choice.shownName,
           icon: .alert, full: true, disabled: held || isDisabled?(choice.value) == true, pick: pick)
       }
     }
@@ -154,16 +173,17 @@ enum ModeMenu {
 /// The composer's mode button with its menu; its icon alone where the row needs the room.
 struct ModeButton: View {
   let mode: ConfigOption
+  let agentId: String
   let items: () -> [PopItem]
 
   var body: some View {
     PopButton(items: items) {
       ViewThatFits(in: .horizontal) {
-        ModeChipLabel(mode: mode)
-        ModeChipLabel(mode: mode, compact: true)
+        ModeChipLabel(mode: mode, agentId: agentId)
+        ModeChipLabel(mode: mode, agentId: agentId, compact: true)
       }
     }
     .buttonStyle(ComposerChipStyle(inset: 5))
-    .accessibilityLabel(Text("Mode, \(mode.shownValueName)"))
+    .accessibilityLabel(Text("Mode, \(mode.shownModeName(for: agentId))"))
   }
 }

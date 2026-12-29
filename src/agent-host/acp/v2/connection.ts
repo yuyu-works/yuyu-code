@@ -3987,8 +3987,11 @@ export class AcpV2Connection implements AgentConnection {
         this.agyPoisonedSessions.delete(sessionId)
       }
     }
+    // yuyu: Kimi can also report "auto" for options unrelated to permissions.
+    const agentId = this.hooks.agentId
+    const kimi = agentId !== undefined && harnessOf(agentId) === 'kimi'
     const fullAccessFallback =
-      typeof value === 'string' && isFullAccessMode(value)
+      (!kimi || isModeSwitch) && isFullAccessMode(value, agentId)
         ? 'enable'
         : isModeSwitch
           ? 'disable'
@@ -4007,7 +4010,7 @@ export class AcpV2Connection implements AgentConnection {
     )
     if (modeOption && typeof modeOption.value === 'string') {
       this.modeOptionIds.set(sessionId, modeOption.id)
-      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value))
+      this.fullAccessSessions.set(sessionId, isFullAccessMode(modeOption.value, this.hooks.agentId))
       return
     }
     if (fallback === 'enable') this.fullAccessSessions.set(sessionId, true)
@@ -4027,11 +4030,11 @@ export class AcpV2Connection implements AgentConnection {
       if (
         modeOption.pending &&
         typeof modeOption.pending.value === 'string' &&
-        !isFullAccessMode(modeOption.pending.value)
+        !isFullAccessMode(modeOption.pending.value, this.hooks.agentId)
       ) {
         return false
       }
-      if (!isFullAccessMode(modeOption.value)) return false
+      if (!isFullAccessMode(modeOption.value, this.hooks.agentId)) return false
     }
     const direct = this.fullAccessSessions.get(sessionId)
     if (direct !== undefined) return direct
@@ -4040,7 +4043,7 @@ export class AcpV2Connection implements AgentConnection {
       const root = this.fullAccessSessions.get(rootId)
       if (root !== undefined) return root
     }
-    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
+    return isFullAccessMode(modeOption?.value, this.hooks.agentId)
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

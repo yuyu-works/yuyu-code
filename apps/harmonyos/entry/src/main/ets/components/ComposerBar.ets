@@ -109,7 +109,7 @@ import { ContextPie, LimitRing } from './ContextMarks';
 import { YuyuIcon } from './YuyuIcon';
 import { MentionList } from './MentionList';
 import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList';
-import { isFullAccessMode, modeIconOf } from './ModeMenuCard';
+import { isFullAccessMode, modeIconOf, modeNameOf } from './ModeMenuCard';
 import type { ComposerCardKind, ComposerGeometry } from './NewSessionComposer';
 import { TurnDots } from './TurnDots';
 import { ThemeBackgroundLayer } from './ThemeBackgroundLayer';
@@ -918,7 +918,8 @@ export struct ComposerBar {
     const target = this.pendingModeTargetValue();
     if (option === undefined || target.length === 0) return '';
     const choice = choiceForValue(option, target);
-    return wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
+    const name = wordedText(choice?.nameMessage, choice?.name ?? target, this.strings.language);
+    return modeNameOf(target, name, this.session.agentId, this.strings.language);
   }
 
   private handleCancelModeSwitch(): void {
@@ -1234,9 +1235,9 @@ export struct ComposerBar {
   private ModeSwitchBanner() {
     Row({ space: 8 }) {
       YuyuIcon({
-        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName()),
+        icon: modeIconOf(this.pendingModeTargetValue(), this.pendingModeRawName(), this.session.agentId),
         iconSize: 16,
-        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName())
+        tint: isFullAccessMode(this.pendingModeTargetValue(), this.pendingModeRawName(), this.session.agentId)
           ? this.palette.dangerStrong : this.palette.iconInk,
       })
         .flexShrink(0);
@@ -1853,15 +1854,17 @@ export struct ComposerBar {
     if (this.modeOption() !== undefined) {
       Row({ space: 4 }) {
         YuyuIcon({
-          icon: modeIconOf(this.modeChipValue(), this.modeChipName()),
+          icon: modeIconOf(this.modeChipValue(), this.modeChipName(), this.session.agentId),
           iconSize: 18,
-          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
+          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.session.agentId)
+            ? this.palette.dangerStrong : this.palette.ink,
         });
         Text(shortPermissionModeLabel(
-          this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel()))
+          this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel(), this.session.agentId))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
+          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.session.agentId)
+            ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: 90 });

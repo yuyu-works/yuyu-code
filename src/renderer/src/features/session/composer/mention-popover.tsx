@@ -15,6 +15,7 @@ import {
 import { resolveAgentSourceStatus } from '@shared/agent-availability'
 import type { DelegateTargetAgent } from '@shared/agent-host'
 import { artifactModifiedAt, type ArtifactSummary } from '@shared/artifacts'
+import { kimiModeLabel } from './modes'
 import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import type { GrantedBotSessionRow, SessionBrowseScope } from '@shared/bot-session-mentions'
 import {
@@ -402,9 +403,9 @@ export function DelegateAgentMentionItem({
             ? { label: t('delegation.statusFailed'), tone: 'text-danger' }
             : agent.inheritedMode
               ? {
-                  label: nameWords(agent.inheritedMode),
+                  label: kimiModeLabel(agent.inheritedMode.id, agent.id) ?? nameWords(agent.inheritedMode),
                   tone:
-                    isFullAccessMode(agent.inheritedMode.id) ||
+                    isFullAccessMode(agent.inheritedMode.id, agent.id) ||
                     isUnrestrictedSandboxMode(agent.inheritedMode.id)
                       ? 'text-danger'
                       : 'text-tertiary',

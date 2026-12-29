@@ -510,7 +510,7 @@ struct AgentPage: View {
       run { try await admin.update(HostSettingsPatch().startMode(agent.id, mode)) }
     }
     return modeChoices(agent).map { choice in
-      let full = Self.fullAccess.contains(choice.value) || ModeIcon.isFullAccess(choice.value, name: choice.name)
+      let full = BotPermissionMode.isFullAccess(choice.value, agentId: agent.id, name: choice.name)
       return PopItem.row(
         choice.shownName, icon: Self.modeIcon(choice.value), on: choice.value == stored, danger: full
       ) {

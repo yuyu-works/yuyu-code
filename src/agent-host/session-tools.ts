@@ -1293,7 +1293,7 @@ export class SessionTools {
             },
           ).map((id) => ({ id, ...modeLabel(harness, id) }))
         : (entry.modes ?? []).filter((mode) =>
-            unrankedModeAllowed(mode.id, unrankedCeiling(starter, scope)),
+            unrankedModeAllowed(mode.id, unrankedCeiling(starter, scope), entry.id),
           )
       return {
         id: entry.id,
@@ -1439,7 +1439,7 @@ export class SessionTools {
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
       if (!unranked) return []
       const ceiling = unrankedCeiling(starter, scope)
-      return unranked.modes.filter((mode) => unrankedModeAllowed(mode.id, ceiling))
+      return unranked.modes.filter((mode) => unrankedModeAllowed(mode.id, ceiling, agentId))
     }
     const allowFullAccess = this.allowsFullAccess(agentId)
     if (scope === 'same-scope') {
@@ -1555,7 +1555,7 @@ export class SessionTools {
         )
       }
       const ceiling = unrankedCeiling(starter, scope)
-      if (!unrankedModeAllowed(matched.id, ceiling)) {
+      if (!unrankedModeAllowed(matched.id, ceiling, agentId)) {
         throw new SessionToolError(
           'not_allowed',
           `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
@@ -3941,7 +3941,7 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-        if (!unrankedModeAllowed(matched.id, unrankedCap)) {
+        if (!unrankedModeAllowed(matched.id, unrankedCap, chosenAgent.id)) {
           throw new SessionToolError(
             'not_allowed',
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,
@@ -4930,7 +4930,7 @@ export class SessionTools {
         }
         resolvedRankedMode = resolved.mode
       } else {
-        if (!unrankedModeAllowed(resolved.value, effectiveCeiling)) {
+        if (!unrankedModeAllowed(resolved.value, effectiveCeiling, targetAgentId)) {
           throw notAllowed(
             `${targetAgentName} mode ${resolved.value} ${pastCeiling(caller, effectiveCeiling)}.`,
           )
@@ -5244,7 +5244,7 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-        if (!unrankedModeAllowed(matched.id, effectiveCeiling)) {
+        if (!unrankedModeAllowed(matched.id, effectiveCeiling, chosenAgent.id)) {
           throw notAllowed(
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, effectiveCeiling)}.`,
           )

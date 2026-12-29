@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -174,6 +175,12 @@ class BotAndSessionComposerParityTest {
         for ((value, level) in listOf("auto" to BotGrantLevel.FULL, "yolo" to BotGrantLevel.COMMANDS)) {
             val live = mode.copy(value = ConfigValue.Text(value))
             assertEquals(level, resolveBotWorkExecutionLevel(bot.agentId, null, listOf(live)))
+            val request = BotRequest(id = "r", botId = bot.id, agentId = bot.agentId, level = BotGrantLevel.FULL)
+            assertEquals(level, resolveBotWorkExecutionLevel(bot.agentId, request, listOf(live)))
+            assertEquals(
+                BotGrantLevel.WRITE,
+                resolveBotWorkExecutionLevel(bot.agentId, request.copy(level = BotGrantLevel.WRITE), listOf(live)),
+            )
             assertEquals(live, resolveBotModeOption(bot, null, listOf(live), options))
             val picks = mapOf(mode.id to live.value)
             assertEquals(value, buildBotChatStart(bot, bot.agentId, picks, options).start?.mode)

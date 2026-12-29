@@ -443,7 +443,7 @@ export function PermissionEntry({
       const rawName = choiceWords(modeOpt, resolved.value) ?? resolved.value
       return {
         buttonLabel: t('permission.card.allowSessionMode', { mode: optionNames.choice(rawName) }),
-        fullAccess: isFullAccessMode(resolved.value),
+        fullAccess: isFullAccessMode(resolved.value, agentId),
       }
     }
     // Gate-only Pi task sessions keep the plain label when loaded without mode choices.

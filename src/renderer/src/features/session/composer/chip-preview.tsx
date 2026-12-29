@@ -30,7 +30,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { defaultDestination } from '../link-open'
 import type { Chip } from './chips'
 import { commandSourceName } from './command-source'
-import { MODE_GLYPH, modeLook } from './modes'
+import { MODE_GLYPH, kimiModeLabel, modeLook } from './modes'
 import {
   sessionMentionHost,
   useSessionMentionDeleted,
@@ -162,9 +162,11 @@ function ModelChipPreview({
   const { t } = useTranslation('composer')
   const dot = useAgentDot(chip.model.agentId, hostId)
   const modeId = chip.model.mode ?? null
-  const modeLabel = chip.model.modeLabel ?? modeId
-  const look = modeId ? modeLook(modeId) : null
-  const modeIsFull = Boolean(modeId && (look === 'full' || isFullAccessMode(modeId)))
+  const modeLabel = kimiModeLabel(modeId ?? undefined, chip.model.agentId) ?? chip.model.modeLabel ?? modeId
+  const look = modeId ? modeLook(modeId, chip.model.agentId) : null
+  const modeIsFull = Boolean(
+    modeId && (look === 'full' || isFullAccessMode(modeId, chip.model.agentId)),
+  )
   return (
     <div className="flex w-76 max-w-full flex-col gap-1.5 p-2.5">
       <div className="flex items-center gap-2 text-small">

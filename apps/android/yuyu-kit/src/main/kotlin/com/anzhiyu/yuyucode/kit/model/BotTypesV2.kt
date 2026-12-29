@@ -586,20 +586,27 @@ object BotPermissionMode {
     fun harness(agentId: String): String =
         agentId.substringBefore('~').lowercase(Locale.ROOT)
 
+    /** Kimi calls Never Ask "auto" and Ask When Needed "yolo". */
+    fun kimiLevel(agentId: String?, mode: String): BotGrantLevel? {
+        if (agentId == null || harness(agentId) != "kimi") return null
+        return when (mode) {
+            "auto" -> BotGrantLevel.FULL
+            "yolo" -> BotGrantLevel.COMMANDS
+            else -> null
+        }
+    }
+
     /** True when [mode] represents unconfirmed full access. */
-    fun isFullAccess(mode: String): Boolean {
-        val lower = mode.lowercase(Locale.ROOT)
-        return lower == "bypasspermissions" ||
-            lower == "agent-full-access" ||
-            lower == "danger-full-access" ||
-            lower == "full-access" ||
-            fullAccessKeywords.any { lower.contains(it) }
+    fun isFullAccess(mode: String, agentId: String? = null, name: String = ""): Boolean {
+        kimiLevel(agentId, mode)?.let { return it == BotGrantLevel.FULL }
+        val lower = "$mode $name".lowercase(Locale.ROOT)
+        return fullAccessKeywords.any { lower.contains(it) }
     }
 
     /** Returns true when native permission [mode] is within the allowed [ceiling] for [agentId]. */
     fun isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel): Boolean {
         if (ceiling == BotGrantLevel.FULL) return true
-        if (isFullAccess(mode)) return false
+        if (isFullAccess(mode, agentId)) return false
         val table = rankedModes[harness(agentId)]
         if (table != null) {
             val maxRank = when (ceiling) {

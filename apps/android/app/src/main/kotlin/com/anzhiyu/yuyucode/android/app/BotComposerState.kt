@@ -191,6 +191,8 @@ internal fun resolveBotModeOption(
     val ceiling = bot.chatCeiling(chat)
     val effectiveValue = when {
         picked != null && BotPermissionMode.isAllowed(effectiveAgentId, picked, ceiling) -> picked
+        // The two generic defaults mean the opposite on Kimi. Show the host's actual mode.
+        BotPermissionMode.harness(effectiveAgentId) == "kimi" -> return baseMode
         else -> BotPermissionMode.defaultMode(choices, bot.effectiveChatLevel(chat))
             ?: (baseMode.value as? ConfigValue.Text)?.value
     }

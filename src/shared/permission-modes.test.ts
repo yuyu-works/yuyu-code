@@ -1299,6 +1299,17 @@ it('classifies Kimi auto as Full access and Kimi yolo as non-full across helpers
   expect(effectiveModeOf('kimi', [kimiPendingYolo])?.value).toBe('default')
 
   const kimiConfig = [modeSelect('default', ['default', 'plan', 'yolo', 'auto'])]
+  const inherited = {
+    parentAgentId: 'kimi' as const,
+    parentConfig: [modeSelect('auto', ['default', 'yolo', 'auto'])],
+    targetAgentId: 'kimi~work' as const,
+    targetConfig: kimiConfig,
+  }
+  expect(resolveInheritedParentMode({ ...inherited, allowFullAccess: false })).toBeNull()
+  expect(resolveInheritedParentMode({ ...inherited, allowFullAccess: true })).toEqual({
+    optionId: 'mode',
+    value: 'auto',
+  })
   expect(
     resolveWorkflowStepPermission({
       policy: {

@@ -77,11 +77,18 @@ describe('Kimi Code permission mode look and Shift+Tab cycling', () => {
     expect(modeLook('plan', 'kimi')).toBe('plan')
     expect(modeLook('yolo', 'kimi')).toBe('auto')
     expect(modeLook('auto', 'kimi')).toBe('full')
+    expect(modeLook('auto')).toBe('auto')
 
     expect(modeLook('yolo', 'zcode')).toBe('full')
     expect(modeLook('auto', 'zcode')).toBe('auto')
     expect(modeLook('auto', 'claude-code')).toBe('auto')
     expect(modeLook('bypassPermissions', 'claude-code')).toBe('full')
+  })
+
+  it('keeps a saved Kimi auto selection without sending a mode change', () => {
+    const kimi = captureModeControl({ ...KIMI_OPTION, value: 'auto' }, 'kimi~work')
+    expect(kimi.current().approval).toBe('auto')
+    expect(kimi.picked).toEqual([])
   })
 
   it('skips Kimi auto during Shift+Tab cycling while cycling through Kimi yolo', () => {

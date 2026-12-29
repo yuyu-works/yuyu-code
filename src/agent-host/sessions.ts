@@ -7257,7 +7257,7 @@ export class SessionManager {
     if (!raw) return null
     const harness = harnessOf(agentId)
     const normalized = isRanked(harness) ? normalizeModeAlias(harness, raw) : raw
-    if (isFullAccessMode(normalized) && !this.allowsAgentFullAccess(agentId)) {
+    if (isFullAccessMode(normalized, agentId) && !this.allowsAgentFullAccess(agentId)) {
       if (!isRanked(harness)) return null
       return startedMode(harness, normalized, FULL_ACCESS_RANK, { allowFullAccess: false })
     }
@@ -16625,7 +16625,7 @@ export class SessionManager {
             const modeIds = new Set<string>(['mode', ...this.modeOptionIdsOf(params.agentId)])
             for (const id of modeIds) {
               const raw = live.startValues[id]
-              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, params.agentId)) {
                 delete live.startValues[id]
               }
             }
@@ -17628,7 +17628,7 @@ export class SessionManager {
       const openedMode = setup.config.find(
         (item) => item.category === 'mode' && item.type === 'select',
       )?.value
-      live.prepared.fullAccess = typeof openedMode === 'string' && isFullAccessMode(openedMode)
+      live.prepared.fullAccess = isFullAccessMode(openedMode, agentId)
     }
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
@@ -18174,7 +18174,7 @@ export class SessionManager {
       const openedMode = setup.config.find(
         (item) => item.category === 'mode' && item.type === 'select',
       )?.value
-      live.prepared.fullAccess = typeof openedMode === 'string' && isFullAccessMode(openedMode)
+      live.prepared.fullAccess = isFullAccessMode(openedMode, agentId)
     }
     live.record.acpSessionId = setup.sessionId
     this.noteSystemPrompt(live.record, attach, setup.sessionId, runtime)
@@ -19076,7 +19076,7 @@ export class SessionManager {
             ? (live.startedMode.ceiling ??
               unrankedCeiling(live.startedMode.starter, live.startedMode.scope))
             : FULL_ACCESS_RANK
-        if (isRanked(harness) || unrankedModeAllowed(resolved.mode.value, ceiling)) {
+        if (isRanked(harness) || unrankedModeAllowed(resolved.mode.value, ceiling, agentId)) {
           live.startValues[resolved.mode.optionId] = resolved.mode.value
         }
       }
@@ -19596,7 +19596,7 @@ export class SessionManager {
         const ceiling =
           live.startedMode.ceiling ??
           unrankedCeiling(live.startedMode.starter, live.startedMode.scope)
-        if (!unrankedModeAllowed(value, ceiling)) {
+        if (!unrankedModeAllowed(value, ceiling, agentId)) {
           this.deps.diagnostics.log(
             'warn',
             `${agentId} session ${live.id} blocked unranked mode ${targetId} = ${value} above caller ceiling`,
@@ -20111,7 +20111,7 @@ export class SessionManager {
       const modeIds = new Set<string>(['mode', ...modeOptions.map((option) => option.id)])
       for (const id of modeIds) {
         const raw = live.startValues[id]
-        if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+        if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, agentId)) {
           delete live.startValues[id]
         }
       }
@@ -20122,7 +20122,7 @@ export class SessionManager {
             : typeof option.value === 'string'
               ? option.value
               : null
-        if (effective !== null && !unrankedModeAllowed(effective, ceiling)) {
+        if (effective !== null && !unrankedModeAllowed(effective, ceiling, agentId)) {
           const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
           if (safe !== null) {
             live.startValues[option.id] = safe
@@ -20183,7 +20183,8 @@ export class SessionManager {
         (candidate) => candidate.category === 'mode' && candidate.type === 'select',
       )
       for (const option of modeOptions) {
-        if (typeof option.value !== 'string' || unrankedModeAllowed(option.value, ceiling)) continue
+        const mode = option.value
+        if (typeof mode !== 'string' || unrankedModeAllowed(mode, ceiling, agentId)) continue
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
         if (safe !== null) {
           try {
@@ -20191,7 +20192,7 @@ export class SessionManager {
             const latest = live.thread.session.config.find(
               (candidate) => candidate.id === option.id && candidate.type === 'select',
             )?.value
-            if (typeof latest === 'string' && unrankedModeAllowed(latest, ceiling)) {
+            if (typeof latest === 'string' && unrankedModeAllowed(latest, ceiling, agentId)) {
               live.startValues[option.id] = latest
               continue
             }
@@ -21985,10 +21986,10 @@ export class SessionManager {
         return option
       }
       if (option.category !== 'mode' || typeof option.value !== 'string') return option
-      if (!explicitMode && !isFullAccessMode(option.value)) return option
+      if (!explicitMode && !isFullAccessMode(option.value, agentId)) return option
       const prevOption = cached.find((c) => c.id === option.id)
       const prev = prevOption?.value
-      if (typeof prev === 'string' && (explicitMode || !isFullAccessMode(prev))) {
+      if (typeof prev === 'string' && (explicitMode || !isFullAccessMode(prev, agentId))) {
         if (isValueOf(option, prev)) {
           return { ...option, value: prev }
         }
@@ -22001,7 +22002,7 @@ export class SessionManager {
         ) {
           const prevChoice = prevOption.choices.find((c) => c.value === prev)
           if (prevChoice) {
-            const insertAt = option.choices.findIndex((c) => isFullAccessMode(c.value))
+            const insertAt = option.choices.findIndex((c) => isFullAccessMode(c.value, agentId))
             const choices = [...option.choices]
             if (insertAt >= 0) choices.splice(insertAt, 0, prevChoice)
             else choices.push(prevChoice)
@@ -22356,7 +22357,7 @@ export class SessionManager {
       return false
     }
     const mode = values[optionId]
-    return this.allowsAgentFullAccess(agentId) && typeof mode === 'string' && isFullAccessMode(mode)
+    return this.allowsAgentFullAccess(agentId) && isFullAccessMode(mode, agentId)
   }
 
   /**
@@ -22433,7 +22434,7 @@ export class SessionManager {
     if (options?.ignoreRememberedMode && live.rememberedModeKeys?.has(optionId)) {
       return undefined
     }
-    if ((isFullAccessMode(raw) || isUnrestrictedSandboxMode(raw)) && !allowFullAccess) {
+    if ((isFullAccessMode(raw, agentId) || isUnrestrictedSandboxMode(raw)) && !allowFullAccess) {
       return startedMode('codex', raw, FULL_ACCESS_RANK, { allowFullAccess: false })
     }
     return raw
@@ -23607,7 +23608,7 @@ export class SessionManager {
           const savedMode = this.savedModeOf(live, live.thread.session.config)
           if (
             this.startsInFullAccess(live, targetValues) ||
-            (typeof savedMode === 'string' && isFullAccessMode(savedMode))
+            isFullAccessMode(savedMode, live.record.agentId)
           ) {
             attach = { ...attach, fullAccess: true }
           }
@@ -26068,7 +26069,7 @@ export class SessionManager {
     if (ranked) {
       return takeoverMode(harness, current, maxRank, allowFull, carry, modeIds)
     }
-    if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+    if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
       return (
         safeUnrankedModeFrom(modeOpt?.choices?.map((choice) => choice.value) ?? []) ?? undefined
       )
@@ -26109,8 +26110,7 @@ export class SessionManager {
       live.routineScope === null &&
       piModeAllowed &&
       this.allowsAgentFullAccess(record.agentId) &&
-      typeof resumeMode === 'string' &&
-      isFullAccessMode(resumeMode)
+      isFullAccessMode(resumeMode, record.agentId)
     return { resumeMode, resumeFullAccess }
   }
 
@@ -26264,7 +26264,7 @@ export class SessionManager {
             this.modeOptionIdsOf(agentId, config),
           )
           if (isValueOf(option, clamped)) value = clamped
-        } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank)) {
+        } else if (maxRank < FULL_ACCESS_RANK && !unrankedModeAllowed(current, maxRank, agentId)) {
           const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
           if (safe !== null && isValueOf(option, safe)) value = safe
         }
@@ -32179,7 +32179,7 @@ export class SessionManager {
     const carriedMode = source.thread.session.config.find(
       (option) => option.category === 'mode',
     )?.value
-    return typeof carriedMode === 'string' && isFullAccessMode(carriedMode)
+    return isFullAccessMode(carriedMode, source.record.agentId)
       ? { ...attach, fullAccess: true }
       : attach
   }
@@ -40917,7 +40917,7 @@ export class SessionManager {
       const opts = { remember: false, byOwner: true } as const
       return this.setConfigOptionInternal(live.id, modeOptionId, targetMode, opts)
         .then(() => {
-          if (isFullAccessMode(targetMode)) live.startedMode = null
+          if (isFullAccessMode(targetMode, live.record.agentId)) live.startedMode = null
         })
         .catch((error: unknown) => {
           this.deps.diagnostics.log(
@@ -41886,13 +41886,13 @@ export class SessionManager {
         if (
           option.category === 'mode' &&
           typeof value === 'string' &&
-          isFullAccessMode(value) &&
+          isFullAccessMode(value, live.record.agentId) &&
           !opts.beforePrompt
         ) {
           const updated = live.thread.session.config.find((o) => o.id === optionId)
           const activeOrPendingFull =
-            (typeof updated?.value === 'string' && isFullAccessMode(updated.value)) ||
-            (typeof updated?.pending?.value === 'string' && isFullAccessMode(updated.pending.value))
+            isFullAccessMode(updated?.value, live.record.agentId) ||
+            isFullAccessMode(updated?.pending?.value, live.record.agentId)
           if (activeOrPendingFull) this.allowPendingForFullAccess(live)
         }
         if (live.prepared) {
@@ -43724,7 +43724,7 @@ export class SessionManager {
     if (record.modeChosen !== true || isRanked(harnessOf(record.agentId))) return false
     const config = this.live.get(sessionId)?.thread.session.config ?? []
     const mode = effectiveModeOf(record.agentId, config)?.value ?? this.storedModeOf(record)
-    return mode === undefined || !isUnrankedFullAccessMode(mode)
+    return mode === undefined || !isUnrankedFullAccessMode(mode, record.agentId)
   }
 
   /**
@@ -43733,15 +43733,15 @@ export class SessionManager {
    * the user has not picked a mode. A mode menu Kettu cannot read counts as offering one.
    */
   private policyHoldsBesideMode(sessionId: string, mode: string): boolean {
-    if (isUnrankedFullAccessMode(mode)) return true
-    if (this.policyReplacedByMode(sessionId) || isReadOnlyModeValue(mode)) return false
     const { agentId } = this.recordOf(sessionId)
+    if (isUnrankedFullAccessMode(mode, agentId)) return true
+    if (this.policyReplacedByMode(sessionId) || isReadOnlyModeValue(mode)) return false
     // The cached menu too: a harness may leave the mode out of a session's own, as when untrusted.
     const choices = [
       ...(this.live.get(sessionId)?.thread.session.config ?? []),
       ...(this.deps.options?.get(agentId)?.config ?? []),
     ].flatMap((option) => (option.category === 'mode' ? (option.choices ?? []) : []))
-    return choices.length > 0 && !choices.some((choice) => isUnrankedFullAccessMode(choice.value))
+    return choices.length > 0 && !choices.some((c) => isUnrankedFullAccessMode(c.value, agentId))
   }
 
   /**
@@ -43768,7 +43768,7 @@ export class SessionManager {
       effective !== null
         ? isRanked(harness)
           ? starterRank(harness, effective.value, false)
-          : isFullAccessMode(effective.value)
+          : isFullAccessMode(effective.value, record.agentId)
             ? FULL_ACCESS_RANK
             : null
         : null
@@ -43796,7 +43796,7 @@ export class SessionManager {
         ? null
         : isRanked(harness)
           ? starterRank(harness, savedMode, false)
-          : isFullAccessMode(savedMode)
+          : isFullAccessMode(savedMode, record.agentId)
             ? FULL_ACCESS_RANK
             : null
     if (effective === null && savedMode === undefined) {
@@ -46373,7 +46373,7 @@ export class SessionManager {
       if (
         effectiveMaxRank !== undefined &&
         effectiveMaxRank < FULL_ACCESS_RANK &&
-        !unrankedModeAllowed(rawMode, effectiveMaxRank)
+        !unrankedModeAllowed(rawMode, effectiveMaxRank, params.agentId)
       ) {
         throw new HostError(
           'forbidden',

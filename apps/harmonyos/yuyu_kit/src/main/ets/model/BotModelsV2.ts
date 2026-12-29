@@ -532,16 +532,19 @@ export function botPermissionHarness(agentId: string): string {
   return base.toLowerCase();
 }
 
-export function isBotFullAccessMode(mode: string): boolean {
+/** Kimi's native mode ids have the opposite meanings to those of other agents. */
+export function kimiModeKind(agentId: string, mode: string): 'full' | 'auto' | undefined {
+  if (!agentId || botPermissionHarness(agentId) !== 'kimi') return undefined;
   const lower = mode.toLowerCase();
-  if (
-    lower === 'bypasspermissions' ||
-    lower === 'agent-full-access' ||
-    lower === 'danger-full-access' ||
-    lower === 'full-access'
-  ) {
-    return true;
-  }
+  if (lower === 'auto') return 'full';
+  if (lower === 'yolo') return 'auto';
+  return undefined;
+}
+
+export function isBotFullAccessMode(mode: string, agentId: string = '', name: string = ''): boolean {
+  const kind = kimiModeKind(agentId, mode);
+  if (kind !== undefined) return kind === 'full';
+  const lower = `${mode} ${name}`.toLowerCase();
   return (
     lower.includes('bypass') ||
     lower.includes('full') ||
@@ -552,10 +555,10 @@ export function isBotFullAccessMode(mode: string): boolean {
 
 /** Only an explicit change to a Full access mode needs the mode picker check. */
 export function picksFullAccess(option: SessionConfig | undefined, value: string | boolean,
-  current: string | boolean | undefined = option?.value): boolean {
+  current: string | boolean | undefined = option?.value, agentId: string = ''): boolean {
   if (option?.category !== 'mode' || typeof value !== 'string' || value === current) return false;
   const choice = option.choices.find((item: ConfigChoice): boolean => item.value === value);
-  return isBotFullAccessMode(value) || isBotFullAccessMode(choice?.name ?? '');
+  return isBotFullAccessMode(value, agentId, choice?.name);
 }
 
 export function isBotPermissionModeAllowed(
@@ -564,7 +567,7 @@ export function isBotPermissionModeAllowed(
   ceiling: BotGrantLevel,
 ): boolean {
   if (ceiling === 'full') return true;
-  if (isBotFullAccessMode(mode)) return false;
+  if (isBotFullAccessMode(mode, agentId)) return false;
   const harnessId = botPermissionHarness(agentId);
   if (hasRankedPermissionHarness(harnessId)) {
     const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
@@ -596,7 +599,7 @@ export function defaultBotPermissionMode(
 
 export interface BotPermissionModeHelper {
   harness: (agentId: string) => string;
-  isFullAccess: (mode: string) => boolean;
+  isFullAccess: (mode: string, agentId?: string) => boolean;
   isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel) => boolean;
   defaultMode: (choices: ConfigChoice[], level: BotGrantLevel) => string | undefined;
 }

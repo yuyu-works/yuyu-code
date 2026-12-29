@@ -25,7 +25,7 @@ export function workPermissionCeiling(request: BotRequest): BotGrantLevel {
   const modeLevel = requestedModeGrantLevel(request.agentId, request.requestedMode)
   if (modeLevel !== null) return minGrantLevel(base, modeLevel)
   const mode = request.requestedMode?.trim()
-  return mode && !isFullAccessMode(mode) && base === 'full' ? 'commands' : base
+  return mode && !isFullAccessMode(mode, request.agentId) && base === 'full' ? 'commands' : base
 }
 
 /** Puts what runs the session now into the request; false when it already says so. */

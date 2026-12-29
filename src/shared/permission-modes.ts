@@ -270,7 +270,7 @@ export function botModeAllowedByCeiling(
   ceiling: 'read' | 'write' | 'commands' | 'full',
 ): boolean {
   if (ceiling === 'full') return true
-  if (isFullAccessMode(mode) || isUnrestrictedSandboxMode(mode)) return false
+  if (isFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const rank = permissionModeRank(harness, mode)
@@ -322,7 +322,7 @@ export function effectiveModeOf(
   const effectiveValue =
     option.pending &&
     typeof option.pending.value === 'string' &&
-    isFullAccessMode(option.pending.value)
+    isFullAccessMode(option.pending.value, agentId)
       ? option.pending.value
       : option.value
   const planning =
@@ -408,7 +408,8 @@ export function resolveInheritedParentMode(input: {
       const rank = permissionModeRank(targetHarness, parentMode.value)
       if (rank !== null) {
         const requiresFullAccess =
-          isFullAccessMode(parentMode.value) || isUnrestrictedSandboxMode(parentMode.value)
+          isFullAccessMode(parentMode.value, targetAgentId) ||
+          isUnrestrictedSandboxMode(parentMode.value)
         const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, parentMode.value))) {
           return { optionId, value: parentMode.value }
@@ -431,6 +432,7 @@ export function resolveInheritedParentMode(input: {
 
   // Unranked target harness: only carry over when sharing the same harness.
   if (parentHarness !== targetHarness) return null
+  if (!allowFullAccess && targetHarness === 'kimi' && isFullAccessMode(parentMode.value, targetAgentId)) return null
   if (!targetConfig) {
     return { optionId: parentMode.optionId, value: parentMode.value }
   }
@@ -742,18 +744,18 @@ export function resolveWorkflowStepPermission(input: {
       const rank = permissionModeRank(targetHarness, policy.mode)
       if (rank !== null) {
         const requiresFullAccess =
-          isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode)
+          isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode)
         const allowedFull = !requiresFullAccess || allowFullAccess
         if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
           return {
             mode: { optionId, value: policy.mode },
-            fullAccess: isFullAccessMode(policy.mode),
+            fullAccess: isFullAccessMode(policy.mode, targetAgentId),
           }
         }
         const clamped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
         return {
           mode: clamped ? { optionId, value: clamped } : null,
-          fullAccess: clamped !== null && isFullAccessMode(clamped),
+          fullAccess: clamped !== null && isFullAccessMode(clamped, targetAgentId),
         }
       }
       const fallback = widestAllowedRankedMode(targetHarness, 1, allowFullAccess, targetOption)
@@ -765,7 +767,7 @@ export function resolveWorkflowStepPermission(input: {
     const mapped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
     return {
       mode: mapped ? { optionId, value: mapped } : null,
-      fullAccess: mapped !== null && isFullAccessMode(mapped),
+      fullAccess: mapped !== null && isFullAccessMode(mapped, targetAgentId),
     }
   }
 
@@ -773,11 +775,16 @@ export function resolveWorkflowStepPermission(input: {
   if (sourceHarness !== targetHarness || policy.mode === undefined) {
     return { mode: null, fullAccess: false }
   }
+  // yuyu: Respect the host's Full access limit for Kimi without remapping other unranked modes.
   const disallowsFull =
+    (targetHarness === 'kimi' && !allowFullAccess) ||
     policy.readOnly === true ||
     (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
     (policy.level !== null && policy.level !== 'full-access')
-  if (disallowsFull && (isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode))) {
+  if (
+    disallowsFull &&
+    (isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode))
+  ) {
     return { mode: null, fullAccess: false }
   }
   if (!targetConfig) {

@@ -12,7 +12,9 @@ import {
   ANTIGRAVITY_FULL_ACCESS,
   FULL_ACCESS_MODES,
   QODER_MODES,
+  harnessOf,
   isFullAccessMode,
+  type AgentId,
   type HarnessId,
 } from '@shared/agents'
 import {
@@ -161,9 +163,14 @@ export function unrankedCeiling(
 }
 
 /** Whether a raw mode value names a Full access / never-ask mode on an unranked harness. */
-export function isUnrankedFullAccessMode(mode: string): boolean {
+export function isUnrankedFullAccessMode(mode: string, agent?: AgentId): boolean {
   const trimmed = mode.trim()
-  return isFullAccessMode(trimmed) || UNRANKED_FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())
+  const lower = trimmed.toLowerCase()
+  if (agent !== undefined && harnessOf(agent) === 'kimi') {
+    if (lower === 'auto') return true
+    if (lower === 'yolo') return false
+  }
+  return isFullAccessMode(trimmed, agent) || UNRANKED_FULL_ACCESS_ALIASES.has(lower)
 }
 
 /** Whether an unranked harness mode id is an explicit read-only or asking mode. */
@@ -179,9 +186,9 @@ export function isSafeUnrankedMode(mode: string): boolean {
  *   explicit asking/read-only modes (`default`, `ask`, `read-only`, `plan`) are allowed so
  *   callers cannot escalate unranked harnesses into `yolo`, `act`, `build`, or write modes.
  */
-export function unrankedModeAllowed(mode: string, ceiling: ModeRank): boolean {
+export function unrankedModeAllowed(mode: string, ceiling: ModeRank, agent?: AgentId): boolean {
   if (ceiling >= FULL_ACCESS_RANK) return true
-  if (isUnrankedFullAccessMode(mode)) return false
+  if (isUnrankedFullAccessMode(mode, agent)) return false
   return isSafeUnrankedMode(mode)
 }
 
@@ -332,7 +339,7 @@ export function defaultMode(harness: RankedHarness): string {
 /** The rank a session the user starts has: that of `own`, or of its harness's default mode. */
 export function ownRank(harness: HarnessId, own: string | null | undefined): ModeRank {
   if (isRanked(harness)) return modeRank(harness, own ?? defaultMode(harness)) ?? 1
-  return own != null && isUnrankedFullAccessMode(own) ? FULL_ACCESS_RANK : STARTED_MAX
+  return own != null && isUnrankedFullAccessMode(own, harness) ? FULL_ACCESS_RANK : STARTED_MAX
 }
 
 /** `mode` as it is up to `limit`, and otherwise the widest one the harness has under that. */
@@ -346,7 +353,7 @@ export function narrowedMode(
     const rank = modeRank(harness, mode)
     return rank !== null && rank > limit ? startedMode(harness, mode, limit) : mode
   }
-  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode)) return mode
+  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode, harness)) return mode
   return safeUnrankedModeFrom(choices.map((choice) => choice.value)) ?? mode
 }
 

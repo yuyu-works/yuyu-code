@@ -41,7 +41,7 @@ import {
   type AddModelMentionInput,
   type TargetAgentModes,
 } from './model-mentions'
-import { MODE_GLYPH, modeLook, nextMode } from './modes'
+import { MODE_GLYPH, kimiModeLabel, modeLook, nextMode } from './modes'
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined') return false
@@ -53,6 +53,7 @@ function prefersReducedMotion(): boolean {
 
 /** Standalone native Kettu Permission Mode list body shared by side-docked and chip-anchored popovers. */
 function PermissionModePanelBody({
+  agentId,
   modes,
   selectedModeId,
   onPick,
@@ -62,6 +63,7 @@ function PermissionModePanelBody({
   focusOnMount = false,
   showActiveOnMount = false,
 }: {
+  agentId: AgentId
   modes: TargetAgentModes
   selectedModeId: string | null
   onPick: (choice: ModelMentionModeChoice) => void
@@ -180,6 +182,7 @@ function PermissionModePanelBody({
         const nextVal = nextMode(
           enabledChoices.map((c) => ({ value: c.id })),
           selectedModeId ?? undefined,
+          agentId,
         )
         const matched = enabledChoices.find((c) => c.id === nextVal)
         if (matched) onPick(matched)
@@ -248,6 +251,7 @@ function PermissionModePanelBody({
     pointing,
     activeIndex,
     initialIndex,
+    agentId,
   ])
 
   return (
@@ -278,8 +282,8 @@ function PermissionModePanelBody({
           const disabled = !allowedIds.has(choice.id)
           const selected = choice.id === selectedModeId
           const isInherited = modes.inheritedMode?.id === choice.id
-          const look = modeLook(choice.id)
-          const isFull = look === 'full' || isFullAccessMode(choice.id)
+          const look = modeLook(choice.id, agentId)
+          const isFull = look === 'full' || isFullAccessMode(choice.id, agentId)
           return (
             <button
               key={choice.id}
@@ -310,7 +314,7 @@ function PermissionModePanelBody({
                 <Glyph icon={MODE_GLYPH[look]} size={15} />
               </span>
               <span className="kettu-assign-mode-panel__text">
-                <span className="kettu-assign-mode-panel__name">{nameWords(choice)}</span>
+                <span className="kettu-assign-mode-panel__name">{kimiModeLabel(choice.id, agentId) ?? nameWords(choice)}</span>
                 {isInherited && !disabled && (
                   <span className="kettu-assign-mode-panel__note">
                     {t('mentions.modelAssignInherited')}
@@ -590,9 +594,9 @@ export function ModelAssignPopover({
   }, [modePanelOpen, closeModePanel, onEscapeMenu])
 
   const showModeRow = !inBotChat && targetModes.allModes.length > 0
-  const modeLookKind = effectiveMode ? modeLook(effectiveMode.id) : 'asks'
+  const modeLookKind = effectiveMode ? modeLook(effectiveMode.id, activeAgentForMode) : 'asks'
   const modeIsFull = effectiveMode
-    ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id)
+    ? modeLookKind === 'full' || isFullAccessMode(effectiveMode.id, activeAgentForMode)
     : false
 
   const renderExtraSettings = useCallback(
@@ -631,7 +635,7 @@ export function ModelAssignPopover({
         </span>
         <span className="ui-mdpc__toggle-label">{t('controls.permissionMode')}</span>
         <span className="kettu-assign-mode-value" data-tone={modeIsFull ? 'alert' : undefined}>
-          {effectiveMode ? nameWords(effectiveMode) : ''}
+          {effectiveMode ? (kimiModeLabel(effectiveMode.id, activeAgentForMode) ?? nameWords(effectiveMode)) : ''}
         </span>
         <span className="kettu-assign-mode-chev" aria-hidden="true">
           <Glyph icon={ArrowRight01Icon} size={13} />
@@ -646,6 +650,7 @@ export function ModelAssignPopover({
       openModePanel,
       modeIsFull,
       modeLookKind,
+      activeAgentForMode,
       t,
       effectiveMode,
     ],
@@ -665,6 +670,7 @@ export function ModelAssignPopover({
           }}
         >
           <PermissionModePanelBody
+            agentId={activeAgentForMode}
             modes={targetModes}
             selectedModeId={effectiveMode?.id ?? null}
             flySide={flySide}
@@ -814,6 +820,7 @@ export function ModelChipModePopover({
           >
             <Popover.Popup data-overlay-layer="" className="outline-none">
               <PermissionModePanelBody
+                agentId={targetAgentId}
                 modes={modes}
                 selectedModeId={selectedModeId}
                 standalone

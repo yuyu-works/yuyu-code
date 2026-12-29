@@ -345,7 +345,7 @@ export function resetFirstStart(
       { ...carry, values },
       new Set([key ?? 'mode']),
     )
-  } else if (mode && limit && !unrankedModeAllowed(mode, limit)) {
+  } else if (mode && limit && !unrankedModeAllowed(mode, limit, agentId)) {
     mode = askingModeForScope(agentId, 'read')
   }
 

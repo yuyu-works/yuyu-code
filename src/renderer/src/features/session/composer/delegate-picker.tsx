@@ -23,6 +23,7 @@ import type {
   DelegateTargetAgent,
   DelegateUnavailableReason,
 } from '@shared/agent-host'
+import { kimiModeLabel } from './modes'
 import { isFullAccessMode, isUnrestrictedSandboxMode } from '@shared/agents'
 import { resolveDelegatePickerEmptyState } from '@shared/delegation'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -305,9 +306,9 @@ export function DelegateAgentPickerPopover({
     }
     if (agent.inheritedMode) {
       return {
-        label: agent.inheritedMode.name,
+        label: kimiModeLabel(agent.inheritedMode.id, agent.id) ?? agent.inheritedMode.name,
         tone:
-          isFullAccessMode(agent.inheritedMode.id) ||
+          isFullAccessMode(agent.inheritedMode.id, agent.id) ||
           isUnrestrictedSandboxMode(agent.inheritedMode.id)
             ? 'text-danger'
             : 'text-tertiary',

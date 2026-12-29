@@ -55,7 +55,7 @@ import type { MentionPickPayload, PluginMentionGroupResult } from './MentionList
 import { TurnDots } from './TurnDots';
 import { DashedFolder, ModelNameLine, OnlineMark, TrayItem } from './ComposerParts';
 import { ProjectIconMark } from './ProjectIconMark';
-import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
+import { isFullAccessMode, ModeMenuCard, modeIconOf, modeNameOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
 import type { MenuStrings } from './ModelMenuCard';
 import type { DraftImageReader } from '../state/AttachmentPreview';
@@ -601,14 +601,16 @@ export struct NewSessionComposer {
     if (this.modeOption() !== undefined) {
       Row({ space: 4 }) {
         YuyuIcon({
-          icon: modeIconOf(this.modeChipValue(), this.modeChipName()),
+          icon: modeIconOf(this.modeChipValue(), this.modeChipName(), this.agentId),
           iconSize: 18,
-          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink,
+          tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.agentId)
+            ? this.palette.dangerStrong : this.palette.ink,
         });
         Text(this.modeChipLabel())
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName()) ? this.palette.dangerStrong : this.palette.ink)
+          .fontColor(isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.agentId)
+            ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .constraintSize({ maxWidth: 90 });
@@ -638,7 +640,8 @@ export struct NewSessionComposer {
   private modeChipLabel(): string {
     const option = this.modeOption();
     const message = option === undefined ? undefined : activeChoice(option)?.nameMessage;
-    return wordedText(message, this.modeChipName(), this.strings.language);
+    const name = wordedText(message, this.modeChipName(), this.strings.language);
+    return modeNameOf(this.modeChipValue(), name, this.agentId, this.strings.language);
   }
 
   @Builder

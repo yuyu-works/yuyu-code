@@ -3355,6 +3355,7 @@ fun BotChatScreen(
         val ceiling = bot.chatCeiling(currentChat)
         val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
+            agentId = composerAgentId,
             option = resolvedModeOption,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
@@ -3404,6 +3405,7 @@ fun BotChatScreen(
                 }
                 scope.pickMode(
                     host.app?.lock,
+                    composerAgentId,
                     choice,
                     (resolvedModeOption.value as? ConfigValue.Text)?.value,
                     apply,
@@ -4757,6 +4759,7 @@ private fun BotComposerBar(
         ) {
             if (pendingMode != null && modeOption != null) {
                 ModeSwitchBanner(
+                    agentId = agentId,
                     option = modeOption,
                     pending = pendingMode,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
@@ -5011,6 +5014,7 @@ private fun BotComposerBar(
                     mode = { showLabel ->
                         if (modeOption != null) {
                             ComposerModeIconButton(
+                                agentId = agentId,
                                 option = modeOption,
                                 open = modePickerOpen,
                                 enabled = isOnline && !switchTaken,

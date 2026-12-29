@@ -174,6 +174,7 @@ import com.anzhiyu.yuyucode.kit.client.files
 import com.anzhiyu.yuyucode.kit.client.searchMentions
 import com.anzhiyu.yuyucode.kit.model.ActiveSpeed
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.CardWindow
@@ -1107,6 +1108,7 @@ fun ComposerTray(
             val activeModeOption = modeOption
             if (pendingMode != null && activeModeOption != null) {
                 ModeSwitchBanner(
+                    agentId = effectiveAgentId,
                     option = activeModeOption,
                     pending = pendingMode,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING) {
@@ -1621,6 +1623,7 @@ fun ComposerTray(
                     mode = { label ->
                         if (modeOption != null) {
                             ComposerModeIconButton(
+                                agentId = effectiveAgentId,
                                 option = modeOption,
                                 open = showModePicker,
                                 enabled = !isArchived && !sessionState.switchTaken,
@@ -1712,6 +1715,7 @@ fun ComposerTray(
 
     if (showModePicker && modeOption != null) {
         PermissionModeSheet(
+            agentId = effectiveAgentId,
             option = modeOption,
             running = if (switchTargetId != null) false else isRunning,
             onSelect = { chosen ->
@@ -1726,7 +1730,7 @@ fun ComposerTray(
                 if (choice == null) {
                     apply()
                 } else {
-                    scope.pickMode(host.app?.lock, choice, (modeOption.value as? ConfigValue.Text)?.value, apply)
+                    scope.pickMode(host.app?.lock, effectiveAgentId, choice, modeOption.stringValue, apply)
                 }
             },
             onDismiss = { showModePicker = false },
@@ -3014,6 +3018,7 @@ internal fun ComposerPlusButton(
  */
 @Composable
 internal fun ComposerModeIconButton(
+    agentId: String?,
     option: ConfigOption,
     open: Boolean = false,
     enabled: Boolean = true,
@@ -3024,17 +3029,17 @@ internal fun ComposerModeIconButton(
     val colors = Palette.colors
     val pending = option.pending
     val modeValue = pending?.value ?: option.stringValue.orEmpty()
-    // The icon and full access go by the computer's own name, which stays the same in any language.
     val modeName = option.choiceName(modeValue).ifBlank { modeValue }
-    val shownName = option.shownChoiceName(modeValue).ifBlank { modeValue }
-    val dangerous = isFullAccessMode(modeValue, modeName)
+    val kimiName = kimiModeName(agentId, modeValue)
+    val shownName = kimiName ?: option.shownChoiceName(modeValue).ifBlank { modeValue }
+    val dangerous = BotPermissionMode.isFullAccess(modeValue, agentId, modeName)
     val a11yLabel = if (pending != null) {
         pendingModeBannerMessage(pending, shownName)
     } else {
         YuyuStrings.tf("Mode, %@", shownName)
     }
-    val shortLabel = remember(modeName, shownName, YuyuStrings.currentLocale) {
-        compactModeLabel(modeName, shownName)
+    val shortLabel = remember(modeName, shownName, kimiName, YuyuStrings.currentLocale) {
+        kimiName ?: compactModeLabel(modeName, shownName)
     }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -3079,7 +3084,7 @@ internal fun ComposerModeIconButton(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 YuyuIconView(
-                    icon = permissionModeIcon(modeValue, modeName),
+                    icon = permissionModeIcon(agentId, modeValue, modeName),
                     size = 16.dp,
                     tint = tint,
                 )
@@ -3140,7 +3145,7 @@ internal fun ComposerModeIconButton(
             contentAlignment = Alignment.Center,
         ) {
             YuyuIconView(
-                icon = permissionModeIcon(modeValue, modeName),
+                icon = permissionModeIcon(agentId, modeValue, modeName),
                 size = 18.dp,
                 tint = if (dangerous) colors.dangerStrong else colors.ink,
             )
@@ -3586,14 +3591,16 @@ internal fun ModelComposerPill(
 
 @Composable
 internal fun ModeSwitchBanner(
+    agentId: String,
     option: ConfigOption,
     pending: ConfigOption.Pending,
     onCancel: (() -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val modeName = option.choiceName(pending.value)
-    val dangerous = isFullAccessMode(pending.value, modeName)
-    val message = pendingModeBannerMessage(pending, option.shownChoiceName(pending.value))
+    val dangerous = BotPermissionMode.isFullAccess(pending.value, agentId, modeName)
+    val shownName = kimiModeName(agentId, pending.value) ?: option.shownChoiceName(pending.value)
+    val message = pendingModeBannerMessage(pending, shownName)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -3606,7 +3613,7 @@ internal fun ModeSwitchBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         YuyuIconView(
-            icon = permissionModeIcon(pending.value, modeName),
+            icon = permissionModeIcon(agentId, pending.value, modeName),
             size = 16.dp,
             tint = if (dangerous) colors.dangerStrong else colors.iconInk,
         )

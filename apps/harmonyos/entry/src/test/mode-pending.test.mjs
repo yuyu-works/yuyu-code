@@ -61,9 +61,11 @@ function kimiModes() {
 }
 
 test('Kimi reserves Full access for auto in the menu and the composer chip', () => {
-  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
-  const menu = Object.assign(new ModeMenuCard.struct(), { option: kimiModes(), botAgentId: 'kimi~work' });
+  const { grantLevelShort } = load('theme/BotV2Strings.ets', kit);
+  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, grantLevelShort, scaledFont: n => n });
+  const menu = Object.assign(new ModeMenuCard.struct(), { option: kimiModes(), botAgentId: 'kimi~work', palette: {} });
   assert.deepEqual(menu.full().map(choice => choice.value), ['auto']);
+  assert.match(textOn(menu), /Auto.*Full access/);
   assert.equal(modeIconOf('auto', 'Auto', 'kimi'), 'alert');
   assert.equal(modeIconOf('yolo', 'YOLO', 'kimi~work'), 'shield-check');
   assert.equal(kit.shortPermissionModeLabel('auto', 'Auto', 'en', 'Auto', 'kimi'), 'Bypass');
@@ -83,6 +85,18 @@ test('Kimi Bot ceilings and work badges use the agent that owns the mode', () =>
     assert.equal(kit.resolveBotWorkExecutionLevel('kimi~work', { level: 'full' }, [mode]), expected);
     assert.equal(kit.resolveBotWorkExecutionLevel('kimi', { level: 'write' }, [mode]), 'write');
   }
+});
+
+test('a capped Kimi Bot draft keeps auto until the user picks another mode', async () => {
+  const page = modePage('BotChatPage', gate(), {
+    store: { prepareDraftSend: () => true, draftIsUnsure: () => false },
+    liveBot: () => ({ agentId: 'kimi~work' }), canSendFirst: () => true, chatCeiling: () => 'commands',
+    firstDraftId: 'draft', firstDraftCurrent: () => true, pickedMode: 'auto', shownChat: 'h1/bot/main',
+    rawSessionId: () => '', effectiveChatId: () => 'main', modeFooterNote: () => 'Capped',
+  });
+  await page.sendFirstMessage('test');
+  assert.equal(page.sendError, 'Capped');
+  assert.equal(page.pickedMode, 'auto');
 });
 
 test('only a change to Kimi auto prompts for Full access and each mode keeps its wire value', async () => {
@@ -696,6 +710,7 @@ function modePage(name, lock, props = {}, parts = {}) {
     sessionStrings: () => ({}), botV2Strings: () => ({}), grantLevelShort: (level) => level,
     ...parts,
   };
+  if (name === 'BotChatPage') deps.modeNameOf = load('components/ModeMenuCard.ets', deps).modeNameOf;
   const Page = load('pages/' + name + '.ets', deps)[name];
   return Object.assign(new Page.struct(), {
     strings: { language: 'en' }, palette: {}, hostId: 'h1', visible: true, botId: 'bot',
