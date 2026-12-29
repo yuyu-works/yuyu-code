@@ -496,3 +496,20 @@ it('does not repeat media startup after sustained healthy delivery', () => {
   expect(request).toHaveBeenCalledTimes(1)
   delivery.close()
 })
+
+it('leaves room for a media retry while reliable delivery is still congested', () => {
+  const request = vi.fn()
+  const delivery = new VideoDelivery(request, vi.fn(), true)
+  for (const seq of [1, 2]) {
+    delivery.accept(seq, 41691, false, true)
+    delivery.pressure(true, seq)
+    vi.advanceTimersByTime(3000)
+    delivery.pressure(false)
+    vi.advanceTimersByTime(3000)
+    delivery.ack(seq)
+    expect(request).toHaveBeenCalledTimes(seq - 1)
+    vi.advanceTimersByTime(8000)
+    expect(request).toHaveBeenCalledTimes(seq)
+  }
+  delivery.close()
+})
