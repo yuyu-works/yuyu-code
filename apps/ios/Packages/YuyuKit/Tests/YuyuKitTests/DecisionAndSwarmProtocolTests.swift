@@ -299,6 +299,20 @@ private let baseSessionJSON: JSONObject = [
     #expect(state.swarm?.status == .done)
   }
 
+  @Test func workStallRequiresPositiveWholeMinutes() {
+    for minutes in [1, 5] {
+      let event = FromYuyuEvent(json: ["kind": "work_stall", "minutes": .int(minutes)])
+      #expect(event == .workStall(minutes: minutes))
+      #expect(event?.isKettuDivider == false)
+    }
+    let invalid: [JSONValue] = [0, -1, 1.5, "5", true, nil, 9_007_199_254_740_992]
+    for minutes in invalid {
+      let event = FromYuyuEvent(json: ["kind": "work_stall", "minutes": minutes])
+      #expect(event == .other(kind: "work_stall"))
+    }
+    #expect(FromYuyuEvent(json: ["kind": "work_stall"]) == .other(kind: "work_stall"))
+  }
+
   @Test func decodesFromKettuDividerEventsOnUserEntry() throws {
     let resumedJSON: JSONObject = [
       "kind": "user",

@@ -46,6 +46,8 @@ import {
 } from './json-file'
 import { createLogger } from './log'
 import { t } from './i18n'
+import { UNINSTALL_HOLD_MS } from './market-keys'
+import { transferMcpUndo } from './yuyu/mcp-undo'
 import { noteUnread } from './unread-files'
 import {
   directListenFile,
@@ -550,6 +552,8 @@ function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<stri
   return rest
 }
 
+type SettingsChange = 'edit' | 'refresh'
+
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
   private readonly listeners = new Set<SettingsListener>()
@@ -650,12 +654,11 @@ export class SettingsStore {
     if (!(read.kind === 'ok' && isRecord(read.value) && 'onboarding' in read.value)) {
       loaded.settings.onboarding = { done: true, step: 'welcome' }
     }
-    // Quitting before finishing onboarding leaves no mode chosen on the next launch, so any
-    // step past the mode choice resets back to `choose`.
+    // Only the local choice saves the agents step with cloud explicitly off.
     const resetUnfinishedOnboarding =
       !loaded.settings.onboarding.done &&
       (loaded.settings.onboarding.step === 'sign-in' ||
-        loaded.settings.onboarding.step === 'agents')
+        (loaded.settings.onboarding.step === 'agents' && loaded.settings.cloud.enabled))
     if (resetUnfinishedOnboarding) {
       loaded.settings.onboarding = { done: false, step: 'choose' }
     }
@@ -1090,7 +1093,7 @@ export class SettingsStore {
       .then((read) => {
         if (read.unread) return false
         const before = this.current
-        this.current = read.current
+        this.setCurrent(read.current, 'refresh')
         this.remoteDesktopNotice = read.remoteDesktopNotice
         this.unset = read.unset
         this.diskFingerprint = read.diskFingerprint
@@ -1209,7 +1212,7 @@ export class SettingsStore {
         if (revision !== this.saveRevision) continue
         if (changed.size > 0) {
           publish(() => {
-            this.current = next
+            this.setCurrent(next, 'edit')
             this.tell(next, changed)
           })
         }
@@ -1363,10 +1366,10 @@ export class SettingsStore {
       marketplace: marketplaceAfter(this.current.marketplace, fresh, platform),
     }
     if (changedSections(this.current, next).size > 0) {
-      this.replace(next)
+      this.replace(next, 'refresh')
       return
     }
-    this.current = next
+    this.setCurrent(next, 'refresh')
     this.save()
   }
 
@@ -1423,7 +1426,7 @@ export class SettingsStore {
       this.removedProjects = readRemovedProjects(read.kind === 'ok' ? read.value : null)
       this.diskRemovedProjects = this.removedProjects
       this.unset = unsetIn(read.kind === 'ok' && isRecord(read.value) ? read.value : {}, external)
-      this.current = external
+      this.setCurrent(external, 'refresh')
       this.saveListen()
       const changed = changedSections(previous, external)
       if (changed.size > 0) this.tell(external, changed)
@@ -1506,14 +1509,20 @@ export class SettingsStore {
       merged.marketplace,
       combined.marketplace,
     )
-    this.current = combined
+    this.setCurrent(combined, 'refresh')
     this.saveListen()
     if (!isDeepStrictEqual(combined, merged)) this.save()
     const changed = changedSections(previous, combined)
     if (changed.size > 0) this.tell(combined, changed)
   }
 
-  private replace(next: SettingsFile): SettingsFile {
+  /** Use the snapshot current at publication, including edits made while a write was pending. */
+  private setCurrent(next: SettingsFile, change: SettingsChange): void {
+    transferMcpUndo(this.current, next, change === 'edit' ? UNINSTALL_HOLD_MS : null)
+    this.current = next
+  }
+
+  private replace(next: SettingsFile, change: SettingsChange = 'edit'): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
     for (const key of this.unset) {
@@ -1530,7 +1539,7 @@ export class SettingsStore {
           delete this.recovery[key]
       }
     }
-    this.current = next
+    this.setCurrent(next, change)
     this.save()
     this.tell(next, changed)
     return next

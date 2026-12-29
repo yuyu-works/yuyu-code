@@ -476,6 +476,52 @@ describe('a workflow that ended', () => {
       tasks: { fromOutside: () => false, startOf: () => null, get: now },
     }) as unknown as Parameters<typeof returnWorkflow>[0]
 
+  it('shows the known result before inspection and sends it only once on an early follow-up', async () => {
+    const h = await conversation()
+    const slow = Promise.withResolvers<{ lastReply: string }>()
+    const view = ended(h.id, 'Audit finished', 10, true)
+    const host = hostOf(
+      h,
+      () => view,
+      () => slow.promise,
+    )
+    const delivery = returnWorkflow(host, view, false)
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      expect((await h.cards()).map((card) => card.conclusion)).toEqual(['Audit finished'])
+      const first = await h.say('Result?')
+      expect(first.text).toContain('Audit finished')
+      first.end()
+      await h.idle()
+    } finally {
+      slow.resolve({ lastReply: 'Late details' })
+      await delivery
+    }
+    expect(await h.cards()).toHaveLength(1)
+    const next = await h.say('Anything else?')
+    expect(next.text).not.toContain('Audit finished')
+    expect(next.text).not.toContain('Late details')
+  })
+
+  it('fills in a missing result on the same card and the still pending report', async () => {
+    const h = await conversation()
+    const slow = Promise.withResolvers<{ lastReply: string }>()
+    const view = ended(h.id, '', 10, true)
+    const host = hostOf(
+      h,
+      () => view,
+      () => slow.promise,
+    )
+    const delivery = returnWorkflow(host, view, false)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const cards = await h.cards()
+    slow.resolve({ lastReply: 'Fresh details' })
+    await delivery
+    expect(cards).toHaveLength(1)
+    expect(await h.cards()).toMatchObject([{ id: cards[0]!.id, conclusion: 'Fresh details' }])
+    expect((await h.say('Result?')).text).toContain('Fresh details')
+  })
+
   it('returns nothing of an end that a newer one overtook', async () => {
     const h = await conversation()
     let answer!: (value: { lastReply: string }) => void

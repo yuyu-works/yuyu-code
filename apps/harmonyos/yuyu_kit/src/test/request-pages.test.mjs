@@ -18,7 +18,7 @@ import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts'
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { CLEAN, PUSH, QUESTION, run, SHIP, answerPageClock, waiting } from './asking-store.mjs';
-import { all, controls, load, open as mount, textOn } from './ets-page.mjs';
+import { all, controls, load, open as mount, textNodes, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
 let card;
@@ -293,6 +293,19 @@ test('a wide Overview keeps the item that was picked open beside its list', () =
   // Among all of them it is still there.
   choose(page, 'All computers');
   assert.equal(opened(), 'mac/Choose::entry-r1');
+});
+
+test('wrapping batch rows in Overview leave room for the entire command at large text sizes', () => {
+  const store = waiting();
+  store.textSizeIndex = 5;
+  const command = 'echo ' + 'a'.repeat(115);
+  store.ask('Read', 'r5', 5, run(command));
+  store.ask('Look', 'r6', 6, run('ls'));
+  const page = overview(store);
+  choose(page, 'Batch select safe permissions');
+  const title = textNodes(page).find(node => node.text === command);
+  assert.ok(title);
+  assert.ok((title.set.maxLines?.[0] ?? Infinity) >= command.length);
 });
 
 test('a batch in Overview allows only what still waits', async () => {
@@ -1388,4 +1401,67 @@ test('a question in a routine stays in place and cannot submit after its page ha
   sheet.aboutToDisappear();
   await question.onSubmit('r1', []);
   assert.equal(submitted.length, 1);
+});
+
+for (const plan of [false, true]) {
+  test('Overview keeps ' + (plan ? 'plan' : 'permission') + ' feedback until that edit is delivered', async () => {
+    const store = waiting();
+    const ask = run(PUSH);
+    if (plan) ask.permission.plan = { markdown: '1. Push' };
+    ask.permission.options[1].takesNote = plan;
+    store.ask('Review', 'r2', 10, ask);
+    // Publish on this same computer also has request r2.
+    const review = () => store.globalNeedItems().find(n => n.sessionId === 'mac/Review').id;
+    const show = () => open(OverviewDetailPage, { store, rowId: review(), palette: {}, lang: 'en' });
+    const saved = store.pendingAsksBySession;
+    const reject = plan ? 'Request changes' : 'Deny';
+    const page = show();
+    const write = text => all(page, 'TextInput')[0].onChange[0](text);
+    const draft = '  wait for the build  ';
+    write(draft);
+    store.resolvePermissionOutcome = async () => ({ status: 'failed', error: 'offline' });
+    await press(page, reject);
+    await press(page, 'chevron-up');
+    assert.equal(page.noteText, '');
+    await press(page, 'chevron-down');
+    assert.equal(page.noteText, draft);
+    const other = store.globalNeedItems().find(n => n.sessionId === 'mac/Publish');
+    assert.equal(open(OverviewDetailPage, { store, rowId: other.id, palette: {}, lang: 'en' }).noteText, '');
+
+    const receipt = Promise.withResolvers();
+    store.resolvePermissionOutcome = () => receipt.promise;
+    await press(page, reject);
+    write('');
+    write(draft);
+    receipt.resolve({ status: 'answered' });
+    await new Promise(setImmediate);
+    store.pendingAsksBySession = saved;
+    const again = show();
+    assert.equal(again.noteText, draft);
+    await press(again, reject);
+    store.pendingAsksBySession = saved;
+    assert.equal(show().noteText, '');
+  });
+}
+
+test('Overview keeps the rejected request’s note through a failed follow-up and clears it on retry', async () => {
+  const store = waiting();
+  const saved = store.pendingAsksBySession;
+  const rowId = store.globalNeedItems()[1].id;
+  const show = () => open(OverviewDetailPage, { store, rowId, palette: {}, lang: 'en' });
+  const page = show();
+  const note = 'Keep the previous version';
+  all(page, 'TextInput')[0].onChange[0](note);
+  store.deliverOverviewDecisionNote = async () => ({
+    delivered: false, pendingItemId: 'q', pendingRequestId: 'send', error: new Error('offline'),
+  });
+  await press(page, 'Deny');
+  const remaining = store.pendingAsksBySession;
+  store.pendingAsksBySession = saved;
+  assert.equal(show().noteText, note);
+  store.pendingAsksBySession = remaining;
+  store.deliverOverviewDecisionNote = async () => ({ delivered: true, pendingItemId: null, pendingRequestId: null });
+  await press(page, 'Send note');
+  store.pendingAsksBySession = saved;
+  assert.equal(show().noteText, '');
 });

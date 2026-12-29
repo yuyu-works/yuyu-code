@@ -90,7 +90,8 @@ function writeTempMediaFile(key: string, ext: string, bytes: Uint8Array): string
 
 function extensionForMime(mime: string, name: string): string {
   const dot = name.lastIndexOf('.');
-  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toLowerCase();
+  const suffix = dot > 0 ? name.slice(dot + 1) : '';
+  if (/^[a-zA-Z0-9]{1,16}$/.test(suffix)) return suffix.toLowerCase();
   if (mime.includes('mp4')) return 'mp4';
   if (mime.includes('webm')) return 'webm';
   if (mime.includes('quicktime')) return 'mov';
@@ -667,9 +668,8 @@ export struct MediaViewerSheet {
 
   private async loadSlot(item: MediaItem, force: boolean = false): Promise<void> {
     const existing = this.slotStates.get(item.sourceKey);
-    if (!force && existing !== undefined && (existing.status === 'ready' || existing.status === 'loading')) {
-      return;
-    }
+    // Item refreshes and neighboring preloads must leave a failed picture for the retry button.
+    if (existing !== undefined && !force && (item.mediaKind === 'image' || existing.status !== 'error')) return;
     if (item.sourceKey.startsWith('draft:')) {
       await this.loadDraft(item);
       return;

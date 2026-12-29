@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.PluginToolName
 import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.yuyu.YUYU_OWN_TOOLS
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 
@@ -126,6 +127,24 @@ internal data class McpCall(
 /** The title as the app shows it: in its own language where Kettu wrote it, else as the agent did. */
 internal val ToolEntry.displayTitle: String
     get() = titleTemplate?.text ?: McpCall.displayTitle(title, toolKind = toolKind, rawInput = rawInput)
+
+internal fun ToolEntry.approvalTitle(label: String? = null): String {
+    if (label == null) titleTemplate?.text?.let { return it }
+    val name = label ?: title
+    if ("kettu." in name && name.split(',').any { it.trimStart().startsWith("kettu.") }) {
+        if (toolKind != ToolEntry.Kind.OTHER) return name
+        return YuyuBrand.displayApprovalScript(name, YuyuStrings.isChinese())
+    }
+    return if (label == null) displayTitle else McpCall.displayTitle(label, toolKind, rawInput)
+}
+
+/** Only a changed title standing alone needs a separate width for approval actions. */
+internal fun ToolEntry.approvalTitleForLayout(shown: String): String? {
+    titleTemplate?.textForApprovalLayout?.let { text -> return text.trim().takeUnless { it == shown } }
+    if (toolKind != ToolEntry.Kind.OTHER && toolKind != ToolEntry.Kind.SWITCH_MODE) return null
+    if ("kettu_" !in title && "kettu." !in title) return null
+    return YuyuBrand.toolTitleForLayout(title, YuyuStrings.isChinese()).trim().takeUnless { it == shown }
+}
 
 internal val BotWorkRequestEntry.displayTitle: String
     get() = toolTitleTemplate?.text ?: McpCall.displayTitle(toolTitle, toolKind = toolKind, rawInput = rawInput)
@@ -282,14 +301,30 @@ internal object ToolNames {
         sessionTitleLookup: (String) -> String? = { null },
         projectRoots: List<String> = emptyList(),
     ): ToolDisplayName? {
-        val calls = McpCall.of(
-            title = tool.title,
-            strict = !McpCall.allowsAmbiguousToolTitle(tool.toolKind, tool.rawInput),
-        ) ?: return null
+        val raw = tool.title
+        val strict = !McpCall.allowsAmbiguousToolTitle(tool.toolKind, tool.rawInput)
+        val parts = if (!strict && "kettu_" in raw) raw.split(',') else emptyList()
+        val title = if (parts.isEmpty()) raw else parts.map { part ->
+            val joined = YuyuBrand.joinedToolName(part.trim()) ?: return@map part
+            if (joined !in YUYU_OWN_TOOLS && PluginToolName.parse(joined) == null) {
+                return ToolDisplayName(raw, null, mono = false, icon = YuyuIcon.Mcp)
+            }
+            if (parts.size == 1 && joined in YUYU_OWN_TOOLS && part.trimStart().startsWith("mcp_")) {
+                return null
+            }
+            "kettu_$joined"
+        }.joinToString(",")
+        val calls = McpCall.of(title, strict) ?: return null
         val first = calls.firstOrNull() ?: return null
         if (calls.size > 1) {
-            val names = calls.map { call ->
-                if (call.server == McpCall.KETTU) kettuName(call.tool) else "${call.server}: ${call.tool}"
+            val names = calls.mapIndexed { index, call ->
+                val joined = parts.getOrNull(index)?.let { YuyuBrand.joinedToolName(it.trim()) }
+                val plugin = joined?.let { PluginToolName.parse(it) }
+                when {
+                    plugin != null -> "${plugin.plugin}: ${plugin.tool}"
+                    call.server == McpCall.KETTU -> kettuName(call.tool)
+                    else -> "${call.server}: ${call.tool}"
+                }
             }
             return ToolDisplayName(name = names.joinToString(", "), target = null, mono = false, icon = YuyuIcon.Mcp)
         }

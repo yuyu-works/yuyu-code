@@ -17,7 +17,9 @@ import {
   type PluginScript,
   type PluginStatus,
 } from '@shared/plugin-host'
+import { PLUGIN_PAGE_TRIGGER } from '@shared/plugin-pages'
 import { hasSyncBackendActivation } from '@shared/plugin-sync'
+import { PLUGIN_ACTION_TRIGGER, PLUGIN_VIEW_TRIGGER } from '@shared/plugin-views'
 import type { Engine } from './engine'
 import { PluginEnvironment, PluginScriptError, type EnvironmentLimits } from './environment'
 import type { HostFunctions } from './host-functions'
@@ -78,6 +80,7 @@ export interface PluginManagerOptions {
 
 interface LoadFailure {
   error: PluginRequestError
+  retryOnOpen: boolean
   failures: number
   retryAt: number
   scriptPath: string
@@ -125,7 +128,7 @@ export class PluginManager {
     if (entry.environment) return
     if (!entry.loading && entry.loadFailure) {
       const generation = entry.generation
-      const backedOff = await this.cachedLoadFailure(plugin, entry)
+      const backedOff = await this.cachedLoadFailure(plugin, entry, trigger)
       if (entry.generation !== generation) {
         throw failure('not_active', 'The plugin was unloaded while it loaded')
       }
@@ -287,6 +290,7 @@ export class PluginManager {
   private async cachedLoadFailure(
     plugin: PluginScript,
     entry: Entry,
+    trigger: string,
   ): Promise<PluginRequestError | null> {
     const failed = entry.loadFailure
     if (!failed) return null
@@ -295,6 +299,16 @@ export class PluginManager {
       return null
     }
     if (this.now() >= failed.retryAt) return null
+    // Reopening a view or running an action can retry a locked file without changing its stamp.
+    // Keep the failure count and backoff for background activations.
+    if (
+      failed.retryOnOpen &&
+      (trigger.startsWith(PLUGIN_PAGE_TRIGGER) ||
+        trigger.startsWith(PLUGIN_VIEW_TRIGGER) ||
+        trigger.startsWith(PLUGIN_ACTION_TRIGGER))
+    ) {
+      return null
+    }
     if (this.options.statScript) {
       const current = await this.scriptStamp(plugin.scriptPath)
       if (entry.loadFailure !== failed) {
@@ -317,6 +331,7 @@ export class PluginManager {
     scriptPath: string,
     stamp: ScriptStamp | null,
     error: unknown,
+    retryOnOpen = false,
   ): void {
     if (entry.generation !== generation || entry.disabled) return
     if (error instanceof PluginRequestError && error.code === 'crashed') return
@@ -331,6 +346,7 @@ export class PluginManager {
     const delay = Math.min(LOAD_BACKOFF_MAX_MS, LOAD_BACKOFF_INITIAL_MS * 2 ** (failures - 1))
     entry.loadFailure = {
       error: requestError,
+      retryOnOpen,
       failures,
       retryAt: this.now() + delay,
       scriptPath,
@@ -356,8 +372,10 @@ export class PluginManager {
         'failed',
         `The plugin's script cannot be read: ${(error as Error).message}`,
       )
-      this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err)
       const code = (error as NodeJS.ErrnoException)?.code
+      const retryOnOpen =
+        code === 'EBUSY' || code === 'ETXTBSY' || code === 'EINTR' || code === 'EAGAIN'
+      this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err, retryOnOpen)
       if (code && TRANSIENT_READ_ERRORS.has(code) && entry.loadFailure?.error === err) {
         err.scriptReadRetryAt = entry.loadFailure.retryAt
       }

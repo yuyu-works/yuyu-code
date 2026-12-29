@@ -1210,26 +1210,30 @@ export class SshVault {
       ? this.credentials.findIndex((c) => c.id === input.id && !c.deletedAt)
       : -1
     const existing = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
-    // Changing a credential's authType allocates a new ID so two synced devices never associate
-    // the same ID with conflicting types (e.g. managed_key vs host-local key_file).
     const authTypeChanged = existing !== undefined && existing.authType !== input.authType
-    const usedByServer = (id: string): boolean =>
-      this.servers.some(
+    const usageOf = ({ id, authType }: SshCredentialMeta) => {
+      const users = this.servers.filter(
         (s) => !s.deletedAt && s.credentialId === id && serverSignInMode(s) !== 'ssh_config',
       )
-    // Converting a secret-backed credential requires a writable secrets store so old secret
-    // material cannot be left orphaned when retiring or replacing it.
-    if (authTypeChanged && credentialMayStoreSecret(existing) && this.secrets.isReadOnly()) {
-      this.secrets.assertWritable()
+      const hinted = this.servers.some((s) => !s.deletedAt && s.syncCredentialHint?.id === id)
+      // A bookmark waiting for its secret also has a hint, derived when taking a snapshot.
+      const pending = isPortableSshAuthType(authType) && !this.secrets.hasLogin(id, authType)
+      return {
+        inUse: users.length > 0 || hinted,
+        owner: users.length === 1 && !hinted && !pending ? users[0]?.id : undefined,
+      }
     }
-    if (
-      (!existing || (authTypeChanged && usedByServer(existing.id))) &&
-      this.activeCredentialCount() >= MAX_SSH_CREDENTIALS
-    ) {
+    const usage = authTypeChanged ? usageOf(existing) : undefined
+    const full = this.activeCredentialCount() >= MAX_SSH_CREDENTIALS
+    // Prefer distinct IDs across devices. Only an exclusive login can reuse its slot at capacity.
+    if (full && (!existing || (usage?.inUse && !usage.owner))) {
       throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)
     }
-
-    const id = authTypeChanged ? randomUUID() : (existing?.id ?? randomUUID())
+    const fork = authTypeChanged && !(full && usage?.owner)
+    if (authTypeChanged && (!usage?.inUse || full) && credentialMayStoreSecret(existing)) {
+      this.secrets.assertWritable()
+    }
+    const id = fork ? randomUUID() : (existing?.id ?? randomUUID())
     const now = Date.now()
     let keyAlgorithm = authTypeChanged ? undefined : existing?.keyAlgorithm
     let keyFingerprint = authTypeChanged ? undefined : existing?.keyFingerprint
@@ -1275,6 +1279,14 @@ export class SshVault {
       const normalizedPath = input.keyFilePath ? normalizeSshKeyFilePath(input.keyFilePath) : ''
       if (!normalizedPath) throw new Error('Key file path is required.')
       const inspection = await inspectLocalSshKeyFile(normalizedPath)
+      if (
+        existing &&
+        (existing.deletedAt ||
+          this.credentials[existingIndex] !== existing ||
+          (authTypeChanged && !fork && usageOf(existing).owner !== usage?.owner))
+      ) {
+        throw new Error('The SSH login changed. Reopen this server and try again.')
+      }
       if (inspection.status !== 'valid') {
         throw new Error(sshKeyFileErrorMessage(inspection))
       }
@@ -1292,7 +1304,7 @@ export class SshVault {
         hasPassphrase = true
       } else if (clearPassphrase || !editingExistingKeyFile) {
         if (
-          !authTypeChanged &&
+          !fork &&
           (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing)))
         ) {
           await this.secrets.delete(id)
@@ -1345,7 +1357,7 @@ export class SshVault {
       hasPassphrase = undefined
       keyFilePath = undefined
       if (
-        !authTypeChanged &&
+        !fork &&
         (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing)))
       ) {
         await this.secrets.delete(id)
@@ -1370,15 +1382,15 @@ export class SshVault {
 
     // yuyu: A bookmark may have picked the old login while the new key file was being checked.
     const retireExisting =
-      authTypeChanged &&
+      fork &&
+      !usage?.inUse &&
       this.credentials[existingIndex] === existing &&
       !existing.deletedAt &&
-      !usedByServer(existing.id)
-    const prevMeta =
-      !authTypeChanged && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
+      !usageOf(existing).inUse
+    const prevMeta = !fork && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
     const prevRetiredUpdatedAt = retireExisting ? existing.updatedAt : undefined
     const retireSecret = retireExisting ? this.secrets.prepareDeletion(existing.id) : undefined
-    if (!authTypeChanged && existingIndex >= 0) {
+    if (!fork && existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
       this.credentials.push(meta)
@@ -1391,7 +1403,7 @@ export class SshVault {
     try {
       await this.persistAndEmit()
     } catch (error) {
-      if (!authTypeChanged && existingIndex >= 0) {
+      if (!fork && existingIndex >= 0) {
         if (this.credentials[existingIndex] === meta && prevMeta) {
           this.credentials[existingIndex] = prevMeta
         }

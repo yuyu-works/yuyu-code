@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process'
+import { promises as fs } from 'node:fs'
 import {
   chmod,
   link,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   readlink,
@@ -15,7 +17,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createExec, type Exec } from './exec'
 import {
   commitFiles,
@@ -27,6 +29,12 @@ import {
 } from './operations'
 import { parsePorcelainFiles } from './parse'
 import { createGitService } from './service'
+import { countUntrackedFileLines, type UntrackedLineCacheEntry } from './untracked-lines'
+
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>()
+  return { ...real, open: vi.fn(real.open) }
+})
 
 const ENV = {
   ...process.env,
@@ -195,6 +203,99 @@ async function createRepoFixture(
     },
   }
 }
+
+describe('slow untracked files', () => {
+  it('keeps the line counts for concurrent refreshes of the same local files', async () => {
+    const fixture = await createRepoFixture()
+    try {
+      const count = () => countUntrackedFileLines(fixture.repo, ['a'])
+      const results = await Promise.all([count(), count(), count()])
+      expect(results.map((counts) => counts.get('a'))).toEqual([1, 1, 1])
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('finishes status and two writes while an untracked file is still opening', async () => {
+    const fixture = await createRepoFixture({ a: 'old\n', b: 'old\n' })
+    const { repo } = fixture
+    const service = createGitService({ env: ENV, log: () => {} }, { exec: fixture.exec })
+    const blocked = path.join(repo, 'cloud.txt')
+    const release = Promise.withResolvers<void>()
+    let opens = 0
+    let first: ReturnType<typeof service.discardChanges> | undefined
+    vi.mocked(open).mockImplementation(async (file, flags, mode) => {
+      if (file === blocked) {
+        opens++
+        await release.promise
+        throw new Error('File offline')
+      }
+      return fs.open(file, flags, mode)
+    })
+    try {
+      await writeFile(blocked, 'one\ntwo\n')
+      await writeFile(path.join(repo, 'a'), 'changed\n')
+      await writeFile(path.join(repo, 'b'), 'changed\n')
+      const refresh = service.status(repo)
+      await vi.waitFor(() => expect(opens).toBe(1), { timeout: 5_000 })
+      first = service.discardChanges(repo, ['a'])
+      const settled = vi.fn()
+      void refresh.then(settled)
+      await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 3_000 })
+      expect((await refresh).changes).toMatchObject({ untracked: 1, insertions: 2 })
+      await first
+      const second = await service.discardChanges(repo, ['b'])
+      expect(second.status.changes).toMatchObject({ untracked: 1, unstaged: 0 })
+      expect(await service.changes(repo)).toMatchObject([{ path: 'cloud.txt', insertions: null }])
+      expect(opens).toBe(1)
+    } finally {
+      release.resolve()
+      vi.mocked(open).mockReset()
+      await first?.catch(() => {})
+      await service.dispose()
+      await fixture.cleanup()
+    }
+  })
+
+  it('closes a late file without reading it or changing the returned counts or cache', async () => {
+    const fixture = await createRepoFixture()
+    const file = path.join(fixture.repo, 'cloud.txt')
+    await writeFile(file, 'one\ntwo\n')
+    const handle = await fs.open(file, 'r')
+    const read = vi.spyOn(handle, 'read')
+    const close = vi.spyOn(handle, 'close')
+    const release = Promise.withResolvers<void>()
+    vi.mocked(open).mockImplementation(async (target, flags, mode) => {
+      if (target !== file) return fs.open(target, flags, mode)
+      await release.promise
+      return handle
+    })
+    try {
+      const cache = new Map<string, UntrackedLineCacheEntry>()
+      const counts = countUntrackedFileLines(fixture.repo, ['a', 'cloud.txt'], { cache })
+      const settled = vi.fn()
+      void counts.then(settled)
+      await vi.waitFor(() => expect(settled).toHaveBeenCalled(), { timeout: 3_000 })
+      const result = await counts
+      expect(result.get('cloud.txt')).toBeNull()
+      expect(result.get('a')).toBe(1)
+      vi.mocked(open).mockReset()
+      release.resolve()
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce())
+      await close.mock.results[0]!.value
+      expect(read).not.toHaveBeenCalled()
+      expect(result.get('cloud.txt')).toBeNull()
+      expect(cache.has('cloud.txt')).toBe(false)
+      const retry = await countUntrackedFileLines(fixture.repo, ['cloud.txt'], { cache })
+      expect(retry.get('cloud.txt')).toBe(2)
+    } finally {
+      release.resolve()
+      vi.mocked(open).mockReset()
+      await handle.close()
+      await fixture.cleanup()
+    }
+  })
+})
 
 describe('rename operations with oldPath occupancy (#7528)', () => {
   const cleanups: (() => Promise<void>)[] = []

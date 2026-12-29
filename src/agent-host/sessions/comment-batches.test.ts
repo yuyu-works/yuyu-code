@@ -6,9 +6,12 @@ import type { CommentBatchMessage } from '@shared/artifact-comments'
 import type { StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import { ArtifactStore } from '../artifacts/store'
+import type { AgentConnection, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { runSessionQueueRpc } from '../host/session-send-rpcs'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
+import type { CommentDelivery } from '../sends'
 import { SessionManager } from '../sessions'
 import { returnedFile, sessionsFile } from '../storage'
 import { startThreadService } from '../threads/service'
@@ -78,7 +81,7 @@ function batchMeta(batchId: string, artifactId: string, threadId: string): Comme
 }
 
 describe('session comment-batch stop and queue helpers (#11430)', () => {
-  it('removes a stopped queued comment batch from SessionManager so drainQueue never dispatches it', async () => {
+  async function setup(turn2Gate?: Promise<void>) {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-session-batch-stop-'))
     dirs.push(dir)
     const project = path.join(dir, 'repo')
@@ -90,10 +93,13 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
     })
     const promptsSent: string[] = []
     let turnNumber = 0
+    const targets = new Map<string, SessionTarget>()
+    const steering = vi.fn<AgentConnection['steer']>(async () => 'injected' as const)
 
     const connection = {
       isClosed: false,
-      register: () => {},
+      register: (id: string, target: SessionTarget) => targets.set(id, target),
+      steer: steering,
       unregister: () => {},
       reopen: () => {},
       newSession: async () => ({ sessionId: 'acp-batch-stop', config: [] }),
@@ -110,6 +116,7 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
         promptsSent.push(text)
         turnNumber += 1
         if (turnNumber === 1) await turn1Gate
+        if (turnNumber === 2 && turn2Gate) await turn2Gate
         return { stopReason: 'end_turn' as StopReason, tokens: null, models: [] }
       },
     }
@@ -129,7 +136,7 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
           forkAtMessage: false,
           ownTitles: null,
           logout: false,
-          steering: false,
+          steering: true,
           mcpHttp: true,
           mcpSse: false,
           mcpStdio: true,
@@ -186,6 +193,7 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
       ) as never,
       settings: () => ({ startModes: {} }) as never,
       commentBatches: {
+        isStopped: (id) => storeRef.current?.isCommentBatchStopped(id) ?? false,
         turnStarted: (sid, bid) => storeRef.current?.onCommentBatchTurnStarted(sid, bid),
         turnEnded: (sid, bids) => storeRef.current?.onCommentBatchTurnEnded(sid, bids),
         dropped: (sid, bid) => storeRef.current?.onCommentBatchDropped(sid, bid),
@@ -206,6 +214,8 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
       runningCommentBatchIds: (sid) => sessions.commentBatchState(sid).running,
       queuedCommentBatchIds: (sid) => sessions.commentBatchState(sid).queued,
       isQueuePaused: (sid) => sessions.commentBatchState(sid).paused,
+      wasRequestDelivered: (sid, requestId) => sessions.sends.ran(sid, requestId),
+      sends: () => sessions.sends,
     })
     storeRef.current = store
     closers.push(async () => {
@@ -245,6 +255,309 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
       body: 'Fix heading',
     })
 
+    const target = targets.get('acp-batch-stop')
+    if (!target) throw new Error('Missing session target')
+    const meta = batchMeta('bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D7', artifactId, thread.id)
+    const scopes = [{ threadId: thread.id, comments: [{ n: thread.comments[0]!.n }] }]
+    const enqueue = (commentDelivery: CommentDelivery) =>
+      sessions.queue(
+        sessionId,
+        [{ type: 'text', text: 'Fix heading' }],
+        undefined,
+        undefined,
+        undefined,
+        {
+          commentBatch: meta,
+          commentDelivery,
+          requestId: 'send',
+        },
+      )
+    const deliver = () =>
+      store.commentBatchesTracker.deliver(sessions.sends, sessionId, 'send', meta, scopes, enqueue)
+    return {
+      store,
+      sessions,
+      sessionId,
+      artifactId,
+      thread,
+      target,
+      steering,
+      meta,
+      scopes,
+      enqueue,
+      deliver,
+      promptsSent,
+      releaseTurn1,
+    }
+  }
+
+  it.each(['auto', 'late auto', 'late manual', 'next turn auto', 'next turn manual'])(
+    'settles the accepted %s steer with its own turn',
+    async (mode) => {
+      const next = mode.startsWith('next turn')
+      const turn2 = Promise.withResolvers<void>()
+      const h = await setup(turn2.promise)
+      const { sessions, sessionId, meta, store, steering } = h
+      const ack = Promise.withResolvers<void>()
+      steering.mockImplementationOnce(async () => {
+        await ack.promise
+        return 'injected'
+      })
+      const send = async () => {
+        if (!mode.endsWith('manual')) {
+          h.target.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting: true }] })
+        }
+        const { itemId } = await h.deliver()
+        if (itemId) await sessions.steer(sessionId, itemId)
+      }
+      const sending = send()
+      await vi.waitFor(() => expect(steering).toHaveBeenCalledOnce())
+      if (mode !== 'auto') {
+        h.releaseTurn1()
+        await vi.waitFor(() => expect(sessions.runningTurn(sessionId)).toBeNull())
+      }
+      if (next) {
+        await sessions.prompt(sessionId, [{ type: 'text', text: 'Next task' }])
+        await vi.waitFor(() => expect(h.promptsSent.at(-1)).toBe('Next task'))
+        h.target.apply({ patches: [], effects: [{ kind: 'waitingBackground', waiting: true }] })
+      }
+      ack.resolve()
+      await sending
+      const { entries, session } = await sessions.open(sessionId)
+      const messages = entries.filter((e) => e.kind === 'user')
+      expect(messages.at(-1)?.commentBatch).toEqual(meta)
+      if (next) {
+        try {
+          expect(sessions.runningTurn(sessionId)).toMatchObject({
+            entryId: messages.at(-2)?.id,
+            content: [{ type: 'text', text: 'Next task' }],
+          })
+          expect(session.waitingBackground).toBe(true)
+          expect(session.queue).toHaveLength(0)
+          expect(sessions.commentBatchState(sessionId).running.has(meta.batchId)).toBe(false)
+        } finally {
+          turn2.resolve()
+        }
+      }
+      if (mode === 'auto') {
+        expect(sessions.commentBatchState(sessionId).running.has(meta.batchId)).toBe(true)
+        h.releaseTurn1()
+      }
+      await vi.waitFor(async () => {
+        expect((await store.commentBatches(h.artifactId))[0]?.status).toBe('completed')
+      })
+      expect(h.promptsSent).toHaveLength(next ? 2 : 1)
+    },
+  )
+
+  it('records the original comment once when a queue RPC retries a lost receipt', async () => {
+    const { sessions, sessionId, store, artifactId, meta, scopes } = await setup()
+    const send = () =>
+      runSessionQueueRpc(
+        {
+          sessions,
+          shareSurfaces: () => {},
+          runUserSend: (_id, deliver) => deliver(),
+          fromDevice: () => undefined,
+          commentBatches: store.commentBatchesTracker,
+          noteAgentUsed: () => {},
+        },
+        {
+          sessionId,
+          content: [{ type: 'text', text: 'Fix heading' }],
+          requestId: 'queue-retry',
+          commentBatch: meta,
+          commentScopes: scopes,
+          unarchive: true,
+        },
+        { portId: 'client', device: null },
+      )
+    const receipt = await send()
+    expect(await send()).toEqual(receipt)
+    expect((await sessions.open(sessionId)).session.queue).toHaveLength(1)
+    expect(await store.commentBatches(artifactId)).toMatchObject([{ id: meta.batchId }])
+    expect((await store.threads(artifactId))[0]?.comments[0]?.sentAt).toBeTypeOf('number')
+  })
+
+  it('refuses a deleted artifact before queuing a comment batch', async () => {
+    const h = await setup()
+    await h.store.delete(h.artifactId)
+    await expect(h.deliver()).rejects.toMatchObject({ reason: 'deleted' })
+    expect(await h.sessions.sends.ran(h.sessionId, 'send')).toBe(false)
+    expect(h.sessions.commentBatchState(h.sessionId).queued.size).toBe(0)
+    h.releaseTurn1()
+  })
+
+  it('checks again when the artifact was deleted during session wakeup', async () => {
+    const h = await setup()
+    const { store, meta, sessionId, artifactId, sessions } = h
+    await expect(
+      store.commentBatchesTracker.deliver(
+        sessions.sends,
+        sessionId,
+        'send',
+        meta,
+        h.scopes,
+        async (delivery) => {
+          await store.delete(artifactId)
+          return h.enqueue(delivery)
+        },
+      ),
+    ).rejects.toMatchObject({ reason: 'deleted' })
+    expect(await sessions.sends.ran(sessionId, 'send')).toBe(false)
+    expect(sessions.commentBatchState(sessionId).queued.size).toBe(0)
+    h.releaseTurn1()
+  })
+
+  it.each(['retry', 'receipt'])(
+    'repairs a finished prompt through %s without resending',
+    async (mode) => {
+      const h = await setup()
+      const { store, meta, sessionId, artifactId, sessions } = h
+      await expect(
+        store.commentBatchesTracker.deliver(
+          sessions.sends,
+          sessionId,
+          'send',
+          meta,
+          h.scopes,
+          async (delivery) => {
+            const answer = await h.enqueue(delivery)
+            await store.delete(artifactId)
+            return answer
+          },
+        ),
+      ).rejects.toMatchObject({ code: 'unavailable' })
+      const receipt = sessions.sends.storedReceipt(sessionId, 'send')
+      expect(receipt?.pendingBatch?.batchId).toBe(meta.batchId)
+      h.releaseTurn1()
+      await vi.waitFor(() => expect(h.promptsSent).toHaveLength(2))
+      await vi.waitFor(() => expect(sessions.runningTurn(sessionId)).toBeNull())
+      await store.undelete(artifactId)
+      if (mode === 'receipt') {
+        await store.commentBatchesTracker.checkDelivery(sessions.sends, sessionId, 'send')
+      } else {
+        await store.commentBatchesTracker.deliver(
+          sessions.sends,
+          sessionId,
+          'send',
+          { ...meta, batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D8' },
+          [],
+          async () => {
+            throw new Error('replayed the prompt')
+          },
+        )
+      }
+      expect(sessions.sends.storedReceipt(sessionId, 'send')?.pendingBatch).toBeUndefined()
+      await h.deliver()
+      expect(await store.commentBatches(artifactId)).toMatchObject([
+        { id: meta.batchId, status: 'completed' },
+      ])
+      expect(h.promptsSent).toHaveLength(2)
+    },
+  )
+
+  it('repairs the surviving scope when a different thread disappears after acceptance', async () => {
+    const h = await setup()
+    const { store, meta, sessionId, artifactId, sessions, thread } = h
+    const deleted = await store.addThread(artifactId, {
+      anchor: thread.anchor,
+      author: { person: 'owner', session: null },
+      body: 'Extra',
+    })
+    meta.items.push({ threadId: deleted.id, n: 2, text: 'Extra', where: 'Page' })
+    const scopes = [...h.scopes, { threadId: deleted.id, comments: [{ n: 0 }] }]
+    await expect(
+      store.commentBatchesTracker.deliver(
+        sessions.sends,
+        sessionId,
+        'send',
+        meta,
+        scopes,
+        async (delivery) => {
+          const answer = await h.enqueue(delivery)
+          await store.deleteThread(artifactId, deleted.id)
+          return answer
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'unavailable' })
+    await h.deliver()
+    expect(await store.commentBatches(artifactId)).toMatchObject([
+      { id: meta.batchId, status: 'queued', items: [{ threadId: thread.id }] },
+    ])
+    expect((await store.threads(artifactId))[0]?.comments[0]?.sentAt).toBeTypeOf('number')
+    h.releaseTurn1()
+  })
+
+  it('reports a batch waiting behind an earlier send as pending', async () => {
+    const h = await setup()
+    const { store, meta, sessionId, sessions, scopes } = h
+    const tracker = store.commentBatchesTracker
+    const gate = Promise.withResolvers<void>()
+    const first = tracker.deliver(sessions.sends, sessionId, 'first', meta, scopes, async () => {
+      await gate.promise
+      throw new Error('busy')
+    })
+    const second = h.deliver()
+    const check = await tracker.checkDelivery(sessions.sends, sessionId, 'send')
+    gate.resolve()
+    await expect(first).rejects.toThrow('busy')
+    await second
+    h.releaseTurn1()
+    expect(check).toEqual({ sent: false, pending: true })
+  })
+
+  it.each(['asked', 'changed'])(
+    'retains an agent response during a missing writeback (%s)',
+    async (outcome) => {
+      const second = Promise.withResolvers<void>()
+      const h = await setup(second.promise)
+      const { store, meta, sessionId, artifactId, sessions, thread } = h
+      const tracker = store.commentBatchesTracker
+      await expect(
+        tracker.deliver(sessions.sends, sessionId, 'send', meta, h.scopes, async (delivery) => {
+          const answer = await h.enqueue(delivery)
+          await store.delete(artifactId)
+          return answer
+        }),
+      ).rejects.toMatchObject({ code: 'unavailable' })
+      await store.undelete(artifactId)
+      h.releaseTurn1()
+      await vi.waitFor(() => expect(h.promptsSent).toHaveLength(2))
+      if (outcome === 'changed') await store.markThreadChanged(artifactId, thread.id, sessionId)
+      else
+        await store.reply(artifactId, thread.id, {
+          author: { person: 'owner', session: sessionId },
+          body: 'Which section?',
+        })
+      second.resolve()
+      await vi.waitFor(() => expect(sessions.runningTurn(sessionId)).toBeNull())
+      await h.deliver()
+      expect(await store.commentBatches(artifactId)).toMatchObject([
+        { id: meta.batchId, status: 'completed', items: [{ outcome }] },
+      ])
+      expect((await store.threads(artifactId))[0]?.comments[0]?.sentAt).toBeTypeOf('number')
+    },
+  )
+
+  it('does not requeue a stopped batch alongside the returned draft', async () => {
+    const h = await setup()
+    const { itemId } = await h.deliver()
+    if (!itemId) throw new Error('Missing queued message')
+    await h.sessions.steer(h.sessionId, itemId)
+    expect(h.steering.mock.calls[0]?.[2]?.commentBatchId).toBe(h.meta.batchId)
+    await h.store.stopCommentBatch(h.artifactId, h.meta.batchId)
+    h.target.requeue?.([{ text: 'Fix heading', commentBatchId: h.meta.batchId }, 'Fix heading'])
+    const view = await h.sessions.open(h.sessionId)
+    expect(view.session.queue).toHaveLength(1)
+    expect(view.session.queuePaused).toBe(true)
+    expect((await h.store.threads(h.artifactId))[0]?.sentAt).toBeNull()
+    h.releaseTurn1()
+  })
+
+  it('removes a stopped queued comment batch from SessionManager so drainQueue never dispatches it', async () => {
+    const { store, sessions, sessionId, artifactId, thread, promptsSent, releaseTurn1 } =
+      await setup()
     // Hand over comment batch while the unrelated turn is running, plus queue another normal prompt.
     const batch = await store.startCommentBatch({
       id: artifactId,
@@ -281,6 +594,42 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
     await vi.waitFor(() => expect(promptsSent).toHaveLength(2))
     await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
     expect(promptsSent).toEqual(['Unrelated running task', 'Keep unrelated queued message'])
+
+    // A rejection must leave the thread available even if the client never
+    // gets the error. Retrying with the same request must only run once.
+    const scopes = [{ threadId: thread.id, comments: [{ n: thread.comments[0]!.n }] }]
+    const bad = batchMeta('bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D4', artifactId, thread.id)
+    const tracker = store.commentBatchesTracker
+    const rejected = tracker.deliver(sessions.sends, sessionId, 'retry', bad, scopes, async () => {
+      expect((await store.threads(artifactId))[0]?.sentAt).toBeNull()
+      expect((await store.commentBatches(artifactId)).some((b) => b.id === bad.batchId)).toBe(false)
+      throw new Error('busy')
+    })
+    await expect(rejected).rejects.toThrow('busy')
+    expect((await store.threads(artifactId))[0]?.sentAt).toBeNull()
+    expect((await store.commentBatches(artifactId)).some((b) => b.id === bad.batchId)).toBe(false)
+    const meta = batchMeta('bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D5', artifactId, thread.id)
+    const send = () =>
+      tracker.deliver(sessions.sends, sessionId, 'retry', meta, scopes, (commentDelivery) =>
+        sessions.queue(
+          sessionId,
+          [{ type: 'text', text: 'Retry the batch' }],
+          undefined,
+          undefined,
+          undefined,
+          { requestId: 'retry', commentBatch: meta, commentDelivery },
+        ),
+      )
+    const [first, repeat] = await Promise.all([send(), send()])
+    expect(repeat).toEqual(first)
+    await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+    expect(await sessions.sends.check(sessionId, 'retry')).toEqual({ sent: true })
+    expect(await send()).toEqual(first)
+    expect(promptsSent.filter((text) => text === 'Retry the batch')).toHaveLength(1)
+    await vi.waitFor(async () => {
+      const batches = await store.commentBatches(artifactId)
+      expect(batches.find((b) => b.id === meta.batchId)?.status).toBe('completed')
+    })
   })
 
   it('tracks sending steer attempts as running and discards held undo/edit entries silently on stop', () => {

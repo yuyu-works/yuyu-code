@@ -729,6 +729,13 @@ function diagnosticsOf(
 
 /** A client's settings file with the host's part in place of its own. */
 export function withHostSettings(file: SettingsFile, part: HostSettingsPart): SettingsFile {
+  const settings = withReportedHostSettings(file, part)
+  settings.general.toolLoopAbortCap ??= null
+  return settings
+}
+
+/** Settings controls distinguish an unsupported loop cap (absent) from one turned off (null). */
+export function withReportedHostSettings(file: SettingsFile, part: HostSettingsPart): SettingsFile {
   const next = structuredClone(file) as unknown as Record<string, unknown>
   for (const [section, keys] of Object.entries(HOST_SETTING_KEYS) as [string, Keys][]) {
     const value = (part as unknown as Record<string, unknown>)[section]
@@ -1145,6 +1152,7 @@ export const ARTIFACT_RECORDS = [
   'deleteComment',
   'deleteCommentMessage',
   'commentBatches',
+  'queueCommentBatches',
   'projectFiles',
   'officeFiles',
 ] as const

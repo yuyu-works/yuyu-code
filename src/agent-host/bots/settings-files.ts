@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { isBotId } from '@shared/bots'
-import { writeFileAtomic, type CommitWrite } from '../storage'
+import { renameWithRetry, writeFileAtomic, type CommitWrite, type LogFn } from '../storage'
 
 interface Saved {
   text: string | null
@@ -27,7 +27,10 @@ export class BotSettingsFiles {
   private tail = Promise.resolve()
   private recovered?: Promise<void>
 
-  constructor(private readonly root: string) {
+  constructor(
+    private readonly root: string,
+    private readonly log: LogFn,
+  ) {
     this.folder = path.join(root, 'state', 'bot-settings-review')
   }
 
@@ -83,10 +86,24 @@ export class BotSettingsFiles {
       for (const name of names) {
         if (!name.endsWith('.saved')) continue
         const key = name.slice(0, -6)
-        const saved: Saved = JSON.parse(await readFile(this.backup(key), 'utf8'))
-        if (saved.text !== null && typeof saved.text !== 'string')
-          throw new Error('Invalid settings snapshot')
-        await this.restore(key, saved)
+        const backup = this.backup(key)
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            const saved: Saved = JSON.parse(await readFile(backup, 'utf8'))
+            if (saved.text !== null && typeof saved.text !== 'string')
+              throw new Error('Invalid settings snapshot')
+            await this.restore(key, saved)
+            break
+          } catch {
+            if (attempt < 3) continue
+            // A stale snapshot must not undo later saves on the next start.
+            const damaged = path.join(this.folder, key + '-' + randomUUID() + '.damaged')
+            await renameWithRetry(backup, damaged).catch(() =>
+              rm(backup, { force: true }).catch(() => {}),
+            )
+            this.log('warn', `Could not restore ${name}. Using the current settings.`)
+          }
+        }
       }
     }))
   }
@@ -139,8 +156,18 @@ export class BotSettingsFiles {
         0o600,
       )
       await writeFileAtomic(file, contents, undefined, commit)
-      held.saved = { text: contents }
-      await writeFileAtomic(this.backup(key), JSON.stringify(held.saved), 0o600)
+      const saved = { text: contents }
+      held.saved = saved
+      // The main file is committed and the pending snapshot already recognizes it as next.
+      // Retry cleanup behind other writes without replacing a newer review or reviving a closed one.
+      const finalize = () => writeFileAtomic(this.backup(key), JSON.stringify(saved), 0o600)
+      try {
+        await finalize()
+      } catch {
+        void this.queue(async () => {
+          if (this.held.get(key)?.saved === saved) await finalize()
+        }).catch(() => {})
+      }
     })
   }
 }

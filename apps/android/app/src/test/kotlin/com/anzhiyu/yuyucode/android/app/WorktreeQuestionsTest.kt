@@ -16,6 +16,9 @@ import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
+import com.anzhiyu.yuyucode.kit.model.TaskKeptWorktree
+import com.anzhiyu.yuyucode.kit.model.TaskView
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 /** A discard shows what it loses before anything goes, and goes straight through when that is nothing. */
@@ -49,6 +52,50 @@ class WorktreeQuestionsTest {
 
     private fun FixtureChannel.discards(): List<JsonObject> =
         recorded.filter { it.method == "bots.deliveryAction" }.map { it.params }
+
+    @Test
+    fun `task terminals end only after the entire worktree was removed`() = runBlocking {
+        val task = """
+            {"id":"t1","projectPath":"/p","title":"Ship","workflowId":"w1","workflowName":"Flow","status":"done",
+             "createdAt":1,"updatedAt":2,"text":"","pace":"balanced","workflow":{"name":"Flow","steps":[]},"workflowHash":"h"}
+        """
+        val view = YuyuJson.decodeFromString<TaskView>(task)
+        val tree = TaskKeptWorktree("lane", "/work", "feature")
+        val channel = FixtureChannel()
+            .respondJson("tasks.inspectWorktree", clean)
+            .respondJson("terminals.list", """[{"id":"term","projectPath":"/work","shell":"sh"}]""")
+            .respondOk("terminals.kill")
+        val host = host(0x56, channel)
+        try {
+            host.handleChannelMessage(ChannelMessage.Terminal(true))
+            val questions = WorktreeQuestions { null }
+            suspend fun answer() {
+                questions.askAboutTask(host, view, tree, updated = {}, done = {})
+                val removal = questions.open.value!!.removal
+                removal.read()
+                removal.answer(removal.state.value.inspected!!)
+            }
+            channel.fail("tasks.removeWorktree", "conflict")
+            answer()
+            assertNotNull(questions.open.value!!.removal.state.value.failure)
+            assertTrue(channel.recorded.none { it.method == "terminals.kill" })
+
+            channel.respondJson("tasks.removeWorktree", """{"task":$task,"kept":[{"repo":"/p","path":"/work","why":"failed"}]}""")
+            answer()
+            assertEquals(1, questions.open.value!!.removal.state.value.removed?.kept?.size)
+            assertTrue(channel.recorded.none { it.method == "terminals.kill" })
+
+            channel.clearRecorded()
+            channel.respondJson("tasks.removeWorktree", """{"task":$task}""")
+            answer()
+            assertEquals(
+                listOf("tasks.removeWorktree", "terminals.kill"),
+                channel.recorded.map { it.method }.filter { it == "tasks.removeWorktree" || it == "terminals.kill" },
+            )
+        } finally {
+            host.stop()
+        }
+    }
 
     @Test
     fun `a discard that loses work asks first and sends back what was shown`() = runBlocking {

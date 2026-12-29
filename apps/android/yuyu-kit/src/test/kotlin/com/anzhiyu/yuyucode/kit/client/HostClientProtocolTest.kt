@@ -849,7 +849,7 @@ class HostClientProtocolTest {
         assertEquals(JsonNull, anchorNoPage["tag"])
 
         // marketplace.mcp and marketplace.skills require explicit version: null.
-        client.setMarketServers(
+        client.editMarketServers(
             listOf(
                 MarketServer(
                     id = "manual:12345678-1234-1234-1234-1234567890ab",
@@ -862,11 +862,12 @@ class HostClientProtocolTest {
                 ),
             ),
         )
-        val serverObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["mcp"]!!.jsonArray[0].jsonObject
+        val serverObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["mcpEdit"]!!
+            .jsonObject["put"]!!.jsonArray.single().jsonObject
         assertEquals(JsonNull, serverObj["version"])
         assertEquals("all", serverObj.str("agents"))
 
-        client.setMarketSkills(
+        client.editMarketSkills(
             listOf(
                 MarketSkill(
                     id = "local:12345678-1234-1234-1234-1234567890ab",
@@ -879,7 +880,8 @@ class HostClientProtocolTest {
                 ),
             ),
         )
-        val skillObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["skills"]!!.jsonArray[0].jsonObject
+        val skillObj = channel.lastRequest!!.params["patch"]!!.jsonObject["marketplace"]!!.jsonObject["skillsEdit"]!!
+            .jsonObject["put"]!!.jsonArray.single().jsonObject
         assertEquals(JsonNull, skillObj["version"])
         assertEquals(listOf(JsonPrimitive("claude-code")), skillObj["agents"]!!.jsonArray.toList())
     }

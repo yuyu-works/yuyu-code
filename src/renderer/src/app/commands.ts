@@ -43,7 +43,11 @@ import {
   hydrateSessionSummaryResult,
 } from '@renderer/stores/archived-sessions'
 import { landArtifact } from '@renderer/stores/artifact-walk'
-import { refreshAllArtifacts, useArtifactsStore } from '@renderer/stores/artifacts'
+import {
+  artifactListShown,
+  refreshAllArtifacts,
+  useArtifactsStore,
+} from '@renderer/stores/artifacts'
 import { openBotTask } from '@renderer/stores/bot-panel'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConnectionStore } from '@renderer/stores/connection'
@@ -168,7 +172,7 @@ export function useAppCommands(): void {
       stop()
     }
 
-    const attachWatchers = (): void => {
+    const attachWatchers = (watchArtifacts: boolean): void => {
       if (stopWatching) return
       let lastNavKey = viewNavigationKey(useViewStore.getState())
       const onHydrationUpdate = (): void => coordinator.notify()
@@ -195,6 +199,11 @@ export function useAppCommands(): void {
           coordinator.cancel()
         }),
       ]
+      // Also read lists for hosts that connect after the initial refresh.
+      if (watchArtifacts) {
+        artifactListShown(true)
+        unsubscribers.push(() => artifactListShown(false))
+      }
       stopWatching = () => {
         for (const unsubscribe of unsubscribers) unsubscribe()
       }
@@ -272,8 +281,8 @@ export function useAppCommands(): void {
         if (artifacts.error !== null || artifacts.hostsFailed.length > 0) return { status: 'error' }
         return { status: 'not_found' }
       },
-      onPendingChange(pending) {
-        if (pending) attachWatchers()
+      onPendingChange(pending, command) {
+        if (pending) attachWatchers(command?.kind === 'open-artifact')
         else detachWatchers()
       },
       onResolve(resolution) {

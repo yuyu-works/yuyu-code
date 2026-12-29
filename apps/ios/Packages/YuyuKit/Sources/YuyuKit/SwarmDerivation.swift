@@ -20,7 +20,10 @@ public enum SwarmMemberColorKey: String, Codable, Hashable, Sendable, CaseIterab
 }
 
 /// Pending approval request owned by a Swarm member's Kettu session.
-public struct SwarmPendingApproval: Codable, Hashable, Sendable {
+public struct SwarmPendingApproval: Codable, Hashable, Sendable, Identifiable {
+  // Entry IDs (including "pending") are local to the session. Both IDs can contain dashes.
+  public var id: String { "ask-\(sessionId.utf8.count):\(sessionId)-\(entryId)" }
+
   public var memberName: String
   public var sessionId: String
   public var entryId: String
@@ -1139,20 +1142,22 @@ public func deriveSwarmLanes(
       prevOwnTs = ts
     }
 
-    if let activeApproval = approvalsByMember[memberKey]?.first {
+    let memberApprovals = approvalsByMember[memberKey] ?? []
+    for activeApproval in memberApprovals {
       let requestedAt =
         activeApproval.requestedAt.isFinite ? activeApproval.requestedAt : (now - SwarmTimeline.unpromptedFallbackMs)
       if let stallIdx = openStallIndex {
         let stallEnd = max(tasks[stallIdx].task.start, min(now, requestedAt))
         tasks[stallIdx].task.end = stallEnd
         lastBlockEnd = stallEnd
+        openStallIndex = nil
       }
       let rawStart = lastBlockEnd.map { max($0, requestedAt) } ?? requestedAt
       let start = min(now, rawStart)
       tasks.append(
         InternalTask(
           task: SwarmLaneTask(
-            id: "ask-\(activeApproval.sessionId)-\(activeApproval.entryId)",
+            id: activeApproval.id,
             agentId: member.name,
             title: activeApproval.title.isEmpty ? member.name : activeApproval.title,
             status: .waiting,
@@ -1162,6 +1167,8 @@ public func deriveSwarmLanes(
             approval: activeApproval),
           agentKey: memberKey,
           endPost: nil))
+    }
+    if !memberApprovals.isEmpty {
       needsYouCount += 1
     } else if member.state == .working {
       let trigger = findTrigger(afterSeq: prevOwnSeq, beforeSeq: nil)

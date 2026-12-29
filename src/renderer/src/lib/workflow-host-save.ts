@@ -1,6 +1,8 @@
 // Only a local desktop can assume the workflow parser in this build. A browser's
 // primary host is remote even though the editor addresses it with a null host id.
 
+import { portErrorCode } from '@shared/port-rpc'
+import type { WorkflowSaveParams, WorkflowSaveResult } from '@shared/workflow'
 import { prepareWorkflowYamlForHost, type HostWorkflowYamlResult } from '@shared/workflow-parallel'
 import { toast } from '@renderer/components/ui/toast'
 import { i18n } from '@renderer/lib/i18n'
@@ -19,6 +21,21 @@ export function hostVersionOf(hostId: string | null): string | null | undefined 
   }
   if (!isWeb) return null
   return useWebHostStore.getState().host?.version || undefined
+}
+
+/** Only a definite validation rejection precedes the write. Never replay an uncertain save. */
+export async function saveWorkflowCopy(
+  save: (params: WorkflowSaveParams) => Promise<WorkflowSaveResult>,
+  text: string,
+  approve: boolean,
+): Promise<WorkflowSaveResult> {
+  try {
+    return await save({ text, approve })
+  } catch (error) {
+    // Preview can supply a temporary step ID that the host requires in the file itself.
+    if (!approve || portErrorCode(error) !== 'invalid_params') throw error
+    return save({ text, approve: false })
+  }
 }
 
 /** Keep publication requirements separate from the target computer's supported YAML. */

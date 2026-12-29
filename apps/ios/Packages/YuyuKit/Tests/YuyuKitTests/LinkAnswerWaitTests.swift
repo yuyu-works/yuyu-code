@@ -67,4 +67,37 @@ struct LinkAnswerWaitTests {
     #expect(!wait.busy)
     #expect(failures == 1)
   }
+
+  @Test func aReceiptAfterTimeoutDoesNotCompleteAnotherTap() throws {
+    let request = BotWorkRequestEntry(
+      id: "entry", workSessionId: "session",
+      permission: PendingPermission(
+        requestId: "request", options: [.init(id: "yes", name: "Open", kind: .allowOnce)],
+        elicitation: .url(server: "service", message: "Review", url: "https://example.org/start"))
+    ).syntheticToolEntry
+    var answered = request
+    answered.permission = nil
+    answered.permissionResult = .answered(optionId: "yes", kind: .allowOnce)
+    let wait = LinkAnswerWait()
+    let firstId = wait.begin(connected: { true }, expired: {})
+    let first = try #require(firstId)
+    wait.startDeadline(first, timeout: .zero)
+    #expect(!wait.current(first))
+    #expect(!wait.allowed)
+    #expect(!wait.canReopen(request, answer: answered))
+    let retryId = wait.begin(connected: { true }, expired: {})
+    let retry = try #require(retryId)
+    #expect(!wait.finish(first, allowed: true))
+    #expect(wait.allowed)
+    #expect(!wait.canReopen(request, answer: answered))
+    #expect(wait.current(retry))
+    #expect(wait.finish(retry))
+    #expect(wait.allowed)
+    #expect(!wait.busy)
+    #expect(wait.canReopen(request, answer: answered))
+    answered.permissionResult = .answered(optionId: "another", kind: .allowOnce)
+    #expect(!wait.canReopen(request, answer: answered))
+    answered.permissionResult = .withdrawn
+    #expect(!wait.canReopen(request, answer: answered))
+  }
 }

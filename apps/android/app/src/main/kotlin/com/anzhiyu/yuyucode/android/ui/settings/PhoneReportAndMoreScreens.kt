@@ -67,6 +67,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YouSubPage
 import com.anzhiyu.yuyucode.android.system.AppUpdateState
 import com.anzhiyu.yuyucode.android.system.CrashReports
+import com.anzhiyu.yuyucode.android.system.DiagnosticText
 import com.anzhiyu.yuyucode.android.system.MAX_REPORT_SCREENSHOTS
 import com.anzhiyu.yuyucode.android.system.ReportScreenshotAttachment
 import com.anzhiyu.yuyucode.android.system.ReportScreenshotError
@@ -1219,7 +1220,7 @@ private fun PhoneReportForm(
         withContext(Dispatchers.IO) {
             hasCrashFile = crashFile.exists()
             crashPreview = if (crashFile.exists()) {
-                runCatching { crashFile.readLines().take(18).joinToString("\n") }.getOrNull()
+                runCatching { DiagnosticText.crash(crashFile.readText()).lines().take(18).joinToString("\n") }.getOrNull()
             } else {
                 null
             }
@@ -1246,12 +1247,14 @@ private fun PhoneReportForm(
             if (withCrash && crashFile.exists()) {
                 appendLine()
                 appendLine("--- Last Crash ---")
-                appendLine(runCatching { crashFile.readText().take(6000) }.getOrDefault(""))
+                appendLine(runCatching { DiagnosticText.crash(crashFile.readText()).take(6000) }.getOrDefault(""))
             }
             if (withDeviceLog && appLogFile.exists()) {
                 appendLine()
                 appendLine("--- Recent App Log ---")
-                appendLine(runCatching { appLogFile.readLines().takeLast(80).joinToString("\n") }.getOrDefault(""))
+                appendLine(runCatching {
+                    DiagnosticText.log(appLogFile.readText()).trimEnd().lines().takeLast(80).joinToString("\n")
+                }.getOrDefault(""))
             }
         }
     }
@@ -1357,8 +1360,8 @@ private fun PhoneReportForm(
                     }
                     val fullDesc = buildString {
                         append(trimmed)
-                        if (hostTarget != null) {
-                            append("\n\nLogs from ${hostTarget.second.name}: $hostRefId")
+                        if (hostRefId != null) {
+                            append("\n\nComputer logs: ${DiagnosticText.masked(hostRefId)}")
                         }
                     }
                     val phoneId = app.account.submitReport(

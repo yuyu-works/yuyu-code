@@ -237,9 +237,9 @@ it('lets a wrapped command and its final directory scroll with the whole request
   styles.append(sheet)
   onTestFinished(() => sheet.remove())
 
-  expect(scope.querySelector('code')?.textContent).not.toContain('last-directory')
+  expect(scope.querySelector('.k-ib-ask__code')?.textContent).not.toContain('last-directory')
   fireEvent.click(reveal)
-  const code = scope.querySelector('code')
+  const code = scope.querySelector('.k-ib-ask__code')
   assert(code, 'Expected the revealed command')
   expect(code.textContent).toContain(command)
   const style = getComputedStyle(code)

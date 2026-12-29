@@ -330,6 +330,181 @@ describe('a draft whose send timed out', () => {
     expect(app.readPendingSend('s1')?.requestId).toBe(made.pending.requestId)
   })
 
+  it('checks a slow local send in the background and removes only the original block', async () => {
+    const app = await openApp()
+    const start = Date.now()
+    const request = vi.fn(async () =>
+      Date.now() - start >= 30_000 ? { sent: true } : { sent: false, pending: true },
+    )
+    vi.stubGlobal('window', { ...window, kettu: { ...window.kettu, agents: { request } } })
+    const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    const onArrived = vi.fn()
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', null, made, TIMEOUT, onArrived)
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(request).toHaveBeenCalledTimes(4)
+    expect(app.pendingSendStateOf('s1')).toBe('unconfirmed')
+    app.writeDraft('s1', 'Ship it\n\nNext message')
+
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(app.readDraft('s1')).toBe('Next message')
+    expect(app.readPendingSend('s1')).toBeNull()
+    expect(onArrived).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(5)
+    const { requestId } = made.pending
+    for (const call of request.mock.calls) {
+      expect(call).toEqual(['sessions.checkSend', { scope: 's1', requestId }])
+    }
+  })
+
+  it.each([
+    ['Ship it', 'Ship it'],
+    ['Ship it\n\nUpdated notes', 'Updated notes'],
+  ])('tracks only the block returned above a newer draft: %s', async (next, expected) => {
+    const app = await openApp()
+    const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    app.writeDraft('s1', 'Ship it\n\nNotes')
+    app.keepDraftSend('s1', 'other', made, TIMEOUT)
+    if (next === 'Ship it') app.writeDraft('s1', '')
+    app.writeDraft('s1', next)
+    arrived.add(made.pending.requestId)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(app.readPendingSend('s1')).toBeNull()
+    expect(app.readDraft('s1')).toBe(expected)
+  })
+
+  it('keeps retyped words between the first check after restart and a reconnect', async () => {
+    const { requestId } = await timedOutSend('Ship it')
+    await vi.advanceTimersByTimeAsync(40 * 60_000)
+    const app = await openApp()
+    app.watchDraftSend('s1', 'other')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(app.pendingSendStateOf('s1')).toBe('unconfirmed')
+    app.writeDraft('s1', '')
+    app.writeDraft('s1', 'Ship it')
+    arrived.add(requestId)
+    app.watchDraftSend('s1', 'other')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(app.readPendingSend('s1')).toBeNull()
+    expect(app.readDraft('s1')).toBe('Ship it')
+  })
+
+  it('keeps a replacement typed before closing the app even when its words match', async () => {
+    const { app, requestId } = await timedOutSend('Ship it')
+    app.writeDraft('s1', '')
+    app.writeDraft('s1', 'Ship it')
+    await vi.advanceTimersByTimeAsync(40 * 60_000)
+    const reopened = await openApp()
+    expect(reopened.readPendingSend('s1')?.requestId).toBe(requestId)
+    arrived.add(requestId)
+    reopened.watchDraftSend('s1', 'other')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(reopened.readPendingSend('s1')).toBeNull()
+    expect(reopened.readDraft('s1')).toBe('Ship it')
+  })
+
+  it('keeps the short local check window for sends without a tracked draft', async () => {
+    const app = await openApp()
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const start = Date.now()
+    const request = vi.fn(async () =>
+      Date.now() - start >= 30_000 ? { sent: true } : { sent: false, pending: true },
+    )
+    vi.stubGlobal('window', { ...window, kettu: { ...window.kettu, agents: { request } } })
+    await expect(
+      sendOnce({
+        place: 'bot-handoff',
+        hostId: null,
+        scope: 'bot-1',
+        sent: 'Ship it',
+        send: () => Promise.reject(TIMEOUT),
+        onArrived: () => app.clearArrived('s1', app.taken('Ship it')),
+      }),
+    ).rejects.toBe(TIMEOUT)
+    await vi.advanceTimersByTimeAsync(25_000)
+    app.writeDraft('s1', 'Ship it')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(app.readDraft('s1')).toBe('Ship it')
+    expect(request).toHaveBeenCalledTimes(4)
+  })
+
+  it('bounds background receipt checks even when a local send stays pending', async () => {
+    const app = await openApp()
+    const request = vi.fn(async () => ({ sent: false, pending: true }))
+    vi.stubGlobal('window', { ...window, kettu: { ...window.kettu, agents: { request } } })
+    const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', null, made, TIMEOUT)
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    const count = request.mock.calls.length
+    expect(count).toBeGreaterThan(4)
+    expect(count).toBeLessThanOrEqual(35)
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(request).toHaveBeenCalledTimes(count)
+    expect(app.readPendingSend('s1')).toMatchObject({
+      requestId: made.pending.requestId,
+      unconfirmed: true,
+    })
+  })
+
+  it('stops background checks when the host is no longer processing the send', async () => {
+    const app = await openApp()
+    const start = Date.now()
+    const request = vi.fn(async () => ({ sent: false, pending: Date.now() - start < 30_000 }))
+    vi.stubGlobal('window', { ...window, kettu: { ...window.kettu, agents: { request } } })
+    const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', null, made, TIMEOUT)
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(request).toHaveBeenCalledTimes(5)
+    expect(app.readDraft('s1')).toBe('Ship it')
+    expect(app.pendingSendStateOf('s1')).toBe('unconfirmed')
+  })
+
+  it('checks a remote send once on return after polling expired without sending it again', async () => {
+    const { app, requestId } = await timedOutSend('Ship it')
+    await vi.advanceTimersByTimeAsync(40 * 60_000)
+    expect(app.pendingSendStateOf('s1')).toBe('unconfirmed')
+    arrived.add(requestId)
+    const count = asked.length
+    const reopened = await openApp()
+    reopened.watchDraftSend('s1', 'other')
+    reopened.watchDraftSend('s1', 'other')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(asked.slice(count)).toEqual([requestId])
+    expect(reopened.readDraft('s1')).toBe('')
+    expect(reopened.readPendingSend('s1')).toBeNull()
+  })
+
+  it.each(['before', 'during'])(
+    'keeps the same words typed again %s a late receipt check',
+    async (when) => {
+      const { app, requestId } = await timedOutSend('Ship it')
+      await vi.advanceTimersByTimeAsync(40 * 60_000)
+      arrived.add(requestId)
+      if (when === 'during') app.watchDraftSend('s1', 'other')
+      app.writeDraft('s1', '')
+      app.writeDraft('s1', 'Ship it')
+      if (when === 'before') app.watchDraftSend('s1', 'other')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(app.readPendingSend('s1')).toBeNull()
+      expect(app.readDraft('s1')).toBe('Ship it')
+    },
+  )
+
+  it('ignores a late receipt when a new send has replaced the old one', async () => {
+    const { app, requestId } = await timedOutSend('Ship it')
+    await vi.advanceTimersByTimeAsync(40 * 60_000)
+    arrived.add(requestId)
+    app.watchDraftSend('s1', 'other')
+    app.dismissPendingSend('s1')
+    const next = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    app.keepDraftSend('s1', 'other', next, TIMEOUT)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(app.readPendingSend('s1')?.requestId).toBe(next.pending.requestId)
+    expect(app.readDraft('s1')).toBe('Ship it')
+  })
+
   it('stops polling a local host after bounded checks, marks unconfirmed while keeping requestId for safe retry, and lets the user dismiss (#11278)', async () => {
     const app = await openApp()
     const made = app.draftSend('s1', 's1', app.taken('Ship locally'), ['opus'])
@@ -352,12 +527,12 @@ describe('a draft whose send timed out', () => {
     expect(retried.again).toBe(true)
     expect(retried.pending.requestId).toBe(made.pending.requestId)
 
-    // Reloading does not restart endless polling for an already unconfirmed send.
+    // Reloading asks once without restarting the polling window.
     const countAfterGiveUp = asked.length
     const reloaded = await openApp()
     reloaded.watchDraftSend('s1', null)
     await vi.advanceTimersByTimeAsync(25_000)
-    expect(asked.length).toBe(countAfterGiveUp)
+    expect(asked.slice(countAfterGiveUp)).toEqual([made.pending.requestId])
     expect(reloaded.readPendingSend('s1')).toMatchObject({
       requestId: made.pending.requestId,
       unconfirmed: true,

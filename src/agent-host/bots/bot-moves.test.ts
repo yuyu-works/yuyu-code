@@ -856,6 +856,47 @@ describe('moving a Bot to another computer', () => {
     await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
   })
 
+  it.each([false, true])('keeps a damaged move paused locally (was paused: %s)', async (paused) => {
+    if (paused) await studio.bots.setPaused(BOT, true)
+    await loseReply()
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const file = path.join(dir, 'move-out.json')
+    await writeFile(file, '{')
+    studio = await restart(studio, 'laptop')
+    const held = await studio.bots.get(BOT)
+    expect(held.paused).toBe(true)
+    expect(held.pendingMove).toBeUndefined()
+    expect(held.damagedMove).toEqual(expect.any(String))
+    await expect(studio.bots.setPaused(BOT, false)).rejects.toThrow()
+    await expect(studio.bots.keepHere(BOT, held.damagedMove!, false)).rejects.toThrow()
+
+    await writeFile(file, 'truncated')
+    await expect(studio.bots.keepHere(BOT, held.damagedMove!, true)).rejects.toThrow()
+    const ticket = (await studio.bots.get(BOT)).damagedMove!
+    const save = vi.spyOn(studio.bots['storage'], 'saveBotConfig')
+    save.mockRejectedValueOnce(new Error('Disk busy'))
+    try {
+      await expect(studio.bots.keepHere(BOT, ticket, true)).rejects.toThrow('Disk busy')
+    } finally {
+      save.mockRestore()
+    }
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    expect(await readFile(file, 'utf8')).toBe('truncated')
+    await studio.bots.keepHere(BOT, ticket, true)
+    await expect(studio.bots.keepHere(BOT, ticket, true)).rejects.toThrow()
+    const copies = (await readdir(dir)).filter((name) => name.startsWith('move-out.json.damaged-'))
+    expect(copies).toHaveLength(1)
+    expect(await readFile(path.join(dir, copies[0]!), 'utf8')).toBe('truncated')
+    expect((await laptop.bots.get(BOT)).paused).toBe(paused)
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    studio = await restart(studio, 'laptop')
+    const restored = await studio.bots.get(BOT)
+    expect(restored.paused).toBe(true)
+    expect(restored.pendingMove).toBeUndefined()
+    expect(restored.damagedMove).toBeUndefined()
+    expect((await studio.bots.setPaused(BOT, false)).paused).toBe(false)
+  })
+
   it('reserves resume for a move decision after a restart', async () => {
     await loseReply()
     studio = await restart(studio, 'laptop')

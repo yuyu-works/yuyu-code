@@ -55,6 +55,8 @@ describe('serverName', () => {
     expect(serverName('io.github.miroapp/mcp-server', [], 'Miro')).toBe('miro')
     expect(serverName('io.github.miroapp/mcp-server', [])).toBe('miroapp')
     expect(serverName('io.github.mapbox/mcp-server', [], 'Mapbox')).toBe('mapbox')
+    expect(serverName('com.acme/mcp--server', [], 'Acme Docs')).toBe('acme-docs')
+    expect(serverName('com.acme/mcp.server', [])).toBe('acme')
     // Non-ASCII or generic fallback titles still fall back to the vendor namespace.
     expect(serverName('com.acme/mcp', [], 'MCP Server')).toBe('acme')
     expect(serverName('com.acme/mcp', [], '本地服务')).toBe('acme')

@@ -1385,7 +1385,6 @@ function CircuitBreakerCard({
   need: Extract<TaskNeed, { kind: 'circuit_breaker' }>
 }) {
   const { t } = useTranslation('tasks')
-  const [stopping, setStopping] = useState(false)
   const isRounds = need.reason === 'max_rounds'
   const defaultAmount = isRounds ? DEFAULT_EXTEND_ROUNDS : DEFAULT_EXTEND_DURATION_MINUTES
   const maxAmount = isRounds ? MAX_WORKFLOW_ROUNDS : MAX_WORKFLOW_DURATION_MINUTES
@@ -1418,10 +1417,14 @@ function CircuitBreakerCard({
       error={error}
       footer={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => setStopping(true)}>
-            {t('menu.cancel')}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => void run(() => host('tasks.cancel', { taskId: view.id }))}
+          >
+            {t('menu.cancelConfirm')}
           </Button>
-          <CancelTaskDialog open={stopping} onOpenChange={setStopping} task={view} />
           <Button
             size="sm"
             variant="outline"

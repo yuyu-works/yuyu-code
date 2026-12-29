@@ -12,7 +12,7 @@ import {
   READ_ONLY_HOST_SETTING_KEYS,
   readOnlyHostKeys,
   splitSettingsPatch,
-  withHostSettings,
+  withReportedHostSettings,
   type HostAdminEvent,
   type HostSettingsPart,
 } from '@shared/remote/host-admin'
@@ -156,7 +156,7 @@ export class WebSettings {
 
   /** The file as it stands now, with the defaults for the host's part until it comes. */
   current(): SettingsFile {
-    return this.host ? withHostSettings(this.client, this.host) : this.client
+    return this.host ? withReportedHostSettings(this.client, this.host) : this.client
   }
 
   /**

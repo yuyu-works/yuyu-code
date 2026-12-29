@@ -116,6 +116,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
@@ -1461,7 +1462,9 @@ fun SessionScreen(
         }
         val matchingBotWorkRequest = remember(
             botHomeState?.botRequests,
+            host.id,
             sessionRef.sessionId,
+            botSessionRef?.botId,
             botSessionRef?.requestId,
         ) {
             if (isBotWorkSession && botHomeState != null) {
@@ -1469,6 +1472,8 @@ fun SessionScreen(
                     requests = botHomeState.botRequests,
                     workSessionId = sessionRef.sessionId,
                     explicitRequestId = botSessionRef?.requestId,
+                    workHostId = host.id,
+                    botId = botSessionRef?.botId,
                 )
             } else {
                 null
@@ -1834,8 +1839,13 @@ fun SessionScreen(
                                         } else if (kettuEv != null) {
                                             YuyuEventLine(
                                                 entry = entry.entry,
-                                                onOpenSession = { targetSid ->
-                                                    onNavigate(AppRoute.Session(SessionRef(host.id, targetSid)))
+                                                currentHostId = host.id,
+                                                onOpenSession = { ref ->
+                                                    if (ref.hostId == host.id || app.hostById(ref.hostId) != null) {
+                                                        onNavigate(AppRoute.Session(ref))
+                                                    } else {
+                                                        app.showToast(YuyuStrings.t("Target computer is not paired on this device."))
+                                                    }
                                                 },
                                             )
                                         } else {
@@ -2839,6 +2849,10 @@ fun SessionScreen(
                                                         payload = payload,
                                                         fallbackClient = fallbackHost?.client,
                                                         fallbackSessionId = route.fallbackSessionId,
+                                                        botWork = botWorkReplyRoute(
+                                                            host, sessionRef.sessionId, pairedBotHomeHost, req,
+                                                            botSessionRef, matchingBotWorkRequest, route,
+                                                        ),
                                                         onRestrictedFailure = {
                                                             botWorkDirectRestricted = true
                                                         },

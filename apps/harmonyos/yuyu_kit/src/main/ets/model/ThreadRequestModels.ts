@@ -729,11 +729,26 @@ export type GenUiStatus = 'waiting' | 'submitted' | 'dismissed' | 'expired' | 'a
 export type GenUiStateScalar = string | number | boolean | null | string[];
 export type GenUiStateMap = Record<string, GenUiStateScalar>;
 
+// The host supports only scalars and string lists. Keep valid sibling fields on older cards.
+export function genUiStateValues(state: GenUiStateMap): GenUiStateMap {
+  const values: GenUiStateMap = {};
+  for (const key of Object.keys(state)) {
+    if (key === '__proto__' || key === 'prototype' || key === 'constructor') continue;
+    const value = state[key];
+    if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
+      (typeof value === 'number' && Number.isFinite(value)) ||
+      (Array.isArray(value) && value.every((item: string): boolean => typeof item === 'string'))) {
+      values[key] = value;
+    }
+  }
+  return values;
+}
+
 export function parseGenUiStateJson(json: string): GenUiStateMap {
   try {
     const parsed: Object = JSON.parse(json) as Object;
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as GenUiStateMap;
+      return genUiStateValues(parsed as GenUiStateMap);
     }
   } catch { /* ignore */ }
   return {};
@@ -1496,6 +1511,7 @@ export type FromYuyuEventKind =
   | 'file_access_reopened'
   | 'file_access_allowed'
   | 'work_asks'
+  | 'work_stall'
   | 'decision_answer'
   | 'decision_undo'
   | 'inbox_answer'
@@ -1511,6 +1527,9 @@ export interface FromYuyuEvent {
   version?: string;
   label?: string;
   ask?: FromWorkAskKind;
+  minutes?: number;
+  sessionId?: string;
+  hostId?: string;
   decisionId?: string;
   answer?: DecisionAnswerKind;
   optionId?: string;
@@ -1541,7 +1560,8 @@ export function isKettuDividerEvent(event: FromYuyuEvent | undefined): boolean {
 
 export function isKettuInlineEvent(event: FromYuyuEvent | undefined): boolean {
   if (event === undefined || isKettuDividerEvent(event)) return false;
-  return event.kind === 'work_asks' || event.kind === 'resumed' ||
+  return event.kind === 'work_asks' || event.kind === 'work_stall' ||
+    event.kind === 'other' || event.kind === 'resumed' ||
     event.kind === 'decision_answer' || event.kind === 'decision_undo' ||
     event.kind === 'inbox_answer';
 }

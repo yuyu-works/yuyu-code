@@ -45,7 +45,8 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { KETTU_TOOLS } from '../acp/agy-tools'
+import { KETTU_TOOLS } from '@shared/yuyu/joined-tools'
+import { ownToolAction } from './own-tool'
 import { embeddedTextRef } from '../embedded-text'
 import { SERVICE_NAME } from '../service-name'
 import { guideBlock } from '../guide/guide'
@@ -161,31 +162,12 @@ interface PendingPrompt {
   reject(error: Error): void
 }
 
-/**
- * Display-only built-in MCP identity for OpenCode permission requests: matches only when
- * configured MCP servers uniquely resolve `<server>_<tool>` to the built-in server and `<tool>`
- * is in `KETTU_TOOLS`.
- */
-function builtinDisplayMcpTool(
-  action: string,
-  mcpServerNames: readonly string[] | null,
-): { server: string; tool: string } | undefined {
-  if (!mcpServerNames || mcpServerNames.length === 0) return undefined
-  const matches = mcpServerNames.filter((name) => name !== '' && action.startsWith(`${name}_`))
-  if (matches.length !== 1 || matches[0] !== SERVICE_NAME) return undefined
-  const tool = action.slice(SERVICE_NAME.length + 1)
-  if (!KETTU_TOOLS.has(tool)) return undefined
-  return { server: SERVICE_NAME, tool }
-}
-
 interface Session {
   id: string
   cwd: string
   mapper: SessionMapper
   /** The session a subagent runs under; null for one Kettu opened. */
   parentId: string | null
-  /** Configured MCP server names for this session, or null when unavailable. */
-  mcpServerNames: readonly string[] | null
   chosen: Chosen
   turn: Turn | null
   /** Prompt awaiting `streaming()`, so `cancel()` aborts dispatch before `session.turn` exists. */
@@ -202,8 +184,12 @@ interface Session {
   hidden: boolean
   /** Never made on the server: it only lists a folder's options. */
   listed: boolean
-  /** The cards that wait for the user, by OpenCode's id of the request. */
+  /** Cards waiting for the user or sending the answer, by OpenCode's request id. */
   requests: Map<string, AbortController>
+  /** Each in-flight snapshot ignores only the answers received while it was loading. */
+  waitingReads: Set<Set<string>>
+  /** The thread awaiting a folder lookup, only until the request can be shown. */
+  lookups: Map<AbortController, SessionTarget>
   /** The replies of a turn Kettu collects instead of showing. */
   collected: string[] | null
   /** Activity callback for an in-flight `collect` turn. */
@@ -1213,9 +1199,6 @@ export class OpenCodeConnection implements AgentConnection {
       cwd,
       mapper: new SessionMapper(cwd),
       parentId,
-      mcpServerNames: options.mcpServers
-        ? [...new Set(options.mcpServers.map((server) => server.name))]
-        : null,
       chosen: { model: null, agent: null },
       turn: null,
       pendingPrompt: null,
@@ -1226,6 +1209,8 @@ export class OpenCodeConnection implements AgentConnection {
       hidden: options.hidden !== undefined,
       listed: false,
       requests: new Map(),
+      waitingReads: new Set(),
+      lookups: new Map(),
       collected: null,
       collectActivity: null,
       stepModel: null,
@@ -1267,9 +1252,6 @@ export class OpenCodeConnection implements AgentConnection {
   ): Promise<ConfigOption[]> {
     const offer = await this.offer(session.cwd)
     if (!session.hidden) {
-      if (options.mcpServers !== undefined) {
-        session.mcpServerNames = [...new Set(options.mcpServers.map((server) => server.name))]
-      }
       await this.mount(session.cwd, options.mcpServers ?? [])
       await this.instruct(session, options, fresh)
       this.deliver(session.id, {
@@ -2495,6 +2477,8 @@ export class OpenCodeConnection implements AgentConnection {
   /** Asks the user again for what a session still waits on. */
   private async waiting(session: Session): Promise<void> {
     if (session.hidden) return
+    const answered = new Set<string>()
+    session.waitingReads.add(answered)
     try {
       const route = `/api/session/${session.id}`
       const [permissions, forms] = await Promise.all([
@@ -2502,11 +2486,21 @@ export class OpenCodeConnection implements AgentConnection {
         this.api.request<{ data?: FormInfo[] }>('GET', `${route}/form`),
       ])
       if (this.done || this.sessions.get(session.id) !== session) return
+      const needed = (id: string) => !answered.has(id) && !session.requests.has(id)
       for (const request of permissions?.data ?? []) {
-        if (!session.requests.has(request.id)) this.detached(this.ask(session, request))
+        if (answered.has(request.id)) continue
+        const pending = session.requests.get(request.id)
+        if (pending) {
+          const previous = session.lookups.get(pending)
+          const current = this.targets.get(session.id)
+          if (!previous || !current || previous === current) continue
+          pending.abort()
+          session.requests.delete(request.id)
+        }
+        this.detached(this.ask(session, request))
       }
       for (const form of forms?.data ?? []) {
-        if (!session.requests.has(form.id)) this.detached(this.fill(session, form))
+        if (needed(form.id)) this.detached(this.fill(session, form))
       }
     } catch (error) {
       if (!this.done) {
@@ -2515,6 +2509,8 @@ export class OpenCodeConnection implements AgentConnection {
           `Could not read what OpenCode waits for: ${(error as Error).message}`,
         )
       }
+    } finally {
+      session.waitingReads.delete(answered)
     }
   }
 
@@ -2707,7 +2703,6 @@ export class OpenCodeConnection implements AgentConnection {
     if (!parent || parent.hidden || this.sessions.has(data.sessionID)) return
     const child = this.open(data.sessionID, parent.cwd, {}, parent.id)
     child.chosen = { ...parent.chosen }
-    child.mcpServerNames = parent.mcpServerNames
     this.deliver(this.rootOf(parent.id), {
       patches: [],
       effects: [
@@ -2966,12 +2961,29 @@ export class OpenCodeConnection implements AgentConnection {
     session.requests.clear()
   }
 
+  private async submitAnswer(
+    session: Session,
+    id: string,
+    abort: AbortController,
+    send: () => Promise<unknown>,
+  ): Promise<void> {
+    session.requests.set(id, abort)
+    try {
+      await send()
+      for (const answered of session.waitingReads) answered.add(id)
+    } finally {
+      if (session.requests.get(id) === abort) session.requests.delete(id)
+    }
+  }
+
   private answered(session: Session, requestId: string): void {
+    for (const answered of session.waitingReads) answered.add(requestId)
     session.requests.get(requestId)?.abort(new Error('Answered elsewhere'))
     session.requests.delete(requestId)
   }
 
   private async ask(session: Session, request: PermissionRequestInfo): Promise<void> {
+    if (session.requests.has(request.id)) return
     const route = `/api/session/${session.id}/permission/${request.id}/reply`
     const target = this.targets.get(session.id)
     if (!target || session.hidden) {
@@ -2980,9 +2992,6 @@ export class OpenCodeConnection implements AgentConnection {
       await this.api.request('POST', route, { decision: 'reject' }).catch(() => {})
       return
     }
-    const ctx = target.context()
-    const { callId, output } = session.mapper.asked(request, ctx)
-    const entryId = toolEntryId(ctx, callId)
     const saved = (request.save ?? []).filter((pattern) => pattern !== '')
     const options: PermissionOption[] = [
       { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
@@ -3003,18 +3012,43 @@ export class OpenCodeConnection implements AgentConnection {
     ]
     const abort = new AbortController()
     session.requests.set(request.id, abort)
+    let callId: string
     let answer: PermissionAnswer
-    const mcpTool =
-      request.source?.type === 'tool' && !session.mapper.isDirectCall(callId, request.action)
-        ? undefined
-        : builtinDisplayMcpTool(request.action, session.mcpServerNames)
     try {
+      let ownTool: boolean | null = false
+      if (request.action.startsWith(`${SERVICE_NAME}_`)) {
+        session.lookups.set(abort, target)
+        try {
+          ownTool = await ownToolAction(
+            this.api,
+            session.cwd,
+            request.action,
+            this.mounted.get(this.folderKey(session.cwd)),
+            abort.signal,
+            () => this.hooks.log('warn', 'OpenCode MCP list unavailable, using mounted servers'),
+          )
+        } finally {
+          session.lookups.delete(abort)
+        }
+      }
+      if (abort.signal.aborted || this.done || this.targets.get(session.id) !== target) return
+      // Replay may have supplied the call while the folder's servers were loading.
+      const ctx = target.context()
+      const asked = session.mapper.asked(request, ctx)
+      callId = asked.callId
+      const entryId = toolEntryId(ctx, callId)
+      const direct =
+        request.source?.type !== 'tool' || session.mapper.isDirectCall(callId, request.action)
+      const tool = request.action.slice(SERVICE_NAME.length + 1)
+      const mcpTool =
+        ownTool && direct && KETTU_TOOLS.has(tool) ? { server: SERVICE_NAME, tool } : undefined
       answer = await target.requestPermission(
         {
           toolCallId: callId,
           toolEntryId: entryId,
-          output,
+          output: asked.output,
           options,
+          ownTool,
           ...(mcpTool ? { mcpTool } : {}),
         },
         abort.signal,
@@ -3034,7 +3068,8 @@ export class OpenCodeConnection implements AgentConnection {
           : 'once'
     const note = picked !== 'cancelled' && decision === 'reject' ? picked.note?.trim() : undefined
     try {
-      await this.call('POST', route, { decision, ...(note ? { message: note } : {}) })
+      const body = { decision, ...(note ? { message: note } : {}) }
+      await this.submitAnswer(session, request.id, abort, () => this.call('POST', route, body))
     } catch (error) {
       this.hooks.log('warn', `OpenCode did not take the answer: ${(error as Error).message}`)
       return
@@ -3046,13 +3081,13 @@ export class OpenCodeConnection implements AgentConnection {
 
   private async fill(session: Session, form: FormInfo): Promise<void> {
     const route = `/api/session/${session.id}/form/${form.id}`
-    const cancel = (): Promise<unknown> => this.api.request('DELETE', route).catch(() => {})
+    const cancel = (): Promise<unknown> => this.api.request('DELETE', route)
     const target = this.targets.get(session.id)
     const questions = formQuestions(form)
     const elicitation = questions ? null : formElicitation(form)
     if (!target || session.hidden || (!questions && !elicitation)) {
       if (target && !session.hidden) this.hooks.ignored(session.id, `form ${form.title}`)
-      await cancel()
+      await cancel().catch(() => {})
       return
     }
     const toolId = form.metadata?.tool?.id
@@ -3117,13 +3152,15 @@ export class OpenCodeConnection implements AgentConnection {
     let sent = false
     if (given) {
       try {
-        await this.call('POST', `${route}/reply`, { answer: given })
+        await this.submitAnswer(session, form.id, abort, () =>
+          this.call('POST', `${route}/reply`, { answer: given }),
+        )
         sent = true
       } catch (error) {
         this.hooks.log('warn', `OpenCode did not take the answer: ${(error as Error).message}`)
       }
     }
-    if (!sent) await cancel()
+    if (!sent) await this.submitAnswer(session, form.id, abort, cancel).catch(() => {})
     if (toolId) return
     const current = this.targets.get(session.id)
     if (current) current.apply(session.mapper.settle(callId, sent, current.context()))

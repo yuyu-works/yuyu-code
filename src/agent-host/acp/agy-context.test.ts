@@ -243,7 +243,7 @@ describe('agy-context', () => {
       { name: 'one', description: 'First', inputSchema: { type: 'object' } },
       { name: 'two', description: 'Second', inputSchema: { type: 'object' } },
     ])
-    expect(listCalls).toBe(3)
+    expect(listCalls).toBe(5)
     expect(result.mcpServers).toEqual([{ name: 'paged-http', tokens: expected }])
     expect(logs.some((msg) => msg.includes('paged-http'))).toBe(true)
     expect(

@@ -1056,18 +1056,6 @@ function prepareAll(db: DatabaseSync) {
     deleteCommentAt: sql(
       'DELETE FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND n = ?',
     ),
-    markCommentsSent: sql(
-      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL',
-    ),
-    markCommentSent: sql(
-      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND session_id IS NULL AND sent_at IS NULL',
-    ),
-    markCommentSentAt: sql(
-      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND n = ? AND created_at = ? AND session_id IS NULL AND sent_at IS NULL',
-    ),
-    hasUnsentComment: sql(
-      'SELECT 1 AS has_unsent FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL LIMIT 1',
-    ),
     lastSentComment: sql(
       'SELECT sent_at, sent_to FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NOT NULL ORDER BY sent_at DESC, n DESC LIMIT 1',
     ),
@@ -3340,9 +3328,14 @@ export class ThreadDb {
   }
 
   /** An artifact's threads, oldest first; one in Recently deleted keeps them for the user. */
-  artifactThreads({ id, project, accountId }: ArtifactCalls['threads']['params']): CommentThread[] {
+  artifactThreads({
+    id,
+    project,
+    accountId,
+    live,
+  }: ArtifactCalls['threads']['params']): CommentThread[] {
     return this.must((sql) => {
-      this.artifactIn(sql, id, project, project !== null, accountId ?? null)
+      this.artifactIn(sql, id, project, live === true || project !== null, accountId ?? null)
       const comments = new Map<string, Row[]>()
       for (const row of sql.commentsOf.all(id)) {
         const list = comments.get(String(row.thread_id))
@@ -3468,13 +3461,9 @@ export class ThreadDb {
       this.transaction(db, () => {
         this.artifactIn(sql, p.id, null, true, p.accountId ?? null)
         return markThreadsSentInDb(
+          this.batchStatements(db),
           {
             assertThread: (t) => void this.threadRow(sql, p.id, t),
-            markCommentSentAt: (at, s, a, t, n, ca) =>
-              void sql.markCommentSentAt.run(at, s, a, t, n, ca),
-            markCommentSent: (at, s, a, t, n) => void sql.markCommentSent.run(at, s, a, t, n),
-            markCommentsSent: (at, s, a, t) => void sql.markCommentsSent.run(at, s, a, t),
-            hasUnsentComment: (a, t) => sql.hasUnsentComment.get(a, t) !== undefined,
             setSent: (at, to, a, t) => void sql.setSent.run(at, to, a, t),
           },
           p,
@@ -3556,12 +3545,6 @@ export class ThreadDb {
           threadRow: (aid, tid) => this.threadRow(sql, aid, tid),
           threadNow: (aid, tid) => this.threadNow(sql, aid, tid),
           commentAt: (aid, tid, n) => sql.commentAt.get(aid, tid, n),
-          markCommentSentAt: (at, sid, aid, tid, n, cat) =>
-            void sql.markCommentSentAt.run(at, sid, aid, tid, n, cat),
-          markCommentSent: (at, sid, aid, tid, n) =>
-            void sql.markCommentSent.run(at, sid, aid, tid, n),
-          markCommentsSent: (at, sid, aid, tid) => void sql.markCommentsSent.run(at, sid, aid, tid),
-          hasUnsentComment: (aid, tid) => sql.hasUnsentComment.get(aid, tid) !== undefined,
           transaction: (run) => this.transaction(db, run),
           fail: (msg, code) => new ThreadDbError(msg, code),
         },

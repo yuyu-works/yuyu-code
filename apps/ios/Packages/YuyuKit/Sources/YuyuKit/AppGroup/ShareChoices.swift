@@ -1,5 +1,25 @@
 import Foundation
 
+extension PendingShare {
+  /// Older extensions saved the registration but not the login. Compare the paired computer's
+  /// last snapshot before the share with its live list. A display name cannot identify a login.
+  public func restoredProjectLogin(
+    on hostId: String, owner: String?, previous: (savedAt: Date, agents: [AgentStatus])?, live: [AgentStatus]
+  ) -> String? {
+    guard action == .draft, agentAccountID == nil, belongs(to: owner),
+      case .newSession(hostId, _, let agent?) = destination,
+      let previous, previous.savedAt <= sharedAt
+    else { return nil }
+    let original = previous.agents.filter { $0.id == agent }
+    let current = live.filter { $0.id == agent }
+    guard original.count == 1, let before = original.first, before.registered == true,
+      current.count == 1, let now = current.first, now.registered == true, now.eligibleForDefault,
+      before.configDir == now.configDir, let login = before.account?.id, !login.isEmpty, now.account?.id == login
+    else { return nil }
+    return login
+  }
+}
+
 /// Where the share extension can put what was shared: a recent session, or a new one in a host's
 /// project, as the app last listed them.
 public struct ShareChoices: Codable, Hashable, Sendable {

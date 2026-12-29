@@ -166,7 +166,7 @@ export interface SettleWorkflowEditorSaveResult {
   readonly state: WorkflowEditorDraftState
   /** Whether this response was accepted (false if stale epoch or superseded by a newer save). */
   readonly applied: boolean
-  /** Whether the save succeeded cleanly without server validation problems (and was applied). */
+  /** Whether the save was applied, including a new unapproved copy with field errors. */
   readonly saved: boolean
   /** Whether unsaved edits still exist relative to the latest saved baseline after settling. */
   readonly stillDirty: boolean
@@ -649,7 +649,8 @@ export function settleWorkflowEditorSave(
   }
 
   const matchesCurrentDraft = state.canonicalYaml === snapshot.canonicalYaml
-  if (problems.length > 0) {
+  const draftCopy = snapshot.asCopy && entry.approval === 'pending' && entry.id !== workflowId
+  if (problems.length > 0 && !draftCopy) {
     const nextState: WorkflowEditorDraftState = {
       ...state,
       inFlightSaves: remainingInFlight,
@@ -680,7 +681,7 @@ export function settleWorkflowEditorSave(
     lastAppliedSaveId: snapshot.requestId,
     inFlightSaves: remainingInFlight.length > 0 ? remainingInFlight : EMPTY_IN_FLIGHT_SAVES,
     entry,
-    serverProblems: matchesCurrentDraft ? EMPTY_PROBLEMS : state.serverProblems,
+    serverProblems: matchesCurrentDraft ? problems : state.serverProblems,
   }
   const stillDirty = isWorkflowEditorDraftDirty(nextState, loadState)
   const shouldNavigateToEntry =

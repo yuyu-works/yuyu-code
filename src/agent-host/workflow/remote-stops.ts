@@ -254,6 +254,7 @@ export class RemoteStopManager {
   private readonly retryAttempts = new Map<string, number>()
 
   private readonly detached = new Map<string, StopOwner>()
+  private readFailed = false
   private recheckTimer?: ReturnType<typeof setTimeout>
 
   constructor(private readonly deps: RemoteStopDeps) {}
@@ -282,16 +283,31 @@ export class RemoteStopManager {
   async load(): Promise<void> {
     const file = this.deps.file
     if (file) {
-      const { stops } = await file.load().catch((error: unknown) => {
-        file.readOnly = true
+      const loaded = await file.load().catch((error: unknown) => {
         this.deps.log('error', `Could not read workflow stops: ${String(error)}`)
-        return { stops: [] }
+        return null
       })
-      // A crash after writing this file but before removing the task leaves both copies.
-      for (const row of stops) {
-        if (!this.deps.tasks.has(row.id)) this.detached.set(row.id, row)
+      this.readFailed = loaded === null
+      if (!loaded) {
+        this.scheduleRecheck()
+        return
       }
-      if (stops.length !== this.detached.size) await this.persist()
+      // A crash after writing this file but before removing the task leaves both copies.
+      for (const row of loaded.stops) {
+        if (this.deps.tasks.has(row.id)) continue
+        const current = this.detached.get(row.id)
+        if (!current) {
+          this.detached.set(row.id, row)
+          continue
+        }
+        // A late creation reply may already have supplied a newer stop for the same session.
+        for (const stop of row.pendingRemoteStops ?? []) {
+          const { hostId, sessionId } = stop
+          if (current.pendingRemoteStops?.some((s) => sameTarget(s, hostId, sessionId))) continue
+          this.upsert(current, stop)
+        }
+      }
+      if (loaded.stops.length !== this.detached.size) await this.persist()
     }
     this.scheduleRecheck()
   }
@@ -300,6 +316,8 @@ export class RemoteStopManager {
   async detach(task: TaskRecord): Promise<boolean> {
     const pendingRemoteStops = task.pendingRemoteStops?.filter((s) => this.valid(task.id, s))
     if (!pendingRemoteStops?.length) return true
+    if (this.readFailed) await this.load()
+    if (this.readFailed || this.deps.isClosed()) return false
     this.detached.set(task.id, { id: task.id, from: task.from, pendingRemoteStops })
     if (await this.persist()) return true
     this.detached.delete(task.id)
@@ -313,6 +331,7 @@ export class RemoteStopManager {
     hostId: string,
     sessionId: string,
   ): Promise<void> {
+    if (this.readFailed) await this.load()
     if (this.deps.isClosed() || this.deps.tasks.has(task.id)) return
     if (hasActiveLocalOwner(this.deps.tasks, hostId, sessionId)) return
     const owner = this.detached.get(task.id) ?? { id: task.id, from: task.from }
@@ -327,7 +346,7 @@ export class RemoteStopManager {
 
   private async persist(): Promise<boolean> {
     const file = this.deps.file
-    if (!file || file.readOnly) return false
+    if (!file || file.readOnly || this.readFailed) return false
     try {
       file.save({ version: 1, stops: [...this.detached.values()] })
       return await file.flushWritten()
@@ -605,7 +624,7 @@ export class RemoteStopManager {
     }
   }
 
-  /** Only the first send, waiting for the cancellation write, can skip remote inspection. */
+  /** Only the first send, started under the cancellation lock, can skip remote inspection. */
   async sendPrepared(
     taskId: string,
     entry: PendingRemoteStop,
@@ -620,8 +639,9 @@ export class RemoteStopManager {
     }
     this.inFlight.add(key)
     try {
-      if (initialSave) await initialSave
-      if (!(await this.checkCurrent(taskId, entry))) return
+      if (initialSave) {
+        if (!this.checkCurrentLocked(taskId, entry)) return
+      } else if (!(await this.checkCurrent(taskId, entry))) return
 
       const inspect = initialSave
         ? null
@@ -684,12 +704,14 @@ export class RemoteStopManager {
         }
       }
 
-      if (!(await this.checkCurrent(taskId, entry))) return
+      if (inspect && !(await this.checkCurrent(taskId, entry))) return
 
       const answer = await this.deps.callRemote(
         { kind: 'stop_session', hostId: entry.hostId, sessionId: entry.sessionId, cascade: true },
         this.deps.timeoutMs(),
       )
+      // Dispatch promptly, but never let the acknowledgement overtake the cancellation on disk.
+      if (initialSave) await initialSave
       if (answer.ok || answer.code === 'not_found' || answer.unpaired) {
         await this.dropPending(taskId, entry)
       } else {
@@ -703,6 +725,7 @@ export class RemoteStopManager {
         else this.cancelRetryTimer(key)
       }
     } catch (error) {
+      if (initialSave) await initialSave
       this.deps.log(
         'warn',
         `Deferred stop for remote step session ${entry.sessionId} failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -721,16 +744,18 @@ export class RemoteStopManager {
   }
 
   private checkCurrent(taskId: string, entry: PendingRemoteStop): Promise<boolean> {
-    return this.deps.locked(() => {
-      if (this.deps.isClosed()) return false
-      if (this.valid(taskId, entry)) return true
-      const task = this.owner(taskId)
-      if (task && this.clearIfCurrent(task, entry)) {
-        this.save(task)
-        this.deps.syncRemoteEvents()
-      }
-      return false
-    })
+    return this.deps.locked(() => this.checkCurrentLocked(taskId, entry))
+  }
+
+  private checkCurrentLocked(taskId: string, entry: PendingRemoteStop): boolean {
+    if (this.deps.isClosed()) return false
+    if (this.valid(taskId, entry)) return true
+    const task = this.owner(taskId)
+    if (task && this.clearIfCurrent(task, entry)) {
+      this.save(task)
+      this.deps.syncRemoteEvents()
+    }
+    return false
   }
 
   private clearIfCurrent(task: StopOwner, entry: PendingRemoteStop): boolean {

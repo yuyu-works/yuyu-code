@@ -37,6 +37,7 @@ import {
 } from '@shared/home-inbox'
 import { errorCode, errorMessage, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
 import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { mergeStructural } from './settings-store'
 
 const UNSUPPORTED_RPC_RE = /\bunknown method\b|\bnot implemented\b|\bmethod not found\b/i
 
@@ -85,50 +86,44 @@ interface AgentInboxStore extends AgentInboxStoreState {
 }
 
 // Events, another action, or a disconnect can replace the row before the reply arrives.
+function isCurrent(hostId: string | null, item: AgentInboxItem | undefined): boolean {
+  const state = useAgentInboxStore.getState()
+  return !!item && state.hosts[item.id] === hostId && state.byId[item.id] === item
+}
+
+interface InboxWrite {
+  current: AgentInboxItem | undefined
+  rollback: AgentInboxItem | undefined
+}
+
 async function changeItem(
   hostId: string | null,
   previous: AgentInboxItem | undefined,
   optimistic: AgentInboxItem | undefined,
-  send: (
-    current: () => boolean,
-    followRefresh: (item: AgentInboxItem) => void,
-  ) => Promise<{ item: AgentInboxItem }>,
+  send: (write: InboxWrite) => Promise<{ item: AgentInboxItem }>,
 ): Promise<AgentInboxItem> {
   const store = useAgentInboxStore
+  const write: InboxWrite = { current: optimistic, rollback: previous }
   if (optimistic) {
     store.setState((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
   }
-  let expected = optimistic
-  function current() {
-    const { hosts, byId } = store.getState()
-    return !!expected && hosts[expected.id] === hostId && byId[expected.id] === expected
-  }
   function settle(item: AgentInboxItem) {
-    if (item.id !== expected?.id || !current()) return
+    if (item.id !== write.current?.id || !isCurrent(hostId, write.current)) return
     learnAgentInboxHost(item.id, hostId)
-    store.setState(applyAgentInboxEvent(store.getState(), hostId, { item }))
+    store.setState((state) => applyAgentInboxEvent(state, hostId, { item }))
   }
   try {
-    const { item } = await send(current, (refreshed) => {
-      expected = refreshed
-    })
+    const { item } = await send(write)
     settle(item)
     return item
   } catch (error) {
-    if (previous && expected === optimistic) settle(previous)
+    // A competing answer can win without its event reaching this window.
+    if (errorCode(error) === 'conflict' && isCurrent(hostId, write.current)) {
+      await store.getState().load(hostId)
+    }
+    if (write.rollback) settle(write.rollback)
     throw error
   }
-}
-
-// Restoring a session can refresh the archive and read flags, but must not switch questions.
-function restoredMessage(item: AgentInboxItem) {
-  return JSON.stringify({
-    ...item,
-    sessionArchived: undefined,
-    wasArchived: undefined,
-    updatedAt: undefined,
-    unread: undefined,
-  })
 }
 
 export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
@@ -314,20 +309,13 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         }
       }
     }
-    return changeItem(hostId, prev, optimistic, async (current, followRefresh) => {
-      const callAnswer = async () => {
-        try {
-          return await hostAt(hostId, 'agentInbox.answer', {
-            id,
-            answer,
-            ...(wireLabel ? { label: wireLabel } : {}),
-          })
-        } catch (error) {
-          // The winning answer may have arrived without a corresponding event.
-          if (errorCode(error) === 'conflict' && current()) await get().load(hostId)
-          throw error
-        }
-      }
+    const callAnswer = () =>
+      hostAt(hostId, 'agentInbox.answer', {
+        id,
+        answer,
+        ...(wireLabel ? { label: wireLabel } : {}),
+      })
+    return changeItem(hostId, prev, optimistic, async (write) => {
       try {
         return await callAnswer()
       } catch (firstErr) {
@@ -341,27 +329,40 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           prev !== undefined &&
           code === 'unavailable' &&
           /no longer available/i.test(msg)
-        if (!legacyArchivedRefusal || !current()) throw firstErr
-        // Older host without auto-unarchive in `agentInbox.answer`: restore first, then retry.
-        // If unarchive fails (e.g. session was genuinely deleted), surface the original error.
+        if (!legacyArchivedRefusal || !isCurrent(hostId, optimistic)) throw firstErr
+        // An older host can refresh archive and read flags before or during the retry.
+        // Follow the same question only while the row remains present on the same host.
+        const stop = useAgentInboxStore.subscribe((state, before) => {
+          const next = state.byId[id]
+          if (before.byId[id] !== write.current || next === write.current) return
+          if (state.hosts[id] === hostId && next?.status === 'open' && !next.sessionArchived) {
+            const expected: AgentInboxItem = {
+              ...prev,
+              sessionArchived: next.sessionArchived,
+              wasArchived: next.wasArchived,
+              unread: next.unread,
+              updatedAt: next.updatedAt,
+            }
+            if (mergeStructural(expected, next) === expected) {
+              write.current = next
+              write.rollback = undefined
+            }
+          }
+        })
         try {
-          await hostAt(hostId, 'sessions.unarchive', { sessionId: prev.sessionId })
-        } catch {
-          throw firstErr
-        }
-        if (!current()) {
-          const { byId, hosts } = get()
-          const latest = byId[id]
-          if (
-            hosts[id] !== hostId ||
-            latest?.status !== 'open' ||
-            restoredMessage(latest) !== restoredMessage(prev)
-          ) {
+          try {
+            await hostAt(hostId, 'sessions.unarchive', { sessionId: prev.sessionId })
+          } catch {
             throw firstErr
           }
-          followRefresh(latest)
+          if (!isCurrent(hostId, write.current)) throw firstErr
+          if (write.rollback?.sessionArchived) {
+            write.rollback = { ...write.rollback, sessionArchived: undefined }
+          }
+          return await callAnswer()
+        } finally {
+          stop()
         }
-        return callAnswer()
       }
     })
   },

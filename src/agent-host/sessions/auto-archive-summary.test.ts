@@ -585,7 +585,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
           shareSurfaces: () => {},
           runUserSend: (_id, deliver) => deliver(),
           fromDevice: () => undefined,
-          isCommentBatchStopped: () => false,
+          commentBatches: { isStopped: () => false, deliver: vi.fn() },
           noteAgentUsed: () => {},
         },
         {

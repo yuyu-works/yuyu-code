@@ -65,7 +65,7 @@ export function OverviewStopDialog({
     await Promise.all(
       targets.map(async (item) => {
         if (isPicked && !isPicked(item.key)) return
-        if (!sameOverviewRound(item)) {
+        if (isPicked && !sameOverviewRound(item)) {
           changed.push(item.title)
           return
         }

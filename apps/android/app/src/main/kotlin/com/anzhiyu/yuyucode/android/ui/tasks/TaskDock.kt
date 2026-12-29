@@ -79,11 +79,8 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.comment
-import com.anzhiyu.yuyucode.kit.client.markSent
-import com.anzhiyu.yuyucode.kit.client.reply
 import com.anzhiyu.yuyucode.kit.client.resolve
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
-import com.anzhiyu.yuyucode.kit.model.ArtifactComments
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.BlockedReason
 import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
@@ -99,7 +96,6 @@ import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
-import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowOutcome
 import java.text.DateFormat
@@ -1278,6 +1274,7 @@ internal fun TaskCommentsModalSheet(
     threads: List<CommentThread>,
     hideSendFooter: Boolean,
     targetSessions: List<SessionSummary>,
+    commentTarget: TaskCommentTarget?,
     agents: List<AgentStatus>,
     onThreadsChanged: (List<CommentThread>) -> Unit,
     onToast: (String) -> Unit,
@@ -1290,16 +1287,14 @@ internal fun TaskCommentsModalSheet(
     var replyDraft by remember { mutableStateOf("") }
     var replyingToId by remember { mutableStateOf<String?>(null) }
     var showResolved by remember { mutableStateOf(false) }
-    var selectedSessionId by remember(targetSessions) { mutableStateOf(targetSessions.firstOrNull()?.id) }
-    var pickerExpanded by remember { mutableStateOf(false) }
+    var pickerExpanded by remember(host, document.artifactId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     val openThreads = remember(threads) { threads.filter { !it.isResolved } }
     val resolvedThreads = remember(threads) { threads.filter { it.isResolved } }
     val pendingThreads = remember(openThreads) { openThreads.filter { it.isPending } }
-    val targetSession = remember(selectedSessionId, targetSessions) {
-        targetSessions.firstOrNull { it.id == selectedSessionId } ?: targetSessions.firstOrNull()
-    }
+    val targetSession = commentTarget?.resolve(targetSessions)
+    val canChoose = targetSessions.isNotEmpty() && (targetSession == null || targetSessions.size > 1)
 
     suspend fun refreshComments() {
         runCatching { host.client.artifactComments(document.artifactId) }
@@ -1419,9 +1414,11 @@ internal fun TaskCommentsModalSheet(
                         busy = true
                         scope.launch {
                             runCatching {
-                                host.client.reply(document.artifactId, thread.id, body)
-                                replyDraft = ""
-                                replyingToId = null
+                                host.sendOnce.comments.reply(document.artifactId, thread.id, body)
+                                if (replyingToId == thread.id && replyDraft.trim() == body) {
+                                    replyDraft = ""
+                                    replyingToId = null
+                                }
                                 refreshComments()
                             }.onFailure { err ->
                                 onToast(err.message ?: YuyuStrings.t("Something went wrong"))
@@ -1467,7 +1464,7 @@ internal fun TaskCommentsModalSheet(
                                 ),
                                 body = body,
                             )
-                            draft = ""
+                            if (draft.trim() == body) draft = ""
                             refreshComments()
                         }.onFailure { err ->
                             onToast(err.message ?: YuyuStrings.t("Something went wrong"))
@@ -1480,7 +1477,7 @@ internal fun TaskCommentsModalSheet(
         }
 
         // Send-to footer: strictly HIDDEN while document is under review (`hideSendFooter == true`)
-        if (!hideSendFooter && pendingThreads.isNotEmpty() && targetSession != null) {
+        if (!hideSendFooter && pendingThreads.isNotEmpty()) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             Column(
                 modifier = Modifier
@@ -1506,27 +1503,30 @@ internal fun TaskCommentsModalSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(colors.subtle)
                                 .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
-                                .clickable(enabled = targetSessions.size > 1) { pickerExpanded = true }
+                                .clickable(enabled = canChoose && !busy) { pickerExpanded = true }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AgentMark(agentId = targetSession.agentId, size = 16.dp)
+                            if (targetSession != null) AgentMark(agentId = targetSession.agentId, size = 16.dp)
                             Text(
-                                text = targetSession.title?.takeIf { it.isNotBlank() }
-                                    ?: YuyuStrings.t("New session"),
+                                text = when {
+                                    targetSessions.isEmpty() -> YuyuStrings.t("No sessions yet")
+                                    targetSession == null -> YuyuStrings.t("Select a session")
+                                    else -> targetSession.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("New session")
+                                },
                                 style = YuyuType.body.copy(fontWeight = FontWeight.Medium),
                                 color = colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (targetSessions.size > 1) {
+                            if (canChoose) {
                                 YuyuIconView(icon = YuyuIcon.UpDown, size = 13.dp, tint = colors.faint)
                             }
                         }
                         DropdownMenu(
-                            expanded = pickerExpanded,
+                            expanded = pickerExpanded && canChoose,
                             onDismissRequest = { pickerExpanded = false },
                             modifier = Modifier.background(colors.card),
                         ) {
@@ -1543,7 +1543,7 @@ internal fun TaskCommentsModalSheet(
                                         )
                                     },
                                     onClick = {
-                                        selectedSessionId = candidate.id
+                                        commentTarget?.sessionId = candidate.id
                                         pickerExpanded = false
                                     },
                                 )
@@ -1555,44 +1555,22 @@ internal fun TaskCommentsModalSheet(
                         text = YuyuStrings.t("Send"),
                         icon = YuyuIcon.Send,
                         style = YuyuButtonStyle.Primary,
-                        enabled = !busy && host.isOnline,
+                        enabled = !busy && host.isOnline && targetSession != null,
                         onClick = {
-                            if (busy) return@YuyuButton
+                            if (busy || targetSession == null) return@YuyuButton
+                            if (commentTarget?.canSend(targetSession, host.state.value.sessions) != true) {
+                                onToast(YuyuStrings.t("Select a session"))
+                                return@YuyuButton
+                            }
                             busy = true
                             scope.launch {
                                 runCatching {
-                                    val prompt = ArtifactComments.prompt(
-                                        artifactId = document.artifactId,
-                                        title = document.title,
-                                        version = document.version,
-                                        threads = pendingThreads,
+                                    val delivered = host.sendOnce.comments.send(
+                                        document.artifactId, document.title, document.version,
+                                        pendingThreads, targetSession.id, onConfirmed = { refreshComments() },
                                     )
-                                    val sentThreadIds = pendingThreads.map { it.id }
-                                    suspend fun arrived() {
-                                        host.client.markSent(document.artifactId, sentThreadIds, targetSession.id)
-                                        refreshComments()
-                                    }
-                                    host.sendOnce.send(
-                                        place = "comments",
-                                        to = targetSession.id,
-                                        sent = listOf(
-                                            ArtifactComments.sent(
-                                                document.artifactId,
-                                                document.title,
-                                                document.version,
-                                                pendingThreads,
-                                            ),
-                                        ),
-                                        arrived = { runCatching { arrived() } },
-                                    ) { requestId ->
-                                        host.client.queue(
-                                            targetSession.id,
-                                            listOf(UserContent.Text(prompt)),
-                                            requestId = requestId,
-                                        )
-                                    }
-                                    arrived()
-                                    onToast(YuyuStrings.t("Sent to the agent"))
+                                    refreshComments()
+                                    if (delivered) onToast(YuyuStrings.t("Sent to the agent"))
                                 }.onFailure { err ->
                                     onToast(host.sendFailureWords(err) ?: YuyuStrings.t("Something went wrong"))
                                 }

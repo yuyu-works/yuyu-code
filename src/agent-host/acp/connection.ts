@@ -412,6 +412,7 @@ import {
 } from './yuyu-calls'
 import { createKimiGoalTracker, tryDeliverKimiGoalUpdate, type KimiGoalTracker } from './kimi-goal'
 import { OmpBackgroundWait } from './omp-background-wait'
+import { PlainBackgroundCommands, preserveCancelledToolStatus } from './plain-commands'
 import { OpenClawModels } from './openclaw-models'
 import { OwnBridge } from './own-bridge'
 import { ownTitles } from './own-titles'
@@ -615,6 +616,8 @@ export interface AcpOptions {
   agySwarmPollMs?: number
   /** Optional poll interval (ms) for reconciling exited agy background commands; 0 disables. */
   agyCommandReconcileMs?: number
+  /** Optional backoff delays (ms) for checking plain ACP v1 background commands after a turn ends. */
+  plainCommandPollDelaysMs?: readonly number[]
   /** Optional poll interval (ms) for watching agy acp-server logs for model stream retries; 0 disables. */
   agyStreamRetryPollMs?: number
   /** ACP protocol selection for dual-stack negotiation: auto-negotiate (default), v1, or v2. */
@@ -1126,6 +1129,8 @@ export class AcpConnection implements AgentConnection {
   /** Detects when OMP finished replying and is held open waiting on async background jobs. */
   private ompWait: OmpBackgroundWait | null = null
   private kimiGoal: KimiGoalTracker | null = null
+  /** Tracks background commands for plain ACP v1 agents and clears holds once processes exit. */
+  private plainCommands: PlainBackgroundCommands | null = null
   /** Per-session streaming strippers for agy's hidden `<!--kettu-next: ...-->` marker. */
   private readonly agySuggestions = new Map<string, AgySuggestionState>()
   /** Trailing inline warning notice observed during the current agy prompt (`id` is null while suppressed for auto-retry). */
@@ -1534,6 +1539,8 @@ export class AcpConnection implements AgentConnection {
         const context = this.withPlatform(target.context())
         const toolCall = askedCall(shaped, this.naming, context)
         const { entryId, output } = mapPermissionToolCall(toolCall, context)
+        if (!context.replaying)
+          this.plainCommands?.onToolCall(ctx.params.sessionId, toolCall, target, entryId)
         const options =
           this.omp && ompDecision !== null
             ? ompPermissionOptions(ctx.params.options, ompDecision)
@@ -2066,9 +2073,8 @@ export class AcpConnection implements AgentConnection {
       update?: Record<string, unknown>
     } | null
     const update = params?.update
-    if (!update || typeof update !== 'object' || update.sessionUpdate !== 'usage_update') {
-      return message
-    }
+    if (!update || typeof update !== 'object') return message
+    if (update.sessionUpdate !== 'usage_update') return preserveCancelledToolStatus(message)
     const missingUsed = typeof update.used !== 'number'
     const missingSize = typeof update.size !== 'number'
     if (!missingUsed && !missingSize) return message
@@ -2752,6 +2758,7 @@ export class AcpConnection implements AgentConnection {
       this.ompWait?.onUpdate(sessionId, update, replaying)
       this.kimiGoal?.onUpdate(sessionId, update, target, replaying, this.prompting.has(sessionId))
       this.applyUpdate(sessionId, update, target)
+      this.plainCommands?.onUpdate(sessionId, update, target, replaying)
       if (
         !replaying &&
         (update.sessionUpdate === 'agent_message_chunk' ||
@@ -2941,25 +2948,19 @@ export class AcpConnection implements AgentConnection {
     const replaying = target.context().replaying
     for (const update of early.updates) {
       this.applyUpdate(sessionId, update, target)
+      this.plainCommands?.onUpdate(sessionId, update, target, replaying)
       this.subagents?.noted(sessionId, update, replaying)
       this.agySwarm?.noted(sessionId, update, replaying)
       this.agyMetrics?.onUpdate(sessionId, update, replaying)
     }
   }
 
-  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
-    if (target && this.targets.get(sessionId) !== target) return
-    this.targets.delete(sessionId)
-    if (options?.unload) return
+  private clearTrackedSession(sessionId: string): void {
     this.pending.delete(sessionId)
-    this.healingSubagents.delete(sessionId)
-    this.healRetryAfter.delete(sessionId)
     this.prompting.delete(sessionId)
     this.cancelPendingPrompts(sessionId)
     this.cancelTraces.delete(sessionId)
     this.stoppedProfer.delete(sessionId)
-    const access = this.agyAccess.get(sessionId)
-    if (access) access.pending = null
     this.agyPlans.delete(sessionId)
     this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
@@ -2967,8 +2968,6 @@ export class AcpConnection implements AgentConnection {
     this.agyCommands.get(sessionId)?.dispose()
     this.agyCommands.delete(sessionId)
     this.sessionProcesses.delete(sessionId)
-    this.agySkillCwds.delete(sessionId)
-    this.agyRawCommands.delete(sessionId)
     if (this.agyUsageGuest && this.agyUsageGuest.pid !== null) {
       const stillAlive = [...this.sessionProcesses.values()].some(
         (proc) => proc.pid === this.agyUsageGuest?.pid,
@@ -2977,13 +2976,7 @@ export class AcpConnection implements AgentConnection {
     }
     this.agyPromptUsageCapture.delete(sessionId)
     this.agyBoundProbed.delete(sessionId)
-    this.agyMetrics?.forget(sessionId)
-    this.acpMetrics?.forget(sessionId)
-    this.agyWait?.forget(sessionId)
-    this.agyStreamRetry?.forget(sessionId)
-    this.ompWait?.forget(sessionId)
-    this.kimiGoal?.forget(sessionId)
-    this.agySwarm?.forget(sessionId)
+    this.agyRawCommands.delete(sessionId)
     this.clearLoadedSubagentsOf(sessionId)
     this.agyWindows.delete(sessionId)
     this.codebuddyContext.delete(sessionId)
@@ -2992,6 +2985,26 @@ export class AcpConnection implements AgentConnection {
     this.agySuggestions.delete(sessionId)
     this.agyPendingCompact.delete(sessionId)
     this.agyRestart.forget(sessionId)
+    this.agyMetrics?.forget(sessionId)
+    this.acpMetrics?.forget(sessionId)
+    this.agyWait?.forget(sessionId)
+    this.agyStreamRetry?.forget(sessionId)
+    this.ompWait?.forget(sessionId)
+    this.kimiGoal?.forget(sessionId)
+    this.plainCommands?.forget(sessionId)
+    this.agySwarm?.forget(sessionId)
+  }
+
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
+    if (target && this.targets.get(sessionId) !== target) return
+    this.targets.delete(sessionId)
+    if (options?.unload) return
+    this.healingSubagents.delete(sessionId)
+    this.healRetryAfter.delete(sessionId)
+    const access = this.agyAccess.get(sessionId)
+    if (access) access.pending = null
+    this.agySkillCwds.delete(sessionId)
+    this.clearTrackedSession(sessionId)
     this.unregistered.add(sessionId)
     if (this.unregistered.size > CLOSED_SESSIONS) {
       this.unregistered.delete(this.unregistered.values().next().value!)
@@ -3052,6 +3065,7 @@ export class AcpConnection implements AgentConnection {
     this.agyStreamRetry?.stop()
     this.ompWait?.stop()
     this.kimiGoal?.stop()
+    this.plainCommands?.stop()
     this.agySwarm?.stop()
     this.loadedSubagents.clear()
     this.healingSubagents.clear()
@@ -3617,6 +3631,24 @@ export class AcpConnection implements AgentConnection {
       (id) => this.targets.get(id),
       this.connection.closed,
     )
+    this.plainCommands?.stop()
+    this.plainCommands =
+      this.agy || this.omp
+        ? null
+        : new PlainBackgroundCommands(
+            {
+              target: (id) => this.targets.get(id),
+              isPrompting: (id) => this.prompting.has(id),
+              isClosed: () => this.isClosed,
+              processRoot: (id) => this.sessionProcessRoot(id),
+              processControl: () =>
+                this.hooks.processControl ??
+                processControl(this.hooks.platform ?? (process.platform as Platform)),
+            },
+            { pollDelaysMs: this.hooks.plainCommandPollDelaysMs },
+          )
+    const plain = this.plainCommands
+    if (plain) void this.connection.closed.then(() => plain.stop())
     return result
   }
 
@@ -4524,11 +4556,9 @@ export class AcpConnection implements AgentConnection {
   }
 
   private forgetSession(sessionId: string): void {
-    this.pending.delete(sessionId)
+    this.clearTrackedSession(sessionId)
     this.hiddenCwds.delete(sessionId)
-    this.prompting.delete(sessionId)
     this.unprompted.delete(sessionId)
-    this.stoppedProfer.delete(sessionId)
     this.muted.delete(sessionId)
     this.autoAllowed.delete(sessionId)
     this.agyAccess.delete(sessionId)
@@ -4539,51 +4569,18 @@ export class AcpConnection implements AgentConnection {
     this.legacyModelSessions.delete(sessionId)
     this.sessionModelConfigs.delete(sessionId)
     this.openclawModels?.forget(sessionId)
-    this.agyPlans.delete(sessionId)
-    this.clearAgyPlanTimer(sessionId)
-    this.agyBuildModes.delete(sessionId)
-    this.agyWindows.delete(sessionId)
-    this.codebuddyContext.delete(sessionId)
-    this.codebuddyUnsyncedModels.delete(sessionId)
-    this.codebuddySyncedModels.delete(sessionId)
     this.configQueues.delete(sessionId)
-    this.cancelPendingPrompts(sessionId)
-    this.cancelTraces.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyHidden.delete(sessionId)
     this.agyDirtyHidden.delete(sessionId)
     this.agySessionGrants.delete(sessionId)
-    this.stopAgyCommandReconciler(sessionId)
-    this.agyCommands.get(sessionId)?.dispose()
-    this.agyCommands.delete(sessionId)
-    this.sessionProcesses.delete(sessionId)
-    if (this.agyUsageGuest && this.agyUsageGuest.pid !== null) {
-      const stillAlive = [...this.sessionProcesses.values()].some(
-        (proc) => proc.pid === this.agyUsageGuest?.pid,
-      )
-      if (!stillAlive) this.agyUsageGuest = null
-    }
-    this.agyPromptUsageCapture.delete(sessionId)
-    this.agyBoundProbed.delete(sessionId)
     this.agyOpened.delete(sessionId)
     this.agyMcpServers.delete(sessionId)
-    this.agyRawCommands.delete(sessionId)
-    this.clearLoadedSubagentsOf(sessionId)
     this.subagentParents.delete(sessionId)
     this.subagents?.forget(sessionId)
-    this.agySwarm?.forget(sessionId)
-    this.agyMetrics?.forget(sessionId)
-    this.acpMetrics?.forget(sessionId)
-    this.agyWait?.forget(sessionId)
-    this.agyStreamRetry?.forget(sessionId)
-    this.ompWait?.forget(sessionId)
-    this.kimiGoal?.forget(sessionId)
-    this.agySuggestions.delete(sessionId)
     this.agyTurnNotice.delete(sessionId)
-    this.agyPendingCompact.delete(sessionId)
     this.agyNotFoundRetry.get(sessionId)?.close()
     this.agyNotFoundRetry.delete(sessionId)
-    this.agyRestart.forget(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
   }
@@ -4858,6 +4855,7 @@ export class AcpConnection implements AgentConnection {
     )
     this.agyStreamRetry?.onPromptStart(sessionId)
     this.ompWait?.onPromptStart(sessionId)
+    this.plainCommands?.onPromptStart(sessionId)
     this.chunkUsage.delete(sessionId)
     this.gooseCalls.delete(sessionId)
     this.acpMetrics?.onPromptStart(sessionId)
@@ -5064,6 +5062,7 @@ export class AcpConnection implements AgentConnection {
         const aborted = failed || answer?.response.stopReason === 'cancelled'
         this.ompWait?.onPromptEnd(sessionId, aborted)
         this.kimiGoal?.onPromptEnd(sessionId)
+        this.plainCommands?.onPromptEnd(sessionId)
         chunked = this.chunkUsage.get(sessionId) ?? null
         this.chunkUsage.delete(sessionId)
         called = this.gooseCalls.get(sessionId)?.tokens ?? null

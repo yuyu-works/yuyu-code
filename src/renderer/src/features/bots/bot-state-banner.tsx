@@ -75,6 +75,7 @@ export function BotStateBanner({
   offline?: boolean
 }) {
   const { t } = useTranslation('bots')
+  const { t: moveText } = useTranslation('yuyu')
   const setPaused = useBotsStore((s) => s.setPaused)
   const takeoverBot = useConfigSyncStore((s) => s.takeoverBot)
   const [takeoverOpen, setTakeoverOpen] = useState(false)
@@ -237,6 +238,33 @@ export function BotStateBanner({
   }
 
   if (!bot.paused) return null
+  const ticket = bot.damagedMove
+  if (ticket) {
+    return (
+      <div role="status" className="kbb-banner" data-tone="warn">
+        <Glyph icon={PauseIcon} size={16} />
+        <span className="kbb-banner__text">{moveText('botMoveDamaged')}</span>
+        {homeId === null && (
+          <Button
+            type="button"
+            size="sm"
+            disabled={!online}
+            onClick={() => {
+              if (!canManageBot(bot, homeId)) return
+              void useBotsStore
+                .getState()
+                .keepHere(bot.id, ticket, true)
+                .catch((error: unknown) =>
+                  toast(errorMessage(error), undefined, { tone: 'warning' }),
+                )
+            }}
+          >
+            {moveText('botMoveKeepLocal')}
+          </Button>
+        )}
+      </div>
+    )
+  }
   return (
     <div role="status" className="kbb-banner">
       <Glyph icon={PauseIcon} size={16} />

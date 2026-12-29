@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Member lanes timeline card for the Swarm panel:
 /// - Responsive name column: 48 pt avatar-only (<= 520 pt), 180 pt name+model (521..<700 pt),
@@ -78,12 +78,20 @@ struct SwarmLanesView: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    let waiting = lanes.tasks.filter { $0.status == .waiting }
+    let byAgent = Dictionary(grouping: waiting, by: \.agentId)
+    let overlapping = waiting.filter { (byAgent[$0.agentId]?.count ?? 0) > 1 }.compactMap(\.approval)
     VStack(spacing: 0) {
       headerBar
       Rectangle()
         .fill(SwarmPalette.laneLine)
         .frame(height: 0.5)
       lanesBody
+      if !overlapping.isEmpty {
+        SwarmThreadApprovalRows(approvals: overlapping) { openedTaskId = $0.id }
+          .padding(.horizontal, 14)
+          .padding(.bottom, 12)
+      }
     }
     .background(SwarmPalette.lanesCard, in: shape)
     .overlay(shape.strokeBorder(SwarmPalette.laneLine, lineWidth: 0.5))
@@ -190,8 +198,11 @@ struct SwarmLanesView: View {
               ForEach(Array(lanes.agents.enumerated()), id: \.element.id) { index, agent in
                 let faded = focusMemberId != nil && focusMemberId != agent.id
                 let agentTasks = visibleTasks.filter { $0.agentId == agent.id }
+                // Open requests share the same right edge. Anchor the popover to the selected one.
+                let waiting = agentTasks.filter { $0.status == .waiting }
+                let active = waiting.first { $0.id == openedTaskId } ?? waiting.first
                 ZStack(alignment: .topLeading) {
-                  ForEach(agentTasks) { task in
+                  ForEach(agentTasks.filter { $0.status != .waiting || $0.id == active?.id }) { task in
                     taskBlock(task, agent: agent, trackWidth: trackWidth)
                   }
                 }

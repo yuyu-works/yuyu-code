@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.client.ShareSession.Availability
 import com.anzhiyu.yuyucode.kit.core.AskingChannel
 import com.anzhiyu.yuyucode.kit.core.HostChannel
 import com.anzhiyu.yuyucode.kit.core.HostEvent
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.PlacedAnswer
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.ShareAccess
@@ -12,6 +13,8 @@ import com.anzhiyu.yuyucode.kit.model.SharePage.Action
 import com.anzhiyu.yuyucode.kit.model.SharingTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -78,6 +81,56 @@ class ShareLifecycleTest {
             assertFalse(item.canSend)
             assertNull(viewer.page?.code)
         }
+    }
+
+    @Test
+    fun aSlowRetryAfterAPrefetchTimeoutCanPublishOnlyOnceReady() = runTest {
+        with(Computer(backgroundScope)) {
+            channel.fail("sharing.status", "timeout")
+            assertTrue(runCatching { viewer.prefetch() }.isFailure)
+            val retry = CompletableDeferred<JsonObject>()
+            channel.handle("sharing.refresh") { retry.await() }
+            val opening = launch(start = CoroutineStart.UNDISPATCHED) { viewer.open(input) }
+            val loading = view
+            assertEquals(Availability.Loading, loading.availability)
+            press(Action.Publish)
+            assertTrue(writes.isEmpty())
+
+            retry.complete(status())
+            opening.join()
+            assertEquals(Availability.Ready, view.availability)
+            press(Action.Publish, loading)
+            assertTrue(writes.isEmpty())
+            channel.respondJson("sharing.publish", """{"status":${status("private")}}""")
+            press(Action.Publish)
+            assertEquals(listOf("sharing.publish"), writes.map { it.method })
+        }
+    }
+
+    @Test
+    fun anEarlierPrefetchCannotOverruleTheOpenSheet() = runTest {
+        with(Computer(backgroundScope)) {
+            val slow = CompletableDeferred<Unit>()
+            channel.handle("sharing.status") {
+                slow.await()
+                throw HostRpcException("forbidden", "forbidden")
+            }
+            val first = launch(start = CoroutineStart.UNDISPATCHED) { viewer.prefetch() }
+            open(status())
+            slow.complete(Unit)
+            first.join()
+            assertEquals(Availability.Ready, view.availability)
+        }
+    }
+
+    @Test
+    fun anOldHostReportingAnUnsupportedCloudPageCannotEnablePublishing() = runTest {
+        val channel = FixtureChannel().respondJson("host.info", """{"sharing":true}""")
+            .respond("sharing.status", status("private"))
+        val viewer = ShareSession("art", HostClient(channel, cloudSharing = false))
+        val input = ShareSession.Input(11, 11, false, 1, true, false)
+        viewer.open(input)
+        assertEquals(Availability.Forbidden, viewer.snapshot(input).availability)
     }
 
     @TestFactory

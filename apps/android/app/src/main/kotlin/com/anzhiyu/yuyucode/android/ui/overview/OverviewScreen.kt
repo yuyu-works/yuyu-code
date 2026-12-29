@@ -757,6 +757,7 @@ fun OverviewScreen(
                         )
 
                         OverviewTab.DONE -> OverviewResolvedView(
+                            inbox = app.agentInbox,
                             entries = resolvedEntries,
                             busyItemId = busyReopenId,
                             showHostName = showHostInRows,

@@ -471,6 +471,17 @@ function searchChat(props) {
   return { page, detail, opened, bot };
 }
 
+test('an embedded Bot session forwards the routine action on its own computer', (t) => {
+  const opened = [];
+  const { page, detail } = searchChat({ onOpenRoutine: (host, id) => opened.push([host, id]) });
+  t.after(() => page.aboutToDisappear());
+  const thread = detail();
+  assert.equal(thread.sessionId, 'h1/sess-side');
+  assert.equal(thread.hideHeader, true);
+  thread.onOpenRoutine('h1', 'weekly');
+  assert.deepEqual(opened, [['h1', 'weekly']]);
+});
+
 test('Bot chat menus open side questions only on the matching personal thread (#2251)', (t) => {
   const { page, detail, bot } = searchChat({ chatId: 'main', fromParitySearch: true });
   t.after(() => page.aboutToDisappear());

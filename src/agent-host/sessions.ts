@@ -200,7 +200,8 @@ import {
   limitsHoldingModel,
   modelOptionForValue,
 } from '@shared/plan-limits'
-import { reachedLimit } from '@shared/session-groups'
+import { isScheduledTask } from '@shared/scheduled-tasks'
+import { reachedLimit, taskCancellationLimit } from '@shared/session-groups'
 import { canShowAtTopLevel } from '@shared/session-top-level'
 import { allowedPinScope } from '@shared/session-pin'
 import { mentionedSkills } from '@shared/slash'
@@ -1248,6 +1249,7 @@ import {
   restoreQueueIndex,
   promptAttachmentIds,
   queuedAttachments,
+  type QueueOptions,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
@@ -1268,8 +1270,14 @@ import {
   reportsTasks,
   callsRunningOn,
   defaultCancelTaskPrompt,
-  isQuotaLimitedTurn,
 } from './sessions/agent-tasks'
+import {
+  hasActiveBackgroundWork,
+  hasActiveBackgroundWorkForWait,
+  hasRealBackgroundWork,
+  hasWorkOpenBackground,
+  inspectIdleWorkActivity,
+} from './sessions/background-work'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import {
   isExternalBotSource,
@@ -2641,6 +2649,7 @@ export class SessionManager {
           remember: false,
           ...(beforePrompt ? { beforePrompt: true as const } : {}),
         }),
+      cancel: (id) => this.cancel(id),
       update: (live, changes) => this.update(live, changes),
       emit: (live, patches) => this.emit(live, patches),
       applyOutput: (live, output) => this.applyOutput(live, output),
@@ -4792,19 +4801,23 @@ export class SessionManager {
     return routineChildren.hasOpenReportingChildSessions(host, sessionId, scope)
   }
 
-  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
-  private familyBusy(sessionId: string, ownTurn: boolean): boolean {
-    const own = this.live.get(sessionId)
-    if (own && this.workOpen(own, ownTurn)) return true
-    if (this.outcomeOwed(sessionId)) return true
+  /** Whether any non-subagent descendant session under `sessionId` still has open work or owed reports. */
+  private hasOpenCascadeDescendant(sessionId: string, anyBackground = false): boolean {
     for (const record of this.cascadeDescendants(sessionId)) {
       // A subagent counts through its parent's report, which knows when one ended unseen.
       if (record.origin === 'subagent') continue
       if (this.outcomeOwed(record.id)) return true
       const live = this.live.get(record.id)
-      if (live && this.workOpen(live, true)) return true
+      if (live && this.workOpen(live, true, anyBackground)) return true
     }
     return false
+  }
+
+  /** Whether a session or anything under it still works; `ownTurn` counts its own turn too. */
+  private familyBusy(sessionId: string, ownTurn: boolean, anyBackground = false): boolean {
+    const own = this.live.get(sessionId)
+    if (own && this.workOpen(own, ownTurn, anyBackground)) return true
+    return this.outcomeOwed(sessionId) || this.hasOpenCascadeDescendant(sessionId, anyBackground)
   }
 
   /** Whether a report or an SSH card's outcome is still on its way to the session. */
@@ -4814,7 +4827,7 @@ export class SessionManager {
     )
   }
 
-  private workOpen(live: Live, ownTurn: boolean): boolean {
+  private workOpen(live: Live, ownTurn: boolean, anyBackground = false): boolean {
     if (ownTurn && (isWorkingSessionStatus(live.thread.session.status) || live.turn)) return true
     if (live.first !== null || live.heldFirst !== null) return true
     if (live.deliveringInterSession) return true
@@ -4822,19 +4835,13 @@ export class SessionManager {
     const rests = live.stopped && this.interSessionRests(live)
     if (live.pendingInterSession.length > 0 && !rests) return true
     if (live.agentTurn) return true
-    if (this.hasActiveBackgroundWork(live)) return true
+    if (anyBackground ? hasActiveBackgroundWork(live) : hasWorkOpenBackground(live)) return true
     return this.workingSubagents(live).length > 0
   }
 
-  /** 判断会话是否仍有运行中的后台任务（后台命令 / Monitor / 工作流或后台等待态，不含纯定时任务）。 */
+  /** Whether the session still has non-scheduled background work (used for idle-compact checks). */
   private hasActiveBackgroundWork(live: Live): boolean {
-    if (live.background || live.thread.session.waitingBackground === true) return true
-    return (live.thread.session.background ?? []).some(
-      (task) =>
-        task.status === 'running' &&
-        task.schedule?.mode !== 'timer' &&
-        task.schedule?.mode !== 'cron',
-    )
+    return hasActiveBackgroundWork(live)
   }
 
   toolRecord(sessionId: string): SessionRecord | undefined {
@@ -5017,6 +5024,7 @@ export class SessionManager {
       if (live.permissions.size) patch = previewForTitle(live, patch)
       const applied = this.applyWithPlanLinks(live, patch)
       if (!applied.applied) continue
+      if (patch.op === 'session.update' && patch.changes.config) this.sides.tighten(live)
       // A batch can change a command and change it back before the final reconciliation.
       if (
         live.permissions.size &&
@@ -6055,12 +6063,8 @@ export class SessionManager {
     return this.requestCards.settingsRecorded(sessionId, items)
   }
 
-  taskDelivered(
-    sessionId: string,
-    delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
-    report?: string,
-  ): Promise<void> {
-    return this.requestCards.taskDelivered(sessionId, delivery, report)
+  taskDelivered(...args: Parameters<RequestCards['taskDelivered']>): Promise<void> {
+    return this.requestCards.taskDelivered(...args)
   }
 
   /** The delivery of a task in the conversation it started from, for Save and Publish. */
@@ -8815,16 +8819,21 @@ export class SessionManager {
       ((turn !== null && !turn.ended) || live.agentTurn)
     const lastActivityAt = turn?.lastActivityAt ?? live.record.updatedAt
     if (!running) {
-      return {
-        running: false,
-        lastActivityAt,
-        segmentEntryId: null,
-        hasFinalReply: false,
-        hasActiveForegroundTool: false,
-        hasBlockingWait: false,
-        waitingBackground: live.thread.session.waitingBackground === true,
-        lingeringBackgroundTasks: [],
-      }
+      return inspectIdleWorkActivity(live, lastActivityAt, {
+        stopped: this.stopped,
+        workPending: this.workPending(live.record, live.thread.session.status),
+        hasOpenDescendants: this.hasOpenCascadeDescendant(live.id),
+        outcomeOwed: this.outcomeOwed(live.id),
+        interSessionRests: this.interSessionRests(live),
+        goesOnAfterRestart: this.goesOnAfterRestart(live),
+        workingSubagents: this.workingSubagents(live).length,
+        waitingCards: this.deps.cards?.waiting(live.id) ?? 0,
+        folderAsk: Boolean(
+          live.record.archivedAt === undefined &&
+          !live.prepared &&
+          this.folderQuestions.asks(live.id),
+        ),
+      })
     }
     const hasRuntimeBlockingWait =
       live.permissions.size > 0 ||
@@ -9261,7 +9270,7 @@ export class SessionManager {
   isWorkSessionActive(sessionId: string): boolean {
     const own = this.live.get(sessionId)
     if (own?.opening != null) return true
-    return this.familyBusy(sessionId, true)
+    return this.familyBusy(sessionId, true, true)
   }
 
   /**
@@ -12772,6 +12781,7 @@ export class SessionManager {
       background: false,
       backgroundListed: false,
       backgroundUnnamed: false,
+      backgroundSilent: false,
       stillShown: null,
       planProgressDirty: true,
       cachedPlanProgress: null,
@@ -15034,8 +15044,11 @@ export class SessionManager {
         this.applySubagent(live, effect)
         break
       case 'background': {
-        const changed = !live.background
+        const silent = effect.reportsBack === false
+        const nextSilent = silent ? (live.background ? live.backgroundSilent : true) : false
+        const changed = !live.background || live.backgroundSilent !== nextSilent
         live.background = true
+        live.backgroundSilent = nextSilent
         this.refreshRelease(live)
         if (changed && !live.replaying) this.syncRunningSnapshot()
         if (changed && this.underBot(live.id)) this.touch(live.id)
@@ -15044,15 +15057,24 @@ export class SessionManager {
       case 'backgroundRunning': {
         const changed = live.background !== effect.running
         const listedChanged = live.backgroundListed !== effect.listed
+        const unnamed = effect.unnamed === true
+        const unnamedChanged = live.backgroundUnnamed !== unnamed
+        const silentChanged = live.backgroundSilent
         live.background = effect.running
         live.backgroundListed = effect.listed
-        live.backgroundUnnamed = effect.unnamed === true
+        live.backgroundUnnamed = unnamed
+        live.backgroundSilent = false
         this.refreshRelease(live)
         if (!live.replaying) {
           this.showStillRunning(live)
           this.syncRunningSnapshot()
         }
-        if ((changed || listedChanged) && this.underBot(live.id)) this.touch(live.id)
+        if (
+          (changed || listedChanged || unnamedChanged || silentChanged) &&
+          this.underBot(live.id)
+        ) {
+          this.touch(live.id)
+        }
         if (changed && !effect.running && !live.replaying) {
           this.idleReports.scheduleIdleCheck(live.id)
         }
@@ -23224,8 +23246,6 @@ export class SessionManager {
     if (options?.failure) {
       const live = this.live.get(sessionId) ?? (await this.revive(sessionId))
       if (live.opening || live.turn || !this.isLiveCurrent(sessionId, live)) return 'skipped'
-      if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread)) await this.ensureWhole(live)
-      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
     }
     if (switchAgent) {
       return this.userActions.during(sessionId, () =>
@@ -23275,6 +23295,10 @@ export class SessionManager {
         if (this.clearUnseenError(live.id, live.record)) this.touch(live.id)
       }
       return 'started'
+    }
+    if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread, !!options?.failure)) {
+      await this.ensureWhole(live)
+      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
     }
     if (this.hasActiveTransition(live) || this.isTeardownPending(sessionId)) {
       throw busyError(live.thread.session.status)
@@ -23336,7 +23360,7 @@ export class SessionManager {
         )
         return 'started'
       }
-      if (!failed.prompt.reportBatch) this.clearReturnedForRetry(sessionId, failed.content)
+      if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
       this.startTurn(
         live,
@@ -23484,6 +23508,10 @@ export class SessionManager {
       if (live.opening) await live.opening
       if (live.closing || live.removing || this.live.get(sessionId) !== live) return 'skipped'
     }
+    if (this.leftOut(live) && retryNeedsEarlierEntries(live.thread, !!target)) {
+      await this.ensureWhole(live)
+      if (!this.isLiveCurrent(sessionId, live) || live.turn || live.opening) return 'skipped'
+    }
 
     const prevStatus = live.thread.session.status
     if (
@@ -23615,7 +23643,7 @@ export class SessionManager {
       delete live.record.cancelledLimit
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         live.used = true
-        if (!failed.prompt.reportBatch) this.clearReturnedForRetry(sessionId, failed.content)
+        if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
         this.startTurn(
           live,
           [CARRIED_ON],
@@ -28034,7 +28062,7 @@ export class SessionManager {
       interSession ?? false,
       recoverGoneWorktree,
     )
-    commentBatches.bindTurnCommentBatch(live, commentBatch, this.deps.commentBatches)
+    commentBatches.bindToTurn(live, commentBatch, this.deps.commentBatches)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
   }
@@ -30148,25 +30176,20 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: {
-      kettu?: true
-      from?: FromSession
-      language?: string
-      channel?: FromChannel
-      requestId?: string
-      source?: TurnSource
-      madeAt?: number
-      commentBatch?: CommentBatchMessage
-      unarchive?: boolean
-    },
+    options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
     // A retry must not undo an archive made after the original send.
-    const itemId = await this.sends.once(sessionId, options?.requestId, async () => {
-      const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
-      return (await this.sendWithOptionalUnarchive(sessionId, options?.unarchive, send)).itemId
-    })
+    const itemId = await this.sends.once(
+      sessionId,
+      options?.requestId,
+      async () => {
+        const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
+        return (await this.sendWithOptionalUnarchive(sessionId, options?.unarchive, send)).itemId
+      },
+      options?.commentDelivery?.pending,
+    )
     return { itemId }
   }
 
@@ -30176,16 +30199,7 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: {
-      kettu?: true
-      from?: FromSession
-      language?: string
-      channel?: FromChannel
-      requestId?: string
-      source?: TurnSource
-      madeAt?: number
-      commentBatch?: CommentBatchMessage
-    },
+    options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
       allowRecoverGoneWorktree: isOwnPrompt(options),
@@ -30263,6 +30277,10 @@ export class SessionManager {
         live = await this.revive(sessionId)
         heldLive = live
         heldLive.promptSubmitHolds += 1
+      }
+      if (options?.commentDelivery) {
+        await options.commentDelivery.beforeQueue()
+        if (!this.isLiveCurrent(sessionId, live)) throw busyError(live.thread.session.status)
       }
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
@@ -30471,8 +30489,8 @@ export class SessionManager {
       if (this.waitsForUser(live, item)) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (!this.sides.atLevel(live)) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
-      // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
       }
@@ -30486,11 +30504,12 @@ export class SessionManager {
       steerWire = this.withChannelBlocks(steerWire, item.channel)
       const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
       const requeueContent = steerRequeueContent(resolved.shown)
+      const steeredTurn = live.turn
       const outcome = await returns.during(
         live.connection.steer(
           live.record.acpSessionId,
           returns.wire,
-          steerOptions(requeueContent, isAutomatic(item)),
+          steerOptions(requeueContent, isAutomatic(item), item.commentBatch?.batchId),
         ),
       )
       if (outcome === 'promptRequired') return queueAtFront()
@@ -30498,7 +30517,8 @@ export class SessionManager {
       this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
-      this.closeStreamingEntries(live, true, now)
+      const lateBatch = item.commentBatch && live.turn !== steeredTurn
+      if (!lateBatch) this.closeStreamingEntries(live, true, now)
       // A follow-up sent while idle waiting on background work begins a new turn rather than
       // steering mid-reply, so it is emitted as a normal user entry (not `steered: true`).
       const entry: ThreadEntry = {
@@ -30511,12 +30531,19 @@ export class SessionManager {
         ...(item.approval ? { approval: item.approval } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
         ...(item.channel ? { channel: item.channel } : {}),
+        ...(item.commentBatch ? { commentBatch: item.commentBatch } : {}),
       }
       this.emit(live, [{ op: 'entry.add', entry }])
       returns.joined(entry.id)
       this.keepOrigin(live, entry)
+      commentBatches.bindToTurn(live, item.commentBatch, this.deps.commentBatches, steeredTurn)
       this.commitAttachments(live, resolved)
       if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
+      if (lateBatch) {
+        this.persist(live)
+        this.touch(live.id)
+        return { itemId: null }
+      }
       live.interruptibleWaits.clear()
       if (live.turn && !live.turn.ended) {
         this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
@@ -31130,7 +31157,11 @@ export class SessionManager {
           ref: null,
           read: null,
         }
-        const baseSteerOptions = steerOptions(requeueContent, isAutomatic(item) && !byUser)
+        const baseSteerOptions = steerOptions(
+          requeueContent,
+          isAutomatic(item) && !byUser,
+          item.commentBatch?.batchId,
+        )
         const callSteerOptions: PromptOptions | undefined = wantQuickReply
           ? {
               ...baseSteerOptions,
@@ -31145,6 +31176,7 @@ export class SessionManager {
           : baseSteerOptions
         let outcome
         this.flushPatches(live)
+        const steeredTurn = live.turn
         try {
           outcome = await returns.during(
             live.connection.steer(live.record.acpSessionId, returns.wire, callSteerOptions),
@@ -31164,7 +31196,8 @@ export class SessionManager {
         this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
-        this.closeStreamingEntries(live, true, now)
+        const lateBatch = item.commentBatch && live.turn !== steeredTurn
+        if (!lateBatch) this.closeStreamingEntries(live, true, now)
         const steered: ThreadEntry = {
           kind: 'user',
           id: this.nextId(live),
@@ -31199,13 +31232,20 @@ export class SessionManager {
           if (quickReplyState.read) void quickReplyState.read.then(settle, settle)
         }
         this.keepOrigin(live, steered)
-        commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
+        commentBatches.bindToTurn(live, item.commentBatch, this.deps.commentBatches, steeredTurn)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
         live.queuedBy.delete(itemId)
         live.queuedLanguages.delete(itemId)
         const deliveredMeta = live.kettuQueued.get(itemId)
         live.kettuQueued.delete(itemId)
+        if (lateBatch) {
+          this.unlist(live, item)
+          deliveredMeta?.onDelivered?.()
+          this.persist(live)
+          this.touch(live.id)
+          return 'steered'
+        }
         live.interruptibleWaits.clear()
         // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约；用户主动插话同时清除限额取消态。
         if (live.turn && !live.turn.ended) {
@@ -33442,7 +33482,7 @@ export class SessionManager {
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
         const lacks =
           slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
-        const beside = slash ? null : await this.sides.ahead(live, turn.entryId)
+        const beside = await this.sides.ahead(live, slash ? null : turn.entryId)
         if (cancelledBeforePrompt()) return
         const notes = [beside, lacks, plan].filter((note) => note !== null)
         let wire = [
@@ -33590,6 +33630,7 @@ export class SessionManager {
           }
           return
         }
+        this.sides.assertLevel(live)
         turn.promptDispatched = true
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
@@ -34097,7 +34138,7 @@ export class SessionManager {
   private blocksSteer(live: Live, item: QueuedPrompt, byUser = false): boolean {
     if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
     if (isAutomatic(item) && !byUser && this.stepMessages.allowedCallRuns(live)) return true
-    return this.hasUnsteerableBlockingWait(live)
+    return this.hasUnsteerableBlockingWait(live) || !this.sides.atLevel(live)
   }
 
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
@@ -34526,12 +34567,7 @@ export class SessionManager {
 
   /** Whether the session has active background commands, timers, or running subagents. */
   private hasRealBackgroundWork(live: Live): boolean {
-    return (
-      live.background ||
-      live.scheduled > 0 ||
-      this.workingSubagents(live).length > 0 ||
-      (live.thread.session.background?.some((task) => task.status === 'running') ?? false)
-    )
+    return hasRealBackgroundWork(live, this.workingSubagents(live).length)
   }
 
   /** Starts a Kettu-initiated `/compact` turn to recover from context overflow. */
@@ -34919,30 +34955,7 @@ export class SessionManager {
    * background tasks expected to finish and report back before the user reviews the reply.
    */
   private hasActiveBackgroundWorkForWait(live: Live): boolean {
-    const hasSwarm = Boolean(live.thread.session.swarm)
-    if (
-      live.thread.session.swarm?.members.some(
-        (member) => member.role !== 'coordinator' && member.state === 'working',
-      )
-    ) {
-      return true
-    }
-    if (this.workingSubagents(live).length > 0) return true
-    let listedDaemonScheduled = 0
-    for (const task of live.thread.session.background ?? []) {
-      if (task.status !== 'running') continue
-      if (task.daemon === true || task.schedule?.daemon === true) {
-        if (task.schedule?.mode === 'timer' || task.schedule?.mode === 'cron') {
-          listedDaemonScheduled++
-        }
-        continue
-      }
-      // Once all Swarm workers are idle, an unscheduled shell process (such as a preview dev server)
-      // should not suppress the coordinator's delivery notification.
-      if (hasSwarm && task.kind === 'shell' && !task.schedule) continue
-      return true
-    }
-    return live.scheduled > listedDaemonScheduled
+    return hasActiveBackgroundWorkForWait(live, this.workingSubagents(live).length)
   }
 
   /** Emits the `turn-ended` attention event matching `endTurn` formatting and sound routing. */
@@ -38494,6 +38507,7 @@ export class SessionManager {
     live.background = false
     live.backgroundListed = false
     live.backgroundUnnamed = false
+    live.backgroundSilent = false
     live.scheduled = 0
     live.scheduledRecurring = 0
     if (live.thread.session.background?.length || live.thread.session.waitingBackground) {
@@ -38576,7 +38590,15 @@ export class SessionManager {
       throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
     }
     if (capability === 'ask_agent') {
-      if (isQuotaLimitedTurn(live.record.lastTurn, this.now())) {
+      const { agentId, lastTurn, model, provider } = live.record
+      const scheduled = isScheduledTask(task)
+        ? {
+            agent: this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined,
+            model: this.modelOptionOf(live.thread.session.config, model),
+            provider: Boolean(provider),
+          }
+        : undefined
+      if (taskCancellationLimit(lastTurn, this.now(), scheduled)) {
         throw new HostError(
           'restricted',
           t(
@@ -41091,9 +41113,11 @@ export class SessionManager {
    */
   private requeue(live: Live, items: readonly RequeuedMessage[]): void {
     if (this.live.get(live.id) !== live || items.length === 0) return
+    const unsent = commentBatches.forRequeue(items, this.deps.commentBatches)
+    if (unsent.length === 0) return
     const at = this.now()
     let addedBlob = false
-    const queued: QueuedPrompt[] = items.map((entry) => {
+    const queued: QueuedPrompt[] = unsent.map((entry) => {
       if (typeof entry === 'string') {
         return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
       }
@@ -41167,13 +41191,9 @@ export class SessionManager {
       this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
     )
     const live = this.live.get(sessionId)
-    if (
-      live &&
-      managedRun(live.record) &&
-      live.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
-    ) {
-      this.takeOverRoutine(live)
-    }
+    const mode = live?.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
+    if (live && mode && managedRun(live.record)) this.takeOverRoutine(live)
+    if (mode) await this.sides.whenSettled(sessionId)
     this.noteModeChosen(sessionId, optionId)
     if (live && resetBotModeRetry(live, optionId)) this.maybeResumeInterSessionDelivery(live)
   }
@@ -42855,7 +42875,7 @@ export class SessionManager {
     const { id } = record
     if (this.inFront(id) || (watched && (this.watchers.get(id)?.size ?? 0) > 0)) return true
     if (this.reviving.has(id) || this.releasing.has(id) || this.isTeardownPending(id)) return true
-    if (this.familyBusy(id, true) || this.returned.some((item) => item.sessionId === id)) {
+    if (this.familyBusy(id, true, true) || this.returned.some((item) => item.sessionId === id)) {
       return true
     }
     // A session under it, or a message given back to it, may be among what did not read.
@@ -43828,7 +43848,7 @@ export class SessionManager {
   }
 
   /** A session's options, from memory or its stored thread (falling back to `record.config`). */
-  private async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
+  async toolConfig(record: SessionRecord): Promise<ConfigOption[]> {
     const live = this.live.get(record.id)
     if (live) this.refreshLocalizedOmpConfig(live)
     const storedConfig = live ? [] : ((await this.readHead(record))?.session.config ?? [])
@@ -45469,8 +45489,7 @@ export class SessionManager {
     if (confirmed && !(await confirmed)) return 'promptRequired'
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (batch.some((item) => this.waitsForUser(live, item))) return 'promptRequired'
-    // A question asked while this was prepared would take the report for its answer.
-    if (this.blockingWaitingCount(live) > 0) return 'promptRequired'
+    if (this.blockingWaitingCount(live) > 0 || !this.sides.atLevel(live)) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }

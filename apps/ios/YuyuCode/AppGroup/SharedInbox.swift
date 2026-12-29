@@ -185,7 +185,7 @@ extension AppModel {
         else { continue }
         if !share.isAutoRetryable || inFlightBotShareIds.contains(share.id) || scheduledBotShareIds.contains(share.id) {
           remainingOffline.append(share)
-        } else if host.shareBot(botId)?.defaultChat != nil {
+        } else if botShareTarget(share, on: host, botId: botId) != nil {
           let known = pendingOfflineBotShares.contains { $0.id == share.id }
           remainingOffline.append(share)
           sendBotShareNow(share, host: host, botId: botId, botName: botName, openChat: !known)
@@ -344,8 +344,8 @@ extension AppModel {
 
   func canRetryOfflineBotShare(_ preview: PendingShare) -> Bool {
     guard case .bot(let hostId, let botId, _) = preview.destination,
-      let host = host(hostId), canPlace(preview, on: host), host.shareBot(botId)?.defaultChat != nil,
-      !host.removingEmptyMainChats.contains(botId), !cancelledBotShareIds.contains(preview.id),
+      let host = host(hostId), botShareTarget(preview, on: host, botId: botId) != nil,
+      !cancelledBotShareIds.contains(preview.id),
       !scheduledBotShareIds.contains(preview.id),
       !inFlightBotShareIds.contains(preview.id)
     else { return false }
@@ -459,12 +459,16 @@ extension AppModel {
     discardBotRoutes { $0 == hostId && !validBotIds.contains($1) }
   }
 
+  private func botShareTarget(_ share: PendingShare, on host: HostModel, botId: String) -> PendingShare.BotSendTarget? {
+    guard canPlace(share, on: host), !host.removingEmptyMainChats.contains(botId) else { return nil }
+    return share.botSendTarget(hostId: host.id, accountId: account.signedInId.value, liveBot: host.shareBot(botId))
+  }
+
   @discardableResult
   private func sendBotShareNow(
     _ share: PendingShare, host: HostModel, botId: String, botName: String?, openChat: Bool, manual: Bool = false
   ) -> Bool {
-    guard canPlace(share, on: host), !host.removingEmptyMainChats.contains(botId),
-      let chatId = host.shareBot(botId)?.defaultChat?.id,
+    guard let target = botShareTarget(share, on: host, botId: botId),
       manual || share.isAutoRetryable,
       !cancelledBotShareIds.contains(share.id), !inFlightBotShareIds.contains(share.id),
       scheduledBotShareIds.insert(share.id).inserted
@@ -475,7 +479,7 @@ extension AppModel {
       await ShareRequestGate.$current.withValue(gate) {
         await self?.performBotShareSend(
           share, batch: batch, host: host, botId: botId, botName: botName, openChat: openChat,
-          manual: manual, generation: generation, chatId: chatId)
+          manual: manual, generation: generation, target: target)
       }
     }
     return true
@@ -496,24 +500,30 @@ extension AppModel {
     openChat: Bool,
     manual: Bool,
     generation: Int,
-    chatId: String
+    target: PendingShare.BotSendTarget
   ) async {
     guard batch == botShareBatch else { return }
     defer {
       scheduledBotShareIds.remove(share.id)
       inFlightBotShareIds.remove(share.id)
+      // A reconnect may have skipped this item while its old operation still owned the slot.
+      if !manual, generation != host.welcomeGeneration, host.botsLoadedLive, canPlace(share, on: host),
+        PendingShareStore.appGroup?.entry(share.id)?.share.isAutoRetryable == true
+      {
+        receiveShares()
+      }
     }
     guard let gate = ShareRequestGate.current, ownsShareRequest(gate) else { return }
     guard lock.canProcessShares else { return pauseBotShares() }
     guard let store = PendingShareStore.appGroup else { return }
-    func stillCurrent(_ expected: PendingShare) -> Bool {
+    func currentTarget(_ expected: PendingShare) -> PendingShare.BotSendTarget? {
       guard ownsShareRequest(gate), batch == botShareBatch, !cancelledBotShareIds.contains(share.id),
-        canPlace(share, on: host), generation == host.welcomeGeneration, !host.removingEmptyMainChats.contains(botId),
-        host.shareBot(botId)?.defaultChat?.id == chatId
-      else { return false }
-      return store.entry(share.id)?.share == expected
+        generation == host.welcomeGeneration, let live = botShareTarget(share, on: host, botId: botId),
+        target.accepts(live), store.entry(share.id)?.share == expected
+      else { return nil }
+      return live
     }
-    guard stillCurrent(share),
+    guard currentTarget(share) != nil,
       manual ? pendingOfflineBotShares.first(where: { $0.id == share.id }) == share : share.isAutoRetryable,
       inFlightBotShareIds.insert(share.id).inserted
     else { return }
@@ -563,7 +573,7 @@ extension AppModel {
         }
         for (url, meta) in zip(fileURLs, fileMeta) {
           let record: Attachment? = try await host.sharedUploads.withSlot {
-            guard !Task.isCancelled, stillCurrent(sendingShare) else { return nil }
+            guard !Task.isCancelled, currentTarget(sendingShare) != nil else { return nil }
             let data = try await Task.detached(priority: .userInitiated) {
               try AttachmentFile.readBoundedBytes(at: url)
             }.value
@@ -571,7 +581,7 @@ extension AppModel {
               pauseBotShares()
               return nil
             }
-            guard !Task.isCancelled, stillCurrent(sendingShare) else { return nil }
+            guard !Task.isCancelled, currentTarget(sendingShare) != nil else { return nil }
             let ext = url.pathExtension
             let fallbackMime = meta.kind == .image ? "image/jpeg" : "application/octet-stream"
             let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? fallbackMime
@@ -591,13 +601,12 @@ extension AppModel {
         contentBlocks.append(.text(trimmedText))
       }
       let contentArg: [UserContent]? = contentBlocks.isEmpty ? nil : contentBlocks
-      guard !Task.isCancelled, stillCurrent(sendingShare) else { return requeue() }
-      let defaultChat = host.shareBot(botId)?.defaultChat
+      guard !Task.isCancelled, let destination = currentTarget(sendingShare) else { return requeue() }
       let result: BotSendMainResult
       sendDispatched = true
-      if let defaultChat {
+      if let chatId = destination.chatId {
         result = try await host.sendBotChat(
-          botId: botId, chatId: defaultChat.id, text: sendText, content: contentArg)
+          botId: botId, chatId: chatId, text: sendText, content: contentArg)
       } else {
         result = try await host.sendBotMain(botId: botId, text: sendText, content: contentArg)
       }
@@ -606,9 +615,11 @@ extension AppModel {
       pendingOfflineBotShares.removeAll { $0.id == share.id }
       unannouncedBotShareIds.remove(share.id)
       guard ownsShareRequest(gate), canPlace(share, on: host), batch == botShareBatch,
-        generation == host.welcomeGeneration
+        generation == host.welcomeGeneration, result.bot.id == botId,
+        let resolvedChatId = result.bot.chat(forSessionId: result.sessionId)?.id ?? destination.chatId,
+        let resolved = host.shareBot(botId)?.chat(id: resolvedChatId), resolved.isDefaultCandidate,
+        resolved.channel == nil
       else { return }
-      let resolvedChatId = result.bot.chat(forSessionId: result.sessionId)?.id ?? defaultChat?.id ?? "main"
       let resolvedName =
         result.bot.name.isEmpty ? (botName ?? String(localized: "Bot")) : result.bot.name
       if openChat {
@@ -622,7 +633,9 @@ extension AppModel {
           message: String(localized: "Sent queued item to \(resolvedName)", table: "Yuyu"),
           action: String(localized: "Open")
         ) { [weak self, weak host] in
-          guard let self, let host, self.canPlace(share, on: host) else { return }
+          guard let self, let host, self.canPlace(share, on: host),
+            host.shareBot(botId)?.chat(id: resolvedChatId)?.isDefaultCandidate == true
+          else { return }
           self.open(.botChat(BotChatRoute(hostId: hostId, botId: botId, chatId: resolvedChatId)))
         }
       }

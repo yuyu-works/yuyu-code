@@ -2,7 +2,7 @@
 // to agents when their sessions start. Keys never travel in these shapes; clients only learn that one
 // is set.
 
-import { isAppMcpName } from './yuyu/mcp-names' // yuyu: app names
+import { availableMcpName, mcpNameBase } from './yuyu/mcp-names' // yuyu: app names
 import type { AgentId } from './agents'
 import type { YuyuBuiltinGroup } from './yuyu-builtin'
 import type { McpConfigSource } from './mcp-discovery'
@@ -259,16 +259,25 @@ export const MARKET_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const VENDOR_HOSTS = new Set(['github', 'gitlab'])
 const VENDOR_NOISE = new Set(['mcp', 'mcp-server', 'www'])
 
-function cleanServerSlug(text: string): string {
+function normalizeServerSlug(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^[^a-z0-9]+|[-_]+$/g, '')
+    .replace(/^[^a-z0-9]+/, '')
+}
+
+function cleanServerSlug(text: string): string {
+  return normalizeServerSlug(text).replace(/[-_]+$/, '')
 }
 
 function stripMcpWords(slug: string): string {
-  return cleanServerSlug(slug.replace(/^mcp[-_]?(?:server)?[-_]?|[-_]?mcp(?:[-_]?server)?$/gi, ''))
+  // Normalize separators first, but keep a trailing underscore until app prefixes are removed.
+  const short = normalizeServerSlug(slug).replace(
+    /^mcp[-_]?(?:server)?[-_]?|[-_]?mcp(?:[-_]?server)?[-_]*$/g,
+    '',
+  )
+  return cleanServerSlug(short && mcpNameBase(short))
 }
 
 /** Derives a handle from the reverse-DNS or GitHub/GitLab namespace before `/` in a registry id. */
@@ -299,8 +308,8 @@ export function serverName(id: string, kept: readonly MarketServer[], fallback?:
   const slash = id.lastIndexOf('/')
   const namespace = slash > 0 ? id.slice(0, slash) : ''
   const last = slash >= 0 ? id.slice(slash + 1) : id
-  const short = stripMcpWords(cleanServerSlug(last))
-  const fromFallback = !short && fallback ? stripMcpWords(cleanServerSlug(fallback)) : ''
+  const short = stripMcpWords(last)
+  const fromFallback = !short && fallback ? stripMcpWords(fallback) : ''
   const fromVendor = !short && !fromFallback && namespace ? vendorHandle(namespace) : ''
   const base = (short || fromFallback || fromVendor || cleanServerSlug(last)).slice(0, 40)
   return uniqueName(MARKET_NAME.test(base) ? base : 'server', kept)
@@ -308,13 +317,7 @@ export function serverName(id: string, kept: readonly MarketServer[], fallback?:
 
 /** `base`, or `base-2`, `base-3`… when another server Kettu keeps or Kettu itself has it. */
 function uniqueName(base: string, kept: readonly MarketServer[]): string {
-  const taken = new Set(kept.map((s) => s.name))
-  if (isAppMcpName(base)) taken.add(base) // yuyu: reserve app names
-  if (!taken.has(base)) return base
-  for (let n = 2; ; n++) {
-    const name = `${base}-${n}`
-    if (!taken.has(name)) return name
-  }
+  return availableMcpName(base, new Set(kept.map((server) => server.name)))
 }
 
 /** A skill Kettu keeps, stored in the host settings' `marketplace.skills`; its files live on the host. */

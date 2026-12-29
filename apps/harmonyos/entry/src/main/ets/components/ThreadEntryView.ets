@@ -1,3 +1,4 @@
+import type { LinkApproval } from './ElicitationCards';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
   botJobOfResult,
@@ -379,7 +380,10 @@ export struct ThreadEntryView {
       } else if (this.row.entries[0].kind === 'user' && isKettuInlineEvent(kettuEventOf(this.row.entries[0]))) {
         YuyuEventLine({
           event: kettuEventOf(this.row.entries[0])!,
-          fallbackText: this.row.entries[0].text ?? '',
+          senderTitle: this.row.entries[0].fromSessionTitle ?? '',
+          hostId: this.hostId,
+          threadRefs: this.threadRefs,
+          onOpenSession: this.onOpenSession,
           palette: this.palette,
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
@@ -570,6 +574,8 @@ export struct StoreThreadEntryView {
   @Prop isDark: boolean = false;
   /** The entry the chat was just scrolled to. */
   @Prop highlightedEntryId: string = '';
+  linkApproval?: () => LinkApproval;
+  linkVisible: () => boolean = (): boolean => false;
   onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -756,6 +762,7 @@ export struct StoreThreadEntryView {
           },
           onRespondOption: (requestId: string, optionId: string): Promise<void> =>
             this.onResolvePermission(requestId, optionId),
+          linkApproval: this.linkApproval,
           onFieldFocus: this.onFieldFocus,
           onFieldBlur: this.onFieldBlur,
         });
@@ -1219,6 +1226,7 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'bot_work_request' && this.row.entries[0].botWorkRequest !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          linkVisible: this.linkVisible,
           onOpenArtifactLink: this.onOpenArtifactLink,
           hostId: this.hostId,
           sessionId: this.sessionId,

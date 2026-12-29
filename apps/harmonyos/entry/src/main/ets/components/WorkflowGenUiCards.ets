@@ -2,7 +2,7 @@
 // GenUiCardView.swift.
 
 import { pasteboard } from '@kit.BasicServicesKit';
-import { parseGenUiStateJson, parseMarkdown } from '@yuyu/kit';
+import { genUiStateValues, parseGenUiStateJson, parseMarkdown } from '@yuyu/kit';
 import type {
   GenUiChartPoint,
   GenUiEntry,
@@ -188,10 +188,10 @@ if(typeof ResizeObserver!=='undefined'){
 })();</script>`;
   const inject = styleBlock + bridgeScript;
   if (/<head[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${inject}`);
+    return rawHtml.replace(/<head[^>]*>/i, (head: string): string => head + inject);
   }
   if (/<html[\s>]/i.test(rawHtml)) {
-    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${inject}</head>`);
+    return rawHtml.replace(/<html[^>]*>/i, (html: string): string => html + `<head>${inject}</head>`);
   }
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${inject}</head><body>${rawHtml}</body></html>`;
 }
@@ -299,6 +299,7 @@ export struct GenUiCard {
     } catch {
       return;
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return;
     if (parsed.type === 'resize' && typeof parsed.height === 'number' && Number.isFinite(parsed.height)) {
       const clamped = Math.max(160, Math.min(600, Math.ceil(parsed.height)));
       if (clamped !== this.htmlDynamicHeight) {
@@ -306,8 +307,12 @@ export struct GenUiCard {
       }
       return;
     }
-    if (parsed.type === 'saveState' && parsed.state !== undefined && typeof parsed.state === 'object') {
-      this.stateJson = JSON.stringify(parsed.state);
+    if (parsed.type !== 'saveState' && parsed.type !== 'submit' && parsed.type !== 'dismiss') return;
+    if (parsed.type !== 'dismiss' && parsed.state !== undefined) {
+      if (parsed.state === null || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) return;
+      this.stateJson = JSON.stringify(genUiStateValues(parsed.state));
+    }
+    if (parsed.type === 'saveState' && parsed.state !== undefined) {
       clearTimeout(this.saveTimer);
       if (this.online && !this.isSettled()) {
         this.saveTimer = setTimeout((): void => {
@@ -317,9 +322,6 @@ export struct GenUiCard {
       return;
     }
     if (parsed.type === 'submit') {
-      if (parsed.state !== undefined && typeof parsed.state === 'object') {
-        this.stateJson = JSON.stringify(parsed.state);
-      }
       const act = typeof parsed.action === 'string' && parsed.action.length > 0 ? parsed.action : 'submit';
       void this.triggerSubmit(act, parsed.label, parsed.summary);
       return;

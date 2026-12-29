@@ -1,6 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.tasks
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.TaskView
 
@@ -36,6 +40,17 @@ interface TaskScreenStateBackend {
 /** Builds a host-scoped unique key for persisting per-task UI state across computers. */
 internal fun taskStateKey(ref: TaskRef): String = "${ref.hostId}/${ref.taskId}"
 
+/** Keep the chosen ID when a session disappears. Only an explicit pick can change it. */
+internal class TaskCommentTarget(initialId: String) {
+    var sessionId by mutableStateOf(initialId)
+
+    fun resolve(sessions: List<SessionSummary>): SessionSummary? =
+        sessions.firstOrNull { it.id == sessionId && it.archivedAt == null }
+
+    fun canSend(shown: SessionSummary, sessions: List<SessionSummary>): Boolean =
+        shown.id == sessionId && resolve(sessions)?.projectPath == shown.projectPath
+}
+
 /**
  * Manages persisted view-mode preferences and in-memory per-task UI state (where the page was left
  * and the latest loaded snapshot) for [TaskScreen].
@@ -51,6 +66,7 @@ class TaskScreenStateStore(
 ) {
     private val lock = Any()
     private val inMemoryStates = LinkedHashMap<String, TaskUiState>()
+    private val commentTargets = LinkedHashMap<Pair<String, String>, TaskCommentTarget>()
     private val persistedViewModes = LinkedHashMap<String, TaskViewMode>()
     private var defaultViewMode: TaskViewMode = TaskViewMode.fromRaw(backend.readDefaultViewMode())
         ?: TaskViewMode.Timeline
@@ -92,6 +108,15 @@ class TaskScreenStateStore(
     /** Returns the cached in-memory UI state for [ref], if any. */
     fun stateFor(ref: TaskRef): TaskUiState? = synchronized(lock) {
         inMemoryStates[taskStateKey(ref)]
+    }
+
+    /** The first eligible session is a default only on the first visit to a document. */
+    internal fun commentTarget(hostId: String, documentId: String, firstId: String): TaskCommentTarget = synchronized(lock) {
+        val key = hostId to documentId
+        val target = commentTargets.remove(key) ?: TaskCommentTarget(firstId)
+        commentTargets[key] = target
+        if (commentTargets.size > maxInMemoryStates) commentTargets.remove(commentTargets.keys.first())
+        target
     }
 
     /** Records where the page of [ref] was left. */
@@ -168,12 +193,14 @@ class TaskScreenStateStore(
     /** Clears only in-memory state for a host (e.g. temporarily hidden after an account switch). */
     fun clearInMemoryForHost(hostId: String) = synchronized(lock) {
         val prefix = "$hostId/"
+        commentTargets.keys.removeAll { it.first == hostId }
         inMemoryStates.keys.removeAll { it.startsWith(prefix) }
     }
 
     /** Permanently removes all in-memory and persisted state belonging to a removed host. */
     fun removeHost(hostId: String) = synchronized(lock) {
         val prefix = "$hostId/"
+        commentTargets.keys.removeAll { it.first == hostId }
         inMemoryStates.keys.removeAll { it.startsWith(prefix) }
         val removedPersisted = persistedViewModes.keys.removeAll { it.startsWith(prefix) }
         if (removedPersisted) {

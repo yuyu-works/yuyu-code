@@ -276,6 +276,7 @@ async function harness(
     starting?: () => Promise<void>
     /** Overrides how `sessions.send` resolves for testing queued/steered round handoffs. */
     send?: TaskSessions['send']
+    lowerStepMode?: TaskSessions['lowerStepMode']
     comments?: string[]
     workingLimit?: () => number
     /** The files there on the host, for what a report hands over. */
@@ -419,6 +420,7 @@ async function harness(
       withdrawPending: (sessionId) => {
         withdrawn.push(sessionId)
       },
+      ...(options.lowerStepMode ? { lowerStepMode: options.lowerStepMode } : {}),
       ...(options.hasPending ? { hasPending: options.hasPending } : {}),
       ...(options.pendingRequests ? { pendingRequests: options.pendingRequests } : {}),
       delete: async (sessionId) => {
@@ -2669,6 +2671,95 @@ steps:
     expect(h.sent).toHaveLength(1)
     expect(h.sent[0]).toMatchObject({ sessionId: designSession })
     expect(h.sent[0]!.text).toContain('starts again (round 2)')
+  })
+
+  it('applies a task mode change once and reuses the session with its latest mode on send-back', async () => {
+    let mode = 'full-access'
+    const sentModes: string[] = []
+    const lowerStepMode = vi.fn(async (_id: string, level: string) => {
+      mode = level
+    })
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      lowerStepMode,
+      send: async () => {
+        sentModes.push(mode)
+      },
+    })
+    const task = await h.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
+    const session = h.sessionOf(task.id, 'design')
+    expect(h.created[0]!.permission?.level).toBe('full-access')
+    h.documents.add('art_review')
+    const sendBack = async () => {
+      await h.engine.report(session, { outcome: null, note: null, artifactId: 'art_review' })
+      await h.engine.pick(session, [
+        { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+      ])
+      const round = h.engine.get(task.id).rounds.at(-1)!
+      await h.engine.review(task.id, round.id, false, 'Cover undo')
+      await h.settle()
+      expect(h.sessionOf(task.id, 'design')).toBe(session)
+      expect(h.created).toHaveLength(1)
+    }
+
+    await sendBack()
+    expect(lowerStepMode).not.toHaveBeenCalled()
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.settle()
+    expect(lowerStepMode).toHaveBeenCalledWith(session, 'ask')
+    expect(mode).toBe('ask')
+    await sendBack()
+
+    // The user then changes the mode directly in the step session.
+    mode = 'full-access'
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await sendBack()
+    expect(sentModes).toEqual(['full-access', 'ask', 'full-access'])
+    await h.engine.update(task.id, { permissionMode: 'full-access' })
+    await h.engine.update(task.id, { title: 'Updated' })
+    await h.settle()
+    expect(lowerStepMode).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['workflow', 'task'] as const)(
+    'skips a %s permission pin on a task mode change',
+    async (source) => {
+      const lowerStepMode = vi.fn(async () => undefined)
+      const h = await harness({ workflows: { reviewed: REVIEWED }, lowerStepMode })
+      const workflowId = h.workflowIds.reviewed!
+      const design = { ...h.pick('design', 'claude-code', 'opus'), permissionMode: 'auto' as const }
+      if (source === 'workflow') await h.library.setPin(workflowId, 'design', design)
+      const task = await h.engine.start({
+        projectPath: '/repo',
+        workflowId,
+        text: 'Design it',
+        agentId: 'claude-code',
+        options: { model: 'opus' },
+        permissionMode: 'full-access',
+        ...(source === 'task' ? { pins: { design } } : {}),
+      })
+      await h.settle()
+      expect(h.created[0]!.permission?.level).toBe('auto')
+      await h.engine.update(task.id, { permissionMode: 'ask' })
+      await h.settle()
+      expect(lowerStepMode).not.toHaveBeenCalled()
+    },
+  )
+
+  it('logs a failed step update without blocking a task mode change', async () => {
+    const lowerStepMode = vi.fn(async () => {
+      throw new Error('Step mode unavailable')
+    })
+    const h = await harness({ workflows: { reviewed: REVIEWED }, lowerStepMode })
+    const task = await h.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
+    const session = h.sessionOf(task.id, 'design')
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.settle()
+    expect(lowerStepMode).toHaveBeenCalledWith(session, 'ask')
+    expect(h.logs.filter((entry) => entry.message.includes('Step mode unavailable'))).toHaveLength(
+      1,
+    )
+    expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', sessionId: session })
   })
 
   it('reuses a pinned step session when default options populate mid-task, and starts fresh when the pin overrides the model', async () => {
@@ -11828,6 +11919,82 @@ steps:
     options:
       permission: read-only
 `
+  it('leaves a remote session in place across a task mode change and send-back', async () => {
+    const workflow = `format: 2
+name: Remote review
+steps:
+  - id: inspect
+    name: Inspect
+    mode: review
+    prompt: Inspect the changes.
+    options:
+      host: mac-mini
+      project: repo
+    next: done
+`
+    const calls: HostBridgeCall[] = []
+    const bridge = makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls)
+    const summary = (id: string) =>
+      ({
+        id,
+        agentId: 'codex',
+        status: 'ready',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { reason: 'completed', endedAt: 2_000 },
+      }) as unknown as SessionSummary
+    const lowerStepMode = vi.fn(async () => undefined)
+    const h = await harness({
+      lowerStepMode,
+      workflows: { workflow },
+      remote: {
+        ...bridge,
+        call: async (call) => {
+          if (call.kind !== 'inspect_session') return bridge.call(call)
+          return {
+            ok: true,
+            data: {
+              summary: summary(call.sessionId),
+              lastReply: '```kettu-step-report\n{"note":"Checked"}\n```',
+              choices: { model: null, effort: null },
+              held: false,
+            },
+          }
+        },
+      },
+    })
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.workflow!,
+      text: 'Review',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      permissionMode: 'full-access',
+    })
+    await h.settle()
+    const first = h.engine.get(task.id).rounds[0]!
+    const starts = () => calls.filter((call) => call.kind === 'create_session')
+    expect(starts()[0]!.params.permissionMode).toBe('full-access')
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: summary(first.sessionId!),
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('reviewing')
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.engine.review(task.id, first.id, false, 'Cover undo')
+    await h.settle()
+
+    expect(lowerStepMode).not.toHaveBeenCalled()
+    expect(starts()).toHaveLength(1)
+    expect(calls.filter((call) => call.kind === 'send_session')).toMatchObject([
+      { sessionId: first.sessionId },
+    ])
+    expect(h.engine.get(task.id).rounds[1]!.sessionId).toBe(first.sessionId)
+    h.engine.close()
+  })
+
   it('sends only the original starter metadata for remote read-only steps', async () => {
     const calls: HostBridgeCall[] = []
     const h = await harness({

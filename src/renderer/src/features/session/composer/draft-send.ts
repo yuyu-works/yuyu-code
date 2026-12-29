@@ -48,6 +48,7 @@ import { hydrateDraftHostMentions, setDraftHostMentions } from './host-mentions'
 import { hydrateDraftModelMentions, setDraftModelMentions } from './model-mentions'
 import { hydrateDraftMentions, setDraftMentions } from './plugin-mentions'
 import { normalizeLineBreaks } from './editor-selection'
+import { PENDING_TEXT, trackDraftText } from './returned-text'
 import { hydrateDraftSessionMentions, setDraftSessionMentions } from './session-mentions'
 import type { Taken } from './use-prompt-box'
 
@@ -204,7 +205,7 @@ function stripReturned(draft: string, taken: Message): boolean {
 
 /** Empties a draft whose message arrived, comments aside; its attachments are the host's now. */
 function emptyDraft(draft: string): void {
-  sentParts.delete(draft)
+  forgetSentParts(draft)
   setDraftAttachments(draft, [])
   setDraftMentions(draft, [])
   setDraftQuotes(draft, [])
@@ -265,7 +266,18 @@ export function draftSend(
 }
 
 /** What was sent for each unanswered draft, by draft, while this window stays open. */
-const sentParts = new Map<string, { requestId: string; taken: Message }>()
+interface SentPart {
+  requestId: string
+  taken?: Message
+  original?: ReturnType<typeof trackDraftText>
+}
+const sentParts = new Map<string, SentPart>()
+
+function forgetSentParts(draft: string): void {
+  sentParts.get(draft)?.original?.release()
+  sentParts.delete(draft)
+}
+
 export type PendingSendState = 'checking' | 'unconfirmed' | null
 
 /** Current user-facing state of a draft's unanswered send, or null when none is unsure. */
@@ -286,10 +298,8 @@ export function keepDraftSend(
   error: unknown,
   onArrived?: (cleared: boolean) => void,
 ): void {
-  if (!mayHaveArrived(error)) {
-    sentParts.delete(draft)
-    return
-  }
+  forgetSentParts(draft)
+  if (!mayHaveArrived(error)) return
   if (taken) sentParts.set(draft, { requestId: pending.requestId, taken })
   const base: DraftPendingSend = {
     requestId: pending.requestId,
@@ -317,7 +327,7 @@ const watches = new Map<string, object>()
 /** Stops checking and clears the draft's pending-send state while keeping the draft text intact. */
 export function dismissPendingSend(draft: string): void {
   watches.delete(draft)
-  sentParts.delete(draft)
+  forgetSentParts(draft)
   if (pendingForSend(draft) !== null) {
     writePendingSend(draft, null)
     flushDraft(draft)
@@ -332,42 +342,65 @@ export function watchDraftSend(
   onArrived?: (cleared: boolean) => void,
 ): void {
   const pending = pendingForSend(draft)
-  if (!pending || pending.unconfirmed) return
-  const watch = { requestId: pending.requestId, hostId, onArrived }
+  if (!pending) return
+  let part = sentParts.get(draft)
+  if (part?.requestId !== pending.requestId) {
+    forgetSentParts(draft)
+    part = { requestId: pending.requestId }
+    sentParts.set(draft, part)
+  }
+  const watch = { requestId: pending.requestId, hostId, onArrived, part }
   const running = watches.get(draft) as typeof watch | undefined
-  // Shown again while it is asked about: what hears of it stays.
-  if (!onArrived && running?.requestId === pending.requestId && running.hostId === hostId) return
+  // A second view of the same send shares the check already in flight.
+  if (
+    running?.requestId === pending.requestId &&
+    running.hostId === hostId &&
+    running.part === part
+  ) {
+    if (onArrived) running.onArrived = onArrived
+    return
+  }
   watches.set(draft, watch)
   const current = () =>
     watches.get(draft) === watch && pendingForSend(draft)?.requestId === pending.requestId
-  void askWhetherSent(hostId, pending, current).then((arrived) => {
+  // A timeout puts the sent block above anything already typed. After a restart
+  // only the whole draft can be identified. Keep its mark across missed checks.
+  if (!part.original) {
+    const text = readDraft(draft)
+    const block = part.taken ? normalizeLineBreaks(part.taken.prompt) : text
+    if (block && (text === block || text.startsWith(`${block}\n\n`))) {
+      part.original = trackDraftText(draft, text, PENDING_TEXT, block.length)
+    }
+  }
+  const unconfirmed = () => {
+    const latest = pendingForSend(draft)
+    if (!current() || !latest || latest.unconfirmed) return
+    writePendingSend(draft, { ...latest, unconfirmed: true })
+    flushDraft(draft)
+    if (pending.unsure) emitAppEvent({ kind: 'send-state', draft, state: 'unconfirmed' })
+  }
+  void askWhetherSent(hostId, pending, current, unconfirmed).then((arrived) => {
+    if (!arrived) unconfirmed()
     const stillCurrent = current()
     if (watches.get(draft) === watch) watches.delete(draft)
-    if (!arrived) {
-      if (stillCurrent) {
-        writePendingSend(draft, { ...pending, unconfirmed: true })
-        flushDraft(draft)
-        if (pending.unsure) emitAppEvent({ kind: 'send-state', draft, state: 'unconfirmed' })
-      }
-      return
-    }
-    if (!stillCurrent) return
-    const part = sentParts.get(draft)
-    if (part?.requestId === pending.requestId) sentParts.delete(draft)
+    if (!arrived || !stillCurrent) return
+    const rewritten =
+      pending.rewritten || (part.original && !part.original.intact(readDraft(draft)))
+    forgetSentParts(draft)
     writePendingSend(draft, null)
-    const cleared = stillHolds(draft, pending.message)
+    const cleared = !rewritten && stillHolds(draft, pending.message)
     let stripped = false
     if (cleared) {
       if (readDraftComments(draft).length > 0) removeComments(draft)
       emptyDraft(draft)
-    } else if (part?.requestId === pending.requestId) {
+    } else if (!rewritten && part.taken) {
       stripped = stripReturned(draft, part.taken)
       if (!stripped) flushDraft(draft)
     } else {
       flushDraft(draft)
     }
     emitAppEvent({ kind: 'send-arrived', draft })
-    onArrived?.(cleared || stripped)
+    watch.onArrived?.(cleared || stripped)
   })
 }
 
@@ -387,10 +420,10 @@ export function setSendAside(draft: string, again: boolean): void {
   if (!again) {
     if (pending) aside.set(draft, pending)
     else aside.delete(draft)
-    if (part) asideParts.set(draft, part)
+    if (part?.taken) asideParts.set(draft, { requestId: part.requestId, taken: part.taken })
     else asideParts.delete(draft)
   }
-  sentParts.delete(draft)
+  forgetSentParts(draft)
   if (pending) writePendingSend(draft, null)
 }
 
@@ -398,8 +431,8 @@ export function setSendAside(draft: string, again: boolean): void {
 export function bringSendBack(draft: string, hostId: string | null): void {
   writePendingSend(draft, aside.get(draft) ?? null)
   const part = asideParts.get(draft)
+  forgetSentParts(draft)
   if (part) sentParts.set(draft, part)
-  else sentParts.delete(draft)
   aside.delete(draft)
   asideParts.delete(draft)
   watchDraftSend(draft, hostId)

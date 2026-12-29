@@ -1226,4 +1226,30 @@ export class DeliveryActions {
       this.deliverySweepInFlight = false
     }
   }
+
+  /**
+   * Archives the underlying session of a Bot request. When `ifUnused` is true, skips active local
+   * sessions (`isWorkSessionActive`) and passes `ifUnused: true` to remote hosts while always
+   * letting the local request be marked archived regardless of remote refusals or offline state.
+   */
+  async archiveSessionForRequest(req: BotRequest, ifUnused: boolean): Promise<boolean> {
+    const sessionId = req.sessionId
+    if (!sessionId) return true
+    if (req.targetHostId === null) {
+      if (ifUnused && this.host.deps.sessions.isWorkSessionActive?.(sessionId) === true) {
+        return false
+      }
+      await this.host.deps.sessions.archiveSession(sessionId).catch(() => {})
+      return true
+    }
+    await this.host
+      .callRemote({
+        kind: 'archive_session',
+        hostId: req.targetHostId,
+        sessionId,
+        ...(ifUnused ? { ifUnused: true as const } : {}),
+      })
+      .catch(() => {})
+    return true
+  }
 }

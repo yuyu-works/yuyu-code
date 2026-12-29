@@ -9,7 +9,9 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
+import type { Command } from './args'
 import type { DaemonStatus } from './control'
+import { checkDataFolder } from './key'
 import { controlSocketPath, DATA_ENV, dataPath, HomeDirectoryError, logFolderPath } from './paths'
 import type { ServiceDeps, SystemdServiceInspection } from './service'
 import { systemdManagerEnvironment } from './service'
@@ -250,6 +252,16 @@ export async function clearRuntimeDaemonRecord(
 
 function isActiveSystemdState(state: string | null): boolean {
   return state === 'active' || state === 'activating' || state === 'reloading'
+}
+
+/** The service registration and the default logs can outlive a mounted data volume. */
+export async function checkCliCommandFolder(
+  kind: Command['kind'],
+  target: ResolvedDaemonTarget,
+): Promise<void> {
+  if (kind === 'service-uninstall') return
+  if (kind === 'logs' && path.dirname(target.logDir) !== target.dataPath) return
+  await checkDataFolder(target.dataPath)
 }
 
 /**

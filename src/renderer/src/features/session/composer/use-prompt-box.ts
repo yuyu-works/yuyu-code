@@ -443,8 +443,22 @@ export function usePromptBox({
       needsPendingSync.current = true
     }
   }, [])
-  // A send that got no answer, from before the app restarted or the session was left, too.
-  useEffect(() => watchDraftSend(draft, hostId), [draft, hostId])
+
+  const isTargetHostOnline = () =>
+    hostId !== null
+      ? isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection)
+      : isWeb
+        ? isHostOnline(useWebHostStore.getState().host?.connection)
+        : true
+  const online = useSyncExternalStore(
+    hostId === null ? useWebHostStore.subscribe : useHostsStore.subscribe,
+    isTargetHostOnline,
+    isTargetHostOnline,
+  )
+  // Recheck a missed receipt when the session opens or its host comes back.
+  useEffect(() => {
+    if (online) watchDraftSend(draft, hostId)
+  }, [draft, hostId, online])
 
   const activeHostId = useRef(hostId)
   useEffect(() => {
@@ -480,12 +494,6 @@ export function usePromptBox({
   // A pick that is still open, or waiting for its grants, makes a second one a no-op.
   const picking = useRef(false)
   const full = attachments.length >= ATTACHMENT_LIMIT
-  const isTargetHostOnline = () =>
-    hostId !== null
-      ? isHostOnline(otherHosts(useHostsStore.getState()).find((h) => h.id === hostId)?.connection)
-      : isWeb
-        ? isHostOnline(useWebHostStore.getState().host?.connection)
-        : true
   const openRemoteFolderPicker = useStableCallback(() => {
     if (disabled) return
     if (attachmentsDisabled) {

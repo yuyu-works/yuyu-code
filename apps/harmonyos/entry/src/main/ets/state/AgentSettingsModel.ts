@@ -30,7 +30,11 @@ export function disabledAgentsWith(settings: HostSettings | undefined, agentId: 
 
 export function eligibleForDefault(agent: RichAgentStatus | undefined, settings: HostSettings | undefined): boolean {
   return agent !== undefined && settings?.general.defaultAgent !== undefined && settings.disabledAgents !== undefined &&
-    !settings.disabledAgents.includes(agent.id) && agent.registered !== false && agent.enabled && !agent.hidden &&
+    !settings.disabledAgents.includes(agent.id) && eligibleForSession(agent);
+}
+
+export function eligibleForSession(agent: RichAgentStatus): boolean {
+  return agent.registered !== false && agent.enabled && !agent.hidden &&
     agent.available && agent.installed && !agent.outdated && !agent.uninstalled &&
     (agent.state === 'ready' || agent.state === 'available' || agent.state === 'starting') &&
     !agent.credentialExpired &&

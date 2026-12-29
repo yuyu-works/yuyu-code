@@ -847,6 +847,7 @@ export struct SubagentBar {
 /** Waiting sub-session inside the Sub-sessions Needs-you card, with in-place permission buttons. */
 @Component
 struct SubSessionNeedCard {
+  linkVisible: () => boolean = (): boolean => false;
   @StorageProp(SYSTEM_FONT_SCALE_KEY) systemFontScale: number = 1;
   @ObjectLink store: AppStore;
   @Prop @Watch('onSummaryChanged') summary: SessionSummary;
@@ -1051,6 +1052,7 @@ struct SubSessionNeedCard {
         if (this.openRequest() !== undefined && !this.openRequest()!.answeredInline) {
           RequestDock({
             store: this.store,
+            linkVisible: this.linkVisible,
             sessionId: this.summary.id,
             hostId: this.summary.hostId,
             hostName: this.summary.hostName,
@@ -1325,13 +1327,29 @@ struct SubSessionItemRow {
 @Component
 export struct SubSessionsList {
   @ObjectLink store: AppStore;
-  @Prop sessionId: string = '';
+  @Prop @Watch('leaveParent') sessionId: string = '';
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
   @Prop embedded: boolean = false;
   onSelectSession: (fullSessionId: string) => void = () => {};
   onCreate: () => void = () => {};
+
+  // The list outlives the individual waiting rows, which are keyed by the pending count.
+  private linkVisit: number = 0;
+
+  leaveParent(): void {
+    this.linkVisit++;
+  }
+
+  aboutToDisappear(): void {
+    this.leaveParent();
+  }
+
+  private linkPage(): () => boolean {
+    const visit = this.linkVisit;
+    return (): boolean => visit === this.linkVisit;
+  }
 
   private allChildren(): SessionSummary[] {
     return this.store.subSessionsOf(this.sessionId);
@@ -1410,6 +1428,7 @@ export struct SubSessionsList {
                   }
                   SubSessionNeedCard({
                     store: this.store,
+                    linkVisible: this.linkPage(),
                     summary: item,
                     parentSessionId: this.sessionId,
                     palette: this.palette,
