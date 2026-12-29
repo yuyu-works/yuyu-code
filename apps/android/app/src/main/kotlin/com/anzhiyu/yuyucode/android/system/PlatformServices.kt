@@ -37,7 +37,6 @@ import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
-import com.anzhiyu.yuyucode.kit.account.SignInSecrets
 import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
@@ -1336,7 +1335,7 @@ class CrashReports(context: Context) {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-                crashFile.writeText("$ts [${thread.name}]\n${throwable.stackTraceToString()}")
+                crashFile.writeText("$ts\n" + DiagnosticText.crash(throwable.stackTraceToString()))
                 prefs.edit().putBoolean("pendingNotice", true).commit()
             } catch (_: Throwable) {
             }
@@ -1422,7 +1421,7 @@ internal fun packDiagnosticBundle(
     ZipOutputStream(out).use { zos ->
         val deviceJson = buildJsonObject {
             for ((key, value) in deviceFacts.entries.sortedBy { it.key }) {
-                put(key, value)
+                put(key, DiagnosticText.masked(value))
             }
         }.toString()
         zos.putNextEntry(ZipEntry("device.json"))
@@ -1431,12 +1430,12 @@ internal fun packDiagnosticBundle(
 
         if (includeLog && logFile != null && logFile.exists()) {
             zos.putNextEntry(ZipEntry("android.log"))
-            zos.write(SignInSecrets.masked(logFile.readText()).toByteArray())
+            zos.write(DiagnosticText.log(logFile.readText()).toByteArray())
             zos.closeEntry()
         }
         if (includeCrash && crashFile != null && crashFile.exists()) {
             zos.putNextEntry(ZipEntry("crash.txt"))
-            zos.write(SignInSecrets.masked(crashFile.readText()).toByteArray())
+            zos.write(DiagnosticText.crash(crashFile.readText()).toByteArray())
             zos.closeEntry()
         }
         validScreenshots.forEachIndexed { index, shot ->

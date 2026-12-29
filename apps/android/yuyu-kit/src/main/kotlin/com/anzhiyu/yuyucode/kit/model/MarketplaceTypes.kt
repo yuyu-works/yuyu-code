@@ -615,14 +615,18 @@ data class MarketSkill(
     val version: String? = null,
     val agents: MarketAgents = MarketAgents.All,
     val on: Boolean = true,
+    /** An edit replaces this row, including host fields such as projects and displayName. */
+    val rest: Map<String, JsonElement> = emptyMap(),
 )
 
 private object MarketSkillSerializer : KSerializer<MarketSkill> {
+    private val MODELED_KEYS = setOf("id", "name", "description", "source", "origin", "version", "agents", "on")
     override val descriptor = buildClassSerialDescriptor("MarketSkill")
     override fun serialize(encoder: Encoder, value: MarketSkill) {
         val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("MarketSkill 仅支持 JSON 编码")
         jsonEncoder.encodeJsonElement(
             buildJsonObject {
+                for ((key, field) in value.rest) put(key, field)
                 put("id", value.id)
                 put("name", value.name)
                 put("description", value.description)
@@ -647,6 +651,7 @@ private object MarketSkillSerializer : KSerializer<MarketSkill> {
             version = obj.str("version"),
             agents = obj["agents"]?.let { ModelJson.decodeFromJsonElement<MarketAgents>(it) } ?: MarketAgents.All,
             on = obj.bool("on") ?: true,
+            rest = obj.filterKeys { it !in MODELED_KEYS },
         )
     }
 }

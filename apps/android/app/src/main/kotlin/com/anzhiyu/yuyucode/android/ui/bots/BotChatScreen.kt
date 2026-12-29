@@ -125,6 +125,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
 import com.anzhiyu.yuyucode.android.app.BotDraftRoute
@@ -578,8 +579,7 @@ fun BotChatScreen(
                 if (!seenSessions.add(key)) continue
                 val proj = st.projects.firstOrNull { it.path == s.projectPath }?.name
                     ?: s.projectPath.substringAfterLast('/')
-                val work = findBotWorkRequest(botRequests, s.id, s.bot?.requestId)
-                    ?.takeIf { it.targetHostId.isNullOrBlank() || it.targetHostId == h.id }
+                val work = findBotWorkRequest(botRequests, s.id, s.bot?.requestId, workHostId = h.id, botId = bot.id)
                 if (work != null && isAskedInAnotherBotsChat(work, hostState.bots)) continue
                 out.add(
                     BotWorkApprovalItem(
@@ -1474,12 +1474,27 @@ fun BotChatScreen(
         }
     }
 
-    // Scroll to and highlight the target delivery card when opened from a delivery notification.
+    // Focus the forwarded request or the delivery that brought the user to this chat.
     val deliveryMotionEnabled = botMotionEnabled()
     var focusedDeliveryConsumed by remember(host.id, bot.id, focusRequestId) { mutableStateOf(false) }
     LaunchedEffect(focusRequestId, timelineItems, botHeaderCount, hostState.botRequests, focusedDeliveryConsumed) {
         val targetReq = focusRequestId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         if (focusedDeliveryConsumed || timelineItems.isEmpty()) return@LaunchedEffect
+        val cardId = hostState.botRequests.singleOrNull {
+            it.id == targetReq && isBotRequestAwaitingApproval(it) &&
+                (it.escalatedSessionId.isNullOrBlank() || it.escalatedSessionId == mainSessionId)
+        }?.escalatedEntryId
+        if (!cardId.isNullOrBlank()) {
+            val index = findTimelineIndexForEntry(cardId)
+            if (index >= 0) {
+                val dockIndex = dockMainPendingRequests.indexOfFirst { it.id == cardId }
+                if (dockIndex >= 0) sessionModel?.setActiveRequestIndex(dockIndex)
+                focusedDeliveryConsumed = true
+                initialScrollDone = true
+                jumpToWaitingCard(index, cardId, animated = deliveryMotionEnabled)
+            }
+            return@LaunchedEffect
+        }
         val match = findDeliveryTimelineTarget(
             items = timelineItems,
             requestId = targetReq,
@@ -2922,6 +2937,12 @@ fun BotChatScreen(
                                         payload = payload,
                                         fallbackClient = fallback?.client,
                                         fallbackSessionId = route.fallbackSessionId,
+                                        botWork = botWorkReplyRoute(
+                                            askedHost, ask.sessionId, host, ask.request,
+                                            askedHost.state.value.session(ask.sessionId)?.bot,
+                                            currentItem.workRequest, route,
+                                            taskId = currentItem.workRequest?.id,
+                                        ),
                                         onRestrictedFailure = { refusedAnswers[currentItem.key to ask.request.answerKey] = true },
                                         onAnswered = {
                                             app.requests.rereadSession(target, route.targetSessionId)

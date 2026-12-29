@@ -4140,7 +4140,9 @@ private fun RequestEntryCard(
             val (statusLabel, tone, device, subtitle) = when (val res = t.permissionResult) {
                 is PermissionResult.Answered -> {
                     val allowed = res.kind.allows
-                    val label = when (res.optionId) {
+                    val label = if (allowed && t.elicitation?.kind == "url") {
+                        YuyuStrings.t("Allowed")
+                    } else when (res.optionId) {
                         KETTU_ALLOW_BOT_MCP_OPTION_ID -> YuyuStrings.t("Always allowed for this Bot")
                         KETTU_ALLOW_SESSION_OPTION_ID -> YuyuStrings.t("Allowed in this session")
                         else -> res.details?.shownName?.let(::visibleRequestText)

@@ -47,6 +47,7 @@ import com.anzhiyu.yuyucode.android.ui.common.botAvatarVersionKey
 import com.anzhiyu.yuyucode.android.ui.common.extractBotAvatarDataUrlBytes
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketRouteCache
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
@@ -111,6 +112,9 @@ import com.anzhiyu.yuyucode.kit.client.downloadUpdate
 import com.anzhiyu.yuyucode.kit.client.exportBot
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
 import com.anzhiyu.yuyucode.kit.client.gitUnwatch as rpcGitUnwatch
+import com.anzhiyu.yuyucode.kit.client.CommentDeliveryStore
+import com.anzhiyu.yuyucode.kit.client.CommentStorageFailure
+import com.anzhiyu.yuyucode.kit.client.UnconfirmedComments
 import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.SendOnce
 import com.anzhiyu.yuyucode.kit.client.handoffToBot
@@ -1233,7 +1237,16 @@ class HostModel(
         get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
     /** Sends from places that keep no draft, each message once. */
-    val sendOnce = SendOnce(client, scope)
+    val sendOnce = SendOnce(
+        client, scope,
+        commentStore = drafts?.takeIf { remote != null || deviceIdOverride != null }?.let {
+            CommentDeliveryStore(
+                it.folder, id, knownHost.accountId,
+                isCurrent = ::canSaveCommentReceipts,
+                deviceId = { ownDeviceId },
+            )
+        },
+    )
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
@@ -1379,6 +1392,9 @@ class HostModel(
     )
 
     private var savesDrafts = true
+    private fun canSaveCommentReceipts(): Boolean =
+        scope.isActive && savesDrafts && (app == null || app?.hostById(id) === this)
+
     private val workflowNotes = HashMap<String, WorkflowNote>()
     private val _stoppingWorkflows = MutableStateFlow<Set<String>>(emptySet())
     /** Workflows asked to stop whose answer has not come. */
@@ -1602,7 +1618,26 @@ class HostModel(
             }
         },
         computerName = { _state.value.name },
-        answered = { sessionId -> app?.notifications?.cancelForSession(id, sessionId) },
+        answered = { sessionId, requestId -> app?.notifications?.cancelAnswered(id, sessionId, requestId) },
+        linkOrigin = { sessionId ->
+            val owner = app
+            val place = owner?.currentNavigationPlace()
+            val epoch = owner?.linkForegroundEpoch
+            val shown = isShowing(sessionId)
+            val visible = {
+                owner != null && place != null && owner.hostById(id) === this &&
+                    owner.linkForegroundEpoch == epoch && isInForeground && !owner.lock.locked.value &&
+                    shouldApplyDeferredNavigation(place, owner.currentNavigationPlace(), !shown || isShowing(sessionId))
+            }
+            visible
+        },
+        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
+        openLink = { url ->
+            val owner = app
+            if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {
+                openExternalUrl(owner.context, url) { owner.showToast(YuyuStrings.t("Cannot open link")) }
+            }
+        },
         changed = { sessionId, answers -> sessionModels[sessionId]?.applyAnswers(answers) },
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
         currentHost = { _state.value },
@@ -2391,7 +2426,7 @@ class HostModel(
                     pendingTaskDeleteSessions.clear()
                     stopSavingDrafts()
                     drafts?.remove(id)
-                    app?.onHostForgotten(id)
+                    app?.takeIf { it.hostById(id) === this }?.onHostForgotten(id)
                     (fileEditorDraftsOverride ?: app?.fileEditorDrafts)?.removeHost(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
@@ -2500,7 +2535,7 @@ class HostModel(
                     marketplaceState.markInstalledDirty()
                 }
                 if (parsed is HostEventMessage.AgentInboxChanged) {
-                    app?.agentInbox?.receive(id, parsed.payload)
+                    app?.takeIf { it.hostById(id) === this@HostModel && !isDeviceForgotten }?.agentInbox?.receive(id, parsed.payload)
                 }
                 val previousBotForAvatar = (parsed as? HostEventMessage.BotChanged)?.let {
                     hostCache.bots[it.bot.id]
@@ -3856,7 +3891,7 @@ class HostModel(
         return runCatching { link.notifications().choices }
             .onSuccess { notificationChoices = it }
             .onFailure {
-                app?.crashReports?.log("notifications", "Could not read the notification choices: ${it.message}")
+                app?.crashReports?.log("notifications", "Could not read the notification choices (${it.javaClass.simpleName})")
             }
             .getOrDefault(NotificationChoices())
     }
@@ -6831,6 +6866,10 @@ class HostModel(
 
     /** What to say of a failed send that keeps no draft; nothing of one the app gave up itself. */
     fun sendFailureWords(error: Throwable): String? = when {
+        error is UnconfirmedComments ->
+            YuyuStrings.t("The computer hasn’t confirmed these comments. Check the original session before trying again.")
+        error is CommentStorageFailure ->
+            YuyuStrings.t("Couldn’t access the comment delivery record. Try again later.")
         error is CancellationException -> null
         PendingSend.mayHaveArrived(error) ->
             YuyuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)

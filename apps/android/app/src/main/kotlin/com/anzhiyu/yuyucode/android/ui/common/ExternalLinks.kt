@@ -14,6 +14,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** The last link the active server's policy kept in, until the user has dealt with it. */
 private val heldBackLink = MutableStateFlow<String?>(null)
 
+internal fun allowExternalUrl(url: String): Boolean {
+    if (InstanceExternalLinkPolicy.canOpen(url)) return true
+    heldBackLink.value = url
+    return false
+}
+
 /**
  * Opens [url] in the browser, or in a tab above this app with [inAppTab]. Every web link leaves the
  * app here, so that none gets past the active server's policy. One that is kept in is shown to the
@@ -28,10 +34,7 @@ internal fun openExternalUrl(
     inAppTab: Boolean = false,
     onNoBrowser: () -> Unit = {},
 ): Boolean {
-    if (!InstanceExternalLinkPolicy.canOpen(url)) {
-        heldBackLink.value = url
-        return false
-    }
+    if (!allowExternalUrl(url)) return false
     val opened = runCatching {
         val uri = Uri.parse(url)
         if (inAppTab) {
