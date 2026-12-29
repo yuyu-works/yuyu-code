@@ -501,7 +501,7 @@ export struct HostGeneralSettingsPage {
       '智能体或 Bot 改设置、操作 Bot、打开新网站或用终端前都先询问；关闭时仅拦截高风险操作。' :
       'Ask before agents or Bots edit settings, manage Bots, open new sites, or use terminals. Off asks only for high-risk actions.';
     if (field === 'agentPasswords') return zh ?
-      '允许输入你提供或项目里的密码和验证码；输入内容会经过其模型服务商。' :
+      '允许智能体输入你提供或项目里的密码和验证码；输入内容会经过对应的模型服务商。' :
       'Let agents type provided passwords and codes; typed input passes through their model provider.';
     return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
   }

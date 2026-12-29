@@ -1684,7 +1684,9 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
           await vi.advanceTimersByTimeAsync(0)
         }
         // Transient failures retry on every route. A final refusal ends this same connection.
-        expect(useRemoteDesktopSessionsStore.getState().byKey['host-act']?.phase).toBe('reconnecting')
+        expect(useRemoteDesktopSessionsStore.getState().byKey['host-act']?.phase).toBe(
+          'reconnecting',
+        )
         expect(lastConn()).toBeNull()
         vi.advanceTimersByTime(1_000)
         opens.at(-1)!.emit({ type: 'error', error: { code: 'forbidden', message: 'Refused' } })
