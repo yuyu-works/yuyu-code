@@ -148,6 +148,7 @@ internal class PathTrial(
     val finished = CompletableDeferred<Unit>()
     private val relays = mutableMapOf<Transport, HostReach.Relay>()
     private val discarded = mutableSetOf<String>()
+    private val withdrawnPaths = mutableSetOf<String>()
     private val dialing = mutableSetOf<String>()
 
     fun willDial(endpoints: List<RelayEndpoint>) {
@@ -173,10 +174,16 @@ internal class PathTrial(
 
     /** Detach just the disallowed probes. Their caller closes the sockets outside the channel lock. */
     fun withdrawRelays(): List<Transport> {
-        val removed = relays.filterValues { withdrawn(it) }.keys.toList()
-        for (transport in removed) discard(transport)
-        return removed
+        val removed = relays.filterValues { withdrawn(it) }
+        for ((transport, reach) in removed) {
+            withdrawnPaths.add(reach.pathKey)
+            discard(transport)
+        }
+        return removed.keys.toList()
     }
+
+    // A drain also discards the trial but does not revoke permission to use the relay.
+    fun wasWithdrawn(reach: HostReach): Boolean = reach.pathKey in withdrawnPaths || withdrawn(reach)
 
     fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded && !withdrawn(reach)
 

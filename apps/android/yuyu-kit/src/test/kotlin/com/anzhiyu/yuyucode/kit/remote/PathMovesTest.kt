@@ -72,6 +72,8 @@ class PathMovesTest {
         var pauseWriter = false
         var joins = 0
         var hellos = 0
+        var resuming = false
+        var observe: ((String?) -> Unit)? = null
         var beforeWelcome: (suspend (String?) -> Unit)? = null
         var acceptsResume = true
         var onHello: (suspend (MemoryTransport) -> Boolean)? = null
@@ -754,6 +756,39 @@ class PathMovesTest {
         assertEquals(original.name, path())
         assertEquals(methods.map { "request:$it" }, original.uploads.wireOrder)
         assertTrue(own.uploads.wireOrder.isEmpty())
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a personal relay drain after resume hello does not probe the original connection`(supportsStandby: Boolean) = onTestClock {
+        standby = supportsStandby
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        connect(relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)))
+        val old = here.end
+        val welcome = CompletableDeferred<Unit>()
+        own.beforeWelcome = { welcome.await() }
+        delay(500)
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { own.hellos == 1 }
+        assertTrue(own.resuming)
+        val queued = async { channel.request("sessions.list", jsonObj()) }
+        runCurrent()
+        assertTrue(queued.isActive)
+        val messages = mutableListOf<String?>()
+        here.observe = { if (it == "ping" || it == "standby.promote" || it == "request") messages.add(it) }
+        own.end.send(OUT_OF_SERVICE)
+        runCurrent()
+        val first = if (supportsStandby) "standby.promote" else "request"
+        assertEquals(listOf(first), messages)
+        if (supportsStandby) {
+            here.say(NoiseChannel.Message.Json(peer.welcomeJson(resumedRequest = 0, features = FEATURES + STANDBY_FEATURE)))
+        }
+        assertEquals(jsonObj(), withTimeout(4_000L) { queued.await() })
+        assertTrue(here.end === old)
+        assertEquals(listOf("request:sessions.list"), here.uploads.wireOrder)
+        assertTrue(own.uploads.wireOrder.isEmpty())
+        welcome.complete(Unit)
     }
 
     @ParameterizedTest
@@ -1789,6 +1824,7 @@ class PathMovesTest {
                 }
                 if (hello.str("type") == "hello") {
                     line.hellos++
+                    line.resuming = hello.obj("resume") != null
                     if (line.onHello?.invoke(end) == true) {
                         end.close()
                         return@runCatching
@@ -1835,6 +1871,7 @@ class PathMovesTest {
                         is NoiseChannel.Message.Json -> frame.value as? JsonObject ?: continue
                         null -> continue
                     }
+                    line.observe?.invoke(message.str("type"))
                     when (message.str("type")) {
                         "stream.open" -> uploads.open(message.long("stream")!!, message.int("size")!!)
                         "stream.end" -> uploads.end(message.long("stream")!!.toUInt())

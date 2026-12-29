@@ -4207,7 +4207,9 @@ class RemoteChannel private constructor(
                 if (greeted == null || stopped || connectionId != fromConn || session == null ||
                     !accepted || relay?.regions?.bars(target.reach) == true
                 ) {
-                    if (accepted && !stopped && session === prep.current && !prep.current.readEnded && standbys) {
+                    if (!prep.trial.wasWithdrawn(target.reach) && !stopped &&
+                        session === prep.current && !prep.current.readEnded && standbys
+                    ) {
                         reclaimLocked(resume)
                     }
                     false
@@ -4311,7 +4313,7 @@ class RemoteChannel private constructor(
     private fun endFailedMoveLocked(prep: ComparePrep, target: HostReach, sent: Boolean): Transport? {
         val active = prep.current
         var close: Transport? = null
-        if (sent && !stopped && session === active && !active.readEnded && !prep.trial.accepts(target)) {
+        if (sent && !stopped && session === active && !active.readEnded && prep.trial.wasWithdrawn(target)) {
             // An outstanding keepalive may have been answered before the switch. Ask once more
             // on this particular connection, keeping new and queued requests off it until then.
             if (active.intentionalClose || ownRelayWithdrawn(active.reach) || active.version < KEEPALIVE_VERSION ||
