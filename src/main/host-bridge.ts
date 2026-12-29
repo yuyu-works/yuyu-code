@@ -25,7 +25,12 @@ import {
 } from '@shared/host-dispatch'
 import { reachesOwnServer } from '@shared/own-server'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
-import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
+import {
+  canWaitForHostPort,
+  hostDisplayName,
+  isHostOnDemandStandby,
+  type HostStatus,
+} from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
 import { remoteHostSupportsArchivedSessionsLazy } from './bot-remote-dispatch'
 import { appName, locale } from './i18n'
@@ -347,11 +352,7 @@ export async function handleHostBridgeCall(params: {
       return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
     }
     let online = openHostIds.has(known.id)
-    if (
-      !online &&
-      ensureHostOnline &&
-      (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
-    ) {
+    if (!online && ensureHostOnline && canWaitForHostPort(known)) {
       online = await ensureHostOnline(known.id)
     }
     if (!online) {
@@ -402,11 +403,7 @@ export async function handleHostBridgeCall(params: {
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
     let woke = false
-    if (
-      known &&
-      ensureHostOnline &&
-      (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
-    ) {
+    if (known && ensureHostOnline && canWaitForHostPort(known)) {
       woke = await ensureHostOnline(call.hostId)
     }
     if (!woke) {

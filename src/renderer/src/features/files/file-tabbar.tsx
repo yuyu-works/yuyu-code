@@ -23,10 +23,12 @@ import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon, PanelButton } from '@renderer/features/shell/panel-button'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { agentName } from '@renderer/stores/agents'
+import { deferFileRead } from '@renderer/stores/file-panels'
 import {
   autoSaveFile,
   closeFileTabsBatch,
   requestCloseFileTab,
+  showOpenFile,
   useFilesStore,
   type BatchCloseBlockedTab,
 } from '@renderer/stores/files'
@@ -124,6 +126,7 @@ export function FileTabBar({
         void autoSaveFile(projectPath, activePath)
       }
       selectFileTab(panel, docKey(tab))
+      if (deferFileRead(projectPath, tab)) showOpenFile(projectPath, tab, true)
       onSelectTab?.()
     },
     [activePath, onSelectTab, panel, projectPath],

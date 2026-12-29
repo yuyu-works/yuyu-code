@@ -54,7 +54,12 @@ import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
-import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
+import {
+  canWaitForHostPort,
+  hostDisplayName,
+  isHostOnDemandStandby,
+  type HostStatus,
+} from '@shared/remote/hosts'
 import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   SESSION_AUTHORIZED_ROOT_FEATURE,
@@ -1456,12 +1461,7 @@ export async function handleBotRemoteCall(params: {
         call.kind !== 'find_request_session' &&
         !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
       let woke = false
-      if (
-        mayWake &&
-        known &&
-        ensureHostOnline &&
-        (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
-      ) {
+      if (mayWake && known && ensureHostOnline && canWaitForHostPort(known)) {
         woke = await ensureHostOnline(call.hostId)
       }
       if (!woke) {
