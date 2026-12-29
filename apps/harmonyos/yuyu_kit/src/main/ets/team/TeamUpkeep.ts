@@ -21,6 +21,7 @@ import { teamIdText, teamScopeKeys } from './TeamKeys';
 import type { TeamOwnDevice, TeamSecret } from './TeamKeys';
 import { fetchTeamObject, wrapTeamObject } from './TeamObjects';
 import type { TeamObjectScope } from './TeamObjects';
+import { TeamObstacle } from './TeamObstacle';
 import type { TeamPassEnd } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
 import type { TeamWork } from './TeamWork';
@@ -145,6 +146,14 @@ function removeFromBatch(progress: TeamProjectBackfill, sealed: TeamSealedKey[])
 const MAX_CONFLICTS = 3;
 const RETRY_MS = 60_000;
 const SUBMIT_REQUESTS = 4;
+
+/** Only a confirmed departure reopens slots that background work has stopped attempting. */
+export function shelvedDeliveries(content: TeamSavedContent, scope: string | null): TeamProjectBackfill[] {
+  const all = [...(content.backfill ?? [])];
+  for (const owed of content.owed) all.push(...(owed.projects ?? []));
+  return all.filter((p: TeamProjectBackfill): boolean => (scope === null || p.projectId === scope) &&
+    (p.conflicts?.some((item: TeamDeliveryConflict): boolean => item.attempts >= MAX_CONFLICTS) ?? false));
+}
 
 function hasRetry(progress: TeamProjectBackfill, now: number): boolean {
   return progress.conflicts?.some((item: TeamDeliveryConflict): boolean =>
@@ -379,11 +388,14 @@ export class TeamUpkeep {
   }
 
   /** A full slot cannot keep returning a whole batch. Recheck its current grant before a separate retry. */
-  private async retryConflicts(progress: TeamProjectBackfill, record: TeamRecord, team: TeamRecord): Promise<void> {
+  async retryConflicts(
+    progress: TeamProjectBackfill, record: TeamRecord, team: TeamRecord, current?: () => boolean
+  ): Promise<void> {
     const scope = progress.projectId;
     const keys = teamScopeKeys(this.work.saved.keys, scope).keys;
     for (const item of progress.conflicts ?? []) {
-      if (item.attempts >= MAX_CONFLICTS || item.retryAt > this.now || this.stopped) continue;
+      const shelved = item.attempts >= MAX_CONFLICTS;
+      if (current === undefined ? shelved || item.retryAt > this.now || this.stopped : !shelved) continue;
       const device = team.state.devices.get(item.device);
       if (device === undefined || device.revoked || device.kind > 2 || !this.allowed(device) ||
         !isActiveTeamMember(record.state, team.state, device.account) ||
@@ -391,7 +403,7 @@ export class TeamUpkeep {
         item.epoch < (record.state.members.get(this.me)?.epoch ?? Infinity) ||
         item.epoch > epochBefore(record, device.added)) continue;
       const batch = await sealTeamKeys(record, keys, device, item.epoch, item.epoch, 1, this.work);
-      if (batch.length > 0) await this.give(scope, batch, progress, false, true);
+      if (batch.length > 0) await this.give(scope, batch, progress, false, true, current);
     }
   }
 
@@ -417,30 +429,36 @@ export class TeamUpkeep {
     }
     const blocks = (row: TeamRekeyRow): boolean => row.projectId === '' || row.projectId === scope;
     if (this.lists.rekeys.some(blocks) || !await this.matches('', team) ||
-      !await this.matches(scope, project) || (await this.api.rekeys(this.work.teamId)).some(blocks)) return false;
+      (scope.length > 0 && !await this.matches(scope, project)) ||
+      (await this.api.rekeys(this.work.teamId)).some(blocks)) return false;
     return this.isReady('') && this.isReady(scope);
   }
 
   /** A server conflict rejects the entire submission. Isolate its slot without crediting it as a receipt. */
   private async give(
     scope: string, keys: TeamSealedKey[], progress: TeamProjectBackfill, ownApproval: boolean = false,
-    split: boolean = false
+    split: boolean = false, current?: () => boolean
   ): Promise<void> {
-    if (this.stopped || (scope.length > 0 && !await this.maySend(scope, keys, split))) {
+    if (current !== undefined && !this.api.hasRoom(SUBMIT_REQUESTS + 2)) throw new TeamObstacle('too-often');
+    if (this.stopped || ((scope.length > 0 || current !== undefined) && !await this.maySend(scope, keys, split))) {
+      if (current !== undefined) throw new TeamObstacle('paused');
       throw new TeamRequestError('later', 'changed');
     }
+    if (current !== undefined && !current()) throw new TeamObstacle('changed');
     const first = keys[0];
     const id = encodeHex(first.device);
     const same = (item: TeamDeliveryConflict): boolean => item.device === id && item.epoch === first.epoch;
     const previous = progress.conflicts?.find(same);
     try {
-      await this.api.handOver(this.work.teamId, scope, this.own.id, keys);
+      await this.api.handOver(this.work.teamId, scope, this.own.id, keys, current);
       if (previous !== undefined) {
         progress.conflicts = progress.conflicts?.filter((item: TeamDeliveryConflict): boolean => !same(item));
       }
     } catch (error) {
       const failure = asTeamRequestError(error);
       if (failure.status === 409 && failure.code === 'team_conflict') {
+        // Another sender filled this slot. Permit this departure without claiming a receipt or moving the cap.
+        if (current !== undefined) return;
         if (keys.length > 1) {
           const half = Math.ceil(keys.length / 2);
           await this.give(scope, keys.slice(0, half), progress, ownApproval, true);

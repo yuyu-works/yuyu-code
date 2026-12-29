@@ -7,7 +7,7 @@ import { decodeTeamCbor } from '../main/ets/index.ts';
 import { askToJoin, fields, MEMBER, person } from './team-world.mjs';
 import { base64Of, bytesOf, hexOf, idBytes } from './team-ids.mjs';
 import { DAY, reply } from './company-server.mjs';
-import { ownersPhone } from './team-phone.mjs';
+import { obstacleOf, ownersPhone } from './team-phone.mjs';
 
 const NO_NETWORK = () => { throw new Error('no network'); };
 const isPost = (action) => ({ method, path }) => method === 'POST' && path.endsWith(`/${action}`);
@@ -39,9 +39,9 @@ async function newInProject() {
   return team;
 }
 
-test('a full slot waits separately while the approving phone delivers the rest', async () => {
+async function fullSlot() {
   const team = await ownersPhone();
-  const { world, phone, lin, chen, tang, chenComputer, settlement } = team;
+  const { world, lin, tang, chenComputer, settlement } = team;
   const givers = [chenComputer, await world.join(tang), await world.join(person('何佳'))];
   await world.refresh(settlement);
   await world.refresh(settlement);
@@ -49,6 +49,11 @@ test('a full slot waits separately while the approving phone delivers the rest',
   await letIn(team, row);
   const { envelope } = settlement.envelopes[0];
   for (const { id } of givers) settlement.envelopes.push({ deviceId: row.deviceId, epoch: 2, senderDeviceId: id, envelope });
+  return { ...team, row };
+}
+
+test('a full slot waits separately while the approving phone delivers the rest', async () => {
+  const { world, phone, chen, settlement, row } = await fullSlot();
   await phone.sync.refresh();
   assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 2, 2, 3, 4]);
   const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
@@ -68,6 +73,103 @@ test('a full slot waits separately while the approving phone delivers the rest',
   const kept = final.owed.find((item) => item.deviceId === row.deviceId);
   assert.equal(kept.done.includes(settlement.project), false);
   assert.equal(kept.projects.find((p) => p.projectId === settlement.project).conflicts[0].attempts, 3);
+});
+
+async function shelvedApproval() {
+  const team = await fullSlot();
+  const { world, phone, settlement, row } = team;
+  for (let i = 0; i < 4; i++) {
+    await phone.sync.refresh();
+    phone.now += 61_000;
+  }
+  const conflict = async () => {
+    const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const approval = owed.find((item) => item.deviceId === row.deviceId);
+    return approval.projects.find((p) => p.projectId === settlement.project).conflicts[0];
+  };
+  assert.equal((await conflict()).attempts, 3);
+  await phone.restart();
+  world.seen.length = 0;
+  await phone.sync.refresh();
+  const sent = () => world.seen.filter(isPost(settlement.project + '/envelopes'));
+  assert.equal(sent().length, 0);
+  return { ...team, sent, conflict };
+}
+
+test('revoking this device retries a shelved slot once even after a restart', async () => {
+  const { phone, world, own, sent } = await shelvedApproval();
+  await phone.revoke(own);
+  assert.equal(sent().length, 1);
+  assert.equal(world.seen.filter(isPost('chain')).length, 1);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('revocation waits through rate limits and network loss on a shelved slot', async () => {
+  const { phone, world, own, sent, conflict } = await shelvedApproval();
+  for (const [answer, reason] of [
+    [NO_NETWORK, 'unreached'], [() => reply(429, { error: 'rate_limited', retryAfter: 90 }), 'too-often'],
+  ]) {
+    world.seen.length = 0;
+    world.answer = async (request) => isPost('envelopes')(request) ? answer() : null;
+    assert.equal(await obstacleOf(phone.revoke(own)), reason);
+    assert.equal(sent().length, 1);
+    assert.equal(world.seen.filter(isPost('chain')).length, 0);
+    assert.equal(phone.team.deviceId, own.id);
+    assert.equal((await conflict()).attempts, 3);
+  }
+  world.answer = null;
+  phone.now += 91_000;
+  await phone.restart();
+  await phone.sync.refresh();
+  await phone.revoke(own);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});
+
+test('a pause stops a manual retry, and a full slot is still not a receipt', async () => {
+  const { phone, world, own, settlement, sent, conflict } = await shelvedApproval();
+  world.changes.due('something_new', { project: settlement });
+  assert.equal(await obstacleOf(phone.revoke(own)), 'paused');
+  assert.equal(sent().length, 0);
+  world.rekeys.length = 0;
+  world.answer = async (request) => isPost('chain')(request) ? reply(403, { error: 'forbidden' }) : null;
+  await assert.rejects(phone.revoke(own));
+  assert.equal(sent().length, 1);
+  assert.equal((await conflict()).attempts, 3);
+  await phone.sync.refresh();
+  assert.equal(sent().length, 1);
+});
+
+test('only confirming a project departure retries a shelved slot', async () => {
+  const { phone, world, own, lin, chen, settlement, sent, conflict } = await shelvedApproval();
+  const id = settlement.project;
+  const leave = (scope) => phone.sync.membership(world.teamId, own.id, id, scope, () => true);
+  world.answer = async (request) => {
+    if (request.path.endsWith(id + '/members')) {
+      return reply(200, { members: [lin, chen].map(({ id: accountId }) => ({ accountId, role: 'lead' })) });
+    }
+    if (isPost('envelopes')(request)) return reply(429, { error: 'rate_limited', retryAfter: 90 });
+    if (isPost('leave')(request)) return reply(200, { accountId: lin.id });
+    return null;
+  };
+  const scope = await leave(null);
+  assert.equal(sent().length, 0);
+  assert.equal(await obstacleOf(leave(scope)), 'too-often');
+  assert.equal(sent().length, 1);
+  assert.equal(world.seen.filter(isPost('leave')).length, 0);
+  assert.equal((await conflict()).attempts, 3);
+});
+
+test('a successful final delivery is saved even when revocation itself fails', async () => {
+  const { phone, world, own, settlement, row, sent, conflict } = await shelvedApproval();
+  const i = settlement.envelopes.findIndex((key) => key.deviceId === row.deviceId && key.epoch === 2);
+  settlement.envelopes.splice(i, 1);
+  world.answer = async (request) => isPost('chain')(request) ? reply(403, { error: 'forbidden' }) : null;
+  await assert.rejects(phone.revoke(own));
+  assert.equal(sent().length, 1);
+  assert.equal(await conflict(), undefined);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.equal(sent().length, 1);
 });
 
 test('the approving phone defers project keys while a device is being removed', async () => {

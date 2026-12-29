@@ -35,6 +35,7 @@ import {
   TEAM_WITHDRAWALS, teamVersionOf,
 } from './TeamObjects';
 import type { TeamListEntry, TeamObjectScope, TeamOpenedObject, TeamRepository } from './TeamObjects';
+import { TeamObstacle } from './TeamObstacle';
 import { emptyTeamRecord, holdsTeamHead, pullTeamChain, reopenTeamRecord } from './TeamRecord';
 import type { TeamRecord } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
@@ -1029,6 +1030,40 @@ export class TeamPass {
     }
     seen.set(id, at);
     this.work.hasNewKeys = true;
+  }
+
+  /** Recheck just the affected scopes, without running background work or hiding an upload failure. */
+  async retryShelved(deliveries: TeamProjectBackfill[], current: () => boolean): Promise<void> {
+    const { now, keep } = this.options;
+    const signer = await this.signer.current();
+    if (signer === null) throw new TeamObstacle('unreached');
+    this.instance = teamIdBytes(signer.instanceId);
+    const team = await this.readRecord('', null);
+    if (this.isPaused('')) throw new TeamObstacle('paused');
+    if (team === null || !this.whole.has('')) throw this.troubles[0] ?? new TeamObstacle('unreached');
+    await this.readLists(team);
+    if (this.unread.has('')) throw this.troubles[0] ?? new TeamObstacle('unreached');
+    const upkeep = new TeamUpkeep({
+      api: this.api, accountId: this.place.accountId, work: this.work, now, keep,
+      end: this.end(this.work.content, null), lists: this.lists,
+    });
+    for (const delivery of deliveries) {
+      const scope = delivery.projectId;
+      if (!current()) throw new TeamObstacle('changed');
+      if (this.isPaused(scope)) throw new TeamObstacle('paused');
+      let record = team;
+      if (scope.length > 0) {
+        if (this.unlisted.has(scope) || !this.lists.projects.some((p: TeamProjectRow): boolean => p.id === scope)) {
+          continue;
+        }
+        const project = await this.prepareProject(scope, team, false);
+        if (this.isPaused(scope) || project?.effective.pauseWrites) throw new TeamObstacle('paused');
+        if (project === null) throw this.troubles[0] ?? new TeamObstacle('unreached');
+        record = project.record;
+      }
+      this.writable.add(scope);
+      await upkeep.retryConflicts(delivery, record, team, current);
+    }
   }
 
   /** The same verified records and write gate serve approvals and deliveries on behalf of a peer. */

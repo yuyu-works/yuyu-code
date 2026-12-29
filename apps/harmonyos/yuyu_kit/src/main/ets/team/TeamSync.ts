@@ -34,7 +34,7 @@ import { TeamRestore } from './TeamRestore';
 import { TeamSigner } from './TeamSigner';
 import { TeamStoreError } from './TeamStore';
 import type { TeamDeparture, TeamFarewell, TeamStore } from './TeamStore';
-import { TeamUpkeep } from './TeamUpkeep';
+import { shelvedDeliveries, TeamUpkeep } from './TeamUpkeep';
 import { isTeamGuest, newTeamWork } from './TeamWork';
 import type { TeamWork } from './TeamWork';
 
@@ -476,6 +476,7 @@ export class TeamSync {
           return { projects: [], scopeToken: '' };
         }
       }
+      await this.retryBeforeLeaving(entry, api, projectId, matches);
       if (!matches()) {
         throw new TeamObstacle('changed');
       }
@@ -1075,6 +1076,37 @@ export class TeamSync {
     return this.inTeam(teamId, (entry: Entry, api: TeamApi): Promise<T> => run(this.approver(entry, api)));
   }
 
+  /** Run once per explicit action, outside any automatic retry of the final write. */
+  private async retryBeforeLeaving(
+    entry: Entry, api: TeamApi, scope: string | null, matches: () => boolean
+  ): Promise<void> {
+    const { work } = entry;
+    const device = work.saved.keys.device;
+    if (work.content === null || device === null) return;
+    const deliveries = shelvedDeliveries(work.content, scope);
+    if (deliveries.length === 0) return;
+    const current = (): boolean => !this.isClosed && matches() && work.saved.keys.device === device;
+    try {
+      const listing = (await api.teams()).find((row: TeamListing): boolean => row.id === work.teamId);
+      if (listing === undefined || !current()) throw new TeamObstacle('changed');
+      if (listing.isRestoring || this.isRestoring(entry)) throw new TeamObstacle('restoring');
+      const pass = new TeamPass(this.place, api, this.signer, work, {
+        ...READ_ALL, listing, isLast: false, now: this.now(), keep: (): Promise<boolean> => this.keep(entry),
+      });
+      await pass.retryShelved(deliveries, current);
+      if (!current()) throw new TeamObstacle('changed');
+    } catch (error) {
+      if (!current()) throw new TeamObstacle('changed');
+      if (error instanceof TeamRequestError) {
+        if (error.status === 429 || error.code === 'enough') throw new TeamObstacle('too-often');
+        if (error.code === 'save') throw new TeamObstacle('cannot-keep');
+        // A refused delivery does not prove the sender is out of the team.
+        if (error.isDenial) throw new TeamObstacle('unreached');
+      }
+      throw asTeamObstacle(error);
+    }
+  }
+
   private takeOut(teamId: string, deviceIds: string[], isForGood: boolean): Promise<void> {
     return this.inTeam(teamId, async (entry: Entry, api: TeamApi): Promise<void> => {
       const { content, saved } = entry.work;
@@ -1083,6 +1115,7 @@ export class TeamSync {
         // Those that this phone let in get what it still has for them.
         await this.look(teamId, new TeamApi(this.sender, true));
       }
+      if (isThisOne && !isForGood) await this.retryBeforeLeaving(entry, api, null, (): boolean => true);
       let isOut = false;
       try {
         isOut = await twice((): Promise<boolean> => this.renewer(entry, api).revoke(deviceIds, isForGood));

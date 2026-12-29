@@ -822,9 +822,13 @@ export class TeamApi {
   }
 
   /** Hands keys that a device of this account has over to others that may have them. */
-  async handOver(teamId: string, projectId: string, senderId: string, keys: TeamSealedKey[]): Promise<void> {
+  async handOver(
+    teamId: string, projectId: string, senderId: string, keys: TeamSealedKey[], canSend?: () => boolean
+  ): Promise<void> {
     const sent: TeamJson = { senderDeviceId: senderId, envelopes: keysJson(keys) };
-    const answer = await this.post(`${teamPath(teamId, projectId)}/envelopes`, sent);
+    const answer = await this.ask({
+      method: 'POST', path: `${teamPath(teamId, projectId)}/envelopes`, body: JSON.stringify(sent), canSend,
+    });
     // A replay after a lost receipt can store zero. A missing or impossible count proves nothing.
     if (count(answer, 'stored') > keys.length) {
       throw notTheServer();
