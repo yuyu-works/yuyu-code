@@ -234,7 +234,7 @@ import type {
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows } from './context-windows'
-import { probeAppServer, withRpcTimeout } from './liveness'
+import { probeAppServer, readSignIn } from './liveness'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { botModeAtStart, holdTurnPolicy, nativeOverrides, type TurnPolicy } from './turn-policy'
 import {
@@ -895,7 +895,6 @@ export interface CodexConnectionTimings {
 
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
 const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
-const DEFAULT_ACCOUNT_READ_TIMEOUT_MS = 10_000
 const NETWORK_TROUBLE_RE =
   /workspace routing discovery|timed? ?out|econnrefused|econnreset|etimedout|enotfound|proxy|network|dns/i
 
@@ -986,7 +985,7 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
-    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_ACCOUNT_READ_TIMEOUT_MS
+    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
@@ -1487,18 +1486,11 @@ export class CodexConnection implements AgentConnection {
     this.initialAccountRead = null
     const seq = ++this.accountReadSeq
     const timeoutMs = this.accountReadTimeoutMs
-    let response: GetAccountResponse | null
+    let response: GetAccountResponse | 'alive' | 'unresponsive'
     try {
       response =
         timeoutMs > 0 && this.initialized
-          ? await withRpcTimeout(this.stallTimers, timeoutMs, (signal) =>
-              this.rpc.request<GetAccountResponse>(
-                'account/read',
-                { refreshToken: false },
-                undefined,
-                signal,
-              ),
-            )
+          ? await readSignIn(this.rpc, this.stallTimers, timeoutMs, () => this.probeLiveness())
           : await this.call<GetAccountResponse>('account/read', { refreshToken: false })
     } catch (error) {
       // An answer without the login lets the session open; a missing login fails its first turn.
@@ -1507,8 +1499,8 @@ export class CodexConnection implements AgentConnection {
       if (NETWORK_TROUBLE_RE.test(failure.message)) this.hooks.networkTrouble?.()
       return
     }
-    if (!response) {
-      if (!(await this.probeLiveness())) {
+    if (typeof response === 'string') {
+      if (response === 'unresponsive') {
         this.reportUnresponsive(
           'Codex app-server did not answer liveness probe while waiting on account/read',
         )
