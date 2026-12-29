@@ -239,4 +239,43 @@ class CommentDeliveryTest {
         assertEquals(1, queues.map { it.str("requestId") }.toSet().size)
         assertTrue(marks.isEmpty())
     }
+
+    @Test
+    fun `a pending queue is not sent again even if the selection is unchanged`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { once.post() }.isFailure)
+        channel.respondOk("sessions.queue")
+        channel.respondJson("sessions.checkSend", """{"pending":true,"sent":false}""")
+        assertTrue(runCatching { once.post() }.isFailure)
+        assertEquals(1, queues.size)
+        assertTrue(marks.isEmpty())
+    }
+
+    @Test
+    fun `switching the selected session only marks the original receipt`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { once.post() }.isFailure)
+        channel.respondOk("artifacts.markSent")
+        once.comments.send("doc", "Page", 1, listOf(live), "other")
+        assertEquals(1, queues.size)
+        assertEquals(listOf("s", "s"), marks.map { it.str("sessionId") })
+    }
+
+    @Test
+    fun `a new sender checks the original queue after a restart even if the target changed`() = runTest {
+        fun open() = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { open().post() }.isFailure)
+        val requestId = queues.single().str("requestId")
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        channel.respondOk("sessions.queue")
+        open().comments.send("doc", "Page", 1, listOf(live), "other")
+        assertEquals(1, queues.size)
+        val check = channel.recorded.first { it.method == "sessions.checkSend" }
+        assertEquals(requestId, check.params.str("requestId"))
+        assertEquals("s", check.params.str("scope"))
+        assertEquals("s", marks.single().str("sessionId"))
+    }
 }

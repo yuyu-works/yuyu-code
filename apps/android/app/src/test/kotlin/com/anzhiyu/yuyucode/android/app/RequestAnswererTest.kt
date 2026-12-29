@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
@@ -99,6 +102,60 @@ class RequestAnswererTest {
         val link = PendingElicitation.Url("Demo", "Sign in", url)
         val pending = permission.copy(elicitation = link)
         return ThreadRequest.Elicitation(request.tool.copy(permission = pending), pending, link)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a link reply and its fallback share one deadline and a late success never opens`() = runTest {
+        val url = "https://example.org/start"
+        val card = linkCard(url)
+        for (fallback in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("permissions.respond") {
+                if (fallback) {
+                    kotlinx.coroutines.delay(10_000)
+                    throw HostRpcException("restricted", "Restricted")
+                }
+                gate.await()
+                JsonNull
+            }
+            val home = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+            val opened = mutableListOf<String>()
+            val approvals = mutableListOf<String>()
+            var settled = 0
+            val answers = RequestAnswerer(
+                client = HostClient(channel),
+                scope = backgroundScope,
+                mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" },
+                currentRequest = { _, _ -> card },
+                openLink = { opened += it },
+                answered = { _, id -> approvals += id },
+            )
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "s",
+                targetSessionId = "s",
+                request = card,
+                decision = "allow_once",
+                payload = mapOf("optionId" to "allow-once", "openUrl" to url),
+                fallbackClient = HostClient(home),
+                fallbackSessionId = "home",
+                onSettled = { settled++ },
+            ))
+            advanceTimeBy(14_999)
+            assertTrue(answers.isSending("s", card.answerKey))
+            advanceTimeBy(2)
+            runCurrent()
+            assertFalse(answers.isSending("s", card.answerKey))
+            assertFalse(answers.of("s").hides(card))
+            assertTrue(!answers.of("s").failure(card).isNullOrBlank())
+            assertEquals(1, settled)
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(opened.isEmpty())
+            assertEquals(listOf(card.answerKey), approvals)
+            assertEquals(1, settled)
+        }
     }
 
     @Test
