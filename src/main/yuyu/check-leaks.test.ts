@@ -159,6 +159,7 @@ describe('check-leaks own catalogs, mobile literals, and raw-name reads (#2227)'
     expect(increased.added[0]).toContain(file)
     expect(increased.added[0]).toContain('tool.title')
     expect(increased.added[0]).toContain('toolTitle')
+    expect(increased.added[0]).toContain('helper used')
     expect(increased.added[0]).toContain('tools/yuyu/raw-name-reads.json')
     expect(() => shrinkRawNameReadsBaseline({ [file]: twoReads }, baseline)).toThrow(
       /Refusing to loosen/,
@@ -265,5 +266,166 @@ describe('check-leaks own catalogs, mobile literals, and raw-name reads (#2227)'
         'Text("call.title \\(tool.title) x")',
       ),
     ).toEqual({ 'tool.title': 1 })
+  })
+
+  it('catches Swift triple-quoted and HarmonyOS multiline template literals at the matching source line (#2227)', () => {
+    const swiftFile = 'apps/ios/YuyuCode/Hosts/Page.swift'
+    const swiftMultiline: string[] = []
+    checkMobileLiterals(swiftFile, 'Text("""\nPlease open Kettu\n""")', EMPTY_KEYS, swiftMultiline)
+    expect(swiftMultiline).toHaveLength(1)
+    expect(swiftMultiline[0]).toContain(`${swiftFile}:2:`)
+
+    // Line numbers come from source offsets even when \(...) contains newlines.
+    const swiftInterpNewline: string[] = []
+    checkMobileLiterals(
+      swiftFile,
+      'Text("""\nLine 1 \\(\n  host.name\n)\nPlease open Kettu\n""")',
+      EMPTY_KEYS,
+      swiftInterpNewline,
+    )
+    expect(swiftInterpNewline).toHaveLength(1)
+    expect(swiftInterpNewline[0]).toContain(`${swiftFile}:5:`)
+
+    // Counter-examples: path inside triple quotes and triple quotes inside logger stay clean.
+    const swiftPathOnly: string[] = []
+    checkMobileLiterals(swiftFile, 'Text("""\n~/.kettu/x\n""")', EMPTY_KEYS, swiftPathOnly)
+    expect(swiftPathOnly).toEqual([])
+
+    const swiftLogged: string[] = []
+    checkMobileLiterals(
+      swiftFile,
+      'logger.info("""\nPlease open Kettu\n""")',
+      EMPTY_KEYS,
+      swiftLogged,
+    )
+    expect(swiftLogged).toEqual([])
+
+    const hmFile = 'apps/harmonyos/entry/src/main/ets/state/x.ts'
+    const hmTemplate: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      'export function msg(v: string) {\n  return `First line\nopen Kettu ${v}`;\n}',
+      EMPTY_KEYS,
+      hmTemplate,
+    )
+    expect(hmTemplate).toHaveLength(1)
+    expect(hmTemplate[0]).toContain(`${hmFile}:3:`)
+
+    const hmLoggedTemplate: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      "hilog.info(0, 'x', `First line\nopen Kettu ${v}`);",
+      EMPTY_KEYS,
+      hmLoggedTemplate,
+    )
+    expect(hmLoggedTemplate).toEqual([])
+
+    // Regex containing a backtick must not swallow a following comment line into a template literal.
+    const hmRegexThenComment: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      'const re = /[`]/\n// Kettu\nconst ok = `safe`',
+      EMPTY_KEYS,
+      hmRegexThenComment,
+    )
+    expect(hmRegexThenComment).toEqual([])
+  })
+
+  it('checks HostMessageTable.ts across newlines and quote styles while ignoring comments (#2227)', () => {
+    const file = 'apps/harmonyos/yuyu_kit/src/main/ets/yuyu/HostMessageTable.ts'
+
+    const wrappedDouble: string[] = []
+    checkOwnCatalog(file, '["a", {\n  en:\n    "Open Kettu"\n}],', wrappedDouble)
+    expect(wrappedDouble).toHaveLength(1)
+    expect(wrappedDouble[0]).toContain(`${file}:3:`)
+
+    const singleSameLine: string[] = []
+    checkOwnCatalog(file, "['a', { en: 'Open Kettu' }],", singleSameLine)
+    expect(singleSameLine).toHaveLength(1)
+    expect(singleSameLine[0]).toContain(`${file}:1:`)
+
+    const singleWrapped: string[] = []
+    checkOwnCatalog(file, "['a', {\n  en:\n    'Open Kettu'\n}],", singleWrapped)
+    expect(singleWrapped).toHaveLength(1)
+    expect(singleWrapped[0]).toContain(`${file}:3:`)
+
+    const templateWrapped: string[] = []
+    checkOwnCatalog(file, '["a", {\n  zh:\n    `打开 Kettu`\n}],', templateWrapped)
+    expect(templateWrapped).toHaveLength(1)
+    expect(templateWrapped[0]).toContain(`${file}:3:`)
+
+    const commentedOut: string[] = []
+    checkOwnCatalog(file, '// { en: "Open Kettu" }', commentedOut)
+    expect(commentedOut).toEqual([])
+
+    // `//` inside string values is preserved and not stripped as a comment.
+    const slashClean: string[] = []
+    checkOwnCatalog(file, '["a", { en: "x // y" }],', slashClean)
+    expect(slashClean).toEqual([])
+
+    const slashWithKettu: string[] = []
+    checkOwnCatalog(file, '["a", { en: "x // Open Kettu" }],', slashWithKettu)
+    expect(slashWithKettu).toHaveLength(1)
+    expect(slashWithKettu[0]).toContain(`${file}:1:`)
+  })
+
+  it('handles keyword-prefixed regexes, interpolation regexes, division, and multiline property reads (#2227)', () => {
+    const tsFile = 'src/renderer/src/features/session/sample.tsx'
+
+    expect(
+      scanRawNameReads(
+        tsFile,
+        'export function f(s: string, tool: any, request: any) { return /[`]/.test(s) ? tool.title : request.title }',
+      ),
+    ).toEqual({ 'tool.title': 1, 'request.title': 1 })
+
+    expect(
+      scanRawNameReads(
+        tsFile,
+        'export function f(x: any, tool: any) { switch (x) { case /[`]/: return tool.title } return typeof /[`]/ ? tool.title : "" }',
+      ),
+    ).toEqual({ 'tool.title': 2 })
+
+    // Division and property named `in` stay division, not regex start.
+    expect(
+      scanRawNameReads(
+        tsFile,
+        'export const f = (a: any, b: number, tool: any) => a / b + a.in / 2 + tool.title.length',
+      ),
+    ).toEqual({ 'tool.title': 1 })
+
+    // Regex containing a backtick inside `${...}` must not desync the interpolation.
+    expect(
+      scanRawNameReads(tsFile, 'export const f = (tool: any) => `${tool.title.replace(/`/g, "")}`'),
+    ).toEqual({ 'tool.title': 1 })
+
+    // Multiline property access across all four platforms.
+    expect(
+      scanRawNameReads(
+        tsFile,
+        'export const f = (entry: any) => [entry\n  .title, entry\n  ?.title]',
+      ),
+    ).toEqual({ 'entry.title': 2 })
+
+    expect(
+      scanRawNameReads(
+        'apps/ios/YuyuCode/Session/Page.swift',
+        'let a = entry\n  .title\nlet b = entry\n  ?.title',
+      ),
+    ).toEqual({ 'entry.title': 2 })
+
+    expect(
+      scanRawNameReads(
+        'apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/Page.kt',
+        'val a = entry\n  .title\nval b = entry\n  ?.title',
+      ),
+    ).toEqual({ 'entry.title': 2 })
+
+    expect(
+      scanRawNameReads(
+        'apps/harmonyos/entry/src/main/ets/components/Sample.ets',
+        'const a = entry\n  .title;\nconst b = entry\n  ?.title;',
+      ),
+    ).toEqual({ 'entry.title': 2 })
   })
 })
