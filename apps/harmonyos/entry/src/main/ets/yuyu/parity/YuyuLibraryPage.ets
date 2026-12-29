@@ -522,13 +522,13 @@ export struct YuyuLibraryPage {
       }.width('100%').constraintSize({ minHeight: BarSize.button });
       ForEach(this.routines(), (r: Routine) => {
         Row({ space: 10 }) {
-          YuyuIcon({ icon: 'routines', iconSize: HomeSize.mark, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'routines', iconSize: HomeSize.mark, tint: this.palette.ink2 }).accessibilityLevel('no');
           Column({ space: 2 }) {
             Text(r.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
             Text(this.store.hosts.find(h => h.id === r.hostId)?.name ?? '').fontSize(this.font(TypeSize.detail))
               .fontColor(this.palette.ink2);
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-          YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 }).accessibilityLevel('no');
         }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
           .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpenRoutine(r.hostId, r.id));
       }, (r: Routine): string => JSON.stringify([r.hostId, r.id, r.name]));
