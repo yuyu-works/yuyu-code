@@ -347,7 +347,7 @@ describe('workOpen vs process hold for background work', () => {
             runningTask({
               id: 'cron-1',
               title: 'hourly check',
-              schedule: { mode: 'cron', cron: '0 * * * *', nextRunAt: 5_000 },
+              schedule: { mode: 'cron', cron: '0 * * * *', fireAt: 5_000 },
             }),
           ],
         },

@@ -2,7 +2,7 @@
 // freeing the session for archive and idle release while still holding the process while alive.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS } from '@shared/settings'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { DualAcpConnection } from '../acp/negotiate'
 import type { ProcessDriver } from '../driver'
 import type { ProcessControl, ProcessRow } from '../process-tree'
@@ -15,6 +15,42 @@ const hosts: TestHost[] = []
 afterEach(async () => {
   for (const host of hosts.splice(0)) await host.stop()
 })
+
+function testSettings(): HostSettings {
+  return {
+    checkAgentUpdates: false,
+    locale: 'en',
+    agents: { 'fake-agent': { enabled: true }, qoder: { enabled: true } },
+    addedAgents: DEFAULT_SETTINGS.addedAgents,
+    disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+    proxy: DEFAULT_SETTINGS.proxy,
+    git: DEFAULT_SETTINGS.git,
+    mcp: DEFAULT_SETTINGS.mcp,
+    marketplace: DEFAULT_SETTINGS.marketplace,
+    startModes: DEFAULT_SETTINGS.startModes,
+    idleSessions: {
+      release: 'custom',
+      outOfView: 0.002 as 1,
+      inView: 0.002 as 5,
+      limit: null,
+    },
+    workflow: DEFAULT_SETTINGS.workflow,
+    startedSessions: DEFAULT_SETTINGS.startedSessions,
+    usage: { fromComputer: false },
+    sessionTitles: true,
+    promptSuggestions: true,
+    continueAfterLimit: true,
+    agentPasswords: false,
+    lightModel: { mode: 'small' },
+    localizeUpstreamTitles: true,
+    sessionTitleConstraints: '',
+    thinkingTranslationModel: { mode: 'follow' },
+    initialSetupDone: true,
+    defaultAgent: null,
+    computerUse: DEFAULT_SETTINGS.computerUse,
+    downloadService: false,
+  }
+}
 
 function plainAcpDriver(
   control: ProcessControl,
@@ -69,12 +105,7 @@ describe('plain ACP v1 background command lifecycle (fake-agent)', () => {
     const host = await startTestHost({
       fakeAs: ['qoder'],
       drivers: { acp: plainAcpDriver(control, [30, 30], fallbackRoot) },
-      settings: {
-        ...DEFAULT_SETTINGS,
-        checkAgentUpdates: false,
-        agents: { 'fake-agent': { enabled: true }, qoder: { enabled: true } },
-        idleSessions: { release: 'custom', outOfView: 0.002 as 1, inView: 0.002 as 5, limit: null },
-      },
+      settings: testSettings(),
       agentTimings: { idleMs: 40 },
       sessionTimings: { checkpointMs: 10 },
     })
@@ -178,12 +209,7 @@ describe('plain ACP v1 background command lifecycle (fake-agent)', () => {
           },
         ),
       },
-      settings: {
-        ...DEFAULT_SETTINGS,
-        checkAgentUpdates: false,
-        agents: { 'fake-agent': { enabled: true }, qoder: { enabled: true } },
-        idleSessions: { release: 'custom', outOfView: 0.002 as 1, inView: 0.002 as 5, limit: null },
-      },
+      settings: testSettings(),
       agentTimings: { idleMs: 40 },
       sessionTimings: { checkpointMs: 10 },
     })
@@ -286,12 +312,7 @@ describe('plain ACP v1 background command lifecycle (fake-agent)', () => {
           },
         ),
       },
-      settings: {
-        ...DEFAULT_SETTINGS,
-        checkAgentUpdates: false,
-        agents: { 'fake-agent': { enabled: true }, qoder: { enabled: true } },
-        idleSessions: { release: 'custom', outOfView: 0.002 as 1, inView: 0.002 as 5, limit: null },
-      },
+      settings: testSettings(),
       agentTimings: { idleMs: 40 },
       sessionTimings: { checkpointMs: 10 },
     })
