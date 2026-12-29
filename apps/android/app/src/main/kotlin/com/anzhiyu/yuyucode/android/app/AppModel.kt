@@ -2955,6 +2955,28 @@ class AppModel(val context: Context) {
         deliverableHostId: String? = null,
         openArtifactDirectly: Boolean = false,
     ) {
+        whenSessionReady {
+            openExternalBotDeliveryNow(
+                hostId = hostId,
+                botId = botId,
+                sessionId = sessionId,
+                requestId = requestId,
+                artifactId = artifactId,
+                deliverableHostId = deliverableHostId,
+                openArtifactDirectly = openArtifactDirectly,
+            )
+        }
+    }
+
+    private fun openExternalBotDeliveryNow(
+        hostId: String,
+        botId: String?,
+        sessionId: String?,
+        requestId: String?,
+        artifactId: String? = null,
+        deliverableHostId: String? = null,
+        openArtifactDirectly: Boolean = false,
+    ) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }

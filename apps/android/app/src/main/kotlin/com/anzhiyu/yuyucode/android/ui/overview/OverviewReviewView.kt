@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -178,15 +179,22 @@ internal fun OverviewReviewQueuePane(
                     }
                 }
             } else {
+                val largeText = LocalDensity.current.fontScale > 1.3f
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .navigationBarsPadding(),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = if (showFilterPills) 4.dp else 10.dp,
-                        bottom = if (showBatchBar) 96.dp else if (showFloatingPanoramaFooter) 84.dp else 24.dp,
+                        bottom = when {
+                            showBatchBar -> 96.dp
+                            showFloatingPanoramaFooter && largeText -> 104.dp
+                            showFloatingPanoramaFooter -> 84.dp
+                            else -> 24.dp
+                        },
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

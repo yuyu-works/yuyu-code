@@ -329,7 +329,7 @@ data class MarketServer(
             val short = plain(trimmed)
             val base = (short.ifEmpty { plain(last) }).take(40)
             val start = if (VALID_NAME.matches(base)) base else "server"
-            val taken = kept.map { it.name }.toSet() + "kettu"
+            val taken = kept.map { it.name }.toSet() + McpImportPlan.RESERVED_NAMES
             if (start !in taken) return start
             var n = 2
             while ("$start-$n" in taken) n += 1
