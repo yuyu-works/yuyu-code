@@ -971,6 +971,16 @@ function buildRequest(
           }
         }
         if (tool.rawInput?.endsWith('\n…')) titleIssue = 'part'
+        if (listedChange && work && text !== null) {
+          const where = workLine(work)
+          if (
+            where.length + 1 + text.length > room &&
+            (lines.length >= MAX_REQUEST_LINES || !fitsCard([where, ...lines], code)) &&
+            !fitsTitle(where + ' · ' + title)
+          ) {
+            titleIssue = 'part'
+          }
+        }
         if (
           hasAllow &&
           titleIssue === null &&

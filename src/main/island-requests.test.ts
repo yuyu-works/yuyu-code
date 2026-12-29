@@ -386,6 +386,19 @@ describe('a request on the island', () => {
     expect(build(pendingRequest(edit)!).card.options.map((o) => o.style)).toEqual(['deny'])
     const known = build(pendingRequest({ ...edit, workProjectPath: '/other/app' })!)
     expect(known.card.options.map((o) => o.style)).toContain('allow_once')
+
+    const path = '/' + 'directory/'.repeat(25) + 'app'
+    const longEdit = pendingRequest({
+      ...edit,
+      workProjectPath: path,
+      locations: [{ path: path + '/a.ts' }],
+    })!
+    expect(build(longEdit).card.options.map((o) => o.style)).toEqual(['deny'])
+    const full = build(longEdit, true)
+    expect(full.card.lines[0]).toContain(path)
+    expect(full.card.options.map((o) => o.style)).toContain('allow_once')
+    const shortCommand = pendingRequest({ ...entry, workProjectPath: path })!
+    expect(build(shortCommand).card.options.map((o) => o.style)).toContain('allow_once')
   })
 
   it('shows the actual worktree folder instead of the registered project', () => {
