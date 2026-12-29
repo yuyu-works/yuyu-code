@@ -61,6 +61,9 @@ import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilter
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewFilterCounts
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewItem
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewReviewQueuePane
+import com.anzhiyu.yuyucode.android.ui.routines.cards.RoutineClock
+import com.anzhiyu.yuyucode.android.ui.routines.RoutinePageContent
+import com.anzhiyu.yuyucode.android.ui.routines.RoutinePageState
 import com.anzhiyu.yuyucode.android.ui.session.SessionTitleSubtitle
 import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
 import com.anzhiyu.yuyucode.android.ui.settings.AppearancePreviewCard
@@ -75,6 +78,9 @@ import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.RoutineTrigger
+import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
@@ -276,6 +282,24 @@ class LargeTextAndNarrowLayoutTest {
             job.cancel()
             RuntimeEnvironment.setFontScale(1f)
             YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    @Test
+    fun runNowDoesNotCoverRoutineDetailsAtLargeText() = withComputer { app, host ->
+        val page = RoutinePageState(app, host, "daily", CoroutineScope(Dispatchers.Main.immediate))
+        page.accept(Routine(
+            id = "daily", name = "Daily project check", prompt = "Check the reports", agentId = "claude-code",
+            trigger = RoutineTrigger(schedule = Schedule.Every(60, 0.0)), nextRunAt = 3_600_000.0,
+        ))
+        val clock = RoutineClock(0L, java.time.ZoneOffset.UTC, zh = false, use24 = true)
+        for (width in listOf(320, 412)) {
+            withScene(width, 568, 2f, content = {
+                RoutinePageContent(page, host.state.value, clock, online = true, back = {}, navigate = {})
+            }) {
+                val button = assertButtonOnScreen("Run now")
+                assertTrue(requireNotNull(scroller()).boundsInRoot.bottom <= button.boundsInRoot.top)
+            }
         }
     }
 
