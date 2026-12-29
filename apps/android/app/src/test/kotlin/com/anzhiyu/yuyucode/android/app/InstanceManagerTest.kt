@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.instance.InstanceIdentityProvider
 import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.instance.InstancePolicyDocument
 import com.anzhiyu.yuyucode.kit.instance.InstanceRecoveryPolicy
+import com.anzhiyu.yuyucode.kit.instance.InstanceRegistryStore
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
 import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -738,6 +739,45 @@ class InstanceManagerTest {
         context.deletePrefs = { true }
         assertTrue(restarted.createScope(restarted.save(old)).knownHostStore.hosts.isEmpty())
         assertTrue(restarted.registry.activeInstance.isOfficial)
+    }
+
+    @Test
+    fun `recovering the server list honors the personal choice even if adding a server still fails`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val former = manager.save(company(InstancePolicyDocument()))
+        val removed = manager.save(company(InstancePolicyDocument(), "https://other.corp.example"))
+        manager.registry.select(former.key)
+        manager.registry.remove(removed.key)
+        val layout = manager.layoutFor(former.key)
+        val account = vaults.secretStoreFor(layout)
+        val teams = vaults.teamStoreFor(layout)
+        val login = renewedSignIn(former)
+        val pending = "{}".toByteArray()
+        account.write(login, AccountStore.ITEM_KEY)
+        account.write(pending, AccountStore.PENDING_KEY)
+        teams.write(byteArrayOf(1), "team")
+
+        val file = File(context.filesDir, InstanceManager.REGISTRY_FILENAME)
+        val intact = file.readText()
+        file.writeText(intact.dropLast(2))
+        val restarted = startApp(context, vaults)
+        assertTrue(restarted.registry.select(ServerInstance.OFFICIAL_KEY)!!.isOfficial)
+        assertThrows(IOException::class.java) { restarted.save(removed) }
+        assertArrayEquals(login, account.read(AccountStore.ITEM_KEY))
+
+        file.writeText(intact)
+        context.deletePrefs = { false }
+        assertThrows(IOException::class.java) { restarted.save(removed) }
+        assertNull(account.read(AccountStore.ITEM_KEY))
+        assertArrayEquals(pending, account.read(AccountStore.PENDING_KEY))
+        assertArrayEquals(byteArrayOf(1), teams.read("team"))
+        assertFalse(restarted.createScope(former).account.status.value is AccountStatus.SignedIn)
+        assertTrue(restarted.registry.activeInstance.isOfficial)
+        val recovered = InstanceRegistryStore(file)
+        assertTrue(recovered.activeInstance.isOfficial)
+        assertTrue(removed.key in recovered.currentState.removedKeys)
     }
 
     @Test

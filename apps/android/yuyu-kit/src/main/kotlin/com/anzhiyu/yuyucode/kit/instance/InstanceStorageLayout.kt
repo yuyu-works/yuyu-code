@@ -255,15 +255,24 @@ class InstanceRegistryStore(
         target
     }
 
-    /** Retry a failed read before deciding whether a registration needs fresh storage. */
-    fun recoverForRegistration() = synchronized(lock) {
-        if (!unreadable) return@synchronized
+    /** True only when this registration restored a previously unreadable list. */
+    fun recoverForRegistration(): Boolean = synchronized(lock) {
+        if (!unreadable) return@synchronized false
         val loaded = loadFromDisk().state ?: throw IOException("Cannot read the server registry")
         val restored = if (_state.value.recoveryBlocked) loaded else {
             loaded.copy(activeKey = _state.value.activeKey, recoveryBlocked = false)
         }
-        _state.value = normalizeState(restored, diskCorrupt = false)
+        val next = normalizeState(restored, diskCorrupt = false)
         unreadable = false
+        try {
+            // A pending removal can still prevent registration. Keep the user's choice independently.
+            if (restored != loaded) persist(next)
+        } catch (e: Exception) {
+            unreadable = true
+            throw e
+        }
+        _state.value = next
+        true
     }
 
     /**
