@@ -8,6 +8,7 @@ import type { LimitView } from '@shared/plan-limits'
 import { AgentHost } from '../agent-host/host'
 import { LiveActivityReport } from '../agent-host/live-activity'
 import { IslandBridge, type HelperProcess } from './island/bridge'
+import { desktopIslandSwitches } from './island/driver'
 import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { DISPLAY_FEATURE, ISLAND_PROTOCOL } from './island/protocol'
 import {
@@ -899,6 +900,13 @@ describe('IslandBridge snapshot integration across platforms', () => {
       detailPath: '/home/dev/workspace/firmware/src/display.cpp',
       forbiddenPrefix: '/home/dev',
     },
+    {
+      platform: 'darwin' as const,
+      hostName: 'Desktop Mac',
+      projectPath: '/Users/dev/workspace/firmware',
+      detailPath: '/Users/dev/workspace/firmware/src/display.cpp',
+      forbiddenPrefix: '/Users/dev',
+    },
   ])(
     'exports multi-host snapshot on $platform without spawning the macOS helper, reconnects local host, and writes offline on quit (#13301)',
     async ({ platform, hostName, projectPath, detailPath, forbiddenPrefix }) => {
@@ -934,8 +942,8 @@ describe('IslandBridge snapshot integration across platforms', () => {
 
       const writer = new IslandSnapshotWriter({ filePath: snapshotFile, throttleMs: 10 })
       const bridge = new IslandBridge({
-        enabled: () => false,
-        snapshotEnabled: () => true,
+        // yuyu: exercise the actual desktop wiring while the native helper is unavailable.
+        ...desktopIslandSwitches(platform, () => platform !== 'darwin'),
         allowed: () => true,
         windowFocused: () => false,
         colorMode: () => 'dark',
@@ -1052,7 +1060,7 @@ describe('IslandBridge snapshot integration across platforms', () => {
       expect(JSON.stringify(live)).not.toContain('secret123')
       expect(JSON.stringify(live)).not.toContain(forbiddenPrefix)
 
-      // Local agent-host restart reconnects on non-macOS while snapshot export is active.
+      // Snapshot export reconnects after a local agent-host restart, even without the helper.
       clock += 5_000
       bridge.localHostDown()
       bridge.localHostReady()
