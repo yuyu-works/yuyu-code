@@ -665,6 +665,25 @@ import YuyuKit
     #expect(fromSameChat == .keepCurrent)
   }
 
+  @Test func routineSummaryWaitsForDetailsBeforeBackfillingTheRun() {
+    var context = ExternalSessionContext(hostId: "h1", sessionId: "old-run", origin: .routine)
+    let run = ExternalNavRoute.routineRun(hostId: "h1", sessionId: "old-run")
+    let initial = ExternalNavigationPlanner.planSession(
+      currentTab: .home, currentStacks: [:], hostId: "h1", sessionId: "old-run", context: context,
+      hintRoutine: true)
+    #expect(initial == .replace(tab: .library, stack: [.routines(hostId: nil), run], needsBackfill: true))
+
+    // With a dedicated Routines tab, the list is the root and older runs open as sessions.
+    let session = ExternalNavRoute.session(hostId: "h1", sessionId: "old-run")
+    #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: [session], context: context) == nil)
+
+    context.routineId = "nightly"
+    let backfilled = ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: [session], context: context)
+    #expect(backfilled == [.routines(hostId: nil), .routine(hostId: "h1", routineId: "nightly"), session])
+    let other = ExternalNavRoute.session(hostId: "h1", sessionId: "other")
+    #expect(ExternalNavigationPlanner.backfillSession(tab: .library, currentStack: [other], context: context) == nil)
+  }
+
   @Test func fallsBackToBotPageWhenChatIdIsMissingAndRoutesBotWorkUnderBot() {
     let mainWithoutChat = ExternalSessionContext(
       hostId: "h1",

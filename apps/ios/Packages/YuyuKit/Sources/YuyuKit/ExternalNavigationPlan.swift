@@ -189,7 +189,8 @@ public enum ExternalNavigationPlanner {
       hostId: context.hostId, sessionId: context.sessionId, context: context, hintRoutine: tab == .library,
       projectStyle: projectStyle)
     // 不在用户阅读过程中突然切换 Tab，仅在同一 Tab 内补入父级页。
-    guard target.tab == tab, !target.parents.isEmpty else { return nil }
+    // The routine list alone is a placeholder. Wait for the run's routine ID.
+    guard target.tab == tab, !target.needsBackfill, !target.parents.isEmpty else { return nil }
     let next = target.parents + [only]
     return next == currentStack ? nil : next
   }
