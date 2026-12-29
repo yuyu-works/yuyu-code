@@ -1042,20 +1042,28 @@ function AnswerBody({
         ]),
       label,
     )
-  const submitDecisionPick = (optionId: string, label: string) =>
-    decisionEntry &&
-    submit(
-      () =>
-        host('decisions.answer', {
+  const submitDecisionPick = (optionId: string, label: string) => {
+    if (!decisionEntry) return
+    const ui = useInboxUiStore.getState()
+    const note = !ui.busyBySender[instance] && ui.drafts[instance]?.trim()
+    const edit = ui.draftEdits[instance]
+    return submit(
+      async () => {
+        const receipt = await host('decisions.answer', {
           sessionId: item.sessionId,
           entryId: item.entryId,
           version: decisionEntry.version,
           kind: 'pick',
           optionId,
-        }),
+          ...(note ? { note } : {}),
+        })
+        if (note) clearSentDraft(instance, edit)
+        return receipt
+      },
       label,
       optionId,
     )
+  }
   const choose = (option: { id: string; label: string; then: string }) => {
     if (option.then?.trim()) setPickedId(option.id)
     else void submitDecisionPick(option.id, option.label)

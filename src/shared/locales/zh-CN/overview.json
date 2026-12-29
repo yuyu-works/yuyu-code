@@ -322,7 +322,7 @@
       "stoppedAt": "停在第 {{done}} 步，共 {{total}} 步"
     },
     "requests": {
-      "workTarget": "工作电脑 {{computer}}，项目 {{project}}",
+      "workTarget": "工作电脑 {{computer}} · {{project}}",
       "unknownWorkProject": "项目未知",
       "needYou_other": "{{count}} 件等你",
       "moreInInbox_other": "另外 {{count}} 件在收件箱",

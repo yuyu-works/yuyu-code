@@ -750,6 +750,27 @@ it.each(['channel', 'webhook'] as const)('bar with source %s', async (sourceKind
   expect(button('Open session')).toBeDefined()
 })
 
+it('does not substitute the main project when the work session has no project', async () => {
+  const ask = item()
+  const entry = forwardedEntry(ask)
+  const main = { ...ask.summary, projectPath: '/main/app' }
+  const work = { ...main, id: 'work', scratch: true }
+  render(
+    <TooltipProvider>
+      <EntryRequestBody
+        item={entryToInboxItem(entry, main, 1, work)!}
+        ts={i18n.getFixedT('en', 'session')}
+        onAnswered={vi.fn()}
+        onEnlargeDecision={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(text()).toContain('· No project')
+  expect(text()).not.toContain('/main/app')
+})
+
 it.each(['overview', 'inbox'])('identifies the working computer inside %s', async (place) => {
   const ask = item()
   const entry = { ...forwardedEntry(ask), workHostId: 'studio', workHostName: 'Studio' }
