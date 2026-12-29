@@ -9049,6 +9049,43 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(threads.useThreadsStore.getState().replicas.A?.status).toBe('error')
     })
 
+    it.each(['separate', 'all'] as const)(
+      'refreshes a second host while three panes on the first are stalled (%s)',
+      async (mode) => {
+        const slow = farHost()
+        const readSlow = hostMock.getMockImplementation()!
+        const fast = farHost()
+        const readFast = hostMock.getMockImplementation()!
+        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) =>
+          params?.sessionId === 'B' ? readFast(method, params) : readSlow(method, params),
+        )
+        const panes = ['A1', 'A2', 'A3']
+        for (const id of panes) {
+          sessionHosts.set(id, 'slow')
+          slow.add(id, texts(id, 0, 1))
+        }
+        sessionHosts.set('B', 'fast')
+        fast.add('B', texts('b', 0, 1))
+        const view = await shown('B', 1)
+        // A global reconnect must also start the other host's background refresh independently.
+        view.threads.keepWatched(mode === 'separate' ? ['B', ...panes] : panes)
+        await vi.advanceTimersByTimeAsync(0)
+        slow.asked.length = 0
+        slow.line.bytesPerSecond = 1
+        fast.add('B', texts('b', 1, 1))
+        if (mode === 'separate') {
+          view.threads.rewatchHost('slow')
+          await vi.advanceTimersByTimeAsync(0)
+          view.threads.rewatchHost('fast')
+        } else {
+          view.threads.rewatchAll()
+        }
+        await vi.advanceTimersByTimeAsync(1)
+        expect(slow.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(3)
+        expect(view.order()).toEqual(['b0', 'b1'])
+      },
+    )
+
     it('takes a message shown as sending for arrived when the gap holds it', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 100))
