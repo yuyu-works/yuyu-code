@@ -372,7 +372,7 @@ test('approval identity uses the grant first, then the display pair, then the ti
     [{ mcpTool: ops, displayMcpTool: terminal }, 'ops: terminal_run'],
     [{ mcpTool: terminal, displayMcpTool: ops }, 'Run in terminal'],
     [{ displayMcpTool: terminal }, 'Run in terminal'],
-    [{ displayMcpTool: { server: 'kettu', tool: 'terminal_read' } }, 'kettu: terminal_read'],
+    [{ displayMcpTool: { server: 'kettu', tool: 'terminal_read' } }, 'Yuyu Code: terminal_read'],
     [{ displayMcpTool: ops }, 'ops: terminal_run'],
   ]) {
     const perm = permissionOf({ title: terminalTitle, titleTemplate: terminalMessage, toolKind: 'other' }, identity);
@@ -425,12 +425,24 @@ test('ambiguous, conflicting and external tools never borrow a built-in approval
     'github: terminal_run', 'mcp__github__terminal_run', 'mcp_kettu_terminal_run', 'kettu_terminal_run',
     'mcp__kettu_terminal_run', 'kettu/terminal_run', 'kettu.terminal_run', 'kettu:\nterminal_run',
     'Run kettu: terminal_run', 'kettu: terminal_run --help', 'mcp__kettu__terminal_run/log',
-    'mcp__kettu__terminal_run.txt', 'kettu: third_party__terminal_run', 'kettu: unknown',
+    'mcp__kettu__terminal_run.txt',
   ]) {
     const perm = permissionOf({ title, toolKind: 'other' });
     assert.equal(permissionTitle(perm, 'en'), title);
     assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
     if (!title.startsWith('mcp__') && !title.includes('\n')) assert.equal(permissionSubject(perm, '', 'en'), title);
+  }
+  // Unregistered explicit kettu tools never borrow another built-in's label, and replace only the kettu server prefix.
+  for (const [title, en, zh] of [
+    ['kettu: third_party__terminal_run', 'Yuyu Code: third_party__terminal_run', '鱼鱼 Code：third_party__terminal_run'],
+    ['kettu: unknown', 'Yuyu Code: unknown', '鱼鱼 Code：unknown'],
+  ]) {
+    const perm = permissionOf({ title, toolKind: 'other' });
+    assert.equal(permissionTitle(perm, 'en'), en);
+    assert.equal(permissionTitle(perm, 'zh-CN'), zh);
+    assert.equal(permissionSubject(perm, '', 'en'), en);
+    assert.equal(permissionSubject(perm, '', 'zh-CN'), zh);
+    assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
   }
   const other = { server: 'external', tool: 'terminal_run' };
   const different = { server: 'kettu', tool: 'terminal_read' };
@@ -473,7 +485,7 @@ test('approval names never replace matching input or shorten the original for a 
     assert.deepEqual(resolveBatchPermissionTarget('row', 's', request, true, 'allow_once'),
       { id: 'row', sessionId: 's', requestId: 'r1', optionId: 'allow' });
     const ask = extractPendingAsk('h', 's', { entries: [entry] });
-    assert.equal(ask.headline, `kettu: terminal_run · ${rawInput}`);
+    assert.equal(ask.headline, `Run in terminal · ${rawInput}`);
   }
   const entry = entryOf({ title: terminalTitle, toolKind: 'other', rawInput: 'x'.repeat(100) });
   assert.ok(permissionHeadline(entry.permission, '', false).length < 120);

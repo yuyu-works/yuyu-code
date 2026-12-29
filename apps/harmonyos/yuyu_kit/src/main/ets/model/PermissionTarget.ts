@@ -5,7 +5,7 @@
 
 import { commandContext } from './CommandContext';
 import type { DiffFile, McpToolRef, PermissionRequest, ThreadEntry, ToolInputDigest, ToolKind } from './DomainModels';
-import { approvalDisplayTool, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
+import { approvalDisplayTool, builtinYuyuToolTitle, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
 import type { ApprovalToolLabel } from './SessionMenuModel';
 
 export type PermissionTargetKind = 'command' | 'path' | 'url' | 'tool';
@@ -430,9 +430,16 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
   const mcp = ref ?? mcpToolOfTitle(permission.title);
   if (mcp !== undefined) {
     const target = targetOf(permission, 'tool', `${mcp.server}: ${mcp.tool}`, raw);
-    // The legacy parser also accepts paths and flat names. Keep that spelling visible.
-    if (ref === undefined && mcp.server === 'kettu' && target.toolLabel === undefined) {
-      target.toolLabel = permission.title;
+    if (mcp.server === 'kettu' && target.toolLabel === undefined) {
+      if (ref !== undefined) {
+        target.toolLabel = {
+          en: builtinYuyuToolTitle(ref.tool, false),
+          zh: builtinYuyuToolTitle(ref.tool, true),
+        };
+      } else {
+        // The legacy parser also accepts paths and flat names. Keep that spelling visible.
+        target.toolLabel = permission.title;
+      }
     }
     target.inputMissing = raw.trim().length === 0 && permission.rawInputDigest !== undefined;
     return target;

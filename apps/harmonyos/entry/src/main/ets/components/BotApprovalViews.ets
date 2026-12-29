@@ -9,6 +9,7 @@ import {
   isExternalBotSource,
   mayAllowPermission,
   pagerIndex,
+  permissionHeadline,
   permissionOpenKey,
   permissionToVerify,
   SecondTap,
@@ -166,7 +167,11 @@ export struct BotNeedsApprovalCard {
     this.answersWait = waits;
     if (waits && !this.pause.isOpening && !this.pause.isRevealing) {
       const ask = this.currentAsk();
-      const title = ask === undefined ? '' : wordedText(ask.headlineMessage, ask.headline, this.lang);
+      const title = ask === undefined
+        ? ''
+        : (ask.headlineMessage !== undefined
+          ? wordedText(ask.headlineMessage, ask.headline, this.lang)
+          : (ask.permission !== undefined ? permissionHeadline(ask.permission, '', this.lang === 'zh-CN') : ask.headline));
       showSwitchedTitle(this.getUIContext(), title, this.store.reduceMotion,
         (opacity: number): void => { this.titleOpacity = opacity; });
     }
@@ -657,7 +662,11 @@ export struct BotWorkApprovalDock {
     this.answersWait = waits;
     if (waits && !this.pause.isOpening && !this.pause.isRevealing) {
       const ask = this.currentAsk();
-      const title = ask === undefined ? '' : wordedText(ask.headlineMessage, ask.headline, this.lang);
+      const title = ask === undefined
+        ? ''
+        : (ask.headlineMessage !== undefined
+          ? wordedText(ask.headlineMessage, ask.headline, this.lang)
+          : (ask.permission !== undefined ? permissionHeadline(ask.permission, '', this.lang === 'zh-CN') : ask.headline));
       showSwitchedTitle(this.getUIContext(), title, this.store.reduceMotion,
         (opacity: number): void => { this.titleOpacity = opacity; });
     }

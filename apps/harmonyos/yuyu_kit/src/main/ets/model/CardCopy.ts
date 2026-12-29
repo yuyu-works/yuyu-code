@@ -22,6 +22,7 @@ import type {
 import { formatEffortChoiceLabel, formatModelChoiceLabel } from './AgentProviderModels';
 import type { HostSummary, Project } from './DomainModels';
 import { visibleInlineText } from './PermissionTarget';
+import { displayYuyuMcpToolName, displayYuyuServerName } from '../yuyu/YuyuBrand';
 import type { ProjectMcpAnswer } from './ThreadRequestModels';
 
 export const REPLY_FILES_FOLD_LIMIT: number = 4;
@@ -804,8 +805,9 @@ export function botGrantDisplayLabel(
   wholeComputerLabel?: string,
 ): string {
   if (g.kind === 'mcp_tool') {
-    const server = visibleInlineText(g.server.trim());
-    const tool = visibleInlineText(g.tool.trim());
+    const rawServer = g.server.trim();
+    const server = visibleInlineText(displayYuyuServerName(rawServer, isZhLang(language)));
+    const tool = visibleInlineText(displayYuyuMcpToolName(rawServer, g.tool.trim()));
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
   if (g.kind === 'ssh') return visibleInlineText(resolveGrantSshName(store, homeHostId, g.serverId, language));
@@ -833,8 +835,9 @@ export function botChangeDefaultGrantLabel(
   language: string = 'en',
 ): string {
   if (g.kind === 'mcp_tool') {
-    const server = visibleInlineText(g.server.trim());
-    const tool = visibleInlineText(g.tool.trim());
+    const rawServer = g.server.trim();
+    const server = visibleInlineText(displayYuyuServerName(rawServer, isZhLang(language)));
+    const tool = visibleInlineText(displayYuyuMcpToolName(rawServer, g.tool.trim()));
     return server.length > 0 ? `${server} / ${tool}` : tool;
   }
   if (g.kind === 'ssh') {

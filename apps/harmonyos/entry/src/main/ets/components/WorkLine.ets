@@ -1,5 +1,6 @@
 import {
   canonicalMediaFileKey,
+  displayYuyuToolMediaName,
   formatToolShortName,
   mediaCarriedSourceKey,
   parseMarkdown,
@@ -502,7 +503,7 @@ export struct WorkLine {
                 canonicalKey: canonicalMediaFileKey(key),
                 sourceKind: 'carried',
                 mediaKind: 'image',
-                name: `${entry.tool?.name ?? 'tool'}-${index + 1}.png`,
+                name: `${displayYuyuToolMediaName(entry.tool?.name ?? 'tool', this.language === 'zh-CN')}-${index + 1}.png`,
                 sessionId: this.sessionId,
                 dataUrl: source,
                 carriedKey: key,

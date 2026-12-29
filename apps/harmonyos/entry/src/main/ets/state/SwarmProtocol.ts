@@ -6,6 +6,7 @@ import {
   agentWordsText,
   asksForAccess,
   botWorkRequestTitle,
+  displayYuyuToolTitle,
   externalApprovalTitle,
   isDestructivePermission,
   isPlanApproval,
@@ -686,8 +687,9 @@ export function extractSwarmPendingApprovals(
       if (req.kind === 'permission' && entry?.permission !== undefined) {
         const perm = entry.permission;
         const target = permissionTarget(perm);
+        const rawToolName = entry.tool?.name?.trim() ?? '';
         const title = (externalApprovalTitle(perm) ?? permissionTitle(perm, language)).trim() ||
-          (entry.tool?.name?.trim() ?? '') ||
+          (rawToolName.length > 0 ? displayYuyuToolTitle(rawToolName, zh) : '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
         const notes = permissionNotes(perm, target);
@@ -722,9 +724,10 @@ export function extractSwarmPendingApprovals(
         out.push(approval);
         added++;
       } else {
+        const rawFallbackTool = entry?.tool?.name?.trim() ?? '';
         const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, language).trim() : '') ||
           (entry?.botWorkRequest !== undefined ? botWorkRequestTitle(entry.botWorkRequest, language).trim() : '') ||
-          entry?.tool?.name?.trim() ||
+          (rawFallbackTool.length > 0 ? displayYuyuToolTitle(rawFallbackTool, zh) : '') ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||
           fallbackTitle;

@@ -1,0 +1,579 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
+import { deviceProblemLines } from '../main/ets/state/MobileDeviceProblems.ts';
+import { SubagentReadsStore } from '../main/ets/state/SubagentReads.ts';
+import { extractSwarmPendingApprovals } from '../main/ets/state/SwarmProtocol.ts';
+import * as sessionInfo from '../main/ets/state/SessionInfoModel.ts';
+import * as promptCache from '../main/ets/state/PromptCacheModel.ts';
+import * as usageFormat from '../main/ets/state/UsageLimitsFormat.ts';
+import * as usageModel from '../main/ets/state/UsageLimitsModel.ts';
+import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../main/ets/state/ErrorWords.ts';
+import { formatBotCount } from '../main/ets/state/BotCountText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { botAsksText, personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
+import * as serverCopy from '../main/ets/yuyu/YuyuServerCopy.ts';
+import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
+import { botRemovalTitle } from '../main/ets/yuyu/YuyuBotRemovalText.ts';
+import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+
+test.afterEach(() => {
+  kit.setShownLanguage('en');
+});
+
+const PALETTE = {
+  app: '#ffffff', desk: '#fafafa', card: '#ffffff', raised: '#ffffff', subtle: '#f5f5f5',
+  codeBlock: '#f0f0f0', ink: '#111111', ink2: '#444444', ink3: '#777777', faint: '#999999',
+  line: '#cccccc', lineSubtle: '#dddddd', lineStrong: '#aaaaaa',
+  primaryBg: '#111111', primaryInk: '#ffffff', onFill: '#ffffff', inkFill: '#111111',
+  control: '#2563eb', controlTint: '#eff6ff',
+  online: '#16a34a', ok: '#15803d', success: '#15803d', successTint: '#ecfdf5',
+  warning: '#b45309', warningTint: '#fef3c7',
+  danger: '#cc0000', dangerStrong: '#aa0000', dangerTint: '#ffeeee', dangerBorder: '#ffaaaa',
+  att: '#b45309', attDot: '#d97706', attTint: '#fff7ed', attRing: '#f59e0b',
+  info: '#48525f', infoTint: '#f1f2f4', violet: '#7c3aed', violetTint: '#f5f3ff',
+  disabled: '#aaaaaa', threadInk: '#111111', threadText: '#333333', threadMuted: '#666666',
+  threadFaint: '#999999', added: '#15803d', removed: '#cc0000', iconInk: '#222222',
+};
+
+const OPTIONS = [
+  { optionId: 'allow', label: 'Allow once', kind: 'allow_once' },
+  { optionId: kit.KETTU_ALLOW_BOT_MCP_OPTION_ID, label: 'Always allow for this Bot', kind: 'allow_always' },
+  { optionId: 'deny', label: 'Deny', kind: 'reject_once', tone: 'danger' },
+];
+
+test('BotHelpers extractPendingAsk renames built-in kettu tools without altering raw permission or option ids', () => {
+  const cases = [
+    {
+      label: 'registered permission',
+      perm: {
+        requestId: 'r1', toolKind: 'other', title: 'kettu: browser_tabs', summary: '', rawInput: '{"action":"list"}',
+        options: OPTIONS,
+      },
+      en: 'Browser tabs · {"action":"list"}',
+      zh: '浏览器标签页 · {"action":"list"}',
+    },
+    {
+      label: 'unregistered permission',
+      perm: {
+        requestId: 'r2', toolKind: 'other', title: 'kettu: a_tool_added_later', summary: '', rawInput: '{}',
+        options: OPTIONS,
+      },
+      en: 'Yuyu Code: a_tool_added_later · {}',
+      zh: '鱼鱼 Code：a_tool_added_later · {}',
+    },
+    {
+      label: 'older host codex.approval.mcpToolTitle template',
+      perm: {
+        requestId: 'r3', toolKind: 'other', title: 'kettu: a_tool_added_later', summary: '',
+        titleMessage: { key: 'codex.approval.mcpToolTitle', params: { server: 'kettu', tool: 'a_tool_added_later' } },
+        options: OPTIONS,
+      },
+      en: 'Yuyu Code: a_tool_added_later',
+      zh: '鱼鱼 Code：a_tool_added_later',
+    },
+    {
+      label: 'mismatched host displayMcpTool ref',
+      perm: {
+        requestId: 'r4', toolKind: 'other', title: 'mcp__kettu__terminal_run', summary: '',
+        displayMcpTool: { server: 'kettu', tool: 'terminal_read' },
+        options: OPTIONS,
+      },
+      en: 'Yuyu Code: terminal_read',
+      zh: '鱼鱼 Code：terminal_read',
+    },
+  ];
+
+  for (const tc of cases) {
+    for (const [lang, expected] of [['en', tc.en], ['zh-CN', tc.zh]]) {
+      const permEntry = { id: 'e1', kind: 'permission', createdAt: 1, permission: tc.perm };
+      const wrEntry = {
+        id: 'e2',
+        kind: 'bot_work_request',
+        createdAt: 1,
+        botWorkRequest: {
+          id: 'wr-1', workSessionId: 'ws-1', workSessionTitle: 'Work',
+          toolKind: tc.perm.toolKind, toolTitle: tc.perm.title, toolTitleMessage: tc.perm.titleMessage,
+          locations: [], permission: tc.perm,
+        },
+      };
+      for (const entry of [permEntry, wrEntry]) {
+        const ask = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [entry] }, lang);
+        assert.ok(ask, tc.label);
+        const shown = kit.wordedText(ask.headlineMessage, ask.headline, lang);
+        assert.equal(shown, expected, `${tc.label} (${entry.kind}, ${lang})`);
+        assert.doesNotMatch(shown, /kettu/i);
+        assert.equal(ask.approveOptionId, 'allow');
+        assert.equal(ask.botMcpOptionId, kit.KETTU_ALLOW_BOT_MCP_OPTION_ID);
+        assert.equal(ask.permission.title, tc.perm.title);
+      }
+    }
+  }
+
+  // External and ambiguous legacy titles stay unchanged.
+  const extPerm = { requestId: 'r-ext', toolKind: 'other', title: 'mcp__github__kettu_search', summary: '', options: OPTIONS };
+  const extAsk = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [{ id: 'e', kind: 'permission', createdAt: 1, permission: extPerm }] }, 'en');
+  assert.equal(extAsk.headline, 'github: kettu_search');
+  assert.doesNotMatch(extAsk.headline, /Yuyu Code|鱼鱼 Code/);
+
+  const ambPerm = { requestId: 'r-amb', toolKind: 'other', title: 'kettu.browser_click', summary: '', options: OPTIONS };
+  const ambAsk = extractPendingAsk('h1', 's1', { sessionId: 'h1/s1', entries: [{ id: 'e', kind: 'permission', createdAt: 1, permission: ambPerm }] }, 'en');
+  assert.equal(ambAsk.headline, 'kettu.browser_click');
+});
+
+test('SubagentReads renames built-in kettu pending ask titles and keeps ambiguous/external titles raw', async () => {
+  const readPending = async (entry, lang) => {
+    kit.setShownLanguage(lang);
+    const reads = new SubagentReadsStore({
+      isHostOnline: () => true,
+      requestSnapshot: async () => ({
+        session: { id: 'sub-1', agentId: 'claude-code', config: [] },
+        entries: [entry],
+        older: 0,
+      }),
+      parentAbove: () => 'h1/parent',
+      loadedParentMenus: () => null,
+      onPhoneClock: (_h, ms) => ms,
+      onChanged: () => {},
+      now: () => 1000,
+    });
+    const summary = {
+      id: 'h1/sub-1', hostId: 'h1', rawSessionId: 'sub-1', agentId: 'claude-code',
+      title: 'Worker', phase: 'needs_you', status: 'awaiting_permission',
+      pendingRequestCount: 1, updatedAt: 1000,
+    };
+    reads.follow(summary);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    const detail = reads.getDetail('h1/sub-1');
+    reads.clearAll();
+    return detail?.pendingAsk;
+  };
+
+  for (const [lang, appName, tabsLabel] of [['en', 'Yuyu Code', 'Browser tabs'], ['zh-CN', '鱼鱼 Code', '浏览器标签页']]) {
+    const reg = await readPending({
+      kind: 'tool', title: 'kettu: browser_tabs', toolKind: 'other',
+      permission: { requestId: 'r1', options: [] },
+    }, lang);
+    assert.equal(reg.title, tabsLabel);
+    assert.equal(reg.preview, tabsLabel);
+
+    const unreg = await readPending({
+      kind: 'tool', title: 'kettu: a_tool_added_later', toolKind: 'other',
+      permission: { requestId: 'r2', options: [] },
+    }, lang);
+    assert.doesNotMatch(unreg.title, /kettu/i);
+    assert.ok(unreg.title.includes(appName) && unreg.title.includes('a_tool_added_later'), unreg.title);
+    assert.equal(unreg.preview, unreg.title);
+
+    const templated = await readPending({
+      kind: 'tool', title: 'kettu: browser_tabs', toolKind: 'other',
+      titleTemplate: { key: 'codex.approval.mcpToolTitle', params: { server: 'kettu', tool: 'browser_tabs' } },
+      permission: { requestId: 'r3', options: [] },
+    }, lang);
+    assert.equal(templated.title, tabsLabel);
+
+    const withRef = await readPending({
+      kind: 'tool', title: 'other_name', toolKind: 'other',
+      permission: { requestId: 'r4', mcpTool: { server: 'kettu', tool: 'read_kettu_guide' }, options: [] },
+    }, lang);
+    assert.doesNotMatch(withRef.title, /kettu/i);
+    assert.ok(withRef.title.includes(appName) && withRef.title.includes('read_guide'), withRef.title);
+
+    const ambiguous = await readPending({
+      kind: 'tool', title: 'kettu.browser_click', toolKind: 'other',
+      permission: { requestId: 'r5', options: [] },
+    }, lang);
+    assert.equal(ambiguous.title, 'kettu.browser_click');
+
+    const external = await readPending({
+      kind: 'tool', title: 'github: kettu_search', toolKind: 'other',
+      permission: { requestId: 'r6', options: [] },
+    }, lang);
+    assert.equal(external.title, 'github: kettu_search');
+  }
+});
+
+test('MobileDeviceProblems uses Yuyu Code / 鱼鱼 Code and never mentions Kettu', () => {
+  const codes = ['ddi-not-mounted', 'runner-unsigned', 'unknown-problem-code'];
+  for (const [lang, expectedBrand] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const lines = deviceProblemLines(codes, lang);
+    assert.equal(lines.length, 3);
+    for (const line of lines) {
+      assert.doesNotMatch(line, /kettu/i, `${lang}: ${line}`);
+      assert.ok(line.includes(expectedBrand), `${lang} missing ${expectedBrand}: ${line}`);
+    }
+  }
+});
+
+test('BotSettingsPage displays renamed built-in MCP grants while revoke sends raw server and tool', async () => {
+  const base = {
+    ...kit, ...accessText, ...botFeedback,
+    securityLock: { mayChooseFullAccess: async () => true },
+    friendlyErrorWords, formatBotCount,
+    LengthMetrics: { vp: (n) => n },
+    MONO_FONT_FAMILY: 'monospace',
+    scaledFont: (n) => n,
+    showAppToast: () => {},
+    showAppAlert: () => {},
+    accountSession: { snapshot: () => ({ signedIn: false }) },
+    botHandoffState: () => ({ status: 'delivered' }),
+    botHasDeliveryRules: () => false,
+    // Capitalized ArkUI components are auto-stubbed as chainable nodes by ets-page.mjs.
+    saveBotExportZip: async () => 'saved',
+    movedBotChatsText: () => '',
+  };
+  for (const rel of [
+    'theme/BotStrings.ets',
+    'theme/BotV2Strings.ets',
+    'theme/RoutineStrings.ets',
+    'yuyu/YuyuBotStatus.ets',
+  ]) {
+    Object.assign(base, load(rel, base));
+  }
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', base);
+
+  for (const [lang, appName, revokeLabel] of [['en', 'Yuyu Code', 'Revoke'], ['zh-CN', '鱼鱼 Code', '撤销']]) {
+    const patches = [];
+    const bot = {
+      id: 'b1', name: 'Helper', handle: 'helper', hostId: 'h1', status: 'idle', role: '',
+      limits: { maxConcurrent: 2, maxTurns: 50, maxDaily: 100 },
+      grants: [
+        { kind: 'mcp_tool', server: 'kettu', tool: 'read_kettu_guide' },
+        { kind: 'mcp_tool', server: 'kettu', tool: 'browser_click' },
+        { kind: 'mcp_tool', server: 'github', tool: 'kettu_search' },
+        { kind: 'mcp_tool', server: 'kettu-fork', tool: 'browser_click' },
+      ],
+      channels: [], webhooks: [], routines: [], handoffs: [],
+    };
+    const store = {
+      textSizeIndex: 2, reduceMotion: true,
+      hosts: [{ id: 'h1', name: 'Mac', signal: 'connected' }],
+      projectsByHost: {}, sshServersByHost: {},
+      hostAgentsByHost: { h1: [] },
+      hostProjectsByHost: { h1: [] },
+      sshServersByHost: { h1: [] },
+      botRequests: [],
+      routines: [],
+      bots: [bot],
+      botById: () => bot,
+      isHostConnected: () => true,
+      hostById: () => ({ id: 'h1', name: 'Mac', signal: 'connected' }),
+      hostConnectionGeneration: () => 1,
+      botWriteGuard: () => () => true,
+      runQueuedBotAction: async (_q, _k, _lead, _lang, fn) => { await fn(); return true; },
+      agentOptionsFor: () => null,
+      agentNameForHost: () => 'Claude Code',
+      formatModelChoiceLabel: () => null,
+      formatEffortChoiceLabel: () => null,
+      refreshAgentOptions: async () => {},
+      refreshBotTargets: async () => {},
+      refreshSshServers: async () => {},
+      refreshRoutines: async () => {},
+      listBotMemory: async () => [],
+      readBotSpace: async () => null,
+      botMemoryProposals: [],
+      botMemoryProposalsFor: () => [],
+      botChannels: [],
+      botAvatarUrl: () => '',
+      botSpaceList: async () => ({ entries: [] }),
+      listMemory: async () => [],
+      hostSupportsPersonalAgent: () => false,
+      hostWelcomeFeatures: () => ({}),
+      personalRoutingModeByHost: {},
+      isPersonalBot: () => false,
+      isBotActionBusy: () => false,
+      modelWordsFor: () => null,
+      selectableModelChoices: () => [],
+      selectableEffortOption: () => null,
+      findSession: () => undefined,
+      workflowOwner: () => 'me',
+      showToast: () => {},
+      updateBot: async (_hostId, _botId, changes) => {
+        patches.push(changes);
+        return { ...bot, ...changes };
+      },
+    };
+    const page = open(BotSettingsPage, {
+      store, hostId: 'h1', botId: 'b1', palette: PALETTE, strings: { language: lang },
+    });
+    const text = textOn(page);
+    assert.ok(text.includes(appName), `BotSettingsPage(${lang}) missing ${appName}: ${text}`);
+    assert.ok(text.includes('read_guide'), `BotSettingsPage(${lang}) missing read_guide: ${text}`);
+    assert.ok(text.includes('github') && text.includes('kettu_search'), `external github grant lost: ${text}`);
+    assert.ok(text.includes('kettu-fork'), `external kettu-fork grant lost: ${text}`);
+    assert.ok(!text.includes('read_kettu_guide'), `raw read_kettu_guide leaked: ${text}`);
+    assert.ok(!/\bkettu\b(?!-fork|_search)/.test(text), `raw kettu server leaked: ${text}`);
+
+    // Press the first Revoke button (for kettu / read_kettu_guide) and verify raw removal.
+    const revokeBtns = controls(page).filter((c) => c.label === revokeLabel);
+    assert.equal(revokeBtns.length, 4);
+    revokeBtns[0].press();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(patches.length, 1);
+    assert.deepEqual(patches[0].grants, [
+      { kind: 'mcp_tool', server: 'kettu', tool: 'browser_click' },
+      { kind: 'mcp_tool', server: 'github', tool: 'kettu_search' },
+      { kind: 'mcp_tool', server: 'kettu-fork', tool: 'browser_click' },
+    ]);
+  }
+});
+
+test('ElicitationCards, RequestCopy, and RequestDock rename kettu server and keep external servers verbatim', () => {
+  const parts = {
+    ...kit, ...serverCopy, ...botFeedback,
+    MONO_FONT_FAMILY: 'monospace',
+    scaledFont: (n) => n,
+    showAppToast: () => {},
+    openGuardedExternalLink: () => {},
+    PendingActionTracker, pendingErrorMessage,
+    yuyuUiCopy, botAsksText, personalAgentCopy, botRemovalTitle,
+    formatCount: (n, one, other) => (n === 1 ? one : other).replace('{count}', String(n)),
+    extensionChangeHeadline: () => '',
+    extensionChangeInboxKindLabel: () => '',
+    RequestAgentHeading: (props) => props.title,
+    RequestChoiceMark: () => {},
+    RequestDoneLine: () => {},
+    RequestWaitingFooter: () => {},
+    YuyuIcon: () => {},
+    TurnDots: () => {},
+  };
+  for (const rel of [
+    'theme/BotStrings.ets',
+    'theme/HomeNewSessionStrings.ets',
+    'theme/SessionStrings.ets',
+    'theme/ProjectStrings.ets',
+    'theme/RequestStrings.ets',
+    'theme/RoutineStrings.ets',
+    'theme/SshSessionStrings.ets',
+  ]) {
+    Object.assign(parts, load(rel, parts));
+  }
+  const { openRequestHeadline } = load('components/RequestCopy.ets', parts);
+  const { ElicitationCard } = load('components/ElicitationCards.ets', parts);
+
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const ownPerm = {
+      requestId: 'el-1', title: 'kettu: browser_ask_user', toolKind: 'other', summary: '',
+      elicitation: { mode: 'form', server: 'kettu', message: 'Need input', fields: [] },
+      options: [{ optionId: 'decline', label: 'Decline', kind: 'reject_once', tone: 'danger' }],
+    };
+    const ownReq = { id: 'el-1', kind: 'mcp_ask', entryId: 'e1', calm: false, answeredInline: false, closesOnExpire: false, entry: { id: 'e1', kind: 'permission', createdAt: 1, permission: ownPerm } };
+    const headline = openRequestHeadline(ownReq, '', 'Mac', lang);
+    assert.doesNotMatch(headline, /kettu/i, headline);
+    assert.ok(headline.includes(appName), headline);
+
+    const card = open(ElicitationCard, { request: ownPerm, hostName: 'Mac', palette: PALETTE, lang, textSizeIndex: 2, online: true });
+    assert.equal(card.serverName(), appName);
+
+    const extPerm = { ...ownPerm, elicitation: { mode: 'form', server: 'kettu-fork', message: 'Hi', fields: [] } };
+    const extCard = open(ElicitationCard, { request: extPerm, hostName: 'Mac', palette: PALETTE, lang, textSizeIndex: 2, online: true });
+    assert.equal(extCard.serverName(), 'kettu-fork');
+    const extHeadline = openRequestHeadline({ ...ownReq, entry: { id: 'e2', kind: 'permission', createdAt: 1, permission: extPerm } }, '', 'Mac', lang);
+    assert.ok(extHeadline.includes('kettu-fork'));
+    assert.doesNotMatch(extHeadline, /Yuyu Code|鱼鱼 Code/);
+  }
+});
+
+test('ContextSheet renames kettu MCP server for display and accessibility while preserving raw serverId', async () => {
+  const parts = {
+    ...kit, ...sessionInfo, ...promptCache, ...usageFormat, ...usageModel,
+    friendlyErrorWords, friendlyServiceErrorWords, yuyuUiCopy,
+    MONO_FONT_FAMILY: 'monospace',
+    scaledFont: (n) => n,
+    agentMarkMedia: () => null,
+    parseMarketWireEvent: () => null,
+    UsageFormat: { tokens: (n) => String(n), cost: (n) => `$${n}` },
+    usageText: (lang, en, zh) => (lang === 'zh-CN' ? zh : en),
+    usageLimitsForAgent: () => ({ agent: null, limits: null }),
+    usageLimitsWindows: () => [],
+    YuyuIcon: () => {},
+    McpConnectSheet: () => {},
+    McpToolReviewSheet: () => {},
+    SiteIconBadge: () => {},
+    TurnDots: () => {},
+    ContextBar: () => {},
+    ContextPie: () => {},
+    LimitRing: () => {},
+    StripesView: () => {},
+    contextPieTint: () => '#000',
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+  };
+  const { ContextSheet } = load('components/ContextSheet.ets', parts);
+  const store = {
+    textSizeIndex: 2, reduceMotion: true,
+    activeSummary: { hostId: 'mac', agentId: 'claude', agentName: 'Claude', model: 'Opus', modelName: 'Opus' },
+    activeThread: { sessionId: 'mac/s1', entries: [] },
+    activeHost: { id: 'mac', name: 'Mac', signal: 'connected' },
+    activeConfig: { options: [], commands: [] },
+    activeSessionCost: null, activeUsage: null,
+    usageLimits: { cards: [] }, usageLimitHosts: {},
+    isHostConnected: () => true, isLive: () => true,
+    onHostEvent: () => () => {},
+    requestHost: async () => null,
+    onPhoneClock: (_h, at) => at,
+    formatModelChoiceLabel: (_h, _a, m) => m ?? null,
+    formatEffortChoiceLabel: (_h, _a, _m, e) => e ?? null,
+  };
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const sheet = open(ContextSheet, {
+      store, sessionId: 'mac/s1', modelWords: null, metricsKey: 'k', palette: PALETTE,
+      strings: { language: lang }, isDark: false,
+    });
+    sheet.mcpServers = [
+      { serverId: 'kettu', name: 'kettu', title: 'kettu', state: { kind: 'running', instances: 1, reason: '' }, off: false, routed: true, project: false, heldChangeCount: 0 },
+      { serverId: 'kettu-fork', name: 'kettu-fork', title: 'kettu-fork', state: { kind: 'running', instances: 1, reason: '' }, off: false, routed: true, project: false, heldChangeCount: 0 },
+    ];
+    const shown = textOn(sheet);
+    assert.ok(shown.includes(appName), `ContextSheet(${lang}) missing ${appName}: ${shown}`);
+    assert.ok(shown.includes('kettu-fork'), `ContextSheet(${lang}) lost kettu-fork: ${shown}`);
+    assert.ok(!/\bkettu\b(?!-fork)/.test(shown), `ContextSheet(${lang}) leaked kettu: ${shown}`);
+    const btns = all(sheet, 'Button').map((b) => b.accessibilityText?.[0]).filter(Boolean);
+    assert.ok(btns.some((t) => t.includes(appName)), `accessibilityText missing ${appName}: ${JSON.stringify(btns)}`);
+    assert.ok(!btns.some((t) => /\bkettu\b(?!-fork)/.test(t)), `accessibilityText leaked kettu: ${JSON.stringify(btns)}`);
+    const calls = [];
+    store.requestHost = async (_h, method, params) => { calls.push([method, params]); return null; };
+    await sheet.actMcp(sheet.mcpServers[0], 'reconnect');
+    assert.deepEqual(calls[0], ['sessions.mcpServer', { sessionId: 's1', serverId: 'kettu', action: 'reconnect' }]);
+  }
+});
+
+test('SwarmProtocol renames unregistered built-in tools and script lists in approvals and waiting activities', () => {
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const [fromPerm] = extractSwarmPendingApprovals([{
+      memberName: 'worker',
+      sessionId: 'h1/s1',
+      summary: { id: 'h1/s1', hostId: 'h1', pendingRequestCount: 1, updatedAt: 100 },
+      requests: [{
+        id: 'r1', entryId: 'e1', kind: 'permission',
+        entry: {
+          id: 'e1', kind: 'permission', createdAt: 100,
+          permission: { requestId: 'r1', title: 'kettu: a_tool_added_later', toolKind: 'other', summary: '', options: OPTIONS },
+        },
+      }],
+    }], 'Approval', lang);
+    assert.doesNotMatch(fromPerm.title, /kettu/i);
+    assert.ok(fromPerm.title.includes(appName) && fromPerm.title.includes('a_tool_added_later'), fromPerm.title);
+
+    const [fromActivity] = extractSwarmPendingApprovals([{
+      memberName: 'worker',
+      sessionId: 'h1/s2',
+      summary: {
+        id: 'h1/s2', hostId: 'h1', pendingRequestCount: 1, updatedAt: 100,
+        activity: { title: 'kettu.a_tool_added_later, github.search_issues', toolKind: 'other' },
+      },
+      requests: [],
+    }], 'Approval', lang);
+    assert.doesNotMatch(fromActivity.title, /kettu/i);
+    assert.ok(fromActivity.title.includes(appName) && fromActivity.title.includes('a_tool_added_later'), fromActivity.title);
+    assert.ok(fromActivity.title.includes('github') && fromActivity.title.includes('search_issues'), fromActivity.title);
+  }
+});
+
+test('WorkLine displays renamed tool rows and sanitizes tool screenshot filenames without kettu', () => {
+  const parts = {
+    ...kit,
+    MONO_FONT_FAMILY: 'monospace',
+    scaledFont: (n) => n,
+    showAppToast: () => {},
+    PendingActionTracker, pendingErrorMessage,
+    DiffBlock: () => {},
+    YuyuIcon: () => {},
+    MarkdownText: () => {},
+    ThreadCarriedRefsView: () => {},
+    TurnDots: () => {},
+  };
+  for (const rel of ['theme/SessionStrings.ets', 'theme/RequestStrings.ets']) {
+    Object.assign(parts, load(rel, parts));
+  }
+  const { WorkLine } = load('components/WorkLine.ets', parts);
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const opened = [];
+    const entry = {
+      id: 't1',
+      kind: 'tool',
+      createdAt: 1,
+      tool: {
+        name: 'kettu: a_tool_added_later',
+        status: 'completed',
+        kind: 'other',
+        images: ['data:image/png;base64,AAAA'],
+      },
+    };
+    const line = open(WorkLine, {
+      store: { textSizeIndex: 2, reduceMotion: true },
+      keyId: 'k1',
+      entries: [entry],
+      expandedKeys: ['k1', 't1'],
+      palette: PALETTE,
+      language: lang,
+      textSizeIndex: 2,
+      online: true,
+      sessionId: 'h1/s1',
+      onOpenMedia: (item) => opened.push(item),
+    });
+    const verb = line.stepVerb(entry);
+    assert.doesNotMatch(verb, /kettu/i);
+    assert.ok(verb.includes(appName) && verb.includes('a_tool_added_later'), verb);
+    const listVerb = line.stepVerb({
+      ...entry,
+      tool: { ...entry.tool, name: 'kettu.a_tool_added_later, github.search_issues' },
+    });
+    assert.doesNotMatch(listVerb, /kettu/i);
+    assert.ok(listVerb.includes(appName) && listVerb.includes('github') && listVerb.includes('search_issues'), listVerb);
+    const images = all(line, 'Image');
+    assert.ok(images.length > 0, 'tool output image should render');
+    images[0].onClick[0]();
+    assert.equal(opened.length, 1);
+    assert.doesNotMatch(opened[0].name, /kettu/i);
+    assert.ok(opened[0].name.includes(appName) && opened[0].name.includes('a_tool_added_later'), opened[0].name);
+  }
+});
+
+test('SessionPanelSheets WaitingSubagentRow formats pending ask and spokenInfo in current UI language', () => {
+  const parts = {
+    ...kit,
+    scaledFont: (n) => n,
+    isLargeTextScale: () => false,
+    formatSubagentTook: () => '',
+    formatSubagentTools: () => '',
+    subagentStateWord: (_s, lang) => (lang === 'zh-CN' ? '等你处理' : 'Needs you'),
+  };
+  Object.assign(parts, load('theme/SessionStrings.ets', parts));
+  const { BoardWaitingSubagentRow } = load('components/SessionPanelSheets.ets', parts);
+  const perm = {
+    requestId: 'r1', title: 'kettu: a_tool_added_later', toolKind: 'other', summary: '', options: [],
+  };
+  const summary = {
+    id: 'h1/sub', hostId: 'h1', rawSessionId: 'sub', agentId: 'claude-code', agentName: 'Claude',
+    title: 'Worker', phase: 'needs_you', status: 'awaiting_permission', pendingRequestCount: 1, updatedAt: 1000,
+  };
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const store = {
+      textSizeIndex: 2, reduceMotion: true,
+      subSessionModelOf: () => null,
+      agentDotColor: () => '#000',
+      agentNameForHost: () => 'Claude',
+      subagentDetailOf: () => ({
+        stamp: 's', isSubagent: true,
+        pendingAsk: { kind: 'tool', title: 'Yuyu Code: a_tool_added_later', preview: 'Yuyu Code: a_tool_added_later', permission: perm },
+      }),
+      followSubagentDetail: () => {},
+      cancelPendingSubagentRead: () => {},
+    };
+    const row = open(BoardWaitingSubagentRow, {
+      store, summary, palette: PALETTE, strings: { language: lang }, systemFontScale: 1,
+    });
+    const wants = row.wantsText();
+    const spoken = row.spokenInfo();
+    const shown = textOn(row);
+    for (const text of [wants, spoken, shown]) {
+      assert.ok(text.includes(appName) && text.includes('a_tool_added_later'), `WaitingSubagentRow(${lang}): ${text}`);
+      assert.doesNotMatch(text, /kettu/i);
+    }
+  }
+});

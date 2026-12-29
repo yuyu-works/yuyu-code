@@ -5,6 +5,7 @@ import { botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import {
   allBotChats,
   approvalDisplayTool,
+  approvalToolTitle,
   asksForAccess,
   botChatForSessionId,
   botDeliveryAwaitsAction,
@@ -31,6 +32,7 @@ import {
   permissionReasons,
   permissionTarget,
   permissionTargetLine,
+  shownLanguage,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   BotChangeEntry,
@@ -161,20 +163,27 @@ interface AskWords {
 }
 
 /** The title and what is said of it. A command has a place of its own, so a title that repeats it goes. */
-function askWords(perm: PermissionRequest): AskWords {
+function askWords(perm: PermissionRequest, shown: string = shownLanguage()): AskWords {
+  const zh = shown.toLowerCase().startsWith('zh');
   const target = permissionTarget(perm);
-  if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, false, 'raw') };
+  if (approvalDisplayTool(perm) !== undefined) return { headline: permissionTargetLine(target, zh) };
   const command = target.kind === 'command' && !target.missing ? target.text : undefined;
-  const title = perm.title.trim() === command ? '' : perm.title;
+  const toolTitle = approvalToolTitle(perm, shown);
+  const title = perm.title.trim() === command ? '' : (toolTitle ?? perm.title);
   const notes = permissionNotes(perm, target);
   const detail = command !== undefined
     ? (permissionReasons(perm, '')[0] ?? '')
-    : ((!target.missing ? permissionTargetLine(target, false, 'raw') : '') || notes.reason || notes.agentWords);
+    : ((!target.missing ? permissionTargetLine(target, zh) : '') || notes.reason || notes.agentWords);
   if (title.length === 0) return { headline: detail, command };
-  if (detail.length === 0 || detail === title) return { headline: title, headlineMessage: perm.titleMessage, command };
+  if (detail.length === 0 || detail === title) {
+    return { headline: title, headlineMessage: toolTitle === undefined ? perm.titleMessage : undefined, command };
+  }
+  if (toolTitle !== undefined && detail.startsWith(`${title} · `)) {
+    return { headline: detail, command };
+  }
   return {
     headline: `${title}: ${detail}`,
-    headlineMessage: perm.titleMessage !== undefined
+    headlineMessage: toolTitle === undefined && perm.titleMessage !== undefined
       ? { key: 'joined.detail', params: { title: perm.titleMessage, detail } } : undefined,
     command,
   };
@@ -184,8 +193,10 @@ export function extractPendingAsk(
   hostId: string,
   sessionId: string,
   thread: SessionThread | undefined,
+  shown: string = shownLanguage(),
 ): PendingBotAsk | null {
   if (thread === undefined) return null;
+  const zh = shown.toLowerCase().startsWith('zh');
   const fullSessionId = `${hostId}/${sessionId}`;
   for (let i = thread.entries.length - 1; i >= 0; i--) {
     const entry = thread.entries[i];
@@ -194,9 +205,9 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = botMcpApproval(perm);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const words = askWords(perm);
+      const words = askWords(perm, shown);
       const useHostTitle = words.command === undefined && perm.titleMessage !== undefined;
-      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', false, 'raw');
+      const headline = useHostTitle ? words.headline : permissionHeadline(perm, '', zh);
       return {
         kind: 'permission',
         hostId,
@@ -281,7 +292,7 @@ export function extractPendingAsk(
       const approve = quickApproval(perm);
       const botMcp = botMcpApproval(perm);
       const decline = perm.options.find((o): boolean => o.tone === 'danger');
-      const words = askWords(perm);
+      const words = askWords(perm, shown);
       return {
         kind: 'bot_work_request',
         hostId,

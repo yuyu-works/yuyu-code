@@ -1,0 +1,60 @@
+{
+  "own": [
+    { "title": "kettu: browser_tabs", "tools": ["browser_tabs"] },
+    { "title": "kettu：browser_tabs", "tools": ["browser_tabs"] },
+    { "title": "mcp__kettu__browser_click", "tools": ["browser_click"] },
+    { "title": "kettu.browser_click", "tools": ["browser_click"] },
+    { "title": "kettu_browser_click", "tools": ["browser_click"] },
+    { "title": "kettu/browser_click", "tools": ["browser_click"] },
+    { "title": "kettu: read_kettu_guide", "tools": ["read_guide"] },
+    { "title": "mcp__kettu__call_kettu_tool", "tools": ["call_tool"] },
+    { "title": "kettu: a_tool_added_later", "tools": ["a_tool_added_later"] },
+    { "title": "mcp__kettu__a_tool_added_later", "tools": ["a_tool_added_later"] }
+  ],
+  "lists": [
+    {
+      "title": "kettu.browser_tabs, kettu.browser_click",
+      "tools": ["browser_tabs", "browser_click"]
+    },
+    {
+      "title": "kettu.a_tool_added_later, github.search_issues",
+      "tools": ["a_tool_added_later"],
+      "keeps": ["github", "search_issues"]
+    }
+  ],
+  "others": [
+    { "title": "mcp__github__create_issue", "keeps": ["github", "create_issue"] },
+    { "title": "mcp__github__kettu_search", "keeps": ["github", "kettu_search"] },
+    { "title": "mcp__kettu-fork__browser_tabs", "keeps": ["kettu-fork", "browser_tabs"] },
+    { "title": "mykettu: browser_tabs", "keeps": ["mykettu: browser_tabs"] },
+    { "title": "kettu browser_tabs --help", "keeps": ["kettu browser_tabs --help"] },
+    { "title": "cat ~/kettu/notes.md", "keeps": ["cat ~/kettu/notes.md"] },
+    {
+      "title": "Explain what kettu: browser_tabs does",
+      "keeps": ["Explain what kettu: browser_tabs does"]
+    }
+  ],
+  "grants": [
+    { "server": "kettu", "tool": "browser_click", "shows": ["browser_click"] },
+    { "server": "kettu", "tool": "read_kettu_guide", "shows": ["read_guide"] },
+    { "server": "github", "tool": "kettu_search", "keeps": ["github", "kettu_search"] },
+    { "server": "kettu-fork", "tool": "browser_click", "keeps": ["kettu-fork", "browser_click"] }
+  ],
+  "templates": [
+    {
+      "key": "codex.approval.mcpToolTitle",
+      "params": { "server": "kettu", "tool": "browser_tabs" },
+      "shows": ["browser_tabs"]
+    },
+    {
+      "key": "permission.allowBotMcpDescription",
+      "params": { "server": "kettu", "tool": "browser_click" },
+      "shows": ["browser_click"]
+    },
+    {
+      "key": "codex.approval.mcpToolTitle",
+      "params": { "server": "github", "tool": "kettu_search" },
+      "keeps": ["github", "kettu_search"]
+    }
+  ]
+}

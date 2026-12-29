@@ -129,6 +129,7 @@ const KETTU_SERVER: string = 'kettu';
 const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const COLON_KETTU_RE: RegExp = /^kettu\s*[:：]\s*([a-z0-9_]+)$/;
 const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
+const DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
 const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
 const APPROVAL_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
 
@@ -154,15 +155,20 @@ export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLa
   } else if (title !== tool && title !== `mcp_kettu_${tool}`) {
     return undefined;
   }
-  return approvalToolLabel(tool);
+  return approvalToolLabel(tool) ?? {
+    en: builtinYuyuToolTitle(tool, false),
+    zh: builtinYuyuToolTitle(tool, true),
+  };
 }
 
-/** When the title disagrees, show the host's pair verbatim, even for a known tool. */
+/** When the title disagrees, show the host's pair verbatim, replacing only the built-in server name. */
 export function approvalToolTitle(permission: PermissionRequest, shown: string): string | undefined {
   const label = yuyuApprovalLabel(permission);
   if (label !== undefined) return shown.startsWith('zh') ? label.zh : label.en;
   const ref = approvalDisplayTool(permission);
-  return ref !== undefined ? `${ref.server}: ${ref.tool}` : undefined;
+  if (ref === undefined) return undefined;
+  if (ref.server === KETTU_SERVER) return builtinYuyuToolTitle(ref.tool, shown.startsWith('zh'));
+  return `${ref.server}: ${ref.tool}`;
 }
 
 /** Swarm also names external MCP calls from older hosts that sent only the title. */
@@ -187,11 +193,10 @@ export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boo
   const names: string[] = [];
   for (const part of parts) {
     const call = script ? part.replace('.', ': ') : part;
-    const tool = APPROVAL_TOOL_RE.exec(call)?.[1];
+    const tool = APPROVAL_TOOL_RE.exec(call)?.[1] ?? (!script ? JOINED_KETTU_RE.exec(call)?.[2] : undefined);
     if (tool !== undefined) {
       const label = approvalToolLabel(tool);
-      if (label === undefined) return title;
-      names.push(zh ? label.zh : label.en);
+      names.push(label !== undefined ? (zh ? label.zh : label.en) : builtinYuyuToolTitle(tool, zh));
     } else if (script) {
       names.push(call);
     } else {
@@ -216,6 +221,19 @@ export function builtinYuyuToolName(name: string): string {
 
 export function builtinYuyuToolTitle(tool: string, chinese: boolean): string {
   return `${yuyuShownName(chinese)}${chinese ? '：' : ': '}${builtinYuyuToolName(tool)}`;
+}
+
+export function displayYuyuServerName(server: string, chinese: boolean): string {
+  return server === KETTU_SERVER ? yuyuShownName(chinese) : server;
+}
+
+export function displayYuyuMcpToolName(server: string, tool: string): string {
+  return server === KETTU_SERVER ? builtinYuyuToolName(tool) : tool;
+}
+
+export function displayYuyuToolMediaName(toolName: string, chinese: boolean): string {
+  const shown = displayYuyuToolTitle(toolName, chinese);
+  return shown === toolName ? toolName : shown.replace(/[：:]\s*/g, '-');
 }
 
 function parseMcpCall(raw: string): ParsedMcpCall | null {
@@ -249,6 +267,8 @@ export function displayYuyuToolTitle(title: string, chinese: boolean): string {
       names.push(builtinYuyuToolTitle(call.tool, chinese));
     } else if (call !== null || builtinYuyuToolName(name) !== name) {
       names.push(builtinYuyuToolName(name));
+    } else if (parts.length > 1 && DOTTED_CALL_RE.test(name)) {
+      names.push(name);
     } else {
       return title;
     }
