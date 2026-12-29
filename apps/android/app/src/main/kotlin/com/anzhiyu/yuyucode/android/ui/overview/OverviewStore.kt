@@ -207,18 +207,21 @@ internal fun projectOverview(
     requests: RequestStore.Snapshot,
     entries: List<WaitingRequestEntry>,
     threads: List<InboxSenderThread>,
+    hostFilter: String? = null,
 ): OverviewProjection {
+    val (scopedHosts, filter) = resolveScopedHosts(hosts, hostFilter) { it.first.id }
     val routines = requests.routinesByHost
-    val hostById = hosts.associateBy { it.first.id }
+    val hostById = scopedHosts.associateBy { it.first.id }
+    val scopedThreads = threads.filter { it.hostId in hostById }
     val rows = linkedMapOf<String, OverviewWorkItem>()
     val waiting = linkedMapOf<String, AppRoute.OverviewDetail>()
     val firstEntry = linkedMapOf<String, WaitingRequestEntry>()
-    for (entry in entries.filter(::isOverviewBlockingWaitingEntry)) {
+    for (entry in scopeWaitingEntries(entries, filter).filter(::isOverviewBlockingWaitingEntry)) {
         firstEntry.putIfAbsent(entry.workId(), entry)
         waiting.putIfAbsent(entry.workId(), AppRoute.OverviewDetail(entry.host.id, "blocking:${entry.id}"))
     }
     val handoffs = linkedMapOf<String, AgentInboxItem>()
-    for (thread in threads) {
+    for (thread in scopedThreads) {
         if (thread.isMuted) continue
         val open = thread.allItems.firstOrNull {
             it.kind == AgentInboxKind.HAND_OFF && it.status == AgentInboxStatus.OPEN
@@ -230,7 +233,8 @@ internal fun projectOverview(
         handoffs.putIfAbsent(id, open)
         waiting.putIfAbsent(id, AppRoute.OverviewDetail(thread.hostId, "inbox:${open.id}"))
     }
-    val live = buildOverviewLiveJobs(hosts, routines)
+    // A selected computer can run a Bot job dispatched from another paired computer.
+    val live = buildOverviewLiveJobs(scopedHosts, routines, hosts, filter)
     val botJobs = live.filter { it.kind == OverviewLiveJobKind.Bot }
     val botBySession = botJobs.associateBy { "session:${it.host.id}/${it.sessionId}" }
     val liveById = live.associateBy { it.id }
@@ -257,7 +261,7 @@ internal fun projectOverview(
         )
     }
 
-    val nodes = buildOverviewNodes(hosts)
+    val nodes = buildOverviewNodes(scopedHosts)
     val workflows = mutableMapOf<String, HomeNode>()
     for (node in nodes) {
         val hid = node.host.id
@@ -268,7 +272,7 @@ internal fun projectOverview(
     }
     // Home moves stopped and returned workflows into history. Overview keeps unarchived work for
     // its stopped and unread groups, including workflows that were stopped from another device.
-    for ((host, state) in hosts) {
+    for ((host, state) in scopedHosts) {
         for (task in state.tasks) {
             if (task.archivedAt != null) continue
             val id = "task:${host.id}/${task.id}"
@@ -304,7 +308,7 @@ internal fun projectOverview(
     for (node in nodes) {
         node.session?.let { addSession(node.host, node.hostState, it, node) }
     }
-    for ((host, state) in hosts) {
+    for ((host, state) in scopedHosts) {
         for (session in state.sessions) {
             if (session.prepared != null || state.isSessionArchived(session.id)) continue
             if (session.isBotWork || session.isBotMain && session.isWaitingUser) addSession(host, state, session, null)
@@ -312,7 +316,7 @@ internal fun projectOverview(
         for (routine in routines[host.id].orEmpty()) {
             val id = "routine:${host.id}/${routine.id}"
             val run = routine.activeRun
-            val failed = threads.firstOrNull {
+            val failed = scopedThreads.firstOrNull {
                 it.hostId == host.id && it.latest.routineId == routine.id && it.latest.kind == AgentInboxKind.FAILED
             }?.latest
             val waits = routine.rowStatus is Routine.RowStatus.Waiting ||
@@ -359,12 +363,12 @@ internal fun projectOverview(
             state.phoneTime(entry?.askedAt ?: msg?.createdAt ?: 0.0), waiting = target,
         )
     }
-    val projects = hosts.flatMap { (host, state) ->
+    val projects = scopedHosts.flatMap { (host, state) ->
         state.projects.filter { it.archivedAt == null }.map { host.id to it.path }
     }.toSet()
     val active = rows.values.filter { it.bucket != Bucket.IDLE }.map { it.host.id to it.projectPath }.toSet()
     val since = overviewAway.awaySinceMs ?: Long.MAX_VALUE
-    val reports = threads.filter { thread ->
+    val reports = scopedThreads.filter { thread ->
         val created = hostById[thread.hostId]?.second?.phoneTime(thread.latest.createdAt) ?: 0.0
         thread.hasUnread && (created >= since || thread.latest.autoArchiveSummary == true)
     }

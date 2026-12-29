@@ -11,6 +11,9 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.OverviewBucket as Bucket
@@ -70,6 +73,51 @@ class OverviewProjectionTest {
 
     private fun project(state: HostUiState, vararg entries: WaitingRequestEntry) =
         projectOverview(listOf(host to state), RequestStore.Snapshot(), entries.toList(), emptyList())
+
+    @Test
+    fun computerFilterScopesBatchTargetsAndAwayReportsButKeepsTheRemoteBotOwner() {
+        val remote = HostModel(
+            knownHost = KnownHost(name = "Laptop", publicKey = ByteArray(32) { 12 }),
+            channel = FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val bot = BotView(id = "bot", name = "Builder")
+            val dispatch = BotRequest(
+                id = "job", botId = bot.id, title = "Remote build", targetHostId = remote.id,
+                sessionId = "remote-session", status = BotRequestStatus.Running,
+                createdAt = 1_000.0, updatedAt = 2_000.0,
+            )
+            val home = state(task).copy(bots = listOf(bot), botRequests = listOf(dispatch))
+            val laptop = state(task.copy(status = TaskStatus.CANCELLED, needsYou = false))
+                .copy(id = remote.id, name = remote.knownHost.name)
+            val hosts = listOf(host to home, remote to laptop)
+            val node = buildOverviewNodes(listOf(host to home)).single()
+            val request = WaitingRequestEntry(
+                "review", NeedItem(host, home, node, NeedItem.Kind.Task(task), null, 2_000.0), askedAt = 2_000.0,
+            )
+            val message = AgentInboxItem(
+                "report", "s", title = "Finished", unread = true, autoArchiveSummary = true,
+                kind = AgentInboxKind.REPORT, renderKind = AgentInboxRenderKind.REPORT,
+            )
+            val thread = InboxSenderThread(host.id, message.effectiveSender, message, emptyList(), false, true)
+            fun scoped(id: String?) = projectOverview(
+                hosts, RequestStore.Snapshot(), listOf(request), listOf(thread), hostFilter = id,
+            )
+            val target = scoped(remote.id)
+            assertEquals(listOf(remote.id), target.active.filter { it.canArchive }.map { it.host.id })
+            assertTrue(target.active.all { it.host === remote })
+            assertTrue(target.waiting.isEmpty())
+            assertTrue(target.reports.isEmpty())
+            assertEquals(host, target.active.single { it.job?.botId == bot.id }.job?.botHost)
+            val source = scoped(host.id)
+            assertEquals(host, source.active.single().host)
+            assertEquals(listOf(thread), source.reports)
+            assertEquals(setOf(host, remote), scoped(null).active.map { it.host }.toSet())
+            assertEquals(scoped(null).active, scoped("removed").active)
+        } finally {
+            remote.stop()
+        }
+    }
 
     @Test
     fun humanReviewWaitsWithOrWithoutARequestRow() {

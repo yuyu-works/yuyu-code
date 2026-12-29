@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -67,7 +68,6 @@ import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
 import com.anzhiyu.yuyucode.android.ui.workflow.rememberSource
 import com.anzhiyu.yuyucode.android.ui.workflow.session
 import com.anzhiyu.yuyucode.kit.client.cancelTask
-import com.anzhiyu.yuyucode.kit.model.InboxArchiveState
 import com.anzhiyu.yuyucode.kit.model.OverviewBucket as Bucket
 import com.anzhiyu.yuyucode.kit.model.OverviewKind
 
@@ -83,39 +83,33 @@ internal fun OverviewView(
     val inbox by app.agentInbox.state.collectAsState()
     val (entries, states) = rememberGlobalWaitingEntries(app)
     val language = LocalLanguageVersion.current
-    val hosts = remember(ui.hosts, states) {
+    val allHosts = remember(ui.hosts, states) {
         ui.hosts.mapNotNull { host -> states[host.id]?.let { host to it } }
     }
+    val (hosts, filter) = resolveScopedHosts(allHosts, ui.hostFilter) { it.first.id }
     val online = hosts.filter { it.second.linkVisual == HostLinkVisual.Online }
         .map { it.first.id to it.second.connectionEpoch }
-    var refresh by remember { mutableStateOf(0) }
-    LaunchedEffect(online, refresh) {
-        app.agentInbox.loadAll(ui.hosts)
+    var refresh by remember(filter) { mutableStateOf(0) }
+    LaunchedEffect(filter, online, refresh) {
+        val scoped = hosts.map { it.first }
+        app.agentInbox.loadAll(scoped)
         if (refresh > 0) {
-            ui.hosts.filter { it.isOnline }.forEach { it.scheduleRefresh() }
+            scoped.filter { it.isOnline }.forEach { it.scheduleRefresh() }
             app.requests.syncRoutineHosts(ui.hosts)
         }
     }
-    val projection = remember(hosts, entries, requests.routinesByHost, inbox, language, overviewAway.awaySinceMs) {
-        val threads = inbox.senderThreads { scoped ->
-            scoped.hostId in states && InboxArchiveState.isVisibleInInbox(
-                scoped,
-                isSessionArchived = { h, id -> states[h]?.isSessionArchived(id) == true },
-                isTaskArchived = { h, id -> states[h]?.tasks?.any { it.id == id && it.archivedAt != null } == true },
-                taskIdForSession = { h, id -> states[h]?.session(id)?.task?.taskId },
-            )
-        }
-        projectOverview(hosts, requests, entries, threads)
+    val projection = remember(allHosts, filter, entries, requests.routinesByHost, inbox, language, overviewAway.awaySinceMs) {
+        projectOverview(allHosts, requests, entries, inbox.visibleInboxThreads(states, filter), filter)
     }
 
     var kind by rememberSaveable { mutableStateOf(OverviewKind.ALL) }
-    var opened by rememberSaveable { mutableStateOf<String?>(null) }
-    var step by rememberSaveable { mutableStateOf<String?>(null) }
-    var editing by rememberSaveable { mutableStateOf(false) }
-    var folded by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var stop by remember { mutableStateOf<List<OverviewWorkItem>>(emptyList()) }
+    var opened by rememberSaveable(filter) { mutableStateOf<String?>(null) }
+    var step by rememberSaveable(filter) { mutableStateOf<String?>(null) }
+    var editing by rememberSaveable(filter) { mutableStateOf(false) }
+    var folded by rememberSaveable(filter) { mutableStateOf(listOf<String>()) }
+    var expanded by rememberSaveable(filter) { mutableStateOf(listOf<String>()) }
+    var selected by remember(filter) { mutableStateOf(setOf<String>()) }
+    var stop by remember(filter) { mutableStateOf<List<OverviewWorkItem>>(emptyList()) }
     var failures by remember { mutableStateOf<List<String>>(emptyList()) }
     val groups = remember(projection, kind) { projection.groups(kind) }
     val visible = groups.filterNot { it.id in folded }.flatMap { it.items }
@@ -124,6 +118,7 @@ internal fun OverviewView(
     val listState = rememberLazyListState()
     val colors = Palette.colors
     val workflowCancel = rememberWorkflowCancel(app, projection.active, onNavigate)
+    LaunchedEffect(filter) { workflowCancel.dismiss() }
     val busy = OverviewActions.busy || workflowCancel.state.inFlightJobId != null
 
     fun exitEdit() {
