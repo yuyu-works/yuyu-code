@@ -1296,6 +1296,46 @@ class UsagePageCoordinatorTest {
     }
 
     @Test
+    fun `All time keeps B responsive when A retries before B finishes its first read`() = runTest {
+        val firstB = CompletableDeferred<Unit>()
+        val retryA = CompletableDeferred<Unit>()
+        var failA = true
+        var tokensB = 20L
+        val a = FakeUsageApi({ starts, from, to, _, _ ->
+            if (failA) error("offline")
+            retryA.await()
+            summaryForRange(starts, from, to, 10)
+        })
+        val b = FakeUsageApi({ starts, from, to, _, _ ->
+            firstB.await()
+            summaryForRange(starts, from, to, tokensB)
+        })
+        val page = UsagePageCoordinator(backgroundScope, calendar, eventCoalesceMs = 0L)
+        val hosts = listOf(UsageHostTarget("a", true, a), UsageHostTarget("b", true, b))
+        page.load(hosts, UsageRange.All, UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(setOf("b"), page.state.value.readingHosts)
+
+        page.syncNow("a") { failA = false }
+        testScheduler.runCurrent()
+        firstB.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(setOf("a"), page.state.value.readingHosts)
+        retryA.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(30L, page.tokens())
+
+        page.syncNow("b") { tokensB = 21L }
+        testScheduler.runCurrent()
+        assertEquals(31L, page.tokens())
+        tokensB = 22L
+        page.notifyHostEvent("usage.changed", "b")
+        testScheduler.runCurrent()
+        assertEquals(32L, page.tokens())
+        page.cancel()
+    }
+
+    @Test
     fun `All range two-pass expansion and catch-up preserve valid host snapshot when catch-up fails`(): Unit = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {

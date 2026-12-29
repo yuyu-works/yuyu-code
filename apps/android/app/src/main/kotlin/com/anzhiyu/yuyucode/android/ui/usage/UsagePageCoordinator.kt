@@ -510,6 +510,8 @@ internal class UsagePageCoordinator(
         private val liveTotals = mutableMapOf<String, CachedTodayTotal>()
         private val reading = refreshes.keys.toMutableSet()
         private val errors = mutableMapOf<String, String>()
+        // A failed or empty host may already be reading again when the last initial reply arrives.
+        private var initialReadsRemaining = online.size
         private val allStart = if (key.range == UsageRange.All) CompletableDeferred<Double?>() else null
         private val target = if (key.range == UsageRange.All) null else calendar.range(key.range, key.todayMs, null)
 
@@ -685,8 +687,11 @@ internal class UsagePageCoordinator(
                     } else {
                         commit(result)
                     }
-                    if (initial && allStart != null && reading.isEmpty()) {
-                        allStart.complete(cache.seedFirstForHosts(key.hostIds, key.scope))
+                    if (initial && allStart != null) {
+                        initialReadsRemaining--
+                        if (initialReadsRemaining == 0) {
+                            allStart.complete(cache.seedFirstForHosts(key.hostIds, key.scope))
+                        }
                     }
                 }
                 // Publish each result before reconciling different starting dates for All time.
