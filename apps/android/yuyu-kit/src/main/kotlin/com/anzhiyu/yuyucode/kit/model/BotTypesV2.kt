@@ -1830,6 +1830,7 @@ sealed class BotTargetAccessOutcome {
         val projectPaths: List<String>,
         val level: BotGrantLevel?,
         val promotedProject: Boolean = false,
+        val unregisteredProjects: Boolean = false,
     ) : BotTargetAccessOutcome()
 
     data object Declined : BotTargetAccessOutcome()
@@ -1850,6 +1851,7 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                 put("projectPaths", buildJsonArray { value.projectPaths.forEach { add(JsonPrimitive(it)) } })
                 value.level?.let { put("level", it.rawValue) }
                 if (value.promotedProject) put("promotedProject", true)
+                if (value.unregisteredProjects) put("unregisteredProjects", true)
             }
             BotTargetAccessOutcome.Declined -> buildJsonObject { put("decision", "decline") }
             BotTargetAccessOutcome.Expired -> buildJsonObject { put("decision", "expired") }
@@ -1872,12 +1874,14 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                 val level = obj.str("level")?.let { raw ->
                     BotGrantLevel.entries.firstOrNull { it.rawValue == raw }
                 }
+                val unregisteredRaw = obj["unregisteredProjects"] as? JsonPrimitive
                 BotTargetAccessOutcome.Allowed(
                     permanent = decision == "allow_permanent",
                     projectMode = mode,
                     projectPaths = paths,
                     level = level,
                     promotedProject = obj.bool("promotedProject") == true,
+                    unregisteredProjects = unregisteredRaw != null && !unregisteredRaw.isString && unregisteredRaw.content == "true",
                 )
             }
             "decline" -> BotTargetAccessOutcome.Declined
@@ -1915,6 +1919,7 @@ data class BotTargetAccessEntry(
     val device: FromDevice? = null,
     val after: String? = null,
     val grantsChecked: Boolean = false,
+    val unregisterProjectOnly: Boolean = false,
     val existingFolderGrantLevel: BotGrantLevel? = null,
     val existingComputerGrantLevel: BotGrantLevel? = null,
 ) {
@@ -1964,6 +1969,9 @@ fun botTargetAccessReceipt(
     entry: BotTargetAccessEntry,
     outcome: BotTargetAccessOutcome.Allowed,
 ): BotTargetAccessReceipt {
+    if (entry.unregisterProjectOnly || outcome.unregisteredProjects) {
+        return BotTargetAccessReceipt(registered = false, migrated = false, level = null)
+    }
     val selected = outcome.level ?: entry.level
     val registered = outcome.permanent && (outcome.promotedProject || entry.registerProjectOnly)
     val folder = entry.existingFolderGrantLevel

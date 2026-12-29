@@ -235,6 +235,12 @@ export function botTargetAccessAllowedUnknownText(target: string, language: stri
   return isZhLang(language) ? `已允许：${target}` : `Allowed: ${target}`;
 }
 
+export function botOutsideUncappedModeFooter(language: string): string {
+  return isZhLang(language)
+    ? '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。'
+    : 'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.';
+}
+
 export function botToolTitle(item: BotToolItem): string {
   const title = item.title?.trim() ?? '';
   return title.length > 0 ? title : item.name;

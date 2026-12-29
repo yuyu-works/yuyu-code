@@ -272,4 +272,30 @@ import Testing
     #expect(lineSource.contains("BotTargetAccessCopy.allowedUnknownLevelLabel"))
     #expect(!lineSource.contains("(level ?? entry.requestedLevel) == .read"))
   }
+
+  @Test func botAgentSettingsFooterDistinguishesPinnedAndUnpinnedChatLevel() throws {
+    let settings = try read("YuyuCode/Bots/BotSettingsPages.swift")
+    let pinnedEn = "New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant."
+    let unpinnedEn = "New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant."
+    #expect(settings.contains("if bot.chatLevel != nil"))
+    #expect(settings.contains(pinnedEn))
+    #expect(settings.contains(unpinnedEn))
+
+    struct Catalog: Decodable {
+      struct Entry: Decodable {
+        struct Localization: Decodable {
+          struct Unit: Decodable { let value: String? }
+          let stringUnit: Unit?
+        }
+        let localizations: [String: Localization]?
+      }
+      let strings: [String: Entry]
+    }
+    let catalog = try JSONDecoder().decode(
+      Catalog.self,
+      from: Data(try read("YuyuCode/Resources/Localizable.xcstrings").utf8))
+    #expect(catalog.strings[pinnedEn]?.localizations?["zh-Hans"]?.stringUnit?.value == "你新开的对话从这个权限开始。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。")
+    #expect(catalog.strings[unpinnedEn]?.localizations?["zh-Hans"]?.stringUnit?.value == "现在跟随各智能体自己的权限模式，选一个就固定成它。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。")
+    #expect(catalog.strings["New chats of your own start at this level. Project work never goes beyond what you granted."] == nil)
+  }
 }

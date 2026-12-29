@@ -1620,7 +1620,7 @@ function ComposerInner({
               </span>
             ) : (
               <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-                {tBots('chats.modeNote')}{' '}
+                {tBots(botOutside ? 'chats.modeNoteOutside' : 'chats.modeNote')}{' '}
                 <button
                   type="button"
                   className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
@@ -1628,7 +1628,7 @@ function ComposerInner({
                 >
                   {tBots('chats.modeNoteLink')}
                 </button>
-                {tBots('chats.modeNoteEnd')}
+                {tBots(botOutside ? 'chats.modeNoteOutsideEnd' : 'chats.modeNoteEnd')}
               </span>
             ),
         }

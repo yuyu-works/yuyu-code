@@ -202,15 +202,27 @@ abstract class ThreadEntry {
                 "bot_change" -> decodeEntry<BotChangeEntry>(json, id, kind) { entry ->
                     BotChange(entry.copy(hasUnknownFieldDiff = hasUnknownBotChangeDiff(json, entry)))
                 }
-                "bot_target_access" -> decodeEntry<BotTargetAccessEntry>(json, id, kind) { entry ->
-                    val checkedRaw = json["grantsChecked"] as? JsonPrimitive
-                    BotTargetAccess(
-                        entry.copy(
-                            grantsChecked = checkedRaw != null && !checkedRaw.isString && checkedRaw.content == "true",
-                            existingFolderGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingFolderGrantLevel")),
-                            existingComputerGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingComputerGrantLevel")),
-                        ),
+                "bot_target_access" -> {
+                    val cleaned = JsonObject(
+                        json.filterKeys {
+                            it != "grantsChecked" &&
+                                it != "unregisterProjectOnly" &&
+                                it != "existingFolderGrantLevel" &&
+                                it != "existingComputerGrantLevel"
+                        },
                     )
+                    decodeEntry<BotTargetAccessEntry>(cleaned, id, kind) { entry ->
+                        val checkedRaw = json["grantsChecked"] as? JsonPrimitive
+                        val unregisterRaw = json["unregisterProjectOnly"] as? JsonPrimitive
+                        BotTargetAccess(
+                            entry.copy(
+                                grantsChecked = checkedRaw != null && !checkedRaw.isString && checkedRaw.content == "true",
+                                unregisterProjectOnly = unregisterRaw != null && !unregisterRaw.isString && unregisterRaw.content == "true",
+                                existingFolderGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingFolderGrantLevel")),
+                                existingComputerGrantLevel = BotGrantLevel.strictFromRaw(json.str("existingComputerGrantLevel")),
+                            ),
+                        )
+                    }
                 }
                 "bot_ssh_access" -> decodeEntry<BotSshAccessEntry>(json, id, kind) { BotSshAccess(it) }
                 "bot_work_request" -> decodeEntry<BotWorkRequestEntry>(json, id, kind) { BotWorkRequest(it) }

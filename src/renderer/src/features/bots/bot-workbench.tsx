@@ -1667,7 +1667,7 @@ export function BotEmptyComposer({
           </span>
         ) : (
           <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
-            {t('chats.modeNote')}{' '}
+            {t(chatOutside ? 'chats.modeNoteOutside' : 'chats.modeNote')}{' '}
             <button
               type="button"
               className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
@@ -1675,7 +1675,7 @@ export function BotEmptyComposer({
             >
               {t('chats.modeNoteLink')}
             </button>
-            {t('chats.modeNoteEnd')}
+            {t(chatOutside ? 'chats.modeNoteOutsideEnd' : 'chats.modeNoteEnd')}
           </span>
         ),
     },

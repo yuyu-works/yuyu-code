@@ -1683,3 +1683,19 @@ test('legacy unchecked project access receipts stay unknown while checked and co
   assert.match(cardSrc, /botTargetAccessReceipt\(this\.entry,\s*out\)/);
   assert.match(cardSrc, /botTargetAccessAllowedUnknownText/);
 });
+
+test('HarmonyOS Bot chat mode footer separates personal chats from uncapped outside group chats', () => {
+  const stringsSrc = readFileSync(new URL('../main/ets/theme/BotV2Strings.ets', import.meta.url), 'utf8');
+  assert.ok(stringsSrc.includes("botChatModeFooter: 'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.'"));
+  assert.ok(stringsSrc.includes("botChatModeFooter: '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。'"));
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('en'),
+    'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.',
+  );
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('zh-CN'),
+    '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。',
+  );
+  const chatPage = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  assert.match(chatPage, /if \(this\.isOutsideGroup\(\)\)\s*\{\s*return botOutsideUncappedModeFooter\(this\.lang\(\)\);/);
+});

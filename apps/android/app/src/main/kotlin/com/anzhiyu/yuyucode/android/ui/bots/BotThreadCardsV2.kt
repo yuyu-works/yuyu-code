@@ -1166,6 +1166,16 @@ internal fun botTargetAccessLineStatus(
     entry: BotTargetAccessEntry,
     outcome: BotTargetAccessOutcome.Allowed,
 ): String {
+    if (entry.unregisterProjectOnly || outcome.unregisteredProjects) {
+        return YuyuStrings.t("Removed from sidebar")
+    }
+    if (entry.handoff != null) {
+        return if (outcome.permanent) {
+            YuyuStrings.t("Always allowed")
+        } else {
+            YuyuStrings.t("Allowed once")
+        }
+    }
     val receipt = botTargetAccessReceipt(entry, outcome)
     val level = receipt.level ?: return YuyuStrings.t("Allowed")
     val lvl = " · ${BotV2Labels.grantLevelLabel(level)}"
@@ -1184,7 +1194,7 @@ private fun BotTargetAccessLine(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val target = if (entry.handoff != null) {
+    val target = if (entry.handoff != null && !entry.unregisterProjectOnly) {
         buildBotTargetAccessCardSummary(entry).title
     } else {
         entry.requestedProjectName?.takeIf { it.isNotBlank() }

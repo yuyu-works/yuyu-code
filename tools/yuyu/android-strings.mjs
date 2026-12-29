@@ -1584,15 +1584,21 @@ function brandTable(source) {
       '这个名字留给应用自带的服务器，请换一个。',
     ],
     [
-      'Direct chats start at this default permission level; dispatched project work stays within Access.',
-      'New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant.',
-      '你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。',
+      'New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
+      'New chats of your own start at this level. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
+      '你新开的对话从这个权限开始。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。',
     ],
     [
-      'New chats of your own start at this level. Project work never goes beyond what you granted.',
-      'New chats of your own start at this level. Work you dispatch from a personal chat to an already-authorized project runs at the higher of the chat level and the project’s grant, unless you pick a narrower level for that run. Other sources never go beyond the project’s grant.',
-      '你新开的对话从这个权限开始。你在个人对话里直接派活到已授权项目，按当前对话权限和项目授权中较高的一个执行（也可在本次指定更窄权限）；其他来源的活不超过项目授权。',
+      'New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
+      'New chats of your own follow each agent’s permission mode; pick a level to pin it. Work you give it in a project you granted runs at the higher of the chat level and the project’s grant, unless you pick a lower level for that run. Routines, group chats, outside channels and handoffs from other Bots stay within the project’s grant.',
+      '现在跟随各智能体自己的权限模式，选一个就固定成它。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。',
     ],
+    [
+      'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.',
+      'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.',
+      '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
+    ],
+    ['Removed from sidebar', 'Removed from sidebar', '已从侧边栏移除'],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
@@ -1608,6 +1614,8 @@ function brandTable(source) {
     ...STALE_DEVICE_KEYS,
     ...STALE_ROUTINE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
+    'Direct chats start at this default permission level; dispatched project work stays within Access.',
+    'New chats of your own start at this level. Project work never goes beyond what you granted.',
   ]) {
     if (chinese.delete(key)) changed++
     if (english.delete(key)) changed++
