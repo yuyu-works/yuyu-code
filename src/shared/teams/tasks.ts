@@ -233,6 +233,19 @@ export interface TeamTaskRef {
   taskId: string
 }
 
+/** A local attempt, addressed through the member's own run record. */
+export interface LocalTaskAttempt extends TeamTaskRef {
+  attemptId: string
+  myAccountId: string
+}
+
+/** Only the running member can request this. It is never a task event or a delivery. */
+export interface TeamTaskLocalResult {
+  reply: string | null
+  /** Paths relative to the isolated copy at the end of the run. Null if unreadable. */
+  changedFiles: string[] | null
+}
+
 export interface TeamTaskPerson {
   accountId: string
   /** Null while the server has given no name. An account's ID is never shown for one. */
@@ -861,6 +874,8 @@ export interface TeamTasksApi {
   answerConfirmation(input: AnswerTeamTaskConfirmationInput): Promise<TeamTaskResult<void>>
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
+  /** Older executors leave no result. */
+  localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>>
   inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
@@ -903,6 +918,7 @@ export const TEAM_TASK_CHANNELS = {
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',
+  localResult: 'team-tasks:local-result',
   openWorktree: 'team-tasks:open-worktree',
   removeWorktree: 'team-tasks:remove-worktree',
 } as const satisfies Record<TeamTaskMethod, `team-tasks:${string}`>

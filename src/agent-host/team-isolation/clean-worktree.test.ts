@@ -28,7 +28,7 @@ import {
   validateApprovedTeamSkills,
   verifySourceRepository,
 } from './clean-worktree'
-import { TeamIsolationExecutor } from './executor'
+import { LocalRunResult, TeamIsolationExecutor } from './executor'
 import {
   validateTeamAnswerConfirmation,
   validateTeamCleanupWorktree,
@@ -550,8 +550,65 @@ describe('clean-worktree resource validation', () => {
         gitConfigSha256: params.expectedConfigSha256,
       }),
     )
-    return { root, trash, host, runId, workspace, inspect: () => host.inspectWorktree(runId) }
+    const gitConfigSha256 = params.expectedConfigSha256
+    return {
+      root,
+      trash,
+      host,
+      runId,
+      workspace,
+      gitConfigSha256,
+      inspect: () => host.inspectWorktree(runId),
+    }
   }
+
+  it('keeps only the final reply and changed names beside the isolated copy until cleanup', async () => {
+    const { host, runId, workspace, gitConfigSha256, inspect } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult(['synthetic-secret'])
+    result.observe({ type: 'message_end', message: { role: 'assistant', content: 'First' } })
+    result.observe({
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'private' },
+          { type: 'text', text: 'Final: synthetic-' },
+          { type: 'text', text: 'secret' },
+          { type: 'toolCall', id: 'call', name: 'read' },
+        ],
+      },
+    })
+    result.observe({ type: 'message_end', message: { role: 'toolResult', content: 'stdout' } })
+    await appendFile(path.join(workspace, 'lib', 'app.sh'), 'updated')
+    await writeFile(path.join(workspace, 'new file'), 'more')
+    await result.save({ runId, runDir, gitConfigSha256, scope })
+    const file = path.join(runDir, 'result.json')
+    const saved = await readFile(file, 'utf8')
+    expect(JSON.parse(saved)).toEqual({
+      version: 1,
+      runId,
+      ...scope,
+      reply: 'Final: [REDACTED]',
+      changedFiles: ['lib/app.sh', 'new file'],
+    })
+    if (process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600)
+    expect(JSON.stringify(await inspect())).not.toContain('Final')
+    expect(await host.cleanupWorktree(runId, true)).toEqual({ removed: true })
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('keeps the reply when the changed names cannot be read', async () => {
+    const { runId, workspace } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult([])
+    result.observe({ type: 'message_end', message: { role: 'assistant', content: 'Done' } })
+    await result.save({ runId, runDir, gitConfigSha256: 'invalid', scope })
+    const saved = await readFile(path.join(runDir, 'result.json'), 'utf8')
+    expect(JSON.parse(saved)).toMatchObject({ reply: 'Done', changedFiles: null })
+  })
 
   it('keeps late writes through open handles recoverable after the final departure scan', async () => {
     const { host, runId, workspace, trash, inspect } = await preservedWorktree()

@@ -9,11 +9,13 @@ import {
   generateUuidV4,
   toBase64,
   type AnswerTeamTaskConfirmationInput,
+  type LocalTaskAttempt,
   type MembershipScope,
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
   type TeamTaskFailure,
+  type TeamTaskLocalResult,
   type TeamTaskRef,
   type TeamTaskResult,
   type TeamTaskRun,
@@ -32,6 +34,7 @@ import { takeComputerTurn } from './computer-turn'
 import { fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { taskPath, type DeviceStanding, type ServerStart, type TaskWrite } from './http'
 import { LEASE_MS, systemClock, type LeaseClock } from './lease'
+import { readLocalResult } from './local-result'
 import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
 import { shownRun, TaskRun, type RunHost } from './run'
@@ -41,6 +44,7 @@ import { TaskStore, type StoredRun } from './storage'
 
 export interface TeamTaskRunnerOptions {
   enabled: boolean
+  userDataPath?: string
   listAccounts(): readonly TeamAccount[]
   tasks: Pick<TeamTasks, 'fresh' | 'stopElsewhere'>
   teams: Pick<TeamManager, 'openProject' | 'runContent' | 'snapshot' | 'teamDirs'>
@@ -185,6 +189,33 @@ export class TeamTaskRunner {
       // A stop before the first snapshot leaves no run ID for the page to inspect.
       if (gone && !run.view.runId) await this.inspectWorktree({ runId: input.attemptId })
       return gone ? ok(undefined) : fail('service', 'The run may still be going on')
+    })
+  }
+
+  localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>> {
+    return this.guarded(async () => {
+      const owner = taskMember(this.options, input)
+      if (!owner.ok) return owner
+      const { teams, userDataPath } = this.options
+      if (!userDataPath) return fail('unsupported')
+      // The runner can know runs of earlier accounts too. Look only in this member's files.
+      const scope = { ...input, instanceId: owner.data.instanceId }
+      const [dir] = teams.teamDirs(scope)
+      if (!dir) return fail('not_found')
+      const run = await new TaskStore(dir).readRun(input.attemptId)
+      if (
+        !run?.launched ||
+        run.teamId !== input.teamId ||
+        run.projectId !== input.projectId ||
+        run.taskId !== input.taskId
+      ) {
+        return fail('not_found')
+      }
+      const result = await readLocalResult(userDataPath, input)
+      if (!currentMember(this.options, owner.data) || !teams.teamDirs(scope).includes(dir)) {
+        return fail('account_changed')
+      }
+      return result
     })
   }
 

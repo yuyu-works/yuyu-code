@@ -24,7 +24,9 @@ export function taskMember(
 }
 
 export function sameMember(a: TeamAccount, b: TeamAccount): boolean {
-  return a.instanceId === b.instanceId && a.storageKey === b.storageKey && a.accountId === b.accountId
+  return (
+    a.instanceId === b.instanceId && a.storageKey === b.storageKey && a.accountId === b.accountId
+  )
 }
 
 export function currentMember(options: Accounts, member: TeamAccount): boolean {

@@ -37,6 +37,7 @@ import { Button as PageButton, Head, SettingsStyles, TeamCard } from '../team-pa
 import { ask } from './client'
 import { ConfirmCard } from './confirm-card'
 import { MomentMark } from './history'
+import { LocalResult, useLocalResult } from './local-result'
 import { mayGoOn, taskRing, turnOf } from './model'
 import { Banner, ScopeNotices, TaskNotices, TaskSheet, TaskWords, type TaskScope } from './parts'
 import { RunPane } from './run-pane'
@@ -73,6 +74,11 @@ export function RunPage({
   const reachesEnd = useContext(RowEndContext)
   const isOver = run.endedAt !== null
   const isStopping = run.phase === 'stopping' || sending === 'stop'
+  const local = useLocalResult(
+    team.summary,
+    task,
+    task.attempt?.attemptId === run.attemptId ? task.attempt : null,
+  )
 
   const closePane = () => {
     setPicked(false)
@@ -148,7 +154,7 @@ export function RunPage({
                       {failureText(t, failure)}
                     </Banner>
                   )}
-                  <RunProgress run={run} detail={detail} onLeave={onLeave} />
+                  <RunProgress run={run} detail={detail} onLeave={onLeave} local={local} />
                 </div>
               </div>
             </div>
@@ -262,18 +268,17 @@ function LeaseNotice({ run, instanceId }: { run: TeamTaskRun; instanceId: string
   )
 }
 
-/**
- * How far it has come: what the run did, said in counts, since its record holds no text. The whole
- * conversation is the member's own and stays on this computer.
- */
+/** The progress counts come from the audit, separately from the private result. */
 function RunProgress({
   run,
   detail,
   onLeave,
+  local,
 }: {
   run: TeamTaskRun
   detail: TeamTaskDetail
   onLeave: () => void
+  local: ReturnType<typeof useLocalResult>
 }) {
   const t = useTaskText()
   const now = useNow()
@@ -330,6 +335,7 @@ function RunProgress({
           more={waiting.length - 1}
         />
       )}
+      <LocalResult {...local} />
       {lines.length > 0 && (
         <>
           <Head title={t('run.progress')} />

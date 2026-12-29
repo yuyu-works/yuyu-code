@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -114,6 +115,7 @@ function desk(
     standing: (account) => runner.standing(account),
   })
   const runner: TeamTaskRunner = new TeamTaskRunner({
+    userDataPath: dir,
     listAccounts: () => [world.account(name)],
     ...{ ...shared, enabled: true, tasks, teams, connect: host.connect },
     ...{ clock: world.clock, wait: world.clock.wait, changed: (run) => shown.push(run) },
@@ -893,6 +895,41 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('reads a saved reply only for the member and attempt that ran here', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const folder = join(ann.dir, 'team-isolation', 'runs', attemptId)
+    mkdirSync(folder, { recursive: true })
+    const file = join(folder, 'result.json')
+    const result = { reply: 'One local answer', changedFiles: ['notes.txt'] }
+    const saved = { version: 1, ...refTo(task), runId: attemptId, ...result }
+    const again = desk('ann', ann.dir)
+    world.requests.length = 0
+    expect(done(await again.runner.localResult(input))).toBeNull()
+    writeFileSync(file, JSON.stringify(saved))
+    expect(done(await again.runner.localResult(input))).toEqual(result)
+    expect(await again.runner.localResult({ ...input, taskId: generateUuidV4() })).toMatchObject({
+      code: 'not_found',
+    })
+    expect(
+      await again.runner.localResult({ ...input, myAccountId: world.account('bo').accountId }),
+    ).toMatchObject({ code: 'account_changed' })
+    again.state.folders = [desk('bo').dir]
+    expect(await again.runner.localResult(input)).toMatchObject({ code: 'not_found' })
+    again.state.folders = [ann.dir]
+    writeFileSync(file, JSON.stringify({ ...saved, runId: generateUuidV4() }))
+    expect(await again.runner.localResult(input)).toEqual({ ok: false, code: 'service' })
+    writeFileSync(file, '{"reply":"private')
+    expect(await again.runner.localResult(input)).toEqual({ ok: false, code: 'service' })
+    expect(readFileSync(file, 'utf8')).toBe('{"reply":"private')
+    expect(world.requests).toEqual([])
+    expect(JSON.stringify(ann.shown)).not.toContain(result.reply)
+  })
+
   it('does not recreate the run record if locking finishes after deletion', async () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
@@ -1307,6 +1344,7 @@ describe('off', () => {
       runner.preview(ref),
       runner.start({ ...ref, requestId: id, revision: 1, previewId: id }),
       runner.runs(),
+      runner.localResult({ ...ref, attemptId: id, myAccountId: id }),
       runner.answerConfirmation({ runId: id, confirmationId: id, decision: 'allow_once' }),
       runner.stop({ ...ref, attemptId: id }),
       runner.inspectWorktree({ runId: id }),

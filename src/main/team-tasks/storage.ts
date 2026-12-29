@@ -13,7 +13,7 @@ import {
   type TeamTaskRef,
   type TeamTaskRun,
 } from '@shared/teams'
-import { writeFileAtomic } from '../json-file'
+import { readJsonFile, writeFileAtomic } from '../json-file'
 import { readTeamFile, teamTaskRunsPath, teamTasksPath } from '../teams/storage'
 import { resumeHistory, type TaskHistory, type TaskObjectRecord } from './history'
 import type { ServerRow, ServerStep, ServerTask, TaskWrite } from './http'
@@ -250,6 +250,17 @@ export class TaskStore {
         attemptId === id && typeof taskId === 'string' && typeof phase === 'string',
     )
     return all as StoredRun[]
+  }
+
+  /** A local inquiry must not recover, change or quarantine a run. */
+  async readRun(attemptId: string): Promise<StoredRun | null> {
+    const read = await readJsonFile(fileOf(this.runs, attemptId))
+    if (read.kind === 'missing') return null
+    const run = read.kind === 'ok' ? (read.value as Partial<StoredRun> | null) : null
+    if (run?.version !== 1 || run.attemptId !== attemptId || typeof run.launched !== 'boolean') {
+      throw new Error('Could not read the local task run')
+    }
+    return run as StoredRun
   }
 
   async writeRun(run: StoredRun): Promise<void> {

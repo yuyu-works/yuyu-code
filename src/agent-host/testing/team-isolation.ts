@@ -199,6 +199,20 @@ function tcpProbe(host, port) {
 
 async function runAction(spec) {
   switch (spec.op) {
+    case 'analysis': {
+      send({ type: 'message_end', message: { role: 'assistant', content: 'Looking' } })
+      send({
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Not for the result' },
+            { type: 'text', text: 'Read-only answer' },
+          ],
+        },
+      })
+      return { ok: true }
+    }
     case 'probe_fs': {
       const checkRead = (p) => {
         try {

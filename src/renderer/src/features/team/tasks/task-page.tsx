@@ -39,6 +39,7 @@ import { KeptCopies } from './copies'
 import { DeliveryCard, EarlierDeliveries, ReviewWord } from './delivery'
 import { DeclineDialog } from './dialogs'
 import { TaskHistory } from './history'
+import { LocalResult, useLocalResult } from './local-result'
 import { isMine, isUnderWay, isViewOnly, lastAttempt, peopleOf, turnOf } from './model'
 import {
   Banner,
@@ -81,10 +82,19 @@ function useShownRun(detail: TeamTaskDetail | null, taskId: string) {
   const runs = useRuns()
   const [watched, setWatched] = useState<string | null>(null)
   const [left, setLeft] = useState<string | null>(null)
-  const run = runs?.find((r) => r.taskId === taskId && r.attemptId !== left) ?? null
+  const task = detail?.task
+  const run =
+    runs?.find(
+      (r) =>
+        task &&
+        r.teamId === task.teamId &&
+        r.projectId === task.projectId &&
+        r.taskId === taskId &&
+        r.attemptId !== left &&
+        (r.endedAt === null || r.attemptId === task.attempt?.attemptId || r.attemptId === watched),
+    ) ?? null
   const goesOn = run?.endedAt === null
   if (run && goesOn && watched !== run.attemptId) setWatched(run.attemptId)
-  const task = detail?.task
   const isCurrent =
     run && task ? run.attemptId === task.attempt?.attemptId && isUnderWay(task) : false
   const endedHere =
@@ -241,6 +251,7 @@ function PlainPage({
 
   const turn = turnOf(task, lead, detail)
   const attempt = lastAttempt(detail)
+  const local = useLocalResult(team.summary, task, isWeb ? null : attempt)
   const mine = isMine(task)
   const viewOnly = isViewOnly(team.summary, project, detail)
   const can = (one: TeamTaskDetail['allowed'][number]) => !isWeb && allowed.includes(one)
@@ -461,6 +472,7 @@ function PlainPage({
               <DeliveryCard delivery={latest} />
             </>
           )}
+          <LocalResult {...local} />
           {!isWeb && <KeptCopies task={task} />}
           <Head title={t('task.history')} />
           <TaskHistory detail={detail} names={names} now={now} />

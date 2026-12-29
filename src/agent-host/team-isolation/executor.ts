@@ -19,6 +19,7 @@ import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { BusySession } from '@shared/host-control'
+import { createRedactor, type Redactor } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import {
   evaluateTeamExecutionSupport,
@@ -48,12 +49,14 @@ import type { RequestMarker } from '../letter/marker' // yuyu: ours
 import { PERMISSION_TITLE } from '../pi/extension'
 import type { PiEvent, PiModel, PiState, PiUiRequest } from '../pi/protocol'
 import { PiRpc } from '../pi/rpc'
+import { writeFileAtomicExclusive } from '../storage'
 import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
   makeReadOnly,
   missingDirectory,
   removeIsolatedDirectory,
+  runChangedFiles,
   stageApprovedTeamSkills,
   validateApprovedTeamPrompts,
   validateApprovedTeamSkills,
@@ -148,6 +151,7 @@ interface LiveTeamRun {
   processesGone: boolean
   hold: TeamRunHold
   endWhenDone: boolean
+  result: LocalRunResult | null
   /** How the agent's last message failed, or null when it did not. */
   agentError: string | null
   preparingPromise: Promise<void> | null
@@ -220,6 +224,54 @@ function redactSecrets(text: string, secrets: readonly string[]): string {
     }
   }
   return out
+}
+
+/** Only the member's copy keeps the answer. No transcript, audit entry or run event carries it. */
+export class LocalRunResult {
+  private reply: string | null = null
+  private readonly mask: Redactor
+
+  constructor(secrets: readonly string[]) {
+    const redact = createRedactor({ secrets: () => secrets })
+    this.mask = (value) => redact(redactSecrets(value, secrets))
+  }
+
+  observe(event: PiEvent): void {
+    if (event.type !== 'message_end' || event.message?.role !== 'assistant') return
+    const { content, stopReason } = event.message
+    if (stopReason === 'error' || stopReason === 'aborted') return
+    let text = ''
+    if (typeof content === 'string') text = content
+    else if (Array.isArray(content)) {
+      for (const part of content) {
+        if (part?.type === 'text' && typeof part.text === 'string') text += part.text
+      }
+    }
+    // Adjacent text blocks can be parts of the same credential.
+    if (text.trim()) this.reply = this.mask(text)
+  }
+
+  async save(input: {
+    runDir: string
+    runId: string
+    gitConfigSha256: string
+    scope: { teamId: string; taskId: string }
+  }): Promise<void> {
+    const { runDir, runId, gitConfigSha256, scope } = input
+    const { teamId, taskId } = scope
+    const workspace = path.join(runDir, 'workspace')
+    // Keep an answer even if the file list cannot be verified.
+    const names = await runChangedFiles(workspace, gitConfigSha256).catch(() => null)
+    const result = {
+      version: 1,
+      runId,
+      teamId,
+      taskId,
+      reply: this.reply,
+      changedFiles: names?.map(this.mask) ?? null,
+    }
+    await writeFileAtomicExclusive(path.join(runDir, 'result.json'), JSON.stringify(result), 0o600)
+  }
 }
 
 export class TeamIsolationExecutor {
@@ -573,6 +625,7 @@ export class TeamIsolationExecutor {
       processesGone: false,
       hold: 'none',
       endWhenDone: params.endWhenDone ?? false,
+      result: params.endWhenDone ? new LocalRunResult(redactedSecrets) : null,
       agentError: null,
       preparingPromise: null,
       stoppingPromise: null,
@@ -751,9 +804,12 @@ export class TeamIsolationExecutor {
         await live.bridge?.close().catch(() => {})
         live.gate.close('Sandbox process exited.')
         if (live.status === 'running' || live.status === 'awaiting_confirmation') {
+          // An adapter can finish without sending agent_settled first.
+          if (code === 0 && live.endWhenDone) return this.endDone(live, false)
           live.processesGone = (await sandbox.killTree()).verifiedDead
         }
         if (live.status === 'running' || live.status === 'awaiting_confirmation') {
+          live.result = null
           live.status = code === 0 ? 'completed' : 'failed'
           live.endedAt = this.now()
           live.updatedAt = live.endedAt
@@ -821,6 +877,7 @@ export class TeamIsolationExecutor {
       try {
         await prepare()
       } catch (error) {
+        live.result = null
         live.gate.close('Isolated run failed to start.')
         await live.bridge?.close().catch(() => {})
         if (live.egressDir) {
@@ -1160,7 +1217,8 @@ export class TeamIsolationExecutor {
   }
 
   private handlePiEvent(live: LiveTeamRun, event: PiEvent): void {
-    if (event.type === 'message_end' && event.message.role === 'assistant') {
+    live.result?.observe(event)
+    if (event.type === 'message_end' && event.message?.role === 'assistant') {
       const { stopReason, errorMessage } = event.message
       live.agentError = stopReason === 'error' ? errorMessage || 'The model request failed.' : null
     } else if (event.type === 'agent_settled' && live.endWhenDone) {
@@ -1268,6 +1326,23 @@ export class TeamIsolationExecutor {
 
       if (live.egressDir) {
         await rm(live.egressDir, { recursive: true, force: true }).catch(() => {})
+      }
+
+      // No writer remains. Finish the private copy before announcing completion or allowing
+      // cleanup. Even a full disk must not hold up stop confirmation or discard the workspace.
+      const { result, runDir, runId, gitConfigSha256 } = live
+      live.result = null
+      if (
+        result &&
+        verifiedDead &&
+        finalStatus === 'completed' &&
+        !live.revoked &&
+        gitConfigSha256
+      ) {
+        const scope = live.manifest.scope
+        await result.save({ runDir, runId, gitConfigSha256, scope }).catch(() => {
+          live.error = 'The local result could not be saved.'
+        })
       }
 
       const endedAt = this.now()

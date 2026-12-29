@@ -27,6 +27,7 @@ import {
 } from '../team-parts'
 import { ask } from './client'
 import { OpenCopy } from './copies'
+import { LocalResult, useLocalResult } from './local-result'
 import {
   codeNow,
   isFullCommit,
@@ -47,14 +48,7 @@ import {
   type TaskScope,
 } from './parts'
 import { viewOnlyText } from './say'
-import {
-  command,
-  keepResultDraft,
-  useRuns,
-  useSending,
-  useTaskStore,
-  type ResultDraft,
-} from './store'
+import { command, keepResultDraft, useSending, useTaskStore, type ResultDraft } from './store'
 import { failureText, useTaskText, type TaskTextKey } from './text'
 
 type TextField = 'summary' | 'tests' | 'unfinished'
@@ -178,7 +172,8 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
     ? lastAttempt(detail)
     : (detail.attempts.findLast((one) => one.by.isMe && drafts[one.attemptId]) ?? null)
   const attemptId = attempt?.attemptId ?? ''
-  const run = useRuns()?.find((one) => one.attemptId === attemptId)
+  const local = useLocalResult(team.summary, task, attempt)
+  const { run } = local
   const copy = useCopy(run?.runId)
 
   const repoId = content?.repositories[0]?.repoId ?? project.repo?.repoId ?? null
@@ -379,6 +374,7 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
           )}
           {attempt && (
             <>
+              <LocalResult {...local} />
               <Head title={t('deliver.head')} note={t('deliver.headNote')} />
               {error && (
                 <Banner

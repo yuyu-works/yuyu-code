@@ -576,6 +576,46 @@ describe('the code that is sent with a result', () => {
 })
 
 describe('a run on this computer', () => {
+  it('asks for a saved result only for the attempt and account that ran it here', async () => {
+    const localResult = vi.fn(async () => ({ ok: true as const, data: null }))
+    tasks.api.localResult = localResult
+    tasks.api.inspectWorktree = async () => failed('not_found')
+    const attempt = {
+      ...{ attemptId: 'a1', attemptNo: 1, by: me },
+      mode: 'agent',
+      place: 'this_computer',
+      status: 'pending_publish',
+      ...{ startedAt: 1, endedAt: 2, stopReason: null },
+    } as const
+    const run = {
+      ...{ ...ids, taskId: 'task', attemptId: 'a1', attemptNo: 1 },
+      ...{ runId: 'a1', run: null, phase: 'finished', endedAt: 2 },
+    } as TeamTaskRun
+    const show = async (by: TeamTaskPerson) => {
+      tasks.task = detailOf({
+        task: { status: 'pending_publish', assignee: me, attempt: { ...attempt, by } },
+      })
+      await readTask({ ...ids, taskId: 'task' })
+      useTaskStore.setState({ runs: [run] })
+      draw(
+        createElement(TaskPage, {
+          scope: { team, project, lead: true, names },
+          taskId: 'task',
+          page: 'result',
+        }),
+      )
+    }
+    await show(other)
+    expect(localResult).not.toHaveBeenCalled()
+    await show(me)
+    expect(localResult).toHaveBeenCalledWith({
+      ...ids,
+      taskId: 'task',
+      attemptId: 'a1',
+      myAccountId: 'me',
+    })
+  })
+
   it('shows as it is told, without being read again', async () => {
     const run = { ...ids, taskId: 'task', attemptId: 'a1', run: null, phase: 'starting' }
     useTaskStore.setState({ runs: [] })

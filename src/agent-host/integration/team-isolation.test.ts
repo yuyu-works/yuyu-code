@@ -965,6 +965,32 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     await expect(h.executor.startRun(h.startParams)).rejects.toThrow(/revoked/i)
   }, 30_000)
 
+  it('preserves the answer to a read-only task outside its workspace and snapshots', async () => {
+    const h = await setupHarness({ userChoice: 'read' })
+    const runId = randomUUID()
+    const initialPrompt = JSON.stringify({ op: 'analysis' })
+    await h.executor.startRun({ ...h.startParams, runId, initialPrompt, endWhenDone: true })
+    const status = () => h.executor.getRun(runId)?.status
+    await expect.poll(status, { timeout: 20_000 }).toBe('completed')
+    const workspace = h.executor.workspacePathOf(runId)!
+    const file = path.join(path.dirname(workspace), 'result.json')
+    const { teamId, taskId } = h.startParams.scope
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({
+      version: 1,
+      runId,
+      teamId,
+      taskId,
+      reply: 'Read-only answer',
+      changedFiles: [],
+    })
+    expect(JSON.stringify(h.executor.listRuns())).not.toContain('Read-only answer')
+    await expect(stat(path.join(workspace, 'result.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(await h.executor.cleanupWorktree(runId, true)).toEqual({ removed: true })
+    await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30_000)
+
   it('ends a run by itself once the agent is done, and keeps what it wrote', async () => {
     const h = await setupHarness({ userChoice: 'commands', confirmWrites: false })
     const runId = randomUUID()
@@ -981,6 +1007,11 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     const file = path.join(h.executor.workspacePathOf(runId)!, 'a.txt')
     expect(await readFile(file, 'utf8')).toBe('by the agent')
     expect((await h.executor.inspectWorktree(runId)).dirtyFiles).toHaveLength(1)
+    const saved = path.join(path.dirname(path.dirname(file)), 'result.json')
+    expect(JSON.parse(await readFile(saved, 'utf8'))).toMatchObject({
+      reply: null,
+      changedFiles: ['a.txt'],
+    })
     await expect(h.executor.startRun(params)).rejects.toMatchObject({ code: 'conflict' })
   }, 30_000)
 

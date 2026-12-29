@@ -136,6 +136,10 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...ref, attemptId: id() },
     { ...ref, attemptId: id() },
   ],
+  localResult: [
+    { ...ref, attemptId: id(), myAccountId: id() },
+    { ...ref, attemptId: id(), myAccountId: id() },
+  ],
   inspectWorktree: [{ runId: id() }, { runId: id() }],
   openWorktree: [{ runId: id() }, { runId: id() }],
   removeWorktree: [{ runId: id() }, { runId: id(), expectedDigest: 'a'.repeat(64) }],
