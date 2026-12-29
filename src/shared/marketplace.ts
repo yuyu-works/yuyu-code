@@ -259,17 +259,25 @@ export const MARKET_NAME = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const VENDOR_HOSTS = new Set(['github', 'gitlab'])
 const VENDOR_NOISE = new Set(['mcp', 'mcp-server', 'www'])
 
-function cleanServerSlug(text: string): string {
+function normalizeServerSlug(text: string): string {
   return text
     .toLowerCase()
     .replace(/[^a-z0-9_-]+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^[^a-z0-9]+|[-_]+$/g, '')
+    .replace(/^[^a-z0-9]+/, '')
+}
+
+function cleanServerSlug(text: string): string {
+  return normalizeServerSlug(text).replace(/[-_]+$/, '')
 }
 
 function stripMcpWords(slug: string): string {
-  const short = slug.replace(/^mcp[-_]?(?:server)?[-_]?|[-_]?mcp(?:[-_]?server)?$/gi, '')
-  return cleanServerSlug(short && mcpNameBase(short.toLowerCase()))
+  // Normalize separators first, but keep a trailing underscore until app prefixes are removed.
+  const short = normalizeServerSlug(slug).replace(
+    /^mcp[-_]?(?:server)?[-_]?|[-_]?mcp(?:[-_]?server)?[-_]*$/g,
+    '',
+  )
+  return cleanServerSlug(short && mcpNameBase(short))
 }
 
 /** Derives a handle from the reverse-DNS or GitHub/GitLab namespace before `/` in a registry id. */
@@ -301,7 +309,7 @@ export function serverName(id: string, kept: readonly MarketServer[], fallback?:
   const namespace = slash > 0 ? id.slice(0, slash) : ''
   const last = slash >= 0 ? id.slice(slash + 1) : id
   const short = stripMcpWords(last)
-  const fromFallback = !short && fallback ? stripMcpWords(cleanServerSlug(fallback)) : ''
+  const fromFallback = !short && fallback ? stripMcpWords(fallback) : ''
   const fromVendor = !short && !fromFallback && namespace ? vendorHandle(namespace) : ''
   const base = (short || fromFallback || fromVendor || cleanServerSlug(last)).slice(0, 40)
   return uniqueName(MARKET_NAME.test(base) ? base : 'server', kept)
