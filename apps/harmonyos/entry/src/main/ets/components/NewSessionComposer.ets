@@ -6,7 +6,6 @@
 
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
 import type { VoiceDraft } from '../state/VoiceInputController';
-import { LengthMetrics } from '@kit.ArkUI';
 import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';

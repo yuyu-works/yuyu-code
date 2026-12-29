@@ -12,7 +12,6 @@
 
 import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
 import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
-import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
   activeChoice,

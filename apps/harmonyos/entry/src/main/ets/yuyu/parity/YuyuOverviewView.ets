@@ -334,7 +334,7 @@ export struct YuyuOverviewView {
       .height(BarSize.button)
       .linearGradient({
         angle: 90,
-        colors: [[this.palette.desk ? '#00' + this.palette.desk.slice(-6) : Color.Transparent, 0], [this.palette.desk, 1]],
+        colors: [[this.palette.desk ? '#00' + this.palette.desk.slice(-6) : '#00FFFFFF', 0], [this.palette.desk, 1]],
       })
       .hitTestBehavior(HitTestMode.None);
   }
