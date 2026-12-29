@@ -200,7 +200,7 @@ class OwnRelayDiscoveryAppTest {
         assertFalse(current == ownRelayDiscoveryKey(server, "member", listed.copy(allowedRelayOrigins = emptySet())))
         assertFalse(current == ownRelayDiscoveryKey(server, "member", listed.copy(hasServerRelayList = false)))
         assertFalse(current == ownRelayDiscoveryKey(server, "other", listed))
-        assertEquals(ownRelayDiscoveryKey(server, null, missing), ownRelayDiscoveryKey(server, null, listed))
+        assertFalse(ownRelayDiscoveryKey(server, null, missing) == ownRelayDiscoveryKey(server, null, listed))
         val personal = ServerInstance.official()
         val standard = InstancePolicyEvaluator.evaluate(personal, "0.10.0", 1_750_000_000_000L)
         assertEquals(ownRelayDiscoveryKey(personal, null, standard), ownRelayDiscoveryKey(personal, "user", standard))

@@ -224,7 +224,7 @@ class InstanceManagerTest {
                 ),
             )
 
-            suspend fun dialUnder(policy: InstancePolicyDocument) {
+            suspend fun dialUnder(policy: InstancePolicyDocument): ConnectionState.Failed {
                 connections.set(0)
                 val server = startApp(context, Vaults(context)).createScope(company(policy))
                 val deviceKey = NoiseKeyPair.generate()
@@ -236,8 +236,8 @@ class InstanceManagerTest {
                     timing = RemoteChannel.Timing(attemptMs = 1_000L, reconnectingMs = 100L),
                 )
                 channel.start()
-                try {
-                    withTimeout(10_000) { channel.connectionState.first { it is ConnectionState.Failed } }
+                return try {
+                    withTimeout(10_000) { channel.connectionState.first { it is ConnectionState.Failed } as ConnectionState.Failed }
                 } finally {
                     channel.stop()
                 }
@@ -247,6 +247,9 @@ class InstanceManagerTest {
             assertTrue(connections.get() > 0, "the allowed relay was never dialed")
             dialUnder(InstancePolicyDocument(allowedRelayOrigins = listOf("https://relay.corp.example")))
             assertEquals(0, connections.get(), "a relay outside the server's list was dialed")
+            val missing = dialUnder(InstancePolicyDocument())
+            assertEquals(0, connections.get(), "a saved relay was dialed without a company list")
+            assertEquals("company_relay_denied", missing.failure?.rawValue)
         }
     }
 

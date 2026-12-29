@@ -834,6 +834,52 @@ class InstancePolicyAndIsolationTest {
     }
 
     @Test
+    fun companyRelayWithoutPolicyIsBlocked() = checkCompanyRelayDenied(null)
+
+    @Test
+    fun companyRelayWithoutServerListCannotUseTheDeviceList() =
+        checkCompanyRelayDenied(InstancePolicyDocument.fromJson(Json.parseToJsonElement("""{"policyVersion":1}"""))!!)
+
+    @Test
+    fun companyRelayWithAnEmptyListIsBlocked() =
+        checkCompanyRelayDenied(InstancePolicyDocument(allowedRelayOrigins = emptyList()))
+
+    private fun checkCompanyRelayDenied(document: InstancePolicyDocument?) {
+        val origin = "https://relay.corp.example"
+        val company = companyInstance("https://company.example", "inst-company", "0.1.0", document)
+        for (managed in listOf(null, ManagedInstancePolicy(InstancePolicyDocument(allowedRelayOrigins = listOf(origin))))) {
+            val policy = InstancePolicyEvaluator.evaluate(company, "0.10.0", 1_750_000_000_000L, managed)
+            for (signedIn in listOf(false, true)) {
+                assertEquals(
+                    EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED),
+                    InstanceEgressGuard.check("$origin/v1/hosts", EgressCategory.RELAY, company, policy, signedIn),
+                )
+            }
+            assertEquals(emptySet<String>(), policy.allowedRelayOrigins)
+            assertTrue(policy.canOperate)
+        }
+    }
+
+    @Test
+    fun companyRelayFromAnOldPairingCannotReconnectWithoutAList(@TempDir folder: File) {
+        val records = File(folder, "server_instances.json")
+        val company = companyInstance("https://company.example", "inst-company", "0.1.0")
+        InstanceRegistryStore(records).upsert(company)
+        val restored = checkNotNull(InstanceRegistryStore(records).findByKey(company.key))
+        val policy = InstancePolicyEvaluator.evaluate(restored, "0.10.0", 1_750_000_000_000L)
+        var opened = false
+        val reconnect = InstanceEgressGuard.guardRelaySockets({ restored }, { policy }, { false }) { _, _ ->
+            opened = true
+            error("contacted the old relay")
+        }
+        val failure = assertThrows(InstanceEgressBlockedException::class.java) {
+            reconnect("wss://relay.corp.example/v1/join", null)
+        }
+        assertEquals(EgressBlockReason.RELAY_NOT_ALLOWED, failure.reason)
+        assertFalse(opened)
+    }
+
+    @Test
     fun companyRelayRequiresServerListAtDiscoveryAndReconnect() {
         val origin = "https://relay.corp.example:8443"
         val other = "https://other.corp.example"
@@ -858,7 +904,7 @@ class InstancePolicyAndIsolationTest {
         assertEquals(1, opens)
         for (origins in listOf(null, emptyList(), listOf(other))) {
             current = policy(origins)
-            assertEquals(origins?.toSet(), current.allowedRelayOrigins)
+            assertEquals(origins.orEmpty().toSet(), current.allowedRelayOrigins)
             assertFalse(allows(discovery))
             assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
         }
@@ -866,8 +912,11 @@ class InstancePolicyAndIsolationTest {
         assertFalse(allows(discovery))
         assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
         assertEquals(1, opens)
-        // Local pairing can use the device list. It still respects an explicit server denial.
+        // Local pairing also requires the server's permission, even with a device list.
         signedIn = false
+        assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        assertEquals(1, opens)
+        current = policy(listOf(origin))
         assertThrows(IllegalStateException::class.java) { dial(join, null) }
         assertEquals(2, opens)
         current = policy(emptyList())

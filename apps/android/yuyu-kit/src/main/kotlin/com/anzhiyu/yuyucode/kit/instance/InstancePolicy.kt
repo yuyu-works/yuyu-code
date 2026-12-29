@@ -439,7 +439,9 @@ object InstancePolicyEvaluator {
             publicEgress && server?.let(limit) != false && device?.let(limit) != false
 
         val allowOfficialRelay = allowed { it.allowOfficialRelay }
-        val allowedRelayOrigins = listOfNotNull(server?.allowedRelayOrigins, device?.allowedRelayOrigins)
+        // A managed device may narrow a company's list, never provide one on its behalf.
+        val serverOrigins = if (instance.isSelfHosted) server?.allowedRelayOrigins.orEmpty() else server?.allowedRelayOrigins
+        val allowedRelayOrigins = listOfNotNull(serverOrigins, device?.allowedRelayOrigins)
             .map { it.toSet() }
             .reduceOrNull { some, others -> some intersect others }
             ?.filterNot { origin ->
@@ -608,7 +610,7 @@ object InstanceEgressGuard {
                 when {
                     !policy.allowOfficialRelay && InstanceOrigin.isOfficialHost(host) ->
                         EgressDecision.Blocked(EgressBlockReason.POLICY_DISABLED)
-                    instance.isSelfHosted && signedIn && !policy.hasServerRelayList ->
+                    instance.isSelfHosted && (!policy.hasServerRelayList || allowList == null) ->
                         EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED)
                     allowList != null && origin !in allowList ->
                         EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED)

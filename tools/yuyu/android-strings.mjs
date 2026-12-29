@@ -1624,6 +1624,11 @@ function brandTable(source) {
       'This name is reserved for the app. Choose another.',
       '这个名字留给应用自带的服务器，请换一个。',
     ],
+    [
+      "Your company hasn't allowed this relay.",
+      "Your company hasn't allowed this relay.",
+      '公司没有允许这个中继。',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

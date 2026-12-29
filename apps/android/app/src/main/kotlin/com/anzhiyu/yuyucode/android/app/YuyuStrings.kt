@@ -1328,7 +1328,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28724).apply {
+        HashMap<String, String>(28726).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15831,6 +15831,7 @@ object YuyuStrings {
         m["Your Cloudflare API token will be removed from this computer."] = "你的 Cloudflare API 令牌将从这台电脑移除。"
         m["Your commands"] = "你的命令"
         m["Your comment goes back to %@ with a send back"] = "退回时，你的评论会一起交回给 %@"
+        m["Your company hasn't allowed this relay."] = "公司没有允许这个中继。"
         m["Your company’s settings don’t allow cloud speech recognition."] = "公司的设置不允许使用云端语音识别。"
         m["your computer"] = "你的电脑"
         m["Your computer"] = "你的电脑"

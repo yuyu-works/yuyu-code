@@ -151,7 +151,7 @@ class ComputerLiveLaneTest {
         runBlocking { exercise("own", Refresh.PERSONAL) }
 
     @Test
-    fun `a signed out local pairing can still view a window without a company list`() =
+    fun `a signed out local pairing can still view a window on an allowed company relay`() =
         runBlocking { exercise("own", Refresh.SIGNED_OUT) }
 
     @Test
@@ -179,11 +179,11 @@ class ComputerLiveLaneTest {
         )
         val noList = InstancePolicyEvaluator.evaluate(instance, "0.10.0", 1_750_000_000_000L)
         val listed = noList.copy(hasServerRelayList = true, allowedRelayOrigins = setOf(origin, "https://other.example"))
-        val policy = AtomicReference(if (signedIn && instance.isSelfHosted) listed else noList)
+        val policy = AtomicReference(if (instance.isSelfHosted) listed else noList)
         fun refreshPolicy() {
             policy.set(when (refresh) {
-                Refresh.PERSONAL, Refresh.SIGNED_OUT -> noList
-                Refresh.OTHER -> listed.copy(allowedRelayOrigins = setOf(origin))
+                Refresh.PERSONAL -> noList
+                Refresh.SIGNED_OUT, Refresh.OTHER -> listed.copy(allowedRelayOrigins = setOf(origin))
                 else -> listed.copy(allowedRelayOrigins = emptySet())
             })
         }

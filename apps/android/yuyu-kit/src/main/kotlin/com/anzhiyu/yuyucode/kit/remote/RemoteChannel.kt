@@ -70,6 +70,9 @@ enum class ConnectionFailure(val rawValue: String) {
     /** Relay server could not be reached over the network (DNS, TCP, TLS, timeout, or drop). */
     RELAY_UNREACHABLE("relay_unreachable"),
 
+    /** No offered self-hosted relay was permitted by the company. */
+    COMPANY_RELAY_DENIED("company_relay_denied"),
+
     /** Signed in, but refreshing or exchanging the auth/relay token failed (usually a network issue). */
     TOKEN_REFRESH_FAILED("token_refresh_failed"),
 
@@ -1766,8 +1769,8 @@ class RemoteChannel private constructor(
                     pairingTimeLeftLocked() <= 0L || (_host.addresses.isEmpty() && _host.relay == null)
                 }
                 if (noRouteOrExpired) {
-                    val problem = synchronized(lock) { missedProblem }
-                    failPairing(pairingFailureFromRelay(problem) ?: PairingException.Unreachable())
+                    val failure = synchronized(lock) { pairingFailureFromRelay(missedProblem, missedFailure) }
+                    failPairing(failure ?: PairingException.Unreachable())
                     return
                 }
             }
@@ -3091,6 +3094,11 @@ class RemoteChannel private constructor(
                     else -> throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.RELAY_UNREACHABLE)
                 }
                 RelayDialResult.Unreachable -> {
+                    if (access.companyOwner() != null && endpoints.isNotEmpty() &&
+                        endpoints.all { !it.sendsToken && !access.allowsOwnRelay(it.origin) }
+                    ) {
+                        throw MissedException(RelayProblem.UNREACHABLE, ConnectionFailure.COMPANY_RELAY_DENIED)
+                    }
                     if (effectiveHasOfficial && !outcome.hadToken) {
                         if (!outcome.tokenTimedOut && !access.isSignedIn()) {
                             throw MissedException(RelayProblem.SIGNED_OUT, null)
@@ -6725,6 +6733,7 @@ class RemoteChannel private constructor(
             missedProblem == RelayProblem.SIGNED_OUT ||
             missedProblem == RelayProblem.WRONG_ACCOUNT -> false
         missedFailure == ConnectionFailure.RELAY_DISABLED ||
+            missedFailure == ConnectionFailure.COMPANY_RELAY_DENIED ||
             missedFailure == ConnectionFailure.NO_ROUTES ||
             missedFailure == ConnectionFailure.TLS_PIN_MISMATCH ||
             missedFailure == ConnectionFailure.HANDSHAKE_REFUSED -> false
@@ -6843,17 +6852,20 @@ class RemoteChannel private constructor(
 
     private fun pairingFailureFromAttempt(result: AttemptResult): PairingException? = when (result) {
         is AttemptResult.Welcomed -> null
-        is AttemptResult.Failed -> if (synchronized(lock) { _host.addresses.isEmpty() }) pairingFailureFromRelay(result.relay) else null
+        is AttemptResult.Failed -> if (synchronized(lock) { _host.addresses.isEmpty() }) {
+            pairingFailureFromRelay(result.relay, result.failure)
+        } else null
         is AttemptResult.Closing -> PairingException.Closing(result.reason)
         AttemptResult.Refused -> PairingException.CodeNotValid()
         AttemptResult.Lost -> PairingException.Dropped()
         AttemptResult.Interrupted -> null
     }
 
-    private fun pairingFailureFromRelay(problem: RelayProblem?): PairingException? = when (problem) {
+    private fun pairingFailureFromRelay(problem: RelayProblem?, failure: ConnectionFailure?): PairingException? = when (problem) {
         RelayProblem.SIGNED_OUT -> PairingException.SignedOut()
         RelayProblem.WRONG_ACCOUNT -> PairingException.WrongAccount()
-        RelayProblem.HOST_OFFLINE, RelayProblem.UNREACHABLE, null -> null
+        RelayProblem.HOST_OFFLINE, RelayProblem.UNREACHABLE, null ->
+            if (failure == ConnectionFailure.COMPANY_RELAY_DENIED) PairingException.CompanyRelayDenied() else null
     }
 
     private fun finishPairingLocked() {

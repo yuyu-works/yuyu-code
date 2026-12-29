@@ -1447,7 +1447,7 @@ internal fun ownRelayDiscoveryKey(
     account: String?,
     policy: EffectiveInstancePolicy,
 ): OwnRelayDiscoveryKey {
-    if (!server.isSelfHosted || account == null) return OwnRelayDiscoveryKey(server.key)
+    if (!server.isSelfHosted) return OwnRelayDiscoveryKey(server.key)
     return OwnRelayDiscoveryKey(
         server.key, account, policy.allowedRelayOrigins, policy.hasServerRelayList, policy.isLockedDown,
     )
@@ -2697,6 +2697,7 @@ internal fun AccountPairingModalContent(
                 client = app.clientInfo,
                 deviceKey = { app.deviceKeyStore.key() },
                 allowsOwnRelay = access.allowsOwnRelay,
+                companyRelay = access.companyOwner() != null,
                 open = access.open,
             )
         } else {
@@ -2949,6 +2950,7 @@ internal fun describeAccountPairFailure(
     AccountPairingFailure.REJECTED -> YuyuStrings.tf("%@ declined this device.", name)
     AccountPairingFailure.VOID -> YuyuStrings.tf("The request ended before %@ added this device.", name)
     AccountPairingFailure.STORAGE -> pairingNotStoredWords()
+    AccountPairingFailure.COMPANY_RELAY_DENIED -> YuyuStrings.t("Your company hasn't allowed this relay.")
     AccountPairingFailure.SIGNED_OUT -> YuyuStrings.tf("Sign in to your Kettu account to pair with %@.", name)
     AccountPairingFailure.BUSY, AccountPairingFailure.COOLING_DOWN ->
         YuyuStrings.tf("%@ is answering another request. Try again in a moment.", name)
@@ -2995,6 +2997,7 @@ internal fun describeOwnRelayHostsProblem(result: OwnRelayHosts?): String? = whe
     OwnRelayHosts.Unsupported -> YuyuStrings.t(
         "This kettu-relay version doesn't support computer discovery. Update kettu-relay and try again.",
     )
+    OwnRelayHosts.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
     OwnRelayHosts.Unreachable -> YuyuStrings.t(
         "Couldn't reach your own relay. Check the address, certificate pin, and network.",
     )
@@ -3084,6 +3087,7 @@ internal fun describePairingError(error: Throwable?): String = when (error) {
     is PairingException.Dropped -> YuyuStrings.t("Connection dropped while waiting for confirmation.")
     is PairingException.Closing -> YuyuStrings.tf("Computer declined pairing (%@).", localizedClosingReason(error.reason))
     is PairingException.NotAllowed -> YuyuInstanceStrings.t("Connecting to computers is paused. Open Servers to see why.")
+    is PairingException.CompanyRelayDenied -> YuyuStrings.t("Your company hasn't allowed this relay.")
     is IllegalArgumentException -> YuyuStrings.t("Not a valid Kettu pairing code")
     else -> YuyuStrings.t("Pairing failed")
 }
@@ -4105,6 +4109,7 @@ internal fun GroupAccountPairingModalContent(
                             deviceKey = { app.deviceKeyStore.key() },
                             group = group,
                             allowsOwnRelay = access.allowsOwnRelay,
+                            companyRelay = access.companyOwner() != null,
                             open = access.open,
                         )
                     } else {

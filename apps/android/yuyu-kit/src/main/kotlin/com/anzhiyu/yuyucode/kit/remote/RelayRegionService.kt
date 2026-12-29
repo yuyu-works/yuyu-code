@@ -2285,7 +2285,7 @@ class RelayRegionService(
         routePreference: HostRelayPreference = HostRelayPreference.FOLLOW,
     ): Boolean {
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
-        if (resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial).isNotEmpty()) {
+        if (resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial).any { allowsOwnRelay(it.url) }) {
             return true
         }
         if (!mayHaveCloudDataLaneRelays(hostId, hostRelay, includeOfficial, policy)) {

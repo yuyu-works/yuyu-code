@@ -495,6 +495,8 @@ sealed class PairingException(val code: String, message: String) : Exception(mes
     /** Timed out before any pairing handshake completed. */
     class Unreachable : PairingException("unreachable", "Could not reach the computer")
 
+    class CompanyRelayDenied : PairingException("company_relay_denied", "Your company hasn't allowed this relay.")
+
     /** Host refused the handshake because the code expired, was used, or was replaced. */
     class CodeNotValid : PairingException("code_not_valid", "Pairing code is invalid or expired")
 
@@ -1180,10 +1182,13 @@ sealed class OwnRelayHosts {
 
     /** 地址/密钥非法、网络不可达、证书 Pin 校验失败、发生重定向或返回体无效。 */
     data object Unreachable : OwnRelayHosts()
+
+    data object CompanyRelayDenied : OwnRelayHosts()
 }
 
 /** 同账号发现配对失败原因枚举。 */
 enum class AccountPairingFailure(val rawValue: String) {
+    COMPANY_RELAY_DENIED("company_relay_denied"),
     SIGNED_OUT("signed_out"),
     WRONG_ACCOUNT("wrong_account"),
     HOST_OFFLINE("host_offline"),
@@ -1231,6 +1236,7 @@ class AccountPairing(
     private val group: PairGroup? = null,
     private val main: String = Relay.MAIN,
     private val relayPermitted: () -> Boolean = { true },
+    private val companyRelay: Boolean = false,
     private val connect: suspend () -> Pair<Transport, String>,
 ) {
     /** 同账号发现配对交互步骤。 */
@@ -1531,7 +1537,8 @@ class AccountPairing(
             transport
         }
         tr?.close()
-        _steps.emit(Step.Failed(failure))
+        val denied = failure == AccountPairingFailure.UNREACHABLE && companyRelay && !relayPermitted()
+        _steps.emit(Step.Failed(if (denied) AccountPairingFailure.COMPANY_RELAY_DENIED else failure))
     }
 
     companion object {
@@ -1551,6 +1558,7 @@ class AccountPairing(
             timeoutMs: Long = 15_000L,
             staggerMs: Long = Relay.STAGGER_MS,
             allowsOwnRelay: (String) -> Boolean = { true },
+            companyRelay: Boolean = false,
             open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
         ): AccountPairing {
             val id = host.relayId
@@ -1565,6 +1573,7 @@ class AccountPairing(
                 accountId = null,
                 group = group,
                 relayPermitted = { origin != null && allowsOwnRelay(origin) },
+                companyRelay = companyRelay && origin != null && OwnRelay.problem(origin) == null,
             ) {
                 if (own == null || origin == null || OwnRelay.problem(origin) != null) {
                     throw UnreachedException(AccountPairingFailure.UNREACHABLE)
@@ -1619,6 +1628,7 @@ class AccountPairing(
                     timeoutMs = timeoutMs,
                     staggerMs = relayAccess.staggerMs,
                     allowsOwnRelay = relayAccess.allowsOwnRelay,
+                    companyRelay = relayAccess.companyOwner() != null,
                     open = relayAccess.open,
                 )
             }

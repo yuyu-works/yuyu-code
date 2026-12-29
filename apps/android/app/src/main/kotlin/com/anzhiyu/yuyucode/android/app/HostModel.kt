@@ -1117,6 +1117,7 @@ data class HostUiState(
         }
         val ownName = ownRelayName
         when (failureReason) {
+            ConnectionFailure.COMPANY_RELAY_DENIED -> return YuyuStrings.t("Your company hasn't allowed this relay.")
             ConnectionFailure.TOKEN_REFRESH_FAILED ->
                 return YuyuStrings.t("Couldn't refresh account session. Check your network and try again.")
             ConnectionFailure.RELAY_DISABLED ->
@@ -1674,7 +1675,8 @@ class HostModel(
             HostLinkVisual.Failed -> st.closingReason == null &&
                 st.missedProblem != RelayProblem.SIGNED_OUT &&
                 st.missedProblem != RelayProblem.WRONG_ACCOUNT &&
-                st.failureReason != ConnectionFailure.RELAY_DISABLED
+                st.failureReason != ConnectionFailure.RELAY_DISABLED &&
+                st.failureReason != ConnectionFailure.COMPANY_RELAY_DENIED
             HostLinkVisual.Online,
             HostLinkVisual.Connecting,
             HostLinkVisual.Reconnecting,

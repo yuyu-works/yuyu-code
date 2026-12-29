@@ -120,7 +120,8 @@ internal class ExternalPairing(
         // Only a lookup or a dial that got nowhere may use its input again. Once the computer had
         // something to take back, it has used the code up.
         internal val again = again.takeIf {
-            rollback == null && (error is PairingException.Unreachable || error is PairingException.Dropped)
+            rollback == null && (error is PairingException.Unreachable || error is PairingException.Dropped ||
+                error is PairingException.CompanyRelayDenied)
         }
         val canRetry get() = again != null
     }

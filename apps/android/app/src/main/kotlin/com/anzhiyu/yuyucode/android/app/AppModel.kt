@@ -1702,7 +1702,7 @@ class AppModel(val context: Context) {
             rebuildVisibleHosts()
             val relayChanged = previous.allowedRelayOrigins != current.allowedRelayOrigins ||
                 previous.hasServerRelayList != current.hasServerRelayList || previous.blocks != current.blocks
-            if (relayChanged && activeScope.instance.isSelfHosted && account.status.value is AccountStatus.SignedIn) {
+            if (relayChanged && activeScope.instance.isSelfHosted) {
                 externalPairing.relayPolicyChanged()
                 pairingOwners.values.toList().forEach { it.recheckPairingRelay() }
                 hostModels.values.toList().forEach { it.remote?.relayPolicyChanged() }
@@ -2013,12 +2013,8 @@ class AppModel(val context: Context) {
         syncWidgetsAndLiveNotifications()
     }
 
-    fun buildRelayAccess(): RemoteChannel.RelayAccess {
-        val owner = activeScope
-        val access = owner.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
-        if (!owner.instance.isSelfHosted) return access
-        return access.copy(companyOwner = { owner.account.profileIdentities.value })
-    }
+    fun buildRelayAccess(): RemoteChannel.RelayAccess =
+        activeScope.relayAccess { !_state.value.localMode && _state.value.relayEnabled }
 
     /** 根据当前默认网络能力判断是否处于仅蜂窝移动网络（无 Wi-Fi / 以太网 / VPN）。 */
     private fun isCellularOnlyCapabilities(caps: NetworkCapabilities?): Boolean? {
@@ -4301,8 +4297,12 @@ class AppModel(val context: Context) {
      */
     suspend fun ownRelayDiscoveryHosts(): OwnRelayHosts? {
         val server = activeScope
-        val links = ownRelayDiscoveryStore.readAll().filter { server.allowsOwnRelay(it.url) }
-        if (links.isEmpty()) return null
+        val saved = ownRelayDiscoveryStore.readAll()
+        if (saved.isEmpty()) return null
+        val links = saved.filter { server.allowsOwnRelay(it.url) }
+        if (links.isEmpty()) return if (server.instance.isSelfHosted && server.policyProvider().canOperate) {
+            OwnRelayHosts.CompanyRelayDenied
+        } else null
         val pairedPublicKeys = knownHostStore.hosts.mapTo(HashSet()) { HexCodec.encode(it.publicKey) }
         return Discovery.ownRelayHostsMany(
             links = links,

@@ -446,6 +446,37 @@ class ConnectionRelayP0Test {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun companyRelayDenialReachesPairingWithoutContactingTheNode() = runTest {
+        val key = NoiseKeyPair.generate()
+        val owner = Any()
+        var opened = false
+        val relay = HostRelay(
+            Relay.hostId(key.publicKey), emptyList(), own = OwnRelayEndpoint("https://relay.corp.example"),
+        )
+        val channel = RemoteChannel(
+            pairingCode = PairingCode.create(key.publicKey, ByteArray(32) { 7 }, emptyList(), relay),
+            device = PairingDevice("Pixel", "Pixel"),
+            clientProvider = { ClientInfo(version = "0.2.17") },
+            deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                allowed = { false }, token = { null }, isSignedIn = { false },
+                companyOwner = { owner }, allowsOwnRelay = { false },
+                open = { _, _ -> opened = true; error("blocked company relay") },
+            ),
+            nowMonotonicMs = { testScheduler.currentTime },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        try {
+            val failure = runCatching { withTimeout(5_000L) { channel.pair() } }.exceptionOrNull()
+            assertEquals("company_relay_denied", (failure as? PairingException)?.code)
+            assertFalse(opened)
+        } finally {
+            channel.stop()
+        }
+    }
+
+    @Test
     fun `QR pairing closes a relay withdrawn while the computer is showing the verification code`() =
         verifyPairingRelay(beforeWelcome = true)
 

@@ -1052,7 +1052,7 @@ class ClientDataLane(
                     routePreference = ctx.routePreference,
                 )
             }
-            return ctx.ownRelays.any { !it.sendsToken }
+            return ctx.ownRelays.any { !it.sendsToken && relayAccess.allowsOwnRelay(it.origin) }
         }
 
         private suspend fun resolveDataLaneRelays(

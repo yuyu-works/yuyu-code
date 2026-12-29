@@ -168,6 +168,7 @@ class InstanceScope internal constructor(
         allowed = { policyProvider().allowOfficialRelay && relayOn() },
         isSignedIn = ::isSignedIn,
         open = InstanceEgressGuard.guardRelaySockets({ instance }, policyProvider, signedIn = ::isSignedIn),
+        companyOwner = { if (instance.isSelfHosted) account.profileIdentities.value else null },
         allowsOwnRelay = regions.allowsOwnRelay,
     )
 
@@ -568,9 +569,8 @@ class InstanceManager(
             writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },
             initialOfficialOnly = initialOfficialOnlyProvider(),
             allowActivation = { policyProvider().allowOfficialRelay },
-            // The extra checks on already paired computers apply only during a company login.
             allowsOwnRelay = { url ->
-                !immutableInstance.isSelfHosted || account.status.value !is AccountStatus.SignedIn ||
+                !immutableInstance.isSelfHosted ||
                     InstanceEgressGuard.check(url, EgressCategory.RELAY, immutableInstance, policyProvider()) is EgressDecision.Allowed
             },
         )
