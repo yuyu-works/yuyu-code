@@ -785,7 +785,7 @@ async function createBotAndSessionStack(options?: {
         status: summary.status,
         workPending: summary.workPending === true,
         permissionCount: summary.permissionCount,
-        error: summary.error,
+        error: summary.error ?? null,
         lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
         lastTurnReason: summary.lastTurn?.reason ?? null,
         agentId: summary.agentId,
