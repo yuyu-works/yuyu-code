@@ -218,14 +218,32 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
 
 type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry';
 
+const CLIPBOARD_WRITE_TIMEOUT_MS = 5000;
+
 interface ClipboardWriteJob {
-  run: () => Promise<void>;
+  isActive: () => boolean;
+  write: () => Promise<void>;
+  onStart: () => void;
+  onSuccess: () => void;
+  onFailure: () => void;
+  restore?: boolean;
 }
+
+interface CompletedClipboardWrite {
+  seq: number;
+  job: ClipboardWriteJob;
+}
+
+type ClipboardWriteOutcome = 'ok' | 'error' | 'timeout';
 
 // The system pasteboard is shared across viewers and cannot cancel an in-flight write.
 class DesktopClipboardQueue {
   private writing = false;
   private waiting?: ClipboardWriteJob;
+  private nextSeq = 0;
+  private pendingTimedOut = 0;
+  private lateOverwroteSeq = 0;
+  private latestWritten?: CompletedClipboardWrite;
 
   enqueue(job: ClipboardWriteJob): void {
     this.waiting = job;
@@ -237,16 +255,111 @@ class DesktopClipboardQueue {
     if (this.waiting === job) this.waiting = undefined;
   }
 
+  private makeRestoreJob(job: ClipboardWriteJob): ClipboardWriteJob {
+    return {
+      isActive: (): boolean => true,
+      write: job.write,
+      onStart: (): void => {},
+      onSuccess: job.onSuccess,
+      onFailure: job.onFailure,
+      restore: true,
+    };
+  }
+
+  private clearIdleRetention(): void {
+    if (this.pendingTimedOut === 0 && this.lateOverwroteSeq === 0) {
+      this.latestWritten = undefined;
+    }
+  }
+
+  private onLateSettlement(staleSeq: number, succeeded: boolean): void {
+    this.pendingTimedOut = Math.max(0, this.pendingTimedOut - 1);
+    if (!succeeded) {
+      this.clearIdleRetention();
+      return;
+    }
+    if (this.writing) {
+      this.lateOverwroteSeq = Math.max(this.lateOverwroteSeq, staleSeq);
+      return;
+    }
+    const latest = this.latestWritten;
+    this.clearIdleRetention();
+    if (latest !== undefined && latest.seq > staleSeq) {
+      this.enqueue(this.makeRestoreJob(latest.job));
+    }
+  }
+
+  private runWithTimeout(job: ClipboardWriteJob, seq: number): Promise<ClipboardWriteOutcome> {
+    let settled = false;
+    let work: Promise<void>;
+    try {
+      work = job.write();
+    } catch {
+      return Promise.resolve('error');
+    }
+    return new Promise<ClipboardWriteOutcome>((resolve): void => {
+      const timer = setTimeout((): void => {
+        if (settled) return;
+        settled = true;
+        this.pendingTimedOut++;
+        resolve('timeout');
+      }, CLIPBOARD_WRITE_TIMEOUT_MS);
+      work.then(
+        (): void => {
+          if (settled) {
+            this.onLateSettlement(seq, true);
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          resolve('ok');
+        },
+        (): void => {
+          if (settled) {
+            this.onLateSettlement(seq, false);
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          resolve('error');
+        },
+      );
+    });
+  }
+
   private async drain(): Promise<void> {
     this.writing = true;
     try {
       while (this.waiting !== undefined) {
         const next = this.waiting;
         this.waiting = undefined;
-        await next.run();
+        next.onStart();
+        if (!next.restore && !next.isActive()) continue;
+        const seq = ++this.nextSeq;
+        const hadLate = this.lateOverwroteSeq;
+        const outcome = await this.runWithTimeout(next, seq);
+        if (outcome === 'ok') {
+          if (this.lateOverwroteSeq === hadLate) this.lateOverwroteSeq = 0;
+          if (this.pendingTimedOut > 0 || this.lateOverwroteSeq > 0) {
+            this.latestWritten = { seq, job: next };
+          }
+          next.onSuccess();
+        } else {
+          next.onFailure();
+        }
+        if (this.waiting === undefined && this.lateOverwroteSeq > 0) {
+          const staleSeq = this.lateOverwroteSeq;
+          this.lateOverwroteSeq = 0;
+          const latest = this.latestWritten;
+          this.clearIdleRetention();
+          if (latest !== undefined && latest.seq > staleSeq) {
+            this.waiting = this.makeRestoreJob(latest.job);
+          }
+        }
       }
     } finally {
       this.writing = false;
+      this.clearIdleRetention();
     }
   }
 }
@@ -1042,16 +1155,18 @@ export class RemoteDesktopViewer {
   // The system cannot cancel a write. Serialize across viewers and keep only the newest waiting text.
   private writeClipboard(text: string): void {
     const revision = this.clipboardRevision;
+    const isActive = (): boolean => !this.closed && revision === this.clipboardRevision;
     const job: ClipboardWriteJob = {
-      run: async (): Promise<void> => {
+      isActive,
+      write: (): Promise<void> => this.output.writeClipboard(text),
+      onStart: (): void => {
         if (this.pendingClipboard === job) this.pendingClipboard = undefined;
-        if (this.closed || revision !== this.clipboardRevision) return;
-        try {
-          await this.output.writeClipboard(text);
-          if (!this.closed && revision === this.clipboardRevision) this.clipboard.took(text);
-        } catch {
-          if (!this.closed && revision === this.clipboardRevision) this.output.clipboardNotice('writeFailed');
-        }
+      },
+      onSuccess: (): void => {
+        if (isActive()) this.clipboard.took(text);
+      },
+      onFailure: (): void => {
+        if (isActive()) this.output.clipboardNotice('writeFailed');
       },
     };
     this.pendingClipboard = job;
