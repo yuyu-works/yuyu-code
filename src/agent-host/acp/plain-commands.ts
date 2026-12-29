@@ -99,6 +99,12 @@ function backgroundCommandSpec(
   return { matched: false }
 }
 
+function sameProcessId(a: ProcessId, b: ProcessId): boolean {
+  if (a.pid !== b.pid) return false
+  if (a.startedAt === null || b.startedAt === null) return true
+  return Math.abs(a.startedAt - b.startedAt) <= 2_000
+}
+
 function isFailedOrCancelled(update: acp.ToolCallUpdate): boolean {
   const status = update.status as string | null | undefined
   if (status === 'failed' || status === 'cancelled') return true
@@ -212,6 +218,7 @@ export class PlainBackgroundCommands {
     const ctx = target.context()
     return findToolEntryId(ctx, toolCallId) ?? ctx.scope?.tools?.get(toolCallId) ?? toolCallId
   }
+
 
   onPromptStart(sessionId: string): void {
     if (this.stopped) return
@@ -365,6 +372,7 @@ export class PlainBackgroundCommands {
       const rows = await control.listWithCommand().catch(() => null)
       if (this.stopped || this.host.isClosed()) return
 
+      const valid: typeof snapshots = []
       for (const item of snapshots) {
         if (this.sessions.get(item.sessionId) !== item.session) continue
         if (this.host.target(item.sessionId) !== item.target) {
@@ -380,19 +388,31 @@ export class PlainBackgroundCommands {
           // snapshot and let the refreshed schedule check the current commands.
           continue
         }
+        valid.push(item)
+      }
 
-        if (rows === null) {
-          // Process listing failed: drop the checked commands rather than holding forever.
+      if (rows === null) {
+        // Process listing failed: drop the checked commands rather than holding forever.
+        for (const item of valid) {
           for (const id of item.checkedIds) item.session.commands.delete(id)
-        } else {
-          this.reconcileSession(item.session, item.checkedIds, rows, item.root, control.platform)
         }
+      } else {
+        const groups: Array<{ root: ProcessId; items: typeof snapshots }> = []
+        for (const item of valid) {
+          const group = groups.find((g) => sameProcessId(g.root, item.root))
+          if (group) group.items.push(item)
+          else groups.push({ root: item.root, items: [item] })
+        }
+        for (const group of groups) {
+          this.reconcileRootGroup(group.items, rows, group.root, control.platform)
+        }
+      }
 
+      for (const item of valid) {
         if (item.session.commands.size === 0) {
           this.releaseSession(item.sessionId, item.session)
           continue
         }
-
         item.session.step = Math.min(item.session.step + 1, this.delays.length - 1)
         item.session.nextCheckAt = Date.now() + this.delayForStep(item.session.step)
       }
@@ -402,27 +422,24 @@ export class PlainBackgroundCommands {
     }
   }
 
-  private reconcileSession(
-    session: SessionRecord,
-    checkedIds: ReadonlySet<string>,
+  private reconcileRootGroup(
+    items: ReadonlyArray<{ sessionId: string; session: SessionRecord; checkedIds: Set<string> }>,
     rows: ProcessRow[],
     root: ProcessId,
     platform: ProcessControl['platform'],
   ): void {
-    const candidates: TrackedCommand[] = []
-    for (const id of checkedIds) {
-      const cmd = session.commands.get(id)
-      if (cmd) candidates.push(cmd)
-    }
-    if (candidates.length === 0) return
-
     const rootGone = rows.length > 0 && !rows.some((row) => isProcess(row, root))
     if (rootGone) {
-      for (const cmd of candidates) session.commands.delete(cmd.entryId)
+      for (const item of items) {
+        for (const id of item.checkedIds) item.session.commands.delete(id)
+      }
       return
     }
 
-    const boundList = (): ProcessId[] => {
+    const dueChecked = new Map<SessionRecord, Set<string>>(
+      items.map((item) => [item.session, item.checkedIds]),
+    )
+    const ownBoundOf = (session: SessionRecord): ProcessId[] => {
       const list: ProcessId[] = []
       for (const cmd of session.commands.values()) {
         if (cmd.boundProcess) list.push(cmd.boundProcess)
@@ -430,48 +447,90 @@ export class PlainBackgroundCommands {
       return list
     }
 
-    const unresolved: TrackedCommand[] = []
-    for (const cmd of candidates) {
-      if (cmd.command === null) {
-        session.commands.delete(cmd.entryId)
-        continue
-      }
-      if (cmd.boundProcess) {
-        const stillAlive = rows.some(
-          (row) =>
-            row.pid > 1 &&
-            row.pid !== root.pid &&
-            row.pid !== process.pid &&
-            isProcess(row, cmd.boundProcess!),
-        )
-        if (!stillAlive) session.commands.delete(cmd.entryId)
-        continue
-      }
-      const alreadyBound = boundList()
-      const roots = findCommandRoots(rows, root, platform, cmd.command, cmd.startedAt).filter(
-        (row) => !alreadyBound.some((bound) => isProcess(row, bound)),
-      )
-      if (roots.length === 1) {
-        cmd.boundProcess = { pid: roots[0]!.pid, startedAt: roots[0]!.startedAt }
-      } else if (roots.length === 0) {
-        unresolved.push(cmd)
-      }
-      // Multiple matching roots: at least one matching process is still alive; keep watching.
+    // Exclusion list used ONLY by the `findUniqueDirectChild` fallback: every bound or
+    // text-matched process across all sessions sharing `root`. Text matching itself only
+    // excludes the session's own bindings so sibling sessions running identical commands never
+    // drop each other prematurely.
+    const claimed: ProcessId[] = []
+    const claim = (proc: ProcessId) => {
+      if (!claimed.some((b) => sameProcessId(b, proc))) claimed.push(proc)
     }
 
-    const totalUnbound = [...session.commands.values()].filter(
-      (c) => c.boundProcess === null,
-    ).length
-    if (unresolved.length === 1 && totalUnbound === 1) {
-      const item = unresolved[0]!
-      const uniqueChild = findUniqueDirectChild(rows, root, platform, item.startedAt, boundList())
+    const sameRootSessions: SessionRecord[] = []
+    for (const [sid, session] of this.sessions) {
+      const r = this.host.processRoot(sid)
+      if (!r || !sameProcessId(r, root)) continue
+      sameRootSessions.push(session)
+      for (const cmd of session.commands.values()) {
+        if (cmd.boundProcess) claim(cmd.boundProcess)
+      }
+    }
+
+    // Pre-match unbound commands belonging to non-due/prompting sessions sharing this root.
+    let otherUnmatched = false
+    for (const session of sameRootSessions) {
+      const checked = dueChecked.get(session)
+      const ownBound = ownBoundOf(session)
+      for (const cmd of session.commands.values()) {
+        if (checked?.has(cmd.entryId) || cmd.boundProcess) continue
+        if (cmd.command === null) {
+          otherUnmatched = true
+          continue
+        }
+        const roots = findCommandRoots(rows, root, platform, cmd.command, cmd.startedAt).filter(
+          (row) => !ownBound.some((bound) => isProcess(row, bound)),
+        )
+        if (roots.length === 0) otherUnmatched = true
+        else for (const row of roots) claim({ pid: row.pid, startedAt: row.startedAt })
+      }
+    }
+
+    const unresolved: Array<{ session: SessionRecord; cmd: TrackedCommand }> = []
+    for (const item of items) {
+      for (const id of item.checkedIds) {
+        const cmd = item.session.commands.get(id)
+        if (!cmd) continue
+        if (cmd.command === null) {
+          item.session.commands.delete(cmd.entryId)
+          continue
+        }
+        if (cmd.boundProcess) {
+          const stillAlive = rows.some(
+            (row) =>
+              row.pid > 1 &&
+              row.pid !== root.pid &&
+              row.pid !== process.pid &&
+              isProcess(row, cmd.boundProcess!),
+          )
+          if (!stillAlive) item.session.commands.delete(cmd.entryId)
+          continue
+        }
+        const ownBound = ownBoundOf(item.session)
+        const roots = findCommandRoots(rows, root, platform, cmd.command, cmd.startedAt).filter(
+          (row) => !ownBound.some((bound) => isProcess(row, bound)),
+        )
+        if (roots.length === 1) {
+          const proc = { pid: roots[0]!.pid, startedAt: roots[0]!.startedAt }
+          cmd.boundProcess = proc
+          claim(proc)
+        } else if (roots.length > 1) {
+          for (const row of roots) claim({ pid: row.pid, startedAt: row.startedAt })
+        } else {
+          unresolved.push({ session: item.session, cmd })
+        }
+      }
+    }
+
+    if (unresolved.length === 1 && !otherUnmatched) {
+      const only = unresolved[0]!
+      const uniqueChild = findUniqueDirectChild(rows, root, platform, only.cmd.startedAt, claimed)
       if (uniqueChild) {
-        item.boundProcess = { pid: uniqueChild.pid, startedAt: uniqueChild.startedAt }
+        only.cmd.boundProcess = { pid: uniqueChild.pid, startedAt: uniqueChild.startedAt }
         unresolved.length = 0
       }
     }
 
-    for (const cmd of unresolved) {
+    for (const { session, cmd } of unresolved) {
       session.commands.delete(cmd.entryId)
     }
   }

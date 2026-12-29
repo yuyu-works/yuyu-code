@@ -1053,4 +1053,199 @@ describe('plain ACP v1 background command tracking', () => {
     ])
   })
 
+  it('does not hijack another session long service via unique direct child fallback on a shared process root', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
+    vi.setSystemTime(1_500_000)
+    const root: ProcessId = { pid: 500, startedAt: 1_490_000 }
+    let rows: ProcessRow[] = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_490_000, command: 'qoder --acp' },
+      { pid: 601, ppid: 500, pgid: 601, startedAt: 1_500_000, command: 'node dev-server.js' },
+    ]
+    const { connection, onPrompt } = await connectPlain({
+      process: root,
+      plainCommandPollDelaysMs: [100, 100],
+      processControl: makeControl(async () => rows),
+    })
+
+    const sA = (await connection.newSession('/repo')).sessionId
+    const sB = (await connection.newSession('/repo')).sessionId
+    const tA = makeTarget(sA)
+    const tB = makeTarget(sB)
+    connection.register(sA, tA.target)
+    connection.register(sB, tB.target)
+
+    const finishB = { resolve: null as (() => void) | null }
+    onPrompt(async (client, id) => {
+      if (id === sA) {
+        await emitBgCommand(client, id, 'bg-a', 'echo done-quickly')
+        return 'end_turn'
+      }
+      await emitBgCommand(client, id, 'bg-b', 'node dev-server.js')
+      await new Promise<void>((resolve) => {
+        finishB.resolve = resolve
+      })
+      return 'end_turn'
+    })
+
+    // Start B (stays prompting with live node dev-server.js) and run A (command already exited).
+    const promptB = connection.prompt(sB, [{ type: 'text', text: 'start server' }])
+    promptB.catch(() => {})
+    try {
+      await vi.waitFor(() => expect(finishB.resolve).not.toBeNull())
+      await connection.prompt(sA, [{ type: 'text', text: 'short cmd' }])
+
+      // A polls while B is still prompting: A must NOT hijack B's pid 601 and must release immediately.
+      await vi.advanceTimersByTimeAsync(100)
+      expect(bgRunning(tA.effects)).toEqual([
+        { kind: 'backgroundRunning', running: false, listed: false },
+      ])
+      expect(bgRunning(tB.effects)).toEqual([])
+    } finally {
+      finishB.resolve?.()
+    }
+    await promptB
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(tB.effects)).toEqual([])
+
+    rows = [{ pid: 500, ppid: 1, pgid: 500, startedAt: 1_490_000, command: 'qoder --acp' }]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(tB.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+
+    // Ambiguous ownership: B holds an opaque/unmatched command while an unknown direct child runs ->
+    // A must NOT hijack that child via unique-direct-child fallback.
+    rows = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_490_000, command: 'qoder --acp' },
+      { pid: 602, ppid: 500, pgid: 602, startedAt: 1_500_300, command: 'opaque-helper' },
+    ]
+    const sC = (await connection.newSession('/repo')).sessionId
+    const sD = (await connection.newSession('/repo')).sessionId
+    const tC = makeTarget(sC)
+    const tD = makeTarget(sD)
+    connection.register(sC, tC.target)
+    connection.register(sD, tD.target)
+    const finishD = { resolve: null as (() => void) | null }
+    onPrompt(async (client, id) => {
+      if (id === sC) {
+        await emitBgCommand(client, id, 'bg-c', 'echo short-c')
+        return 'end_turn'
+      }
+      await emitBgCommand(client, id, 'bg-d', 'wrapped-server-command')
+      await new Promise<void>((resolve) => {
+        finishD.resolve = resolve
+      })
+      return 'end_turn'
+    })
+    const promptD = connection.prompt(sD, [{ type: 'text', text: 'start opaque' }])
+    promptD.catch(() => {})
+    try {
+      await vi.waitFor(() => expect(finishD.resolve).not.toBeNull())
+      await connection.prompt(sC, [{ type: 'text', text: 'short c' }])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(bgRunning(tC.effects)).toEqual([
+        { kind: 'backgroundRunning', running: false, listed: false },
+      ])
+    } finally {
+      finishD.resolve?.()
+    }
+    await promptD
+  })
+
+  it('keeps both sessions held when identical commands share a process root until all matching processes exit', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
+    vi.setSystemTime(1_550_000)
+    const root: ProcessId = { pid: 500, startedAt: 1_540_000 }
+    let rows: ProcessRow[] = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_540_000, command: 'qoder --acp' },
+      { pid: 701, ppid: 500, pgid: 701, startedAt: 1_550_000, command: 'npm run dev' },
+      { pid: 702, ppid: 500, pgid: 702, startedAt: 1_550_010, command: 'npm run dev' },
+    ]
+    const { connection, onPrompt } = await connectPlain({
+      process: root,
+      plainCommandPollDelaysMs: [100, 100],
+      processControl: makeControl(async () => rows),
+    })
+
+    // 1. Both sessions run identical "npm run dev" and become due at the same time -> both stay held.
+    const s1 = (await connection.newSession('/repo/wt1')).sessionId
+    const s2 = (await connection.newSession('/repo/wt2')).sessionId
+    const t1 = makeTarget(s1)
+    const t2 = makeTarget(s2)
+    connection.register(s1, t1.target)
+    connection.register(s2, t2.target)
+
+    onPrompt(async (client, id) => {
+      await emitBgCommand(client, id, `bg-${id}`, 'npm run dev')
+      return 'end_turn'
+    })
+    await Promise.all([
+      connection.prompt(s1, [{ type: 'text', text: 'start 1' }]),
+      connection.prompt(s2, [{ type: 'text', text: 'start 2' }]),
+    ])
+
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([])
+    expect(bgRunning(t2.effects)).toEqual([])
+
+    // 2. One process exits while the other is still running -> neither session releases yet.
+    rows = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_540_000, command: 'qoder --acp' },
+      { pid: 702, ppid: 500, pgid: 702, startedAt: 1_550_010, command: 'npm run dev' },
+    ]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([])
+    expect(bgRunning(t2.effects)).toEqual([])
+
+    // Once the second process also exits -> both sessions release.
+    rows = [{ pid: 500, ppid: 1, pgid: 500, startedAt: 1_540_000, command: 'qoder --acp' }]
+    await vi.advanceTimersByTimeAsync(100)
+    expect(bgRunning(t1.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+    expect(bgRunning(t2.effects)).toEqual([
+      { kind: 'backgroundRunning', running: false, listed: false },
+    ])
+
+    // 3. Same command text in two sessions where one is still prompting -> the due session stays held.
+    rows = [
+      { pid: 500, ppid: 1, pgid: 500, startedAt: 1_540_000, command: 'qoder --acp' },
+      { pid: 703, ppid: 500, pgid: 703, startedAt: 1_550_500, command: 'npm run dev' },
+      { pid: 704, ppid: 500, pgid: 704, startedAt: 1_550_510, command: 'npm run dev' },
+    ]
+    const s3 = (await connection.newSession('/repo/wt3')).sessionId
+    const s4 = (await connection.newSession('/repo/wt4')).sessionId
+    const t3 = makeTarget(s3)
+    const t4 = makeTarget(s4)
+    connection.register(s3, t3.target)
+    connection.register(s4, t4.target)
+
+    const finishS4 = { resolve: null as (() => void) | null }
+    onPrompt(async (client, id) => {
+      await emitBgCommand(client, id, `bg-${id}`, 'npm run dev')
+      if (id === s4) {
+        await new Promise<void>((resolve) => {
+          finishS4.resolve = resolve
+        })
+      }
+      return 'end_turn'
+    })
+
+    const promptS4 = connection.prompt(s4, [{ type: 'text', text: 'start 4' }])
+    promptS4.catch(() => {})
+    try {
+      await vi.waitFor(() => expect(finishS4.resolve).not.toBeNull())
+      await connection.prompt(s3, [{ type: 'text', text: 'start 3' }])
+      await vi.advanceTimersByTimeAsync(100)
+      expect(bgRunning(t3.effects)).toEqual([])
+    } finally {
+      finishS4.resolve?.()
+    }
+    await promptS4
+  })
+
 })
