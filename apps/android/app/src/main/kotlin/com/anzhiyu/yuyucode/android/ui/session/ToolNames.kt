@@ -47,7 +47,7 @@ internal data class McpCall(
         }
 
         /**
-         * Rule 1: ambiguous `kettu_*`/`kettu.*`/`kettu/*` titles are treated as built-in tools
+         * Rule 1: ambiguous `kettu_x`/`kettu.x`/`kettu/x` titles are treated as built-in tools
          * only for `other`, `switch_mode`, unspecified kinds, or `execute` calls whose `rawInput`
          * is a JSON object without `command`/`cmd`.
          */
