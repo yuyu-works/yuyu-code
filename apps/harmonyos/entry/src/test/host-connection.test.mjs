@@ -39,6 +39,7 @@ function discoveryFixture() {
     sessionGeneration: 1,
     async clients() { return []; },
     async relayToken() { return null; },
+    refuseRelayCredential() {},
   };
   const regions = {
     relayOn: true,
@@ -200,7 +201,7 @@ test('main discovery bounds repeated refusal and never retries unchanged or miss
     await f.refresh([]);
     assert.equal(asked, 2);
     assert.equal(f.requests.length, renewed === 'new-credential' ? 2 : 1);
-    assert.deepEqual(refused, renewed === 'new-credential' ? [renewed] : []);
+    assert.deepEqual(refused, renewed === 'new-credential' ? ['same-credential', renewed] : ['same-credential']);
     assert.equal(f.state().status, 'unavailable');
   }
 });

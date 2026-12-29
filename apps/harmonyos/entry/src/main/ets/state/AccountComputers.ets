@@ -218,10 +218,8 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       const canSend = (): boolean => sameLogin() && officialDiscoveryAllowed() && relayRegions.relayOn &&
         check.canSend(origin);
       const reply = await fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined, canSend);
-      // One successful read must not mask another relay rejecting the credential.
-      if (current() && ((usedScoped && reply?.status === 401) || reply?.status === 403)) {
-        accountSession.refuseRelayCredential(tok);
-      }
+      // A newer refresh supersedes the list, never a refusal for this login and credential.
+      if (sameLogin() && (reply?.status === 401 || reply?.status === 403)) check.refused();
       return reply;
     };
     // Query all verified account relays (including paired hosts for merge and auto-heal).
@@ -233,7 +231,6 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
       if (!current()) return null;
       if (renewed !== null && renewed !== credential && relayRegions.relayOn) {
         result = await collectAccountHosts(queryNodes, renewed, [], fetchNode);
-        if (!usedScoped && result.kind === 'signedOut' && current()) accountSession.refuseRelayCredential(renewed);
       }
     }
     if (result.kind === 'listed') {

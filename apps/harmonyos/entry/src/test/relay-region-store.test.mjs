@@ -3410,6 +3410,33 @@ test('pinned computer discovery checks the sign-in and credential at the actual 
   }
 });
 
+test('a late computer-list refusal belongs to the login and token that sent it', async () => {
+  const pin = kit.encodeBase64Url(new Uint8Array(32).fill(7));
+  const url = 'https://203.0.113.21:7443';
+  for (const change of ['refresh', 'replacement', 'login']) {
+    const f = await coldStore();
+    const previous = f.account.usableRelayToken;
+    f.store.discoveryEndpoints = () => [{ url, pin }];
+    f.store.officialPinOf = () => pin;
+    const reply = deferred();
+    let calls = 0;
+    const refresh = computerRefresh(f, async () => ++calls === 1 ? reply.promise : { status: 200, body: '{"hosts":[]}' });
+    const first = refresh([]);
+    await turn();
+    assert.equal(calls, 1);
+    if (change === 'replacement') {
+      f.renewal.resolve({ status: 200, body: JSON.stringify({ token: 'replacement', expiresAt: f.wall + 3600000 }) });
+      await turn();
+    }
+    if (change === 'login') f.account.generation++;
+    await refresh([]);
+    reply.resolve({ status: 403, body: '' });
+    assert.equal(await first, null);
+    assert.equal(f.account.relayTokenUsable(previous), change === 'login', change);
+    if (change === 'replacement') assert.equal(f.account.usableRelayToken.token, 'replacement');
+  }
+});
+
 test('computer discovery does not hold a short-lived credential behind the clients request', async () => {
   const f = await coldStore();
   const clients = deferred();
