@@ -238,6 +238,22 @@ test('ambiguous legacy request and session links return to the list even after a
   }
 });
 
+test('an open Bot hand-off stays accessible after a later report, even when muted', t => {
+  for (const muted of [false, true]) {
+    const ask = { ...report('Choose'), botId: 'bot', kind: 'hand_off', id: 'ask' };
+    const newer = { ...report('Progress'), botId: 'bot', createdAt: 2 };
+    const state = kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [ask, newer]);
+    if (muted) state.mutedByHost = new Map([['a', [{ kind: 'bot', id: 'bot' }]]]);
+    const opened = [];
+    const { child } = mount(t, {
+      hosts: [host('a')], bots: [{ id: 'bot', hostId: 'a' }], agentInboxState: state,
+      markInboxThread: async () => opened.push('read'),
+    }, { onOpenBot: () => opened.push('bot'), onSelectTarget: (...args) => opened.push(args) });
+    child.onOpen(child.view.messages[0]);
+    assert.deepEqual(opened, [['a', muted ? 'msg:a/m' : 'msg:a/ask']]);
+  }
+});
+
 test('a waiting sender opens the unanswered hand-off ahead of a later report', t => {
   const handOff = { ...report('Decide'), kind: 'hand_off', id: 'ask', createdAt: 1 };
   const newer = { ...report('Status'), id: 'info', createdAt: 2 };

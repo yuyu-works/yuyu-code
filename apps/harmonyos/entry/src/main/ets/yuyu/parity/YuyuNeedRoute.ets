@@ -467,7 +467,8 @@ export struct YuyuNeedRoute {
       if (!thread || (thread.waitingHandOff ?? thread.latest).id !== row.messageId) {
         return this.store.showToast(needWords(this.language).gone);
       }
-      if (thread.sender.kind === 'bot' && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
+      if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open') &&
+        this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
         void this.store.markInboxThread(thread, false);
         this.onOpenBot(row.hostId, thread.sender.id);
         return;
