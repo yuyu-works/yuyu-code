@@ -32,7 +32,7 @@ afterEach(async () => {
 
 interface CodexProcess {
   /** The account it read as it started. */
-  readonly account: string
+  readonly account: string | null
   readonly proxy: string | undefined
   /** What the conversations asked it, in order. */
   readonly asked: string[]
@@ -41,11 +41,12 @@ interface CodexProcess {
 
 class CodexCli {
   /** The account the last `codex login` left for the next process to read. */
-  stored = ADA
+  stored: string | null = ADA
   /** The account whose turns are refused from now on. */
   ended: string | null = null
   /** A turn that asks for `long` ends with this, whatever became of its account since. */
   long: Promise<'answered' | 'refused'> = Promise.resolve('answered')
+  crash!: () => void
   readonly processes: CodexProcess[] = []
   /** Counted over all processes: a conversation keeps its id in the next one. */
   private threads = 0
@@ -71,6 +72,7 @@ class CodexCli {
           exited.resolve(info)
           return exited.promise
         }
+        this.crash = () => void exit({ code: 1, signal: null })
         return {
           pid: null,
           startedAt: Date.now(),
@@ -91,7 +93,7 @@ class CodexCli {
     const asked: string[] = []
     const server = new FakeAppServer()
       .on('account/read', () => ({
-        account: { type: 'chatgpt', email: account, planType: 'plus' },
+        account: account ? { type: 'chatgpt', email: account, planType: 'plus' } : null,
         requiresOpenaiAuth: true,
       }))
       .on('thread/start', ({ cwd }) =>
@@ -209,13 +211,13 @@ it.each([
   expect(await status()).toEqual({ signIn: 'signed-in', email: GRACE, waits: false })
 })
 
-it.each(['answered', 'refused'] as const)(
-  'waits for the turn that runs in the old process, which ends %s',
+it.each(['answered', 'refused', 'crashed', 'crashed without an account'] as const)(
+  'resumes the refused message only with a signed-in replacement (%s)',
   async (end) => {
     const { cli, window, create, signIn, status } = await start()
     const busy = await create()
     const refused = await create()
-    const long = Promise.withResolvers<typeof end>()
+    const long = Promise.withResolvers<'answered' | 'refused'>()
     cli.long = long.promise
     await send(window, busy, 'long')
     await vi.waitFor(() => expect(cli.processes[0]!.asked).toEqual(['long']))
@@ -227,8 +229,20 @@ it.each(['answered', 'refused'] as const)(
     const from = window.events.length
     expect(await status()).toEqual({ signIn: 'signed-in', email: ADA, waits: true })
 
-    long.resolve(end)
-    await answered(window, busy, 'long')
+    if (end === 'crashed' || end === 'crashed without an account') {
+      if (end === 'crashed without an account') cli.stored = null
+      cli.crash()
+      await window.untilStatus(busy, 'closed')
+      if (end === 'crashed without an account') {
+        await vi.waitFor(async () => expect((await status()).signIn).toBe('required'))
+        expect(window.summary(refused)?.status).toBe('auth_required')
+        expect(cli.processes.map(({ asked }) => asked)).toEqual([['long', 'second'], []])
+        return
+      }
+    } else {
+      long.resolve(end)
+      await answered(window, busy, 'long')
+    }
     await answered(window, refused, 'second')
     // The old process was not asked again, for it would only have refused.
     const again = end === 'refused' ? ['long', 'second'] : ['second']

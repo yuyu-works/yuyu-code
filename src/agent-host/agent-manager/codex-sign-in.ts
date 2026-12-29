@@ -31,6 +31,10 @@ interface Change {
   same: boolean
   /** `readAccount` still waits for the account. */
   reading: boolean
+  /** Sessions still need to hear about this login once the old process ends. */
+  deferred?: boolean
+  /** The run that reported an account for this login. */
+  verifiedBy?: number
 }
 
 function sameAccount(a: AgentAccount | null, b: AgentAccount): boolean {
@@ -52,6 +56,7 @@ export class CodexSignIns {
       change.same = account.kind !== 'none' && sameAccount(change.before, account)
       if (change.same || account.kind === 'none') return false
     }
+    if (change?.signedIn && account.kind !== 'none') change.verifiedBy = run
     this.changes.delete(slot)
     return true
   }
@@ -69,6 +74,52 @@ export class CodexSignIns {
       !change.reading &&
       !!slot.runtime &&
       change.run === slot.runGeneration
+    )
+  }
+
+  /** The old process may pick up the account while sessions detach. Check again afterward. */
+  defer(slot: Slot): (() => boolean) | undefined {
+    const login = this.changes.get(slot)
+    if (!login || !this.waits(slot)) return
+    login.deferred = true
+    return () => login.deferred === true && this.verified(slot, login)
+  }
+
+  /** An unexpected exit and the idle restart can race to deliver the same notification. */
+  takeDeferred(slot: Slot): Change | undefined {
+    const login = this.changes.get(slot)
+    if (!login?.deferred || !this.waits(slot)) return
+    login.deferred = false
+    return login
+  }
+
+  /** Do not restart for a login the user is leaving. A failed logout keeps the pending login. */
+  suspend(slot: Slot): (() => void) | undefined {
+    const login = this.takeDeferred(slot)
+    if (!login) return
+    return () => {
+      if (this.changes.get(slot) === login) login.deferred = true
+    }
+  }
+
+  async recover(slot: Slot, login: Change, notify: () => void): Promise<void> {
+    try {
+      await this.ask(slot, login, () => this.changes.get(slot) === login)
+    } catch (error) {
+      this.host.log(`${slot.name}: could not read its new account: ${(error as Error).message}`)
+      return
+    }
+    if (slot.runGeneration > login.run && this.verified(slot, login)) notify()
+  }
+
+  private verified(slot: Slot, login: Change): boolean {
+    return (
+      !this.host.stopped() &&
+      !slot.intentionalStop &&
+      !!slot.runtime &&
+      slot.signIn === 'signed-in' &&
+      !this.changes.has(slot) &&
+      login.verifiedBy === slot.runGeneration
     )
   }
 
