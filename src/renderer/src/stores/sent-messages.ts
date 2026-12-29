@@ -18,19 +18,22 @@ export function sendMessage({
   sessionId,
   content,
   optimistic,
+  revision,
   onArrived,
 }: {
   place: 'preview-chat' | 'file-note'
   sessionId: string
   content: UserContent[]
   optimistic: boolean
+  /** Distinguishes an edit back to the same words from retrying the original request. */
+  revision?: string | number
   onArrived?: () => void
 }): Promise<{ itemId: string | null }> {
   return sendOnce({
     place,
     hostId: sessionHost(sessionId),
     scope: sessionId,
-    sent: content,
+    sent: [content, revision],
     onArrived,
     send: async (requestId, again) => {
       emitAppEvent({ kind: 'message-sent', sessionId, content })

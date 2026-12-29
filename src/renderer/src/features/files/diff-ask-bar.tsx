@@ -55,6 +55,7 @@ export function DiffAskBar({
 }: DiffAskBarProps) {
   const { t } = useTranslation('files')
   const draft = usePreviewChatStore((s) => s.diffAskDraftByKey[draftKey] ?? '')
+  const revision = usePreviewChatStore((s) => s.diffAskRevisionByKey[draftKey])
   const loaded = useThreadsStore((s) => (sessionId ? Boolean(s.replicas[sessionId]?.state) : false))
   const availability = useNoteSendAvailability(sessionId)
   const [sending, setSending] = useState(false)
@@ -100,7 +101,14 @@ export function DiffAskBar({
     if (!canSend || !sessionId) return
     const text = formatDiffAskMessage(target, draft)
     if (!text) return
-    const draftSnapshot = draft
+    const unchanged = () =>
+      usePreviewChatStore.getState().diffAskRevisionByKey[draftKey] === revision
+    const clearSentDraft = () => {
+      if (!unchanged()) return false
+      setError(null)
+      setDiffAskDraft(draftKey, '')
+      return true
+    }
     setSending(true)
     setError(null)
     const content: UserContent[] = [{ type: 'text', text }]
@@ -110,16 +118,12 @@ export function DiffAskBar({
       place: 'diff-ask',
       hostId: sessionHost(sessionId),
       scope: sessionId,
-      sent: text,
+      sent: [text, revision],
       send: (requestId, again) => {
         if (optimistic && !again) placeholder = showSending(sessionId, content)
         return host('sessions.queue', { sessionId, content, requestId })
       },
-      onArrived: () => {
-        setError(null)
-        const now = usePreviewChatStore.getState().diffAskDraftByKey[draftKey] ?? ''
-        if (now === draftSnapshot) setDiffAskDraft(draftKey, '')
-      },
+      onArrived: clearSentDraft,
     })
       .then(({ itemId }) => {
         placeholder?.answered(itemId)
@@ -128,17 +132,16 @@ export function DiffAskBar({
         } else if (maximized) {
           toast(t('diff.askSent'))
         }
-        setDiffAskDraft(draftKey, '')
-        onSent()
+        if (clearSentDraft() && textareaRef.current) onSent()
       })
       .catch((reason: unknown) => {
         placeholder?.cancel(true)
-        setError(sendErrorMessage(reason))
+        if (unchanged()) setError(sendErrorMessage(reason))
       })
       .finally(() => {
         setSending(false)
       })
-  }, [availability, canSend, draft, draftKey, maximized, onSent, sessionId, t, target])
+  }, [availability, canSend, draft, draftKey, maximized, onSent, revision, sessionId, t, target])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const action = diffAskKeyAction({

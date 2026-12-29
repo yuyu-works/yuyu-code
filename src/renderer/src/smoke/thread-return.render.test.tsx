@@ -21,6 +21,7 @@ import * as messageScroller from '@renderer/components/ui/message-scroller'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Thread } from '@renderer/features/session/thread'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
+import { DiffAskBar } from '@renderer/features/files/diff-ask-bar'
 import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { ChangesCard } from '@renderer/features/session/entries/changes-card'
@@ -53,7 +54,11 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { shownPage } from '@renderer/stores/session-pages'
-import { setPreviewChatDraft, setPreviewChatMode } from '@renderer/stores/preview-chat'
+import {
+  resetPreviewChatStore,
+  setPreviewChatDraft,
+  setPreviewChatMode,
+} from '@renderer/stores/preview-chat'
 import { askSide, steerSide, unqueueSide } from '@renderer/stores/side-chat'
 import { retrySession } from '@renderer/app/actions'
 import { emitAppEvent } from '@renderer/app/events'
@@ -2064,6 +2069,129 @@ describe('returning to a reading position from a kept page', () => {
     })
     expect(refreshes.filter((request) => request.method === 'sessions.queue')).toHaveLength(1)
     guard.expectNoCrash('Sending from a kept page')
+  })
+
+  describe('file preview draft ownership', () => {
+    afterEach(() => {
+      act(resetPreviewChatStore)
+    })
+
+    function editor(kind: 'diff' | 'preview') {
+      const onSent = vi.fn()
+      const body = (
+        <TooltipProvider>
+          {kind === 'preview' ? (
+            <PreviewFloatingChat panel="preview" sessionId={SESSION} paneRef={{ current: null }} />
+          ) : (
+            <DiffAskBar
+              sessionId={SESSION}
+              draftKey="diff-draft"
+              target={{
+                path: 'test.ts',
+                lines: null,
+                side: 'mixed',
+                commitRef: null,
+                text: '',
+                source: 'file',
+              }}
+              focusTick={1}
+              maximized={false}
+              onClose={vi.fn()}
+              onSent={onSent}
+            />
+          )}
+        </TooltipProvider>
+      )
+      const view = render(body)
+      const input = () => view.container.querySelector('textarea')!
+      const send = () => {
+        const selector = '[data-preview-chat-send], [data-diff-ask-send]'
+        fireEvent.click(view.container.querySelector(selector)!)
+      }
+      const edit = (value: string) => fireEvent.change(input(), { target: { value } })
+      const request = () => refreshes.findLast(({ method }) => method === 'sessions.queue')!
+      const reopen = () => {
+        view.rerender(<></>)
+        view.rerender(body)
+      }
+      return { input, send, edit, request, reopen, onSent }
+    }
+
+    it.each(['New question', 'Continue'])(
+      'keeps a reopened diff bar and its new draft "%s" after an older send succeeds',
+      async (next) => {
+        const bar = editor('diff')
+        bar.edit('Continue')
+        bar.send()
+        const first = bar.request()
+        bar.reopen()
+        bar.edit('')
+        bar.edit(next)
+        await act(async () => first.answer({ itemId: null }))
+        expect(bar.input().value).toBe(next)
+        expect(bar.onSent).not.toHaveBeenCalled()
+        bar.send()
+        await act(async () => bar.request().answer({ itemId: null }))
+        expect(bar.input().value).toBe('')
+        expect(bar.onSent).toHaveBeenCalledTimes(1)
+      },
+    )
+
+    it('keeps unsent identical text after a late preview receipt', async () => {
+      const bar = editor('preview')
+      bar.edit('Go on')
+      bar.send()
+      await act(async () => bar.request().fail({ code: 'timeout', message: 'Timed out' }))
+      const receipt = refreshes.find(({ method }) => method === 'sessions.checkSend')!
+      bar.edit('')
+      bar.edit('Go on')
+      await act(async () => receipt.answer({ sent: true }))
+      expect(bar.input().value).toBe('Go on')
+    })
+
+    it.each(['preview', 'diff'] as const)(
+      'distinguishes a retyped %s draft from a retry while a receipt is pending',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('Continue')
+        bar.send()
+        const first = bar.request()
+        await act(async () => first.fail({ code: 'timeout', message: 'Timed out' }))
+        const receipt = refreshes.find(({ method }) => method === 'sessions.checkSend')!
+        expect(bar.input().disabled).toBe(false)
+        bar.edit('')
+        bar.edit('Continue')
+        bar.send()
+        const second = bar.request()
+        await act(async () => receipt.answer({ sent: true }))
+        expect(bar.input().value).toBe('Continue')
+        expect(second.params).not.toMatchObject({
+          requestId: (first.params as { requestId: string }).requestId,
+        })
+        await act(async () => second.answer({ itemId: null }))
+        expect(bar.input().value).toBe('')
+      },
+    )
+
+    it.each(['preview', 'diff'] as const)(
+      'reuses the request for an unchanged %s draft after reopening',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('Unchanged')
+        bar.send()
+        const first = bar.request()
+        await act(async () => first.fail({ code: 'timeout', message: 'Timed out' }))
+        const receipt = refreshes.find(({ method }) => method === 'sessions.checkSend')!
+        bar.reopen()
+        bar.send()
+        const retry = bar.request()
+        expect(retry).not.toBe(first)
+        expect(retry.params).toEqual(first.params)
+        await act(async () => retry.answer({ itemId: null }))
+        await act(async () => receipt.answer({ sent: true }))
+        expect(bar.input().value).toBe('')
+      },
+    )
   })
 
   it('holds side-chat and preview stop and clear actions until the snapshot arrives', async () => {

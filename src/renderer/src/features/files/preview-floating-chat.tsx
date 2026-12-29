@@ -140,6 +140,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     (s) => s.heightByPanel[panel] ?? DEFAULT_PREVIEW_CHAT_HEIGHT,
   )
   const draft = usePreviewChatStore((s) => s.draftBySession[sessionId] ?? '')
+  const revision = usePreviewChatStore((s) => s.draftRevisionBySession[sessionId])
   const contexts = usePreviewChatStore((s) => s.contextsBySession[sessionId] ?? EMPTY_CONTEXTS)
   const focusTick = usePreviewChatStore((s) => s.focusTickBySession[sessionId] ?? 0)
 
@@ -249,32 +250,34 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     if (!text) return
     setSending(true)
     setError(null)
+    const unchanged = () =>
+      usePreviewChatStore.getState().draftRevisionBySession[sessionId] === revision
     const clearSentDraft = () => {
-      const now = usePreviewChatStore.getState()
-      const left = now.draftBySession[sessionId] ?? ''
-      const chips = now.contextsBySession[sessionId] ?? EMPTY_CONTEXTS
-      if (left !== draft || chips !== contexts) return
+      if (!unchanged()) return false
       setError(null)
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)
+      return true
     }
     void sendMessage({
       place: 'preview-chat',
       sessionId,
+      revision,
       content: [{ type: 'text', text }],
       optimistic: availability.canSend && availability.mode === 'send',
       onArrived: clearSentDraft,
     })
       .then(({ itemId }) => {
         if (itemId) toast(t('files:floatingChat.queuedToast'))
-        clearSentDraft()
-        setPreviewChatMode(panel, 'expanded')
+        if (clearSentDraft()) setPreviewChatMode(panel, 'expanded')
       })
-      .catch((reason: unknown) => setError(fileMessageError(reason)))
+      .catch((reason: unknown) => {
+        if (unchanged()) setError(fileMessageError(reason))
+      })
       .finally(() => {
         setSending(false)
       })
-  }, [availability, canSubmit, contexts, draft, panel, sessionId, t])
+  }, [availability, canSubmit, contexts, draft, panel, revision, sessionId, t])
 
   const stop = useCallback(() => {
     if (pageIsKept(sessionId)) return
