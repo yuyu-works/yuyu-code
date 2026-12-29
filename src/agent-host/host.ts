@@ -13370,8 +13370,8 @@ export class AgentHost {
         return this.bots.keepHere(botId, keepHere, confirmOffline === true)
       },
       'bots.moveIn': (bundle, { device }) => {
-        // Only another computer moving its Bot here sends this, never a window of this one.
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
+        if ('cancelMove' in bundle) return this.bots.cancelMoveIn(bundle.botId, bundle.cancelMove)
         return this.bots.moveIn(bundle, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),

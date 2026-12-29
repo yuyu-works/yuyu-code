@@ -562,7 +562,14 @@ export function botsValidators(
         ...(skipUnread ? { skipUnread } : {}),
       }
     },
-    'bots.moveIn': (params) => botMoveBundle(params),
+    'bots.moveIn': (params) => {
+      const o = fields(params)
+      if (o.cancelMove === undefined) return botMoveBundle(o)
+      if (o.bot !== undefined || !isBotId(o.botId)) {
+        throw invalidParams('Invalid Bot move cancellation.')
+      }
+      return { botId: o.botId, cancelMove: string(o, 'cancelMove', 36) }
+    },
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.archiveRequests': (params) => {
       const o = fields(params)

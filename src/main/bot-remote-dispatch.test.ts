@@ -1566,6 +1566,30 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(answer.ok).toBe(false)
   })
 
+  it('asks the receiving computer to cancel the exact move before keeping a Bot here', async () => {
+    const botId = 'bot-aabbcc112233'
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const callHost = vi.fn(async () => ({ cancelled: moveId }))
+    const cancel = (version: string) =>
+      handleBotRemoteCall({
+        call: { kind: 'has_bot', hostId: HOST_ID, botId, moveId },
+        hosts: [{ ...makeHost(), version }],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+    await expect(cancel('0.2.17')).resolves.toMatchObject({ ok: false, code: 'outdated' })
+    expect(callHost).not.toHaveBeenCalled()
+    await expect(cancel(BOT_MOVE_VERIFIED_SINCE)).resolves.toEqual({
+      ok: true,
+      data: { cancelled: moveId },
+    })
+    expect(callHost).toHaveBeenCalledExactlyOnceWith(HOST_ID, 'bots.moveIn', {
+      botId,
+      cancelMove: moveId,
+    })
+  })
+
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),

@@ -257,6 +257,50 @@ export class BotMoves {
     if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
   }
 
+  private receivedMarker(moveId: string): string {
+    if (!validMoveId(moveId)) throw invalidParams('Invalid Bot move id.')
+    return path.join(path.dirname(this.host.storage.requestsFile), `bot-received-${moveId}`)
+  }
+
+  /** A late delivery must see the withdrawal, including after either host restarts. */
+  async cancelMoveIn(botId: string, moveId: string) {
+    await this.host.load()
+    const marker = this.receivedMarker(moveId)
+    if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    this.moving.add(botId)
+    try {
+      const received = await readMoveFile(marker)
+      if (
+        this.host.bots.has(botId) ||
+        this.host.storage.unreadableBotIds.includes(botId) ||
+        (received !== null && received !== 'cancelled' && received !== 'deleted')
+      ) {
+        return { arrived: true as const }
+      }
+      if (received !== 'cancelled') await writeFileAtomic(marker, 'cancelled', 0o600)
+      return { cancelled: moveId }
+    } finally {
+      this.moving.delete(botId)
+    }
+  }
+
+  /** Only an explicit deletion releases the sender. Moving on still leaves a live copy. */
+  async deleteBot(botId: string, keepSessions: boolean): Promise<void> {
+    await this.host.load()
+    let marker: string | undefined
+    if (this.host.bots.has(botId)) {
+      const file = path.join(this.host.storage.botDir(botId), 'move-in.json')
+      const receipt: unknown = await readMoveFile(file)
+        .then((text) => text && JSON.parse(text))
+        .catch(() => null)
+      if (isRecord(receipt) && validMoveId(receipt.moveId)) {
+        marker = this.receivedMarker(receipt.moveId)
+      }
+    }
+    await this.host.removeBotRecord(botId, { kind: 'delete', keepSessions })
+    if (marker) await writeFileAtomic(marker, 'deleted', 0o600)
+  }
+
   async keepHere(botId: string, moveId: string, confirmOffline: boolean) {
     const result = await this.tryKeepHere(botId, moveId, confirmOffline)
     if (!result && !this.host.bots.get(botId)?.paused) this.host.scheduleDrainForBots([botId])
@@ -277,15 +321,20 @@ export class BotMoves {
       const move = await pendingMove(file)
       const bot = this.host.bots.get(botId)
       if (!move || move.moveId !== moveId || !bot?.paused || bot.relocatedTo) throw busy()
-      // Repeat the lookup on confirmation: the destination may have reconnected.
-      const answer = await this.host.callRemote({ kind: 'has_bot', hostId: move.hostId, botId })
+      // A list cannot distinguish an absent Bot from one still being written.
+      const answer = await this.host.callRemote({
+        kind: 'has_bot',
+        hostId: move.hostId,
+        botId,
+        moveId,
+      })
       if (answer.ok) {
-        if (answer.data === true)
+        if (!isRecord(answer.data)) throw busy()
+        if (answer.data.arrived === true)
           throw new HostError('conflict', tYuyu('botMoveArrived', { host: move.hostName }))
-        if (answer.data !== false) throw busy()
+        if (answer.data.cancelled !== moveId) throw busy()
       } else {
-        if (answer.code !== 'offline' && answer.code !== 'timeout')
-          throw new HostError('conflict', answer.message)
+        if (answer.code !== 'offline') throw new HostError('conflict', answer.message)
         if (!confirmOffline) return { confirmOffline: true }
       }
       await this.host.writeBot(botId, async () => {
@@ -787,8 +836,7 @@ export class BotMoves {
     const botDir = this.host.storage.botDir(parsed.id)
     const receiptFile = path.join(botDir, 'move-in.json')
     // Only the id survives deletion or another move. Keep file names and checks with the Bot.
-    const marker =
-      moveId && path.join(path.dirname(this.host.storage.requestsFile), `bot-received-${moveId}`)
+    const marker = moveId && this.receivedMarker(moveId)
     const digest =
       moveId &&
       createHash('sha256')
@@ -984,7 +1032,7 @@ export class BotMoves {
       if (marker) {
         await writeFileAtomic(
           receiptFile,
-          JSON.stringify({ digest, homeClaimedAt: bot.homeClaimedAt, moveVerification }),
+          JSON.stringify({ moveId, digest, homeClaimedAt: bot.homeClaimedAt, moveVerification }),
           0o600,
         )
       }

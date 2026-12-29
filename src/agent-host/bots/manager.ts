@@ -6605,7 +6605,7 @@ export class BotManager {
    * unless `keepSessions` is false; work in its own space goes with it.
    */
   async delete(botId: string, keepSessions = true): Promise<void> {
-    await this.removeBotRecord(botId, { kind: 'delete', keepSessions })
+    await this.moves.deleteBot(botId, keepSessions)
   }
 
   private async botFileStat(file: string): Promise<Stats | null> {
@@ -7383,6 +7383,10 @@ export class BotManager {
    */
   moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void> {
     return this.moves.moveHome(botId, hostId, skipUnread)
+  }
+
+  cancelMoveIn(botId: string, moveId: string) {
+    return this.moves.cancelMoveIn(botId, moveId)
   }
 
   keepHere(botId: string, moveId: string, confirmOffline: boolean) {

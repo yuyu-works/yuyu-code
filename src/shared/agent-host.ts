@@ -3448,8 +3448,11 @@ export interface HostContract
     }
     result: void | { confirmOffline: true }
   }
-  // From the computer a Bot moves away from: takes the Bot in here.
-  'bots.moveIn': { params: BotMoveBundle; result: BotMoveInResult }
+  // The sending computer can withdraw a specific transfer before it is received.
+  'bots.moveIn': {
+    params: BotMoveBundle | { botId: string; cancelMove: string }
+    result: BotMoveInResult | { cancelled: string } | { arrived: true }
+  }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
   'bots.archiveRequests': {

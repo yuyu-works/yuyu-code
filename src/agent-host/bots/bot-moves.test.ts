@@ -101,7 +101,7 @@ interface Computer {
 let root: string
 let running: Computer[]
 /** What the network between the two computers does with a move. */
-let homeCheck: BotRemoteAnswer
+let homeCheck: BotRemoteAnswer | undefined
 let deliver: (bundle: BotMoveBundle) => Promise<BotRemoteAnswer>
 /** Runs in place of clearing the chats' sessions away on the computer the Bot leaves. */
 let cut: ((keep: () => Promise<unknown>) => Promise<never>) | null
@@ -110,6 +110,7 @@ beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'kettu-bot-moves-'))
   running = []
   cut = null
+  homeCheck = undefined
 })
 
 afterEach(async () => {
@@ -211,7 +212,16 @@ async function start(
     sessions: bridge as BotSessionBridge,
     memoryDir: (botId) => path.join(dir, 'memory', botId),
     remote: async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-      if (call.kind === 'has_bot') return homeCheck
+      if (call.kind === 'has_bot') {
+        if (homeCheck) return homeCheck
+        const target = running.find((item) => item.name === call.hostId)!
+        return {
+          ok: true,
+          data: call.moveId
+            ? await target.bots.cancelMoveIn(call.botId, call.moveId)
+            : await has(target),
+        }
+      }
       if (call.kind === 'move_bot') return deliver(call.bundle)
       if (call.kind !== 'list_targets') return { ok: true, data: null }
       return {
@@ -496,6 +506,52 @@ describe('moving a Bot to another computer', () => {
     expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
   })
 
+  it('keeps the source paused while the destination is still receiving', async () => {
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    const save = BotStorage.prototype.saveRole
+    const stub = vi.spyOn(BotStorage.prototype, 'saveRole').mockImplementationOnce(
+      async function (this: BotStorage, ...args) {
+        started.resolve()
+        await gate.promise
+        return save.apply(this, args)
+      },
+    )
+    let moving: Promise<unknown> | undefined
+    deliver = async (bundle) => {
+      moving = laptop.bots.moveIn(bundle, 'studio')
+      await started.promise
+      return { ok: false, code: 'timeout', message: 'Reply timed out' }
+    }
+    try {
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
+      expect(await has(laptop)).toBe(false)
+      const move = (await studio.bots.get(BOT)).pendingMove!
+      await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
+    } finally {
+      gate.resolve()
+      await moving
+      stub.mockRestore()
+    }
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
+  })
+
+  it('prevents a cancelled move from arriving late even after restart', async () => {
+    const sent: BotMoveBundle[] = []
+    deliver = async (bundle) => {
+      sent.push(bundle)
+      return { ok: false, code: 'timeout', message: 'Reply timed out' }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    await studio.bots.keepHere(BOT, move.moveId, false)
+    laptop = await restart(laptop, 'studio')
+    await expect(laptop.bots.moveIn(sent[0]!, 'studio')).rejects.toThrow()
+    expect(await has(laptop)).toBe(false)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+  })
+
   it('allows takeover after sync confirms a pending move', async () => {
     await loseReply()
     const { homeClaimedAt } = await laptop.bots.get(BOT)
@@ -534,12 +590,16 @@ describe('moving a Bot to another computer', () => {
     await expect(studio.bots.update(BOT, { paused: false })).rejects.toThrow(/laptop/)
     const move = (await studio.bots.get(BOT)).pendingMove!
     expect(move).toMatchObject({ hostId: 'laptop', hostName: 'laptop', at: expect.any(Number) })
-    homeCheck = { ok: true, data: true }
+    homeCheck = undefined
     await expect(studio.bots.keepHere(BOT, move.moveId, true)).rejects.toThrow(/laptop/)
     expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect((await laptop.bots.get(BOT)).paused).toBe(false)
     await laptop.bots.delete(BOT, false)
     homeCheck = { ok: true, data: false }
+    await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
+    homeCheck = { ok: false, code: 'timeout', message: 'Reply timed out' }
+    await expect(studio.bots.keepHere(BOT, move.moveId, true)).rejects.toThrow()
+    homeCheck = undefined
     await studio.bots.keepHere(BOT, move.moveId, false)
     expect((await studio.bots.get(BOT)).paused).toBe(false)
     expect((await studio.bots.get(BOT)).pendingMove).toBeUndefined()
@@ -627,6 +687,9 @@ describe('moving a Bot to another computer', () => {
     await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
     expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect(await has(laptop)).toBe(false)
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
+    expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect((await attic.bots.get(BOT)).paused).toBe(false)
   })
 

@@ -3586,7 +3586,8 @@ export type BotRemoteCall =
       requestId: string
       excludeSessionIds?: string[]
     }
-  | { kind: 'has_bot'; hostId: string; botId: string }
+  /** With moveId, cancel that move unless the receiving computer already has the Bot. */
+  | { kind: 'has_bot'; hostId: string; botId: string; moveId?: string }
   | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }

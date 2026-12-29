@@ -10,6 +10,7 @@ import {
   type AgentStatus,
   type ArchivedSessionsPage,
   type ArchivedSessionsStats,
+  type HostParams,
   type Project,
   type SessionSummary,
   type SessionSummaryResult,
@@ -1170,9 +1171,9 @@ export async function findRemoteBotRequestSession(params: {
   return { ok: true, data: toRemoteRequestSessionMatch(best) }
 }
 
-/** 将 Bot 迁移包发送到目标远端主机的 `bots.moveIn`，旧版主机在发送前即拒绝。 */
+/** Send or withdraw a move only on a host that understands verified transfers. */
 export async function moveRemoteBot(params: {
-  call: BotMoveRemoteCall
+  call: BotMoveRemoteCall | { hostId: string; bundle: HostParams<'bots.moveIn'> }
   hosts: readonly HostStatus[]
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
@@ -1497,6 +1498,10 @@ export async function handleBotRemoteCall(params: {
       case 'stop_session':
         return await stopRemoteBotSession({ call, callHost })
       case 'has_bot': {
+        if (call.moveId !== undefined) {
+          const bundle = { botId: call.botId, cancelMove: call.moveId }
+          return await moveRemoteBot({ call: { hostId: call.hostId, bundle }, hosts, callHost })
+        }
         const list = (await callHost(
           call.hostId,
           'bots.list',
