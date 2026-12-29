@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
+import { cleanupAutoFixWorkspace } from '../autofix/git-ops'
 import { classifyExecPool, createExec } from '../git/exec'
 import type { Exec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
@@ -484,21 +485,12 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
     },
   ],
   [
-    'a mirror that others push to',
+    'a bare repository with the mirror flag and fetch rule on different remotes',
     'unpushed',
-    async (work) => {
+    (work) => {
       const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
-      return mirror
-    },
-  ],
-  [
-    'such a mirror that git packed since',
-    'unpushed',
-    async (work) => {
-      const mirror = clone(work, 'copy.git', '--mirror')
-      await pushFromElsewhere(work, mirror)
-      git(mirror, 'pack-refs', '--all')
+      git(mirror, 'config', 'remote.origin.mirror', 'false')
+      git(mirror, 'config', 'remote.other.mirror', 'true')
       return mirror
     },
   ],
@@ -536,8 +528,26 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
   ],
 ]
 
-/** What loses nothing when it goes. */
+/** What can go along with the worktree. */
 const ELSEWHERE_TOO: [string, Put][] = [
+  // A mirror refresh replaces its refs, even a local-only push. Packing the refs changes nothing.
+  [
+    'a mirror that others push to',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      return mirror
+    },
+  ],
+  [
+    'such a mirror that git packed since',
+    async (work) => {
+      const mirror = clone(work, 'copy.git', '--mirror')
+      await pushFromElsewhere(work, mirror)
+      git(mirror, 'pack-refs', '--all')
+      return mirror
+    },
+  ],
   [
     'a repository without a commit',
     ({ inside }) => {
@@ -589,14 +599,106 @@ async function discard({ manager, project, record }: Work) {
   })
 }
 
-it('keeps a mirror and its shared clone when only a tag has the commit', async () => {
+it('cleans an ignored mirror containing just the published main branch', async () => {
   const work = await makeWork(['app'])
-  tagOffBranch(work.origin)
-  const mirror = clone(work, 'copy.git', '--mirror')
-  git(work.inside, 'clone', '-q', '--shared', '--no-checkout', mirror, 'copy')
-  git(path.join(work.inside, 'copy'), 'checkout', '-q', 'v1')
-  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
-  expect(hasCommit(mirror, 'v1')).toBe(true)
+  const mirror = clone(work, 'cache.git', '--mirror')
+  expect(git(mirror, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main')
+  await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+  expect(await isThere(work.at)).toBe(false)
+})
+
+describe('Swift package cache', () => {
+  async function prepare() {
+    const work = await makeWork(['app'])
+    await commit(work.project, '.gitignore', '.inside/\n.build/\n')
+    git(work.project, 'push', '-q', 'origin', 'main')
+    git(work.at, 'merge', '-q', '--ff-only', 'main')
+    tagOffBranch(work.origin)
+    const mirror = path.join(work.at, '.build', 'repositories', 'pkg-abc')
+    const checkout = path.join(work.at, '.build', 'checkouts', 'pkg')
+    git(work.at, 'clone', '-q', '--mirror', work.origin, mirror)
+    git(work.at, 'clone', '-q', '--shared', '--no-checkout', mirror, checkout)
+    git(checkout, 'checkout', '-q', 'v1')
+    expect(git(checkout, 'for-each-ref', '--contains=HEAD', 'refs/heads', 'refs/remotes')).toBe('')
+    expect(git(work.at, 'status', '--porcelain')).toBe('')
+    const removal = taskWorktreeRemoval(worktrees, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: work.project, record: work.record, into: [] }
+    return { work, mirror, checkout, removal, target }
+  }
+
+  it('cleans a tagged Swift checkout after AutoFix', async () => {
+    const { work } = await prepare()
+    const { project, record } = work
+    const kept = await cleanupAutoFixWorkspace(
+      { ...worktrees, create: async () => record },
+      {
+        projectPath: project,
+        workPath: record.path,
+        isolated: true,
+        worktreeRecord: record,
+        headBranch: record.branch,
+        baseBranch: record.base,
+        baseSha: record.baseOid,
+      },
+    )
+    expect(kept).toBeNull()
+    expect(await isThere(work.at)).toBe(false)
+  })
+
+  it('cleans a tagged Swift checkout on task completion', async () => {
+    const { work, removal, target } = await prepare()
+    await expect(removal.remove(target, 'delete')).resolves.toMatchObject({ removed: true })
+    expect(await isThere(work.at)).toBe(false)
+  })
+
+  it('cleans a tagged Swift checkout on manual confirmation', async () => {
+    const { work, removal, target } = await prepare()
+    const state = inspection(await removal.inspect(target), PLATFORM)
+    await expect(removal.remove(target, 'delete', state)).resolves.toMatchObject({ removed: true })
+    expect(await isThere(work.at)).toBe(false)
+  })
+
+  it('keeps and names a checkout with a commit missing from its mirror', async () => {
+    const { work, checkout, mirror } = await prepare()
+    await commit(checkout, 'local.swift')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    expect(hasCommit(mirror, oid)).toBe(false)
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+    expect(commitAt(checkout)).toBe(oid)
+    expect(await isThere(mirror)).toBe(true)
+  })
+
+  it('finds the commit in the mirror even after its tag goes away', async () => {
+    const { work, checkout, mirror } = await prepare()
+    git(mirror, 'tag', '-d', 'v1')
+    git(mirror, 'remote', 'rename', 'origin', 'upstream')
+    expect(hasCommit(mirror, git(checkout, 'rev-parse', 'HEAD'))).toBe(true)
+    await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
+  })
+
+  it('does not use a mirror outside the worktree', async () => {
+    const { work, checkout } = await prepare()
+    const outside = path.join(dir, `outside-${made}.git`)
+    git(dir, 'clone', '-q', '--mirror', work.origin, outside)
+    git(checkout, 'remote', 'set-url', 'origin', outside)
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+  })
+
+  it('does not use a mirror named by a remote other than origin', async () => {
+    const { work, checkout } = await prepare()
+    git(checkout, 'remote', 'rename', 'origin', 'other')
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+  })
 })
 
 describe('remote evidence for submodules', () => {

@@ -3,7 +3,7 @@
 // so look only on removal, just before anything is deleted.
 //
 // Whoever could write to the folder, such as an agent in a sandbox, also wrote the configuration of
-// the repositories in there, so no program and no address that it names may be used.
+// the repositories in there, so never run a configured program or contact a remote.
 
 import { createHmac, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
@@ -120,7 +120,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       env: { ...options.env, GIT_ALLOW_PROTOCOL: 'none', GIT_NO_REPLACE_OBJECTS: '1' },
     })
 
-  const git = async (cwd: string, args: readonly string[]): Promise<string> => {
+  const git = async (cwd: string, args: readonly string[], stdin?: string): Promise<string> => {
     const result = await exec(
       'git',
       [
@@ -128,7 +128,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
         ...['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${devNull}`],
         ...args,
       ],
-      { cwd, timeoutMs: LOOK_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES },
+      { cwd, timeoutMs: LOOK_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, stdin },
     )
     if (result.failure !== null || result.code !== 0) {
       throw new HostError('git_error', commandFailureText('git', result))
@@ -272,12 +272,67 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return (await git(around, ['rev-parse', '--is-inside-work-tree'])).trim() === 'true'
   }
 
+  /** Only a bare mirror without linked checkouts can be replaced by a cache refresh. */
+  const cacheConfig = async (dir: string, names: readonly string[]) => {
+    const raw = await askGitDir(dir, 'config', '--local', '--no-includes', '-z', '--list')
+    const values = new Map<string, string>()
+    for (const entry of raw.split('\0')) {
+      const split = entry.indexOf('\n')
+      const key = split < 0 ? entry : entry.slice(0, split)
+      // Require an unambiguous value, including for the checkout's origin.
+      values.set(key, split < 0 || values.has(key) ? '' : entry.slice(split + 1))
+    }
+    const mirror =
+      !names.includes('worktrees') &&
+      values.get('core.bare') === 'true' &&
+      [...values].some(([key, value]) => {
+        const remote = /^(remote\..+)\.mirror$/.exec(key)?.[1]
+        return remote && value === 'true' && values.get(`${remote}.fetch`) === '+refs/*:refs/*'
+      })
+    return { mirror, origin: values.get('remote.origin.url') }
+  }
+
+  /** A shared checkout may be pinned to a tag off every branch in its local mirror. */
+  const localMirror = async (folder: string, origin: string): Promise<string | null> => {
+    if (!root || origin !== origin.trim() || /^[\\/]{2}/.test(origin)) return null
+    if (!p.isAbsolute(origin) && origin.includes(':')) return null
+    if (!isInside(p.resolve(folder, origin), root, platform)) return null
+    const dir = await resolve(folder, origin)
+    if (!isInside(dir, root, platform)) return null
+    const names = await readdir(dir).catch(() => null)
+    if (!names || names.includes('commondir')) return null
+    if (!['HEAD', 'objects', 'refs', 'config'].every((name) => names.includes(name))) return null
+    return (await cacheConfig(dir, names)).mirror ? dir : null
+  }
+
+  /** Check objects in one batch, including detached commits and those left only in a reflog. */
+  const missingFromMirror = async (gitDir: string, source: string): Promise<boolean> => {
+    const commits = await askGitDir(gitDir, 'rev-list', '--all', '--reflog', '--')
+    if (review) review.record([gitDir, commits])
+    const check = '--batch-check=%(objectname) %(objecttype)'
+    const copies = await git(
+      source,
+      ['--git-dir=.', '--work-tree=.', 'cat-file', check, '--buffer'],
+      commits,
+    )
+    // A missing object produces an "<id> missing" line instead of "<id> commit".
+    return copies !== commits.replaceAll('\n', ' commit\n')
+  }
+
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
   const hasOwnCommits = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
     const module = [...doomedGitDirs].some((dir) =>
       isInside(gitDir, p.join(dir, 'modules'), platform),
     )
     if (!module && (await isTracked(gitDir))) return false
+    if (!module && root && isInside(gitDir, root, platform) && !entries.includes('commondir')) {
+      const { mirror, origin } = await cacheConfig(gitDir, entries)
+      if (mirror) return false
+      if (origin && isDotGit(p.basename(gitDir))) {
+        const source = await localMirror(p.dirname(gitDir), origin)
+        if (source) return missingFromMirror(gitDir, source)
+      }
+    }
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
     known.push(...(await publishedPin(gitDir, entries)))
     const commits = await askGitDir(
