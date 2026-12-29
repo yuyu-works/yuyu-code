@@ -36,6 +36,7 @@ import {
 } from '@shared/config-sync-bridge'
 import { HOSTS_FILE, parseKnownHost, type HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
+import { isPortableSshAuthType } from '@shared/ssh-vault'
 import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import { keepSpecSecrets } from '@shared/left-out-values'
@@ -97,13 +98,6 @@ import {
   type SyncRestoreContext,
   type SyncRollbackOperation,
 } from './manager'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { computeSyncChecksum } from './merge'
-=======
-import { computeSyncChecksum } from './merge'
-import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import {
   applySyncedCustomSkillUpserts,
   upsertMarketEntryById,
@@ -144,6 +138,7 @@ import {
   type PortableWorkflowItem,
 } from './provider'
 import { SPLIT_SETTINGS, portableAtLimit, splitSetting } from './split-settings'
+import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
 import { withoutLocalChoices } from './local-agents'
 import {
@@ -2400,7 +2395,30 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     // ready before SshVault emits updated snapshots and server credential bindings resolve cleanly.
     const sshSecrets = this.deps.sshSecrets?.readOnly ? undefined : this.deps.sshSecrets
     const sshClosed = this.deps.sshSecrets ? 'ssh_secrets_read_only' : 'ssh_secrets_unavailable'
+    // yuyu: Secrets arrive independently, even before their managed credential metadata.
+    const { sshVault } = this.deps
+    const sshSecretIssue = (id: string, itemId: string): SyncApplyItemOutcome | undefined => {
+      if (!sshSecrets) return undefined
+      const item = asSecret(itemId)
+      const unavailable = { ...item, status: 'failed' as const, reason: 'ssh_vault_unavailable' }
+      if (!sshVault) return unavailable
+      try {
+        const source = sshVault.credentialAuthType(id)
+        if (source && !isPortableSshAuthType(source)) {
+          return { ...item, status: 'deferred', reason: 'ssh_credential_source_conflict' }
+        }
+      } catch {
+        // yuyu: Retry this secret separately if the vault could not be read.
+        return unavailable
+      }
+      return undefined
+    }
     for (const { itemId, id, secret } of sshSecretsUpserts) {
+      const issue = sshSecretIssue(id, itemId)
+      if (issue) {
+        upsertOutcomes.push(issue)
+        continue
+      }
       const run = sshSecrets && (() => sshSecrets.set(id, secret))
       await writeSecret('SSH secret', itemId, run, sshClosed)
     }
@@ -2427,7 +2445,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             })
             upsertOutcomes.push({ domain, itemId, status: 'applied' })
           } catch (error: unknown) {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+            if (error instanceof SshCredentialSourceConflictError) {
+              upsertOutcomes.push({ domain, itemId, status: 'deferred', reason: error.code })
+              continue
+            }
             this.deps.log?.warn(`Failed to apply synced SSH credential: ${syncErrorKind(error)}`)
             upsertOutcomes.push({
               domain,
@@ -2435,39 +2456,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               status: 'failed',
               reason: errorMessage(error),
             })
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-            this.deps.log?.warn(
-              `Failed to apply synced SSH credential "${item.id}": ${errorMessage(error)}`,
-            )
-            upsertOutcomes.push({
-              domain,
-              itemId,
-              status: 'failed',
-              reason: errorMessage(error),
-            })
-=======
-            if (error instanceof SshCredentialSourceConflictError) {
-              this.deps.log?.warn(
-                `Deferred synced SSH credential "${item.id}" due to local credential type conflict (${error.existingAuthType})`,
-              )
-              upsertOutcomes.push({
-                domain,
-                itemId,
-                status: 'deferred',
-                reason: error.code,
-              })
-            } else {
-              this.deps.log?.warn(
-                `Failed to apply synced SSH credential "${item.id}": ${errorMessage(error)}`,
-              )
-              upsertOutcomes.push({
-                domain,
-                itemId,
-                status: 'failed',
-                reason: errorMessage(error),
-              })
-            }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
           }
         }
       }
@@ -2569,7 +2557,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
     }
-    const { sshVault } = this.deps
     if (sshBookmarkDeletes.length > 0) {
       const ids = sshBookmarkDeletes.map(({ id }) => id)
       const run = sshVault && (() => sshVault.deleteServers(ids))
@@ -2581,6 +2568,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       await remove('SSH credentials', sshCredentialDeletes, run, 'ssh_vault_unavailable')
     }
     for (const { itemId, id } of sshSecretsDeletes) {
+      const issue = sshSecretIssue(id, itemId)
+      if (issue) {
+        deleteOutcomes.push(issue)
+        continue
+      }
       const run = sshSecrets && (() => sshSecrets.delete(id))
       await remove('SSH secret', [asSecret(itemId)], run, sshClosed)
     }
