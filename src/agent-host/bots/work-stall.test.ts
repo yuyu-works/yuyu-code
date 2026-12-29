@@ -1375,4 +1375,150 @@ describe('BotManager stalled sub-session detection & inactivity timeout guardrai
     await vi.advanceTimersByTimeAsync(30 * 60_000)
     expect(harness.sentMessages.some((m) => m.text.includes('Parent with child work'))).toBe(false)
   })
+
+  it('does not wake a stopped handoff session or an idle background session with neither final reply nor report_delivery', async () => {
+    const harness = createBridgeHarness(() => Date.now())
+    const manager = makeManager(harness)
+    await manager.load()
+    const bot = await createBotWithMainChat(manager)
+
+    // 1. Handed-off session stopped by the user while a background build keeps running:
+    // two 15-minute periods pass with zero notices, zero new turns, and final status cancelled once background ends.
+    const stoppedHandoff = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Stopped handoff build',
+      prompt: 'Run long build',
+      source: { kind: 'handoff', sessionId: 'caller-stopped', hostId: null, handoffId: 'ho-stop' },
+    })
+    const stoppedSid = stoppedHandoff.sessionId!
+    const cancelledAt = Date.now()
+    harness.activities.set(stoppedSid, {
+      running: false,
+      lastActivityAt: cancelledAt,
+      segmentEntryId: null,
+      hasFinalReply: false,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: [],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: stoppedSid,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: cancelledAt,
+      lastTurnReason: 'cancelled',
+    })
+
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(harness.deliveredReports.filter((r) => r.sessionId === stoppedSid)).toHaveLength(0)
+    expect((await manager.workOf(bot.id)).find((r) => r.id === stoppedHandoff.id)?.status).toBe(
+      'running',
+    )
+
+    await manager.onLocalSessionUpdate({
+      sessionId: stoppedSid,
+      status: 'ready',
+      workPending: false,
+      permissionCount: 0,
+      lastTurnEndedAt: cancelledAt,
+      lastTurnReason: 'cancelled',
+    })
+    await waitForReportFlush(() =>
+      harness.deliveredReports.some((r) => r.sessionId === 'caller-stopped'),
+    )
+    expect((await manager.workOf(bot.id)).find((r) => r.id === stoppedHandoff.id)?.status).toBe(
+      'cancelled',
+    )
+
+    // 2. Idle background session with hasFinalReply: false and no report_delivery must NOT notify.
+    const noReplyHandoff = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'No reply handoff',
+      prompt: 'Start dev server',
+      source: {
+        kind: 'handoff',
+        sessionId: 'caller-noreply',
+        hostId: null,
+        handoffId: 'ho-noreply',
+      },
+    })
+    const noReplySid = noReplyHandoff.sessionId!
+    const endedAt = Date.now()
+    harness.activities.set(noReplySid, {
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: endedAt,
+      segmentEntryId: 'u-1',
+      hasFinalReply: false,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: noReplySid,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: endedAt,
+      lastTurnReason: 'end_turn',
+    })
+
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(harness.deliveredReports.filter((r) => r.sessionId === noReplySid)).toHaveLength(0)
+
+    // 3. A worktree session with hasFinalReply: false DOES notify once after report_delivery + 15 min.
+    const beforeMessages = harness.sentMessages.length
+    const deliveryWork = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Delivery reported idle bg',
+      prompt: 'Fix and leave preview',
+      worktree: true,
+      source: { kind: 'main', sessionId: bot.mainSessionId! },
+    })
+    const deliverySid = deliveryWork.sessionId!
+    const deliveryEndedAt = Date.now()
+    harness.activities.set(deliverySid, {
+      running: false,
+      idleBackgroundOnly: true,
+      lastActivityAt: deliveryEndedAt,
+      segmentEntryId: 'u-1',
+      hasFinalReply: false,
+      hasActiveForegroundTool: false,
+      hasBlockingWait: false,
+      waitingBackground: false,
+      lingeringBackgroundTasks: ['npm run dev'],
+    })
+    await manager.onLocalSessionUpdate({
+      sessionId: deliverySid,
+      status: 'ready',
+      workPending: true,
+      permissionCount: 0,
+      lastTurnEndedAt: deliveryEndedAt,
+      lastTurnReason: 'end_turn',
+    })
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(harness.sentMessages.length).toBe(beforeMessages)
+
+    await manager.reportDelivery(deliverySid, {
+      summary: 'Started preview',
+      checks: [],
+      checksMs: 1_000,
+      rule: null,
+      steps: [],
+    })
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    await waitForReportFlush(() => harness.sentMessages.length >= beforeMessages + 1)
+    expect(harness.sentMessages.length).toBe(beforeMessages + 1)
+    expect(harness.sentMessages[beforeMessages]!.text).toContain('npm run dev')
+  })
+
 })

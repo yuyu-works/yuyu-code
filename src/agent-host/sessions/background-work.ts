@@ -125,6 +125,7 @@ export function inspectIdleWorkActivity(
     lingeringBackgroundTasks: [],
   }
   if (deps.stopped || live.closing || live.removing) return fallback
+  if (live.stopped || live.record.lastTurn?.reason === 'cancelled') return fallback
   if (live.thread.session.status !== 'ready' || live.turn !== null || live.agentTurn) {
     return fallback
   }
@@ -163,7 +164,7 @@ export function inspectIdleWorkActivity(
     idleBackgroundOnly: true,
     lastActivityAt: live.record.lastTurn?.endedAt ?? live.record.updatedAt,
     segmentEntryId: inspected.segmentEntryId,
-    hasFinalReply: true,
+    hasFinalReply: inspected.hasFinalReply,
     hasActiveForegroundTool: false,
     hasBlockingWait: false,
     waitingBackground: false,

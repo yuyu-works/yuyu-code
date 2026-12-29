@@ -1242,3 +1242,145 @@ describe('archive, delete, and cleanup stay blocked while daemon services run', 
   })
 })
 
+describe('stopped/cancelled turns, real hasFinalReply, and workflow tasks in workActivity', () => {
+  it('suppresses idleBackgroundOnly when the session was stopped or its last turn was cancelled', async () => {
+    const { sessions, work, target } = await startBotWork({
+      agentId: 'claude-code',
+      reportsBack: true,
+    })
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'agent',
+            id: 'a-c',
+            markdown: 'Partial reply',
+            attachments: [],
+            streaming: false,
+          },
+        },
+      ],
+      effects: [
+        { kind: 'tasks', tasks: [runningTask({ id: 'bg-1', title: 'pnpm build' })] },
+        { kind: 'backgroundRunning', running: true, listed: true },
+      ],
+    })
+    await sessions.cancel(work.sessionId)
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+    expect(sessions.summary(work.sessionId).workPending).toBe(true)
+    const snap = sessions.workActivity(work.sessionId)
+    expect(snap?.idleBackgroundOnly).toBeFalsy()
+    expect(snap?.hasFinalReply).toBe(false)
+  })
+
+  it('reports hasFinalReply: false when a turn ends with no assistant text after a tool call', async () => {
+    const fake = createConnection(true)
+    const runtime = {
+      agentId: 'claude-code' as const,
+      kettu: false,
+      init: { capabilities: fake.capabilities },
+      connection: fake.connection,
+    }
+    const agents = {
+      has: () => true,
+      isDisabled: () => false,
+      assertEnabled: () => {},
+      name: () => 'Claude Code',
+      runningConfig: () => null,
+      sessionsChanged: () => {},
+      sessionActivityChanged: () => {},
+      restoreConfig: (_agentId: string, config: unknown[]) => config,
+      status: () => ({
+        id: 'claude-code',
+        name: 'Claude Code',
+        capabilities: fake.capabilities,
+        limits: [],
+      }),
+      whileOpening: (_agentId: string, start: Promise<unknown>) => start,
+      runtime: () => runtime,
+      ensureReady: async () => runtime,
+      signedIn: () => {},
+      authRequired: () => {},
+      offersFullAccess: () => true,
+      hasContext: () => false,
+      refreshLimits: async () => {},
+    } as unknown as AgentManager
+    const events = new Proxy({}, { get: () => () => {} }) as unknown as SessionEvents
+    const sessions = new SessionManager({
+      platform: 'darwin',
+      agents,
+      projects: {
+        list: () => [],
+        resolveDirectory: async (folder: string) => folder,
+        add: async () => {},
+      } as unknown as Projects,
+      scratch: { contains: () => false } as unknown as ScratchFolders,
+      file: sessionsFile(dir, () => {}),
+      returned: returnedFile(dir, () => {}),
+      portOpen: () => false,
+      threads: null,
+      reportsDir: path.join(dir, 'reports'),
+      diagnostics: new Diagnostics(),
+      git: () => null,
+      events,
+      settings: () =>
+        ({
+          startModes: {},
+          startedSessions: { working: null, reports: null, unarchived: null },
+        }) as never,
+    })
+    managers.push(sessions)
+    await sessions.load()
+
+    const work = await sessions.createBotWorkSession({
+      projectPath: '/repo',
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Start dev server',
+      title: 'No text reply',
+      level: 'full',
+      worktree: false,
+      bot: {
+        botId: 'bot-1',
+        botName: 'Ops',
+        botHandle: 'ops',
+        role: 'work',
+        requestId: 'req-no-reply',
+      },
+    })
+    await vi.waitFor(() => expect(fake.prompts.length).toBe(1))
+    const prompt = fake.prompts[0]!
+    const target = fake.targets.get(prompt.acpSessionId)!
+    target.apply({
+      patches: [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'tool',
+            id: 't-only',
+            title: 'Bash',
+            toolKind: 'execute',
+            status: 'completed',
+            content: [],
+            locations: [],
+            permission: null,
+            permissionResult: null,
+          },
+        },
+      ],
+      effects: [
+        {
+          kind: 'tasks',
+          tasks: [runningTask({ id: 'bg-only', entryId: 't-only', title: 'npm run dev' })],
+        },
+        { kind: 'backgroundRunning', running: true, listed: true },
+      ],
+    })
+    prompt.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(sessions.summary(work.sessionId).status).toBe('ready'))
+
+    expect(sessions.workActivity(work.sessionId)?.hasFinalReply).toBe(false)
+  })
+
+})

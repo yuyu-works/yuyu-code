@@ -266,9 +266,7 @@ export class WorkStall {
       idleBackgroundOnly && !request.parentRequestId && request.source.kind === 'handoff'
     const alreadyNoticed = monitor.stallNoticed || (isSelfHandoffNotice && monitor.selfStallNoticed)
     const hasPostWorkSignal =
-      idleBackgroundOnly ||
-      (snapshot?.hasFinalReply ?? false) ||
-      monitor.deliveryReportedAt !== null
+      (snapshot?.hasFinalReply ?? false) || monitor.deliveryReportedAt !== null
     if (
       !alreadyNoticed &&
       hasPostWorkSignal &&
@@ -357,7 +355,7 @@ export class WorkStall {
       }
     }
 
-    const hasFinalReply = idleBackgroundOnly || (snapshot?.hasFinalReply ?? false)
+    const hasFinalReply = snapshot?.hasFinalReply ?? false
     const hasDelivery = monitor.deliveryReportedAt !== null
     if (!hasFinalReply && !hasDelivery) return
 
