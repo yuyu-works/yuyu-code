@@ -134,6 +134,25 @@ class RelayTokenValidityTest {
     }
 
     @Test
+    fun aFreshDateAppliesOnlyToTheOrdinaryBatchAndInvalidDatesFallBackToThePhone() = runTest {
+        val date = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+            java.time.Instant.ofEpochMilli(start).atZone(java.time.ZoneOffset.UTC),
+        )
+        clock = start + 2 * hour
+        for (header in listOf(date, "not a date", "")) {
+            val reply = jsonObj("token" to "kr1.test", "expiresAt" to expiry, "validUntil" to start + 12 * hour)
+            val client = AccountService(nowMs = { clock }, fetcher = AccountHttpFetcher {
+                AccountHttpResponse(200, reply.toString().toByteArray(), mapOf("dAtE" to header))
+            })
+            val token = client.relayToken("access")
+            assertEquals(if (header == date) start else clock, token.serverTimeMs)
+            assertEquals(expiry, token.expiresAtMs)
+            assertEquals(start + 12 * hour, token.validUntilMs)
+            assertNull(client.relayToken("access", rd = true).serverTimeMs)
+        }
+    }
+
+    @Test
     fun aNodeTokenCannotStandInForTheMainRelay() {
         val invalid = jsonObj("token" to nodeToken("gz-1"), "expiresAt" to expiry, "validUntil" to expiry)
         assertThrows<AccountServiceException> { runTest { account(invalid).relayToken("access") } }

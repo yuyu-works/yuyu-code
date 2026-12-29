@@ -508,6 +508,8 @@ data class RelayToken(
     /** The tokens one listed node alone takes each, by region id; [token] never goes to a node. */
     val nodeTokens: Map<String, NodeToken> = emptyMap(),
     val validUntilMs: Long? = null,
+    /** Account response time for ordinary extended credentials. Legacy and desktop use wall time. */
+    val serverTimeMs: Long? = null,
 ) {
     val deadlineMs: Long get() = validUntilMs ?: expiresAtMs
     override fun toString(): String = "RelayToken(expiresAtMs=$expiresAtMs, nodes=${nodeTokens.size})"

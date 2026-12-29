@@ -33,6 +33,8 @@ import com.anzhiyu.yuyucode.kit.remote.executeCancellable
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -455,6 +457,7 @@ class AccountService(
     /** 换取仅用于连接 Kettu 中继的短期令牌（`POST /api/v1/relay/token`）。 */
     suspend fun relayToken(accessToken: String, rd: Boolean = false): RelayToken {
         val path = "/api/v1/relay/token"
+        var date: String? = null
         val body = send(
             AccountHttpRequest(
                 url = normalizedBase + path + if (rd) "?rd=1" else "",
@@ -463,6 +466,7 @@ class AccountService(
                 body = ByteArray(0),
             ),
             path = path,
+            onSuccess = { date = it.header("Date") },
         )
         val response = body as? JsonObject ?: throw unexpected(path)
         val token = response.str("token")
@@ -472,14 +476,20 @@ class AccountService(
         ) {
             throw unexpected("/api/v1/relay/token")
         }
-        val now = if (rd) null else nowMs()
+        val now = if (rd) null else date?.let {
+            runCatching { ZonedDateTime.parse(it.trim(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
+                .getOrNull()?.takeIf { time -> time in 1..(Long.MAX_VALUE - RelayToken.MAX_LIFETIME_MS) }
+        } ?: nowMs()
+        val until = now?.let { RelayToken.validUntil(response, expiresAt, it) }
+        val nodes = RelayToken.parseNodeTokens(response["nodeTokens"], now)
         val bodyGroups = AccountReading.parseRelayGroups(response) ?: Relay.relayTokenGroups(token)
         return RelayToken(
             token = token,
             expiresAtMs = expiresAt,
             relayGroups = bodyGroups,
-            nodeTokens = RelayToken.parseNodeTokens(response["nodeTokens"], now),
-            validUntilMs = now?.let { RelayToken.validUntil(response, expiresAt, it) },
+            nodeTokens = nodes,
+            validUntilMs = until,
+            serverTimeMs = now?.takeIf { until != null || nodes.values.any { node -> node.validUntilMs != null } },
         )
     }
 
@@ -614,7 +624,12 @@ class AccountService(
         path = path,
     )
 
-    private suspend fun send(request: AccountHttpRequest, path: String, expectedStatus: Int? = null): JsonElement? {
+    private suspend fun send(
+        request: AccountHttpRequest,
+        path: String,
+        expectedStatus: Int? = null,
+        onSuccess: ((AccountHttpResponse) -> Unit)? = null,
+    ): JsonElement? {
         val headers = LinkedHashMap<String, String>(request.headers.size + 1)
         headers.putAll(request.headers)
         headers["Accept"] = "application/json"
@@ -648,6 +663,7 @@ class AccountService(
             if (response.body.isNotEmpty() && parsed !is JsonObject) {
                 throw unexpected(path)
             }
+            onSuccess?.invoke(response)
             return parsed
         }
         val retryAfterMs = response.header("Retry-After")?.trim()?.toLongOrNull()
