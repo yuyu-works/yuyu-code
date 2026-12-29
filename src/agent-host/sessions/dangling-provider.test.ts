@@ -26,6 +26,7 @@ import type { Projects } from '../projects'
 import { ProviderLibrary } from '../providers/library'
 import { AgentProviderManager } from '../providers/manager'
 import { createHostProviderLibraryPort } from '../providers/port'
+import { ProviderReferences } from '../providers/references'
 import { STORE_VERSION } from '../providers/stored-file'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
@@ -433,7 +434,7 @@ async function createMultiHarness(params?: {
 }
 
 describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
-  it.each(['newer', 'partial', 'lookup failure', 'deleted'])(
+  it.each(['newer', 'partial', 'missing file', 'lookup failure', 'deleted'])(
     '[provider guard] clears a saved Codex binding only after a complete lookup (%s)',
     async (state) => {
       const id = 'saved-session'
@@ -466,15 +467,28 @@ describe('dangling deleted-provider recovery across harnesses (#12785)', () => {
       const dir = await makeTempDir('kettu-provider-list-')
       await mkdir(path.join(dir, 'state'))
       const version = state === 'newer' ? STORE_VERSION + 1 : STORE_VERSION
-      await writeFile(
-        path.join(dir, 'state', 'providers.json'),
-        JSON.stringify({ version, providers: [], partial: state === 'partial' }),
-      )
+      if (state !== 'missing file') {
+        await writeFile(
+          path.join(dir, 'state', 'providers.json'),
+          JSON.stringify({ version, providers: [], partial: state === 'partial' }),
+        )
+      }
       const library = new ProviderLibrary({ userDataPath: dir, saveSecretKey: async () => {} })
       const port = createHostProviderLibraryPort(library)
       h.agentProviders.setPort(port)
       await library.load()
       expect(library.listComplete).toBe(state === 'deleted' || state === 'lookup failure')
+      // An old session can still use a provider after the last agent dropped its binding.
+      await new ProviderReferences({
+        providers: () => library.list(),
+        listComplete: () => library.listComplete,
+        trustList: () => library.trustList(),
+        allBound: () => [],
+        sessionRecords: () => h.sessions.allRecords(),
+        unbind: vi.fn(),
+        updates: [],
+        log: vi.fn(),
+      }).start()
       if (state === 'lookup failure') {
         port.getProvider = async () => {
           throw new Error('Lookup unavailable')
