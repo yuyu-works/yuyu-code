@@ -114,5 +114,13 @@
     "kettu-bots",
     "kettu-ssh",
     "kettu-plugins"
+  ],
+  "flatOthers": [
+    "kettu_notes_add",
+    "mcp_kettu_notes_add",
+    "mcp__kettu_notes_add",
+    "kettu_list_sessions, kettu_notes_add",
+    "mcp_kettu_notes_add, kettu: browser_tabs",
+    "kettu.list_sessions, mcp__kettu_notes_add"
   ]
 }
