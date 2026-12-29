@@ -174,6 +174,30 @@ describe('Inbox hand-off receipts', () => {
     expect(useAgentInboxStore.getState().hosts[item.id]).toBeUndefined()
   })
 
+  it('does not retry a legacy answer after another reply during restore', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    let attempts = 0
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') {
+        attempts++
+        return Promise.reject(
+          Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
+        )
+      }
+      if (method === 'sessions.unarchive') {
+        store.receive({ item: answered }, null)
+        return Promise.resolve()
+      }
+      return undefined
+    })
+    await expect(store.answer(item.id, { text: 'My answer' })).rejects.toMatchObject({
+      code: 'unavailable',
+    })
+    expect(attempts).toBe(1)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered)
+  })
+
   it('keeps an item reopened before the old answer succeeds', async () => {
     const store = useAgentInboxStore.getState()
     store.receive({ item }, null)

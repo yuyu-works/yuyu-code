@@ -204,6 +204,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       (sessionArchived(useSessionsStore.getState().byId, prev.sessionId) ||
         prev.sessionArchived === true),
     )
+    let rollback = prev
     let optimistic: AgentInboxItem | undefined
     if (prev) {
       const at = Date.now()
@@ -300,6 +301,21 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         } catch {
           throw firstErr
         }
+        // Restoring may itself refresh the open item. Never retry an answer
+        // against a removed item, a different session or a winning reply.
+        const latest = get().byId[id]
+        if (
+          !latest ||
+          get().hosts[id] !== hostId ||
+          latest.sessionId !== prev.sessionId ||
+          (latest !== optimistic && latest.status !== 'open')
+        ) {
+          throw firstErr
+        }
+        if (latest !== optimistic) {
+          optimistic = latest
+          rollback = undefined
+        }
         ;({ item } = await callAnswer())
       }
       if (current()) {
@@ -311,8 +327,8 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       if (current() && errorCode(caught) === 'conflict') {
         await get().load(hostId)
       }
-      if (prev && current()) {
-        set((state) => applyAgentInboxEvent(state, hostId, { item: prev }))
+      if (rollback && current()) {
+        set((state) => applyAgentInboxEvent(state, hostId, { item: rollback }))
       }
       throw caught
     }
