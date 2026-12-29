@@ -2104,9 +2104,12 @@ describe('returning to a reading position from a kept page', () => {
       )
       const view = render(body)
       const input = () => view.container.querySelector('textarea')!
+      const sendButton = () =>
+        view.container.querySelector<HTMLButtonElement>(
+          '[data-preview-chat-send], [data-diff-ask-send]',
+        )!
       const send = () => {
-        const selector = '[data-preview-chat-send], [data-diff-ask-send]'
-        fireEvent.click(view.container.querySelector(selector)!)
+        fireEvent.click(sendButton())
       }
       const edit = (value: string) => fireEvent.change(input(), { target: { value } })
       const request = () => refreshes.findLast(({ method }) => method === 'sessions.queue')!
@@ -2114,7 +2117,7 @@ describe('returning to a reading position from a kept page', () => {
         view.rerender(<></>)
         view.rerender(body)
       }
-      return { input, send, edit, request, reopen, onSent }
+      return { input, sendButton, send, edit, request, reopen, onSent }
     }
 
     it.each(['New question', 'Continue'])(
@@ -2190,6 +2193,27 @@ describe('returning to a reading position from a kept page', () => {
         await act(async () => retry.answer({ itemId: null }))
         await act(async () => receipt.answer({ sent: true }))
         expect(bar.input().value).toBe('')
+      },
+    )
+
+    it.each(['preview', 'diff'] as const)(
+      'keeps the %s send button busy and sends once after reopening while in flight',
+      async (kind) => {
+        const bar = editor(kind)
+        bar.edit('In flight')
+        bar.send()
+        const sends = () => refreshes.filter(({ method }) => method === 'sessions.queue')
+        expect(sends()).toHaveLength(1)
+        const first = bar.request()
+        bar.reopen()
+        const button = bar.sendButton()
+        expect(button.disabled).toBe(true)
+        expect(button.getAttribute('aria-busy')).toBe('true')
+        fireEvent.click(button)
+        expect(sends()).toHaveLength(1)
+        await act(async () => first.answer({ itemId: null }))
+        expect(bar.input().value).toBe('')
+        expect(bar.sendButton().getAttribute('aria-busy')).not.toBe('true')
       },
     )
   })

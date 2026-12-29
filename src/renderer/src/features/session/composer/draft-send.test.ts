@@ -1345,3 +1345,132 @@ describe('prompt stash migration across hosts', () => {
     return { ...entry(id, scope), id: 'mig_fixtureH_' + id }
   }
 })
+
+describe('sendOnce in-flight deduplication', () => {
+  it('reuses the in-flight promise and sends once when the same message is sent again before a reply', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const reply = Promise.withResolvers<{ itemId: string | null }>()
+    const send = vi.fn(() => reply.promise)
+    const first = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    const second = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    const answer = { itemId: 'q1' }
+    reply.resolve(answer)
+    await expect(first).resolves.toBe(answer)
+    await expect(second).resolves.toBe(answer)
+
+    const next = Promise.withResolvers<{ itemId: string | null }>()
+    send.mockImplementationOnce(() => next.promise)
+    const again = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send.mock.calls[1]![0]).not.toBe(send.mock.calls[0]![0])
+    expect(send.mock.calls[1]![1]).toBe(false)
+    next.resolve({ itemId: null })
+    await expect(again).resolves.toEqual({ itemId: null })
+  })
+
+  it('keeps the original request id when retried after a failed unanswered send', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const firstReply = Promise.withResolvers<{ itemId: string | null }>()
+    const calls: { requestId: string; again: boolean }[] = []
+    const send = vi.fn((requestId: string, again: boolean) => {
+      calls.push({ requestId, again })
+      return calls.length === 1 ? firstReply.promise : Promise.resolve({ itemId: 'q2' })
+    })
+    const first = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    const joined = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    expect(calls).toHaveLength(1)
+    firstReply.reject(TIMEOUT)
+    await expect(first).rejects.toBe(TIMEOUT)
+    await expect(joined).rejects.toBe(TIMEOUT)
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's1',
+        sent: ['Explain this', 1],
+        send,
+      }),
+    ).resolves.toEqual({ itemId: 'q2' })
+    expect(calls).toEqual([
+      { requestId: calls[0]!.requestId, again: false },
+      { requestId: calls[0]!.requestId, again: true },
+    ])
+  })
+
+  it('sends immediately when the content or draft revision changes while another send is in flight', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const replies = [
+      Promise.withResolvers<string>(),
+      Promise.withResolvers<string>(),
+      Promise.withResolvers<string>(),
+    ]
+    const ids: string[] = []
+    const send = vi.fn((requestId: string) => {
+      ids.push(requestId)
+      return replies[ids.length - 1]!.promise
+    })
+    const first = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 1],
+      send,
+    })
+    const differentText = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain that', 1],
+      send,
+    })
+    const differentRevision = sendOnce({
+      place: 'diff-ask',
+      hostId: 'other',
+      scope: 's1',
+      sent: ['Explain this', 2],
+      send,
+    })
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(new Set(ids).size).toBe(3)
+    replies[0]!.resolve('a')
+    replies[1]!.resolve('b')
+    replies[2]!.resolve('c')
+    await expect(Promise.all([first, differentText, differentRevision])).resolves.toEqual([
+      'a',
+      'b',
+      'c',
+    ])
+  })
+})
