@@ -98,6 +98,7 @@ import com.anzhiyu.yuyucode.android.ui.files.highlightSingleLine
 import com.anzhiyu.yuyucode.android.ui.main.RegisterTabletWorkbenchHeader
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.main.TabletWorkbenchHeaderAction
+import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.currentPullRequest
 import com.anzhiyu.yuyucode.kit.client.fileDiff
 import com.anzhiyu.yuyucode.kit.client.gitBranches
@@ -555,7 +556,7 @@ fun ChangesPanelScreen(
                                                 unticked = if (isTicked) unticked + file.path else unticked - file.path
                                             },
                                             onOpenDiff = {
-                                                onNavigate(AppRoute.DiffViewer(host.id, projectPath, file.path))
+                                                onNavigate(AppRoute.DiffViewer(host.id, projectPath, file.path, file.oldPath))
                                             },
                                             onDiscardSingle = { discardingFiles = listOf(file) },
                                         )
@@ -995,6 +996,7 @@ fun DiffViewerScreen(
     host: HostModel,
     projectPath: String,
     filePath: String,
+    oldPath: String? = null,
     onBack: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -1014,11 +1016,27 @@ fun DiffViewerScreen(
         allChangedFiles = runCatching { host.client.gitChanges(projectPath) }.getOrDefault(emptyList())
     }
 
+    val currentOldPath = remember(allChangedFiles, currentPath, filePath, oldPath) {
+        resolveDiffViewerOldPath(
+            currentPath = currentPath,
+            initialPath = filePath,
+            initialOldPath = oldPath,
+            changedFiles = allChangedFiles,
+        )
+    }
+
     suspend fun loadDiff(path: String) {
         loading = true
         errorText = null
         runCatchingActive {
-            val raw = host.client.fileDiff(projectPath, path, oldPath = null)
+            val raw = loadDiffViewerFileDiff(
+                client = host.client,
+                projectPath = projectPath,
+                path = path,
+                initialPath = filePath,
+                initialOldPath = oldPath,
+                changedFiles = allChangedFiles,
+            )
             val resolved = withContext(Dispatchers.Default) { raw.resolvePreview() }
             fileDiff = raw
             diffPreview = resolved
@@ -1038,7 +1056,7 @@ fun DiffViewerScreen(
         loading = false
     }
 
-    LaunchedEffect(host.id, projectPath, currentPath) {
+    LaunchedEffect(host.id, projectPath, currentPath, currentOldPath) {
         loadDiff(currentPath)
     }
 
@@ -2933,6 +2951,35 @@ private fun DiffCodeLineRow(
         }
     }
 }
+
+internal fun resolveDiffViewerOldPath(
+    currentPath: String,
+    initialPath: String,
+    initialOldPath: String?,
+    changedFiles: List<ChangedFile>,
+): String? {
+    val match = changedFiles.firstOrNull { it.path == currentPath }
+    if (match != null) return match.oldPath
+    return initialOldPath.takeIf { currentPath == initialPath }
+}
+
+internal suspend fun loadDiffViewerFileDiff(
+    client: HostClient,
+    projectPath: String,
+    path: String,
+    initialPath: String,
+    initialOldPath: String?,
+    changedFiles: List<ChangedFile>,
+): FileDiff = client.fileDiff(
+    projectPath = projectPath,
+    path = path,
+    oldPath = resolveDiffViewerOldPath(
+        currentPath = path,
+        initialPath = initialPath,
+        initialOldPath = initialOldPath,
+        changedFiles = changedFiles,
+    ),
+)
 
 internal fun fileDiffTooLargeMessage(reason: FileDiffTooLargeReason): String = when (reason) {
     FileDiffTooLargeReason.DIFF_TOO_LARGE ->

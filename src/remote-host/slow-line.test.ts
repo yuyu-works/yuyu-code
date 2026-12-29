@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it, vi, type TestContext } from 'vitest'
+import { beforeEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { PortChannel } from '@shared/port-channel'
 import {
   BEAT_MS,
@@ -215,22 +215,25 @@ describe.each([
   { name: 'desktop', make: desktop },
   { name: 'browser', make: browser },
 ])("a slow line to the $name's client", ({ make }) => {
-  it('stays while a long event comes in', { timeout: 20_000 }, async (context) => {
-    // Polling advances the line and its keepalives together. A busy worker must not
-    // turn a pause between frames into silence on this ten-times-faster clock.
-    vi.useFakeTimers()
-    try {
-      const { client, agent, connections } = await connect(context, make)
-      const event = { type: 'test.long', text: longText() }
-      agent.send({ type: 'event', event })
-      await context.expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
-      expect(connections()).toBe(1)
-    } finally {
+  // A busy worker must not turn a pause between frames into silence on this
+  // ten-times-faster line. Advance the line and its keepalives together, including
+  // while awaiting a request. The clock is shared, so these tests run one at a time.
+  beforeEach(({ onTestFinished }) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 5 })
+    onTestFinished(() => {
       vi.useRealTimers()
-    }
+    })
   })
 
-  it.concurrent('lets what is short pass a long answer', { timeout: 20_000 }, async (context) => {
+  it('stays while a long event comes in', { timeout: 20_000 }, async (context) => {
+    const { client, agent, connections } = await connect(context, make)
+    const event = { type: 'test.long', text: longText() }
+    agent.send({ type: 'event', event })
+    await context.expect.poll(() => client.events, { timeout: 10_000 }).toEqual([event])
+    expect(connections()).toBe(1)
+  })
+
+  it('lets what is short pass a long answer', { timeout: 20_000 }, async (context) => {
     const text = longText()
     const short = { type: 'test.short' }
     const { client, connections } = await connect(context, make, (agent, { id }) => {
@@ -243,7 +246,7 @@ describe.each([
     expect(connections()).toBe(1)
   })
 
-  it.concurrent('brings the session on screen first', { timeout: 20_000 }, async (context) => {
+  it('brings the session on screen first', { timeout: 20_000 }, async (context) => {
     const patches = (sessionId: string) => ({
       type: 'session.patches',
       batch: { sessionId, seq: 1, patches: [{ op: 'test', text: base64(randomBytes(3072)) }] },
@@ -260,7 +263,7 @@ describe.each([
     expect(client.events.length).toBeLessThan(128)
   })
 
-  it.concurrent('opens a session before states kept back', { timeout: 20_000 }, async (context) => {
+  it('opens a session before states kept back', { timeout: 20_000 }, async (context) => {
     const snapshot = base64(randomBytes(30 * 1024))
     const { client, agent } = await connect(context, make, (agent, { id }) => {
       agent.send({ type: 'response', id, result: { snapshot } })
@@ -294,7 +297,7 @@ describe.each([
     expect(client.events.slice(first.length)).toEqual(expect.arrayContaining(later))
   })
 
-  it.concurrent('carries a picture once', { timeout: 20_000 }, async (context) => {
+  it('carries a picture once', { timeout: 20_000 }, async (context) => {
     const picture = new Uint8Array(randomBytes(LONG))
     const { client, connections } = await connect(context, make, (agent, { id }) => {
       agent.send({ type: 'response', id, result: { data: picture.slice().buffer } })
@@ -304,7 +307,7 @@ describe.each([
     expect(connections()).toBe(1)
   })
 
-  it.concurrent('carries a long upload once', { timeout: 20_000 }, async (context) => {
+  it('carries a long upload once', { timeout: 20_000 }, async (context) => {
     const { client, connections } = await connect(context, make, (agent, { id, params }) => {
       const { data } = params as { data: ArrayBuffer }
       agent.send({ type: 'response', id, result: digest(new Uint8Array(data)) })
@@ -314,30 +317,26 @@ describe.each([
     expect(connections()).toBe(1)
   })
 
-  it.concurrent(
-    'carries an upload and the long request for it once',
-    { timeout: 20_000 },
-    async (context) => {
-      // As a picture goes, with its thumbnail in the request: its first frame comes a while after
-      // the upload's end.
-      const { client, connections } = await connect(
-        context,
-        make,
-        (agent, { id, params }) => {
-          const { data, thumb } = params as { data: ArrayBuffer; thumb: string }
-          agent.send({ type: 'response', id, result: [digest(new Uint8Array(data)), thumb.length] })
-        },
-        SLOWER,
-      )
-      const data = new Uint8Array(randomBytes(LONG / 2))
-      const thumb = base64(randomBytes(LONG / 4))
-      await expect(client.request('test.upload', { data: data.buffer, thumb })).resolves.toEqual([
-        digest(data),
-        thumb.length,
-      ])
-      expect(connections()).toBe(1)
-    },
-  )
+  it('carries an upload and the long request for it once', { timeout: 20_000 }, async (context) => {
+    // As a picture goes, with its thumbnail in the request: its first frame comes a while after
+    // the upload's end.
+    const { client, connections } = await connect(
+      context,
+      make,
+      (agent, { id, params }) => {
+        const { data, thumb } = params as { data: ArrayBuffer; thumb: string }
+        agent.send({ type: 'response', id, result: [digest(new Uint8Array(data)), thumb.length] })
+      },
+      SLOWER,
+    )
+    const data = new Uint8Array(randomBytes(LONG / 2))
+    const thumb = base64(randomBytes(LONG / 4))
+    await expect(client.request('test.upload', { data: data.buffer, thumb })).resolves.toEqual([
+      digest(data),
+      thumb.length,
+    ])
+    expect(connections()).toBe(1)
+  })
 })
 
 /** What is left of a line of 350 ms and 15 to 20% loss: a full frame takes it 13 s. */
