@@ -292,6 +292,12 @@ export const PromptStashControl = memo(function PromptStashControl({
         open={open}
         onOpenChange={(next, details) => {
           if (next) return show()
+          // Removing the focused confirmation button can report a late focus-out even
+          // though focus is already back inside the menu.
+          if (details.reason === 'focus-out' && popup.current?.contains(document.activeElement)) {
+            details.cancel()
+            return
+          }
           if (details.reason === 'escape-key' && confirming) {
             details.cancel()
             popup.current?.focus({ preventScroll: true })

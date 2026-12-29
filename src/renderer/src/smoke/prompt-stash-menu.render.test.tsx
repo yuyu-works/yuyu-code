@@ -253,6 +253,11 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
       expect(screen.queryByText(question)).toBeNull()
       expect(screen.getAllByRole('listitem')).toHaveLength(saved.length)
       expect(texts()).toEqual(saved)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape', code: 'Escape' })
+      await settle()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      fireEvent.click(button(question))
+      await settle()
 
       fireEvent.click(clear())
       fireEvent.click(button(i18n.t('common:actions.cancel')))
