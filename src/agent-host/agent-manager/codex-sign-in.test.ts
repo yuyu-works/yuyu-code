@@ -47,6 +47,8 @@ interface Options {
   before?: AgentAccount
   /** A session is in a turn, so its process may not be replaced. */
   busy?: boolean
+  /** Pause the replacement process before it reports its account. */
+  beforeSecondAccount?: () => Promise<void>
   /** How many times a process without an account still says so after a login. */
   late?: number
   /** How many times a process started after the login fails to read its account. */
@@ -79,7 +81,7 @@ async function codex(options: Options = {}) {
     reads: { limits: true },
     connect: (_transport, { hooks }) => {
       const own = { account: state.stored, late: 0 }
-      processes.push(own)
+      const launch = processes.push(own)
       const readAuthStatus = async () => {
         if (state.failing > 0) {
           state.failing--
@@ -87,6 +89,7 @@ async function codex(options: Options = {}) {
         }
         if (own.account === NONE && own.late-- <= 0) own.account = state.stored
         events.push(`read ${own.account.email ?? own.account.kind}`)
+        if (launch === 2 && options.beforeSecondAccount) await options.beforeSecondAccount()
         hooks.account(own.account)
         await state.onRead(own.account)
       }
@@ -288,6 +291,45 @@ it('says another account waits for the busy session, then has it', async () => {
   await vi.waitFor(() => expect(c.status()).toEqual(signedInAs(GRACE)))
   expect(c.agents.status('codex').signInPending).toBeUndefined()
   expect(c.logs).toEqual([])
+})
+
+it('refuses removal until the replacement process reports its account', async () => {
+  const before = { ...ADA, id: 'ada' }
+  const after = { ...GRACE, id: 'grace' }
+  const reading = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const c = await codex({
+    before,
+    busy: true,
+    beforeSecondAccount: () => {
+      reading.resolve()
+      return resume.promise
+    },
+  })
+  const dir = await tempFolder('codex-removal-')
+  const settings = await SettingsStore.load(dir)
+  settings.update({ agents: { codex: { enabled: true } } })
+  const folders = new AgentFolders(settings, dir, vi.fn())
+  await c.signIn(after)
+  expect(c.status().waits).toBe(true)
+  c.state.busy = false
+  c.agents.sessionsChanged('codex')
+  try {
+    await reading.promise
+    expect(c.launches()).toBe(2)
+    expect(c.status().waits).toBe(false)
+    expect(c.agents.status('codex')).toMatchObject({ registered: true, account: { id: before.id } })
+    await expect(folders.remove('codex', false, before.id, () => c.agents.list())).rejects.toThrow(
+      /confirm again/i,
+    )
+    expect(settings.get().agents.codex?.enabled).toBe(true)
+    expect(c.agents.status('codex').signInPending).toBe(true)
+  } finally {
+    resume.resolve()
+  }
+  await vi.waitFor(() => expect(c.status()).toEqual(signedInAs(after)))
+  expect(c.agents.status('codex').account?.id).toBe(after.id)
+  expect(c.agents.status('codex').signInPending).toBeUndefined()
 })
 
 it('replaces the process once, also when a new session starts the next one meanwhile', async () => {
