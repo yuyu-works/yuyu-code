@@ -691,3 +691,60 @@ test('GitSheets, NewBotPage, CloudSyncPage, ModelProvidersPage, SshServersPage, 
   );
   assert.ok(mcpMore && hitDim(mcpMore.attrs, 'width') >= 48 && hitDim(mcpMore.attrs, 'height') >= 48 && mcpMore.attrs.has('accessibilityText'));
 });
+
+test('BrowserLivePage, DeviceViewerPage, TerminalPage, SurfacesPage, and FileEditorPage icon buttons are 48x48 labeled', () => {
+  const br = readEts('pages/BrowserLivePage.ets');
+  for (const [needle, clickNeedle, name] of [
+    ['BackArrow(', 'this.onClose?.()', 'back'],
+    ["'plus'", 'browser.newTab', 'new tab'],
+    ["'chevron-left'", 'browser.goBack', 'go back'],
+    ["'chevron-right'", 'browser.goForward', 'go forward'],
+    ["'refresh'", 'browser.reload', 'reload'],
+  ]) {
+    const btn = [...components(br, 'Row')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `BrowserLivePage ${name}`);
+  }
+
+  for (const file of ['pages/DeviceViewerPage.ets', 'pages/TerminalPage.ets']) {
+    const s = readEts(file);
+    const back = [...components(s, 'Row')].find(
+      n => n.children.includes('BackArrow(') && (n.attrs.get('onClick') ?? '').includes('this.onClose()'),
+    );
+    assert.ok(back && hitDim(back.attrs, 'width') >= 48 && hitDim(back.attrs, 'height') >= 48 && back.attrs.has('accessibilityText'), `${file} back`);
+    const more = [...components(s, 'Row')].find(n => n.attrs.has('bindMenu'));
+    assert.ok(more && hitDim(more.attrs, 'width') >= 48 && hitDim(more.attrs, 'height') >= 48 && more.attrs.has('accessibilityText'), `${file} more`);
+  }
+
+  const sf = readEts('pages/SurfacesPage.ets');
+  for (const [needle, attrKey, attrNeedle, name] of [
+    ['BackArrow(', 'onClick', 'this.onClose?.()', 'back'],
+    ["'refresh'", 'onClick', 'reloadAll(false)', 'refresh'],
+    ["'more'", 'bindMenu', 'terminalTabMenu', 'terminal more'],
+    ["'more'", 'bindMenu', 'deviceTabMenu', 'device more'],
+    ["'plus'", 'onClick', 'addSheetOpen = true', 'add'],
+  ]) {
+    const btn = [...components(sf, 'Row')].find(
+      n => n.children.includes(needle) && (n.attrs.get(attrKey) ?? '').includes(attrNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `SurfacesPage ${name}`);
+  }
+
+  const fe = readEts('pages/FileEditorPage.ets');
+  for (const [needle, clickNeedle, name] of [
+    ["'chevron-up'", 'jumpMatch(-1)', 'prev match'],
+    ["'chevron-down'", 'jumpMatch(1)', 'next match'],
+    ["'close'", 'showFindBar = false', 'close find'],
+    ['BackArrow(', 'showingDiff = false', 'diff back'],
+    ['BackArrow(', 'this.onClose()', 'preview back'],
+  ]) {
+    const btn = [...components(fe, 'Row')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `FileEditorPage ${name}`);
+  }
+});
