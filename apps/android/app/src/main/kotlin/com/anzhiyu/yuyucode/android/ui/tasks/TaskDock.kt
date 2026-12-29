@@ -79,11 +79,8 @@ import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.kit.client.artifactComments
 import com.anzhiyu.yuyucode.kit.client.comment
-import com.anzhiyu.yuyucode.kit.client.markSent
-import com.anzhiyu.yuyucode.kit.client.reply
 import com.anzhiyu.yuyucode.kit.client.resolve
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
-import com.anzhiyu.yuyucode.kit.model.ArtifactComments
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.BlockedReason
 import com.anzhiyu.yuyucode.kit.model.CircuitBreakerKind
@@ -99,7 +96,6 @@ import com.anzhiyu.yuyucode.kit.model.StuckReason
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskView
-import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
 import com.anzhiyu.yuyucode.kit.model.WorkflowOutcome
 import java.text.DateFormat
@@ -1419,9 +1415,11 @@ internal fun TaskCommentsModalSheet(
                         busy = true
                         scope.launch {
                             runCatching {
-                                host.client.reply(document.artifactId, thread.id, body)
-                                replyDraft = ""
-                                replyingToId = null
+                                host.sendOnce.comments.reply(document.artifactId, thread.id, body)
+                                if (replyingToId == thread.id && replyDraft.trim() == body) {
+                                    replyDraft = ""
+                                    replyingToId = null
+                                }
                                 refreshComments()
                             }.onFailure { err ->
                                 onToast(err.message ?: YuyuStrings.t("Something went wrong"))
@@ -1467,7 +1465,7 @@ internal fun TaskCommentsModalSheet(
                                 ),
                                 body = body,
                             )
-                            draft = ""
+                            if (draft.trim() == body) draft = ""
                             refreshComments()
                         }.onFailure { err ->
                             onToast(err.message ?: YuyuStrings.t("Something went wrong"))
@@ -1561,38 +1559,12 @@ internal fun TaskCommentsModalSheet(
                             busy = true
                             scope.launch {
                                 runCatching {
-                                    val prompt = ArtifactComments.prompt(
-                                        artifactId = document.artifactId,
-                                        title = document.title,
-                                        version = document.version,
-                                        threads = pendingThreads,
+                                    val delivered = host.sendOnce.comments.send(
+                                        document.artifactId, document.title, document.version,
+                                        pendingThreads, targetSession.id, onConfirmed = { refreshComments() },
                                     )
-                                    val sentThreadIds = pendingThreads.map { it.id }
-                                    suspend fun arrived() {
-                                        host.client.markSent(document.artifactId, sentThreadIds, targetSession.id)
-                                        refreshComments()
-                                    }
-                                    host.sendOnce.send(
-                                        place = "comments",
-                                        to = targetSession.id,
-                                        sent = listOf(
-                                            ArtifactComments.sent(
-                                                document.artifactId,
-                                                document.title,
-                                                document.version,
-                                                pendingThreads,
-                                            ),
-                                        ),
-                                        arrived = { runCatching { arrived() } },
-                                    ) { requestId ->
-                                        host.client.queue(
-                                            targetSession.id,
-                                            listOf(UserContent.Text(prompt)),
-                                            requestId = requestId,
-                                        )
-                                    }
-                                    arrived()
-                                    onToast(YuyuStrings.t("Sent to the agent"))
+                                    refreshComments()
+                                    if (delivered) onToast(YuyuStrings.t("Sent to the agent"))
                                 }.onFailure { err ->
                                     onToast(host.sendFailureWords(err) ?: YuyuStrings.t("Something went wrong"))
                                 }

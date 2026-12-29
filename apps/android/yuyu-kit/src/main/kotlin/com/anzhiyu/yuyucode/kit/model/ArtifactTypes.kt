@@ -719,6 +719,8 @@ data class ArtifactComment(
     val author: Author,
     val createdAt: Double,
     val body: String,
+    val n: Int? = null,
+    val sentAt: Double? = null,
 ) {
     @Serializable
     data class Author(
@@ -738,9 +740,10 @@ data class CommentThread(
     val resolvedAt: Double? = null,
     val sentAt: Double? = null,
     val sentTo: String? = null,
+    val changedAt: Double? = null,
 ) {
     val isResolved: Boolean get() = resolvedAt != null
-    val isPending: Boolean get() = resolvedAt == null && sentAt == null
+    val isPending: Boolean get() = resolvedAt == null && sentAt == null && changedAt == null
 }
 
 /** 页面上展示的评论图钉定位。 */

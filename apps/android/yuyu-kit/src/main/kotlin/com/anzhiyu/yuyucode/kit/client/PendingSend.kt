@@ -134,6 +134,7 @@ class SendOnce(
     private data class Key(val place: String, val to: String, val message: String)
 
     private val kept = HashMap<Key, PendingSend>()
+    val comments = CommentDelivery(client, scope, wait)
 
     /**
      * Runs [send] with the message's `requestId`. [place] is the control it is sent from, [to] the

@@ -1,0 +1,168 @@
+package com.anzhiyu.yuyucode.kit.client
+
+import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.CommentThread
+import com.anzhiyu.yuyucode.kit.model.ModelJson
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class CommentDeliveryTest {
+    private val first = """{"author":{"person":"a"},"n":4,"createdAt":12,"body":"first"}"""
+    private val later = """{"author":{"person":"a"},"n":8,"createdAt":14,"body":"later"}"""
+    private val old = """{"author":{"person":"a"},"n":0,"createdAt":1,"sentAt":2,"body":"old text"}"""
+    private val answer = """{"author":{"person":"agent","session":"s"},"n":1,"createdAt":3,"body":"answer"}"""
+
+    private fun thread(vararg rows: String): CommentThread = ModelJson.decodeFromString(
+        CommentThread.serializer(),
+        """{"id":"t","anchor":{"version":1,"path":"index.html"},"comments":[${rows.joinToString()}]}""",
+    )
+
+    private var live = thread(first)
+    private val channel = FixtureChannel()
+        .handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live)) }
+        .respondOk("sessions.queue")
+        .respondOk("artifacts.markSent")
+    private val client = HostClient(channel)
+    private val queues get() = channel.recorded.filter { it.method == "sessions.queue" }.map { it.params }
+    private val marks get() = channel.recorded.filter { it.method == "artifacts.markSent" }.map { it.params }
+    private fun JsonObject.text() = getValue("content").jsonArray.single().jsonObject.str("text")!!
+    private suspend fun SendOnce.post(shown: CommentThread = live) =
+        comments.send("doc", "Page", 1, listOf(shown, shown), "s")
+
+    @Test
+    fun `only the selected draft is queued and marked by its stored index and time`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val shown = thread(old, answer, first)
+        live = thread(old, answer, first, later)
+        once.post(shown)
+        val text = queues.single().text()
+        assertTrue(text.contains("first"))
+        assertFalse(text.contains("old text") || text.contains("answer") || text.contains("later"))
+        val scope = marks.single().getValue("sentComments").jsonArray.single().jsonObject
+        assertEquals("t", scope.str("threadId"))
+        assertEquals(buildJsonObject { put("n", 4); put("createdAt", 12) }, scope.getValue("comments").jsonArray.single())
+    }
+
+    @Test
+    fun `mark retry queues only the additional reply even after the other sheet sends`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("artifacts.markSent", "host_offline")
+        repeat(2) { assertTrue(runCatching { once.post() }.isFailure) }
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
+        channel.respondOk("artifacts.markSent")
+        live = thread(first, later)
+        once.post()
+        assertEquals(2, queues.size)
+        assertFalse(queues.last().text().contains("first"))
+        assertTrue(queues.last().text().contains("later"))
+        assertEquals(2, marks.last().getValue("sentComments").jsonArray.single().jsonObject.getValue("comments").jsonArray.size)
+        val stale = live
+        live = live.copy(sentAt = 20.0)
+        once.post(stale)
+        assertEquals(2, queues.size)
+    }
+
+    @Test
+    fun `the two sheets share one send and a local reply waits for a legacy mark`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        live = thread(first.replace("\"n\":4,", ""))
+        val marking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        channel.handle("artifacts.markSent") {
+            marking.complete(Unit)
+            release.await()
+            live = live.copy(sentAt = 22.0)
+            JsonNull
+        }
+        channel.handle("artifacts.reply") { ModelJson.encodeToJsonElement(live) }
+        val shown = live
+        val firstSend = async { once.post(shown) }
+        marking.await()
+        val secondSend = async { once.post(shown) }
+        val reply = async { once.comments.reply("doc", "t", "new reply") }
+        testScheduler.runCurrent()
+        assertTrue(channel.recorded.none { it.method == "artifacts.reply" })
+        release.complete(Unit)
+        firstSend.await()
+        secondSend.await()
+        reply.await()
+        assertEquals(1, queues.size)
+        assertFalse(marks.single().containsKey("sentComments"))
+    }
+
+    @Test
+    fun `a legacy host marks only a reread unchanged thread`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val a = first.replace("\"n\":4,", "")
+        val b = later.replace("\"n\":8,", "")
+        live = thread(a)
+        channel.handle("sessions.queue") {
+            live = thread(a, b)
+            JsonNull
+        }
+        once.post()
+        assertTrue(marks.isEmpty())
+        once.post()
+        assertEquals(2, queues.size)
+        assertFalse(queues.last().text().contains("first"))
+        assertTrue(queues.last().text().contains("later"))
+        assertFalse(marks.single().containsKey("sentComments"))
+    }
+
+    @Test
+    fun `a lost receipt is reconciled before sending a changed selection`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        assertTrue(runCatching { once.post() }.isFailure)
+        live = thread(first, later)
+        channel.respondOk("sessions.queue")
+        once.post()
+        testScheduler.runCurrent()
+        assertEquals(2, queues.size)
+        assertFalse(queues.last().text().contains("first"))
+        assertTrue(queues.last().text().contains("later"))
+    }
+
+    @Test
+    fun `a confirmed missing queue permits a changed retry`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        channel.respondJson("sessions.checkSend", """{"sent":false}""")
+        assertTrue(runCatching { once.post() }.isFailure)
+        live = thread(first, later)
+        channel.respondOk("sessions.queue")
+        once.post()
+        assertEquals(2, queues.map { it.str("requestId") }.toSet().size)
+        assertTrue(queues.last().text().contains("first"))
+        assertTrue(queues.last().text().contains("later"))
+    }
+
+    @Test
+    fun `unknown receipts retain the request identity and malformed reads never mark`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { once.post() }.isFailure)
+        channel.handle("sessions.queue") {
+            channel.respondJson("artifacts.comments", """{"unavailable":true}""")
+            JsonNull
+        }
+        assertTrue(runCatching { once.post() }.isFailure)
+        assertEquals(2, queues.size)
+        assertEquals(1, queues.map { it.str("requestId") }.toSet().size)
+        assertTrue(marks.isEmpty())
+    }
+}
