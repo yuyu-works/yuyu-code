@@ -35399,17 +35399,21 @@ export class SessionManager {
       },
     ])
     this.maybeAppendFileAccessFallback(live, stopReason)
-    this.noticeMcp(live, stopReason)
+    this.noticeMcp(live, stopReason, turn)
     void this.worktrees.tellLinkedAgents(live.record)
     return id
   }
 
-  private noticeMcp(live: Live, stopReason: StopReason | null): void {
+  private noticeMcp(live: Live, stopReason: StopReason | null, turn?: Turn): void {
     if (live.closing || this.stopped || live.record.origin === 'subagent') return
-    if (this.mcpBridgeFallback.noteTurnEndedForLive(live, stopReason, this.deps)) {
+    const discussing =
+      turn &&
+      live.record.origin === 'task' &&
+      this.deps.task?.current?.discussing?.(live.id, this.turnAnswer(live, turn))
+    if (!discussing && this.mcpBridgeFallback.noteTurnEndedForLive(live, stopReason, this.deps)) {
       void this.dropPreparedFor(live.record.agentId)
     }
-    const fellBackToStdio = this.mcpBridgeFallback.didSessionFallBack(live.id)
+    const fellBackToStdio = !discussing && this.mcpBridgeFallback.didSessionFallBack(live.id)
     for (const notice of mcpNotices(live, stopReason, this.deps, { fellBackToStdio })) {
       const entry = { kind: 'notice' as const, id: this.nextId(live), ...notice }
       this.emit(live, [
@@ -36402,7 +36406,7 @@ export class SessionManager {
       !cancelled &&
       !error &&
       !live.stepStructuredReport &&
-      this.mcpBridgeFallback.didSessionFallBack(live.id)
+      this.mcpBridgeFallback.didSessionFallBack(live.id, this.deps.mcp?.hasConnected?.(live.id))
     const effectiveError =
       error ||
       (mcpDisconnected
@@ -44114,9 +44118,10 @@ export class SessionManager {
       return true
     }
     const record = this.recordOf(sessionId)
+    // A tool-given step name also locks out generated titles. The tool may still revise it.
     if (
       record.customTitle !== undefined ||
-      (record.origin === 'task' && record.task?.titleLocked)
+      (record.origin === 'task' && record.task?.titleLocked && record.titleSource !== 'given')
     ) {
       return false
     }
@@ -46530,9 +46535,12 @@ export class SessionManager {
     // Invalidate any in-flight report microtasks and drop already-queued completion reports for
     // stopped sessions so a late report cannot wake the caller after `stop_session`.
     const stoppedRetries = new Set<string>()
+    const droppedReports = new Set<string>()
     for (const id of stoppedSessionIds) {
       if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
+      const child = this.live.get(id)?.record ?? this.records.get(id)
+      for (const report of child?.pendingIdleReports ?? []) droppedReports.add(report.starterId)
       this.idleReports.clearForStop(id)
     }
     const starterIds = new Set<string>()
@@ -46542,17 +46550,20 @@ export class SessionManager {
       if (itemLive?.turn) {
         for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
           starterIds.add(target.starterId)
+          droppedReports.add(target.starterId)
         }
       }
     }
     for (const starterId of starterIds) {
-      this.dropPendingReports(starterId, stoppedSessionIds, null)
+      if (this.dropPendingReports(starterId, stoppedSessionIds, null)) droppedReports.add(starterId)
     }
 
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
     for (const item of [...childSessionRecords, record]) {
-      clearedQueue += this.clearQueuedForStop(item.id, options.keepOwnQueued)
+      const cleared = this.clearQueuedForStop(item.id, options.keepOwnQueued)
+      if (cleared && item.startedBy) droppedReports.add(item.startedBy)
+      clearedQueue += cleared
     }
 
     const needsDetach = new Set<string>()
@@ -46675,6 +46686,10 @@ export class SessionManager {
       this.refreshRelease(targetLive)
     }
 
+    // Suppressed reports skip the usual turn-end callback. Recheck once after the whole cascade.
+    for (const id of droppedReports) {
+      if (!stoppedSessionIds.has(id)) this.notifyDroppedRoutineReport(id)
+    }
     stoppedTurn ||= stoppedRetries.has(sessionId)
     const alreadyIdle =
       !stoppedTurn &&

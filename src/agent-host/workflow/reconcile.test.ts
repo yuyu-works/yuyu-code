@@ -4,7 +4,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { AgentManager } from '../agents'
@@ -102,6 +102,7 @@ async function createEngineHarness(options?: {
   summaries?: Map<string, SessionSummary>
   liveSessions?: Set<string>
   existingWorktrees?: Set<string>
+  folderExists?: (record: WorktreeRecord) => Promise<boolean>
   onSend?: TaskSessions['send']
   createWorktree?: NonNullable<TaskEngineDeps['worktrees']>['create']
   load?: boolean
@@ -221,7 +222,7 @@ async function createEngineHarness(options?: {
         existingWorktrees.delete(record.path)
         return { removed: true }
       },
-      folderExists: async (record) => existingWorktrees.has(record.path),
+      folderExists: options?.folderExists ?? (async (record) => existingWorktrees.has(record.path)),
     },
     git,
     documents: {
@@ -265,6 +266,290 @@ async function createEngineHarness(options?: {
     settle,
   }
 }
+
+async function startBuild(h: Awaited<ReturnType<typeof createEngineHarness>>) {
+  const task = await h.engine.start({
+    workflowId: 'ship-fix',
+    projectPath: '/repo',
+    text: 'Build in the task worktree',
+    agentId: 'claude-code',
+    options: {},
+  })
+  await h.settle()
+  return h.store.get(task.id)!
+}
+
+describe('worktree availability while a step runs', () => {
+  it.each(['running', 'awaiting_permission'] as const)(
+    'keeps the original %s step bound when its drive briefly disappears',
+    async (status) => {
+      const h = await createEngineHarness()
+      const task = await startBuild(h)
+      const sid = task.rounds[0]!.sessionId!
+      const folder = task.lanes[0]!.worktree!.path
+      h.summaries.set(sid, {
+        ...h.summaries.get(sid)!,
+        status,
+        permissionCount: status === 'awaiting_permission' ? 1 : 0,
+      })
+      h.existingWorktrees.delete(folder)
+      await h.engine.reconcileAbandonedRounds()
+      await h.settle()
+      h.existingWorktrees.add(folder)
+      expect(h.engine.get(task.id).rounds[0]).toMatchObject({ state: 'working', sessionId: sid })
+      expect(h.store.get(task.id)!.lanes[0]!.state).toBe('open')
+      const result = await h.engine.report(sid, {
+        outcome: 'Done',
+        note: 'The drive is back.',
+        artifactId: null,
+      })
+      expect(result.accepted).toBe(true)
+    },
+  )
+
+  it('rechecks a missing worktree before retry and reuses the remounted folder', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    const folder = task.lanes[0]!.worktree!.path
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    h.existingWorktrees.delete(folder)
+    await h.engine.reconcileAbandonedRounds()
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('stuck')
+    h.existingWorktrees.add(folder)
+    await h.engine.retry(task.id, 'build', null)
+    await h.settle()
+    const view = h.engine.get(task.id)
+    expect(view.worktreePath).toBe(folder)
+    expect(view.rounds.at(-1)?.state).toBe('working')
+  })
+})
+
+describe('background worktree reconciliation', () => {
+  it('shares one slow probe without delaying reads of another task', async () => {
+    const gate = Promise.withResolvers<boolean>()
+    let slowPath = ''
+    let probes = 0
+    const h = await createEngineHarness({
+      folderExists: async (record) => {
+        if (record.path !== slowPath) return true
+        probes++
+        return gate.promise
+      },
+    })
+    const slow = await startBuild(h)
+    const other = await startBuild(h)
+    slowPath = slow.lanes[0]!.worktree!.path
+    const seen: string[] = []
+    const read = async () => {
+      await h.engine.syncCircuitBreakers()
+      seen.push(h.engine.get(other.id).id)
+    }
+    const reads = Promise.all([read(), read()])
+    try {
+      await h.settle()
+      expect(seen).toEqual([other.id, other.id])
+      expect(probes).toBe(1)
+    } finally {
+      gate.resolve(true)
+      await reads
+      await h.settle()
+    }
+  })
+
+  it('finishes boot while a worktree probe is still pending', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    h.engine.close()
+    const gate = Promise.withResolvers<boolean>()
+    const again = await createEngineHarness({
+      storeInitial: [task],
+      liveSessions: h.sessions,
+      summaries: h.summaries,
+      folderExists: () => gate.promise,
+      load: false,
+    })
+    let loaded = false
+    const load = again.engine.load().then(() => {
+      loaded = true
+    })
+    try {
+      await again.settle()
+      expect(loaded).toBe(true)
+    } finally {
+      gate.resolve(true)
+      await load
+      await again.settle()
+    }
+  })
+
+  it('does not apply a delayed disk result to a replacement session', async () => {
+    const gate = Promise.withResolvers<boolean>()
+    const entered = Promise.withResolvers<void>()
+    let slow = false
+    const h = await createEngineHarness({
+      folderExists: async () => {
+        if (!slow) return true
+        entered.resolve()
+        return gate.promise
+      },
+    })
+    const task = await startBuild(h)
+    slow = true
+    const scan = h.engine.reconcileAbandonedRounds()
+    await entered.promise
+    const live = (h.engine as unknown as { tasks: Map<string, TaskRecord> }).tasks.get(task.id)!
+    const summary = h.summaries.get(live.rounds[0]!.sessionId!)!
+    live.rounds[0]!.sessionId = 'replacement'
+    h.sessions.add('replacement')
+    h.summaries.set('replacement', { ...summary, id: 'replacement', status: 'closed' })
+    gate.resolve(false)
+    await scan
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]?.state).toBe('working')
+  })
+})
+
+describe('healthy recovery after repeated host crashes', () => {
+  it('keeps a breaker that trips during the grace period resumable across another crash', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    h.engine.close()
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    task.circuitBreaker = { maxRounds: null, maxDurationMinutes: 1, tripped: null, pausedMs: 0 }
+    const restart = async (stored: TaskRecord) => {
+      const next = await createEngineHarness({
+        storeInitial: [stored],
+        liveSessions: h.sessions,
+        summaries: h.summaries,
+        existingWorktrees: h.existingWorktrees,
+        load: false,
+      })
+      await next.engine.load({ hold: true })
+      return next
+    }
+    const interrupted = await restart(task)
+    interrupted.setNow(task.createdAt + 60_001)
+    await interrupted.engine.syncCircuitBreakers()
+    interrupted.engine.close()
+    const again = await restart(interrupted.store.get(task.id)!)
+    expect(again.sent).toEqual([])
+    await again.engine.extendCircuitBreaker(task.id, { unlimited: true })
+    await again.settle()
+    expect(again.sent.map((entry) => entry.sessionId)).toEqual([sid])
+  })
+
+  it('starts the grace period at readiness and skips a step already retried by hand', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    h.engine.close()
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    const again = await createEngineHarness({
+      storeInitial: [task],
+      liveSessions: h.sessions,
+      summaries: h.summaries,
+      existingWorktrees: h.existingWorktrees,
+      load: false,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await again.engine.load({ hold: true, deferRemote: true })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(again.sent).toEqual([])
+      again.engine.startRemote()
+      await again.engine.retry(task.id, 'build', null)
+      await again.settle()
+      expect(again.sent.map((entry) => entry.sessionId)).toEqual([sid])
+      await vi.advanceTimersByTimeAsync(60_000)
+      await again.settle()
+      expect(again.sent).toHaveLength(1)
+    } finally {
+      again.engine.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not persist a temporary hold across another crash during the grace period', async () => {
+    const h = await createEngineHarness()
+    const task = await startBuild(h)
+    const sid = task.rounds[0]!.sessionId!
+    h.engine.close()
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    const restart = async (stored: TaskRecord) => {
+      const next = await createEngineHarness({
+        storeInitial: [stored],
+        liveSessions: h.sessions,
+        summaries: h.summaries,
+        existingWorktrees: h.existingWorktrees,
+        load: false,
+      })
+      await next.engine.load({ hold: true })
+      return next
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const interrupted = await restart(task)
+      await vi.advanceTimersByTimeAsync(30_000)
+      interrupted.engine.close()
+      const healthy = await restart(interrupted.store.get(task.id)!)
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(interrupted.sent).toEqual([])
+      expect(healthy.sent).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      await healthy.settle()
+      expect(healthy.sent.map((entry) => entry.sessionId)).toEqual([sid])
+      healthy.engine.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('resumes unrelated queued and working steps once while leaving a failed step alone', async () => {
+    const h = await createEngineHarness()
+    const queued = await startBuild(h)
+    const working = await startBuild(h)
+    const failed = await startBuild(h)
+    h.engine.close()
+    const sid = working.rounds[0]!.sessionId!
+    const bad = failed.rounds[0]!.sessionId!
+    h.sessions.delete(queued.rounds[0]!.sessionId!)
+    Object.assign(queued.rounds[0]!, { state: 'queued', sessionId: null, startedAt: null })
+    h.summaries.set(sid, { ...h.summaries.get(sid)!, status: 'closed' })
+    h.summaries.set(bad, { ...h.summaries.get(bad)!, status: 'failed', error: 'Agent exited' })
+    const again = await createEngineHarness({
+      storeInitial: [queued, working, failed],
+      liveSessions: h.sessions,
+      summaries: h.summaries,
+      existingWorktrees: h.existingWorktrees,
+      load: false,
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await again.engine.load({ hold: true })
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(again.sent).toEqual([])
+      expect(again.engine.get(queued.id).rounds[0]?.sessionId).toBeNull()
+      for (const task of [queued, working]) {
+        expect(again.store.get(task.id)?.needing).toBe(task.needing)
+        expect(again.store.get(task.id)?.unread).toBe(task.unread)
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      await again.settle()
+      expect(again.sent.map((entry) => entry.sessionId)).toEqual([sid])
+      expect(again.engine.get(queued.id).rounds[0]?.state).toBe('working')
+      expect(again.engine.get(failed.id).rounds[0]?.state).toBe('stuck')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(again.sent).toHaveLength(1)
+      expect(again.engine.get(queued.id).rounds).toHaveLength(1)
+    } finally {
+      again.engine.close()
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('workflow abandoned round reconciliation (#12888)', () => {
   it('notifies WorkflowEngine when SessionManager.archive archives a step session and freezes elapsed timer', async () => {
@@ -478,13 +763,19 @@ describe('workflow abandoned round reconciliation (#12888)', () => {
       lastTurn: { reason: 'failed', endedAt: 3_000, error: 'Upstream 500' },
     })
 
-    // 2. Delete missingWtTask's worktree on disk while its round is in picking.
+    // yuyu: Explicit removal still ends a live pick. A temporarily absent folder does not.
     const wtTaskRecord = h.store.get(missingWtTask.id)!
     const liveWtTask = (h.engine as unknown as { tasks: Map<string, TaskRecord> }).tasks.get(
       missingWtTask.id,
     )!
     liveWtTask.rounds[0]!.state = 'picking'
-    h.existingWorktrees.delete(wtTaskRecord.lanes[0]!.worktree!.path)
+    const wt = wtTaskRecord.lanes[0]!.worktree!
+    const pickingSid = liveWtTask.rounds[0]!.sessionId!
+    h.summaries.set(pickingSid, {
+      ...h.summaries.get(pickingSid)!,
+      worktree: { ...wt, state: 'removed' },
+    })
+    h.existingWorktrees.delete(wt.path)
 
     h.setNow(15_000)
     await h.engine.reconcileAbandonedRounds()
