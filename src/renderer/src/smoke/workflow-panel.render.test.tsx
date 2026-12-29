@@ -14,12 +14,9 @@ import { TaskInspector } from '@renderer/features/tasks/task-inspector'
 import { learnTaskHost } from '@renderer/lib/host'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
-=======
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import { useThreadsStore, type Replica } from '@renderer/stores/threads'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -158,9 +155,6 @@ describe('completing one of two parallel steps (#9813)', () => {
       from: null,
     } as unknown as TaskView
   }
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-  const panel = (view: TaskView, stepId: string, tab: 'step' | 'needs' = 'step') => (
-=======
   afterEach(() => {
     for (const status of ['done', 'cancelled', 'running']) {
       useTasksStore.getState().removed(`rerun-${status}`)
@@ -296,8 +290,7 @@ describe('completing one of two parallel steps (#9813)', () => {
     guard.expectNoCrash('TaskPage')
   })
 
-  const panel = (view: TaskView, stepId: string) => (
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+  const panel = (view: TaskView, stepId: string, tab: 'step' | 'needs' = 'step') => (
     <TooltipProvider>
       <TaskInspector
         view={view}

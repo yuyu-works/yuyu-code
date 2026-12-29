@@ -17,13 +17,8 @@ export interface CommentSendArtifact {
 
 export interface CommentSendOperation {
   readonly opId: string
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-  /** A switch clears on delivery. Retrying its writeback must still use the original snapshot. */
-  readonly usesBatch: boolean
-=======
   /** Host capabilities can change on reconnect, even between queueing and marking. */
   readonly route: 'legacy' | 'start' | 'queue'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   /** Optional batch id when targeting a host that supports comment batches (`bat_<ulid>`). */
   batchId: string | null
   readonly artifactId: string
@@ -289,11 +284,7 @@ export function createCommentSendCoordinator(
         : null
     return {
       opId: nextOpId(),
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      usesBatch,
-=======
       route,
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       batchId,
       artifactId: artifact.id,
       project: artifact.project,
@@ -309,11 +300,6 @@ export function createCommentSendCoordinator(
     }
   }
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-  async function execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
-    if (operation.usesBatch && transport.startBatch) {
-      let startedBatchId: string | null = operation.batchId
-=======
   function execute(operation: CommentSendOperation): Promise<'sent' | 'drafted'> {
     const key = syncKey(operation.artifactId, operation.target, operation.signature)
     const running = sending.get(key)
@@ -363,7 +349,6 @@ export function createCommentSendCoordinator(
         clearPendingSync(operation)
         return operation.enqueued
       }
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       if (!operation.batchStarted) {
         const scoped = cloneSentComments(operation.sentComments)
         try {
@@ -504,16 +489,6 @@ export function createCommentSendCoordinator(
       } catch (reason) {
         if (operation.unanswered) throw new CommentSendError(operation, 'enqueue', reason)
       }
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      const nextUsesBatch =
-        !!transport.startBatch &&
-        (!transport.formatBatchMessage || operation.commentBatch !== null) &&
-        (transport.supportsBatches?.(operation.artifactId, options.nextTarget) ?? false)
-      const nextBatchId = nextUsesBatch ? (transport.createBatchId?.() ?? null) : null
-      const nextOp: CommentSendOperation = {
-        opId: nextOpId(),
-        usesBatch: nextUsesBatch,
-=======
     }
     if (operation.enqueued === 'sent') return execute(operation)
     if (operation.unanswered && (changed || operation.batchStarted || transport.checkDelivery)) {
@@ -521,12 +496,15 @@ export function createCommentSendCoordinator(
     }
     if (changed) {
       if (artifact && threads?.length) return send(artifact, threads, target, note, allThreads)
-      const route = routeFor(operation.artifactId, target)
+      // Without source threads a legacy snapshot cannot supply a new batch message.
+      const route =
+        transport.formatBatchMessage && !operation.commentBatch
+          ? 'legacy'
+          : routeFor(operation.artifactId, target)
       const nextBatchId = route === 'legacy' ? null : (transport.createBatchId?.() ?? null)
       const nextOp: CommentSendOperation = {
         opId: nextOpId(),
         route,
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
         batchId: nextBatchId,
         artifactId: operation.artifactId,
         project: operation.project,

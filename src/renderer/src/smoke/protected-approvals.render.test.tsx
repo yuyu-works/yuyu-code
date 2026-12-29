@@ -1,11 +1,7 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import type { BotGrantAsk } from '@shared/bots'
-=======
-import type { BotGrantAsk, BotRequest } from '@shared/bots'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import type { ToolEntry } from '@shared/thread'
 import type { CircuitBreakerKind, TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -17,12 +13,8 @@ import { PermissionEntry } from '@renderer/features/session/entries/permission-c
 import { PlanCard } from '@renderer/features/session/entries/plan-card'
 import { SyncDialogsHost } from '@renderer/features/settings/sync-dialogs'
 import { NeedCards } from '@renderer/features/tasks/needs'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-import { applyLanguage, i18n } from '@renderer/lib/i18n'
-=======
 import * as rpc from '@renderer/lib/host'
-import { applyLanguage } from '@renderer/lib/i18n'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useConfigSyncStore, useSyncDialogStore } from '@renderer/stores/config-sync'
@@ -339,7 +331,6 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
     expect(protectedText()).toContain('src/a.ts')
   })
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   it('keeps a cleared retry empty when the protected input is mounted again', async () => {
     const view = {
       id: 'retry-card',
@@ -373,7 +364,32 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       needs: [{ kind: 'person', stepId: 'brief', roundId: 'retry' }],
     } as unknown as TaskView
     const mount = () =>
-=======
+      render(
+        <TooltipProvider>
+          <NeedCards view={view} />
+        </TooltipProvider>,
+      )
+    try {
+      const first = mount()
+      await settle()
+      expect(first.container.querySelector('textarea')).toBeNull()
+      const field = queryInProtected<HTMLTextAreaElement>('textarea')[0]!
+      expect(field.value).toBe('Review this draft')
+      expect(protectedText()).toContain('brief.md')
+      fireEvent.change(field, { target: { value: '' } })
+      fireEvent.click(queryInProtected('button[aria-label="Remove brief.md"]')[0]!)
+      await settle()
+      first.unmount()
+      mount()
+      await settle()
+      expect(queryInProtected<HTMLTextAreaElement>('textarea')[0]!.value).toBe('')
+      expect(protectedText()).not.toContain('brief.md')
+    } finally {
+      cleanup()
+      useTasksStore.getState().clearNeedDraft(view.id, 'person:retry')
+    }
+  })
+
   describe('stopping a workflow paused at a limit', () => {
     const taskId = 'paused-workflow'
 
@@ -410,33 +426,11 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
           },
         ],
       } as unknown as TaskView
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       render(
         <TooltipProvider>
           <NeedCards view={view} />
         </TooltipProvider>,
       )
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-    try {
-      const first = mount()
-      await settle()
-      expect(first.container.querySelector('textarea')).toBeNull()
-      const field = queryInProtected<HTMLTextAreaElement>('textarea')[0]!
-      expect(field.value).toBe('Review this draft')
-      expect(protectedText()).toContain('brief.md')
-      fireEvent.change(field, { target: { value: '' } })
-      fireEvent.click(queryInProtected('button[aria-label="Remove brief.md"]')[0]!)
-      await settle()
-      first.unmount()
-      mount()
-      await settle()
-      expect(queryInProtected<HTMLTextAreaElement>('textarea')[0]!.value).toBe('')
-      expect(protectedText()).not.toContain('brief.md')
-    } finally {
-      cleanup()
-      useTasksStore.getState().clearNeedDraft(view.id, 'person:retry')
-    }
-=======
       await settle()
       const stop = queryInProtected<HTMLButtonElement>('button').find((button) =>
         button.textContent?.startsWith('Stop workflow'),
@@ -481,7 +475,6 @@ describe('Approval surfaces stay isolated inside ProtectedSurface', () => {
       expect(protectedText()).not.toContain('Host unavailable')
       expect(useViewStore.getState().main).toEqual({ kind: 'task', taskId })
     })
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   })
 
   it('wraps PendingGrantAskRow in BotSettings inside ProtectedSurface', async () => {

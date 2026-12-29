@@ -18,11 +18,8 @@ import { useBackLayer } from '@renderer/stores/back-layers'
 import { anchorLabel } from './anchors'
 import {
   CommentSendError,
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   canBindCommentBatch,
-=======
   matchesCommentSend,
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   retrySendOperation,
   sendThreads,
   type CommentsArtifact,
@@ -168,8 +165,10 @@ export function CommentSendControl({
     setSending(true)
     setFailed(null)
     const supportsBatches =
-      failed && (failed.op.enqueued === 'sent' || failed.op.target === target)
-        ? failed.op.usesBatch
+      failed &&
+      (failed.op.enqueued === 'sent' ||
+        matchesCommentSend(failed.op, artifact, chosen, target, note))
+        ? failed.op.route !== 'legacy'
         : canBindCommentBatch(artifact.id, target)
     const run = failed
       ? retrySendOperation(failed.op, {

@@ -13,12 +13,9 @@ import {
   isPlanMode,
   isRankedHarness,
   isTaskPermissionPolicy,
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   modeOptionIdFor,
-=======
-  needsStepDefaultPermissionFallback,
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   narrowTaskPermissionPolicy,
+  needsStepDefaultPermissionFallback,
   normalizeModeAlias,
   permissionModeRank,
   resolveInheritedParentMode,
@@ -390,7 +387,6 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     expect(isTaskPermissionPolicy({ source: 'explicit', level: 'ask', mode: '' })).toBe(false)
   })
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   it.each(['gemini', 'zcode'] as const)(
     'keeps the native %s workflow choice when the host offers no ranked Full access',
     (agentId) => {
@@ -419,7 +415,6 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     },
   )
 
-=======
   it.each(['codebuddy', 'qoder', 'qoder-cn'] as const)(
     'applies the same step cap to saved and new %s modes',
     (agentId) => {
@@ -522,7 +517,6 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     ).toEqual({ mode: { optionId: 'mode', value: 'bypassPermissions' }, fullAccess: true })
   })
 
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   it('resolves workflow step permissions safely across harnesses, Full access limits, and Pi', () => {
     const claudeAuto = captureTaskPermissionFromConfig('claude-code', [
       modeSelect('auto', CLAUDE_CHOICES),

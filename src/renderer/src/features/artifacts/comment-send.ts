@@ -5,19 +5,12 @@ import {
   createCommentSendCoordinator,
   type CommentSendArtifact,
 } from '@shared/artifact-comment-send'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-import type { CommentThread } from '@shared/artifact-comments'
-import type { CommentBatchMessage } from '@shared/artifact-comments'
-import { stagedChoices, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
-import { host } from '@renderer/lib/host'
-import { hasArtifactRecordNow } from './artifact-host'
-=======
 import type { CommentBatchMessage, CommentThread } from '@shared/artifact-comments'
 import { mayHaveArrived } from '@shared/pending-send'
+import { stagedChoices, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
 import { artifactHost, host, hostAt, rawSessionId, sessionHost } from '@renderer/lib/host'
 import { askWhetherSent } from '@renderer/lib/send-once'
 import { hasArtifactRecordNow, whenArtifactHostConnected } from './artifact-host'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import { anchorLabel, commentsPrompt } from './anchors'
 import { threadNumbers } from './comment-threads'
 import { NEW_SESSION, sendToSession } from './send-targets'
@@ -74,20 +67,16 @@ function buildBatchMessage(
   }
 }
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-let activeAllThreads: readonly CommentThread[] | undefined
-
 /** Only the queue RPC binds a comment batch. A staged handoff takes the prompt alone. */
 export function canBindCommentBatch(artifactId: string, target: string): boolean {
   return (
     target !== NEW_SESSION &&
+    artifactHost(artifactId) === sessionHost(target) &&
     hasArtifactRecordNow(artifactId, 'commentBatches') &&
     stagedSwitchTarget(target, stagedChoices(target)) === null
   )
 }
 
-=======
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 const coordinator = createCommentSendCoordinator({
   sendToSession: (project, target, text, requestId, commentBatch, commentScopes) =>
     sendToSession(project, target, text, [], { requestId, commentBatch, commentScopes }),
@@ -103,10 +92,6 @@ const coordinator = createCommentSendCoordinator({
   markSent: (params) => host('artifacts.markSent', params),
   startBatch: (params) => host('artifacts.startCommentBatch', params),
   stopBatch: (params) => host('artifacts.stopCommentBatch', params),
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-  reconcileBatch: (params) => host('artifacts.reconcileCommentBatch', params),
-  supportsBatches: canBindCommentBatch,
-=======
   reconcileBatch: async (params) => {
     try {
       return await host('artifacts.reconcileCommentBatch', params)
@@ -116,11 +101,7 @@ const coordinator = createCommentSendCoordinator({
       return host('artifacts.reconcileCommentBatch', params)
     }
   },
-  supportsBatches: (artifactId, target) =>
-    target !== NEW_SESSION &&
-    artifactHost(artifactId) === sessionHost(target) &&
-    hasArtifactRecordNow(artifactId, 'commentBatches'),
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+  supportsBatches: canBindCommentBatch,
   createBatchId: newBatchId,
   formatBatchMessage: buildBatchMessage,
   formatPrompt: commentsPrompt,
