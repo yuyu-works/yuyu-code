@@ -55,10 +55,10 @@ export function laneOf(state: object | undefined): LaneRemoval | undefined {
   return (state as { [laneKey]?: LaneRemoval } | undefined)?.[laneKey]
 }
 
-/** Preserve path bytes, even for filenames that do not decode as UTF-8. */
+/** Reject undecodable paths instead of comparing replacement characters. */
 function rawPaths(result: ExecResult): Set<string> | null {
-  if (result.failure || !result.stdoutBytes) return null
-  const raw = result.stdoutBytes.toString('latin1')
+  const raw = result.stdout
+  if (result.failure || raw.includes('\uFFFD')) return null
   // With --exit-code, an empty stream is valid only for identical trees.
   if (result.code === 0 && raw === '') return new Set()
   if (result.code !== 1 || !raw.endsWith('\0')) return null
@@ -84,7 +84,7 @@ export async function laneMerged(
 ): Promise<boolean | 'content'> {
   if (!targets.length) return false
   const run = (...args: string[]) =>
-    exec('git', ['--no-replace-objects', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS, bytes: true })
+    exec('git', ['--no-replace-objects', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS })
   const diff = async (from: string, to: string) =>
     rawPaths(
       await run(
@@ -109,7 +109,7 @@ export async function laneMerged(
     '--format=%(refname)%00%(objectname)%00%(symref)%00',
     ...targets,
   )
-  if (!ok(kept) || !kept.stdout.endsWith('\0\n')) return false
+  if (!ok(kept) || kept.stdout.includes('\uFFFD') || !kept.stdout.endsWith('\0\n')) return false
   const candidates = new Map<string, string>()
   for (const line of kept.stdout.slice(0, -1).split('\n')) {
     const fields = line.split('\0')
