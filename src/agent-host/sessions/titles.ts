@@ -2,7 +2,7 @@ import { stripPromptHeaders } from '@shared/prompt-headers'
 import { relatedMessageBody } from '@shared/related-message'
 import { harnessOf, stripLegacyBotContext, type AgentId, type UserContent } from '@shared/thread'
 import { isReservedCodexTitle } from '../codex/mapper'
-import { titleWithoutAhead } from '../session-updates'
+import { isOpenClawKey, titleWithoutAhead } from '../session-updates'
 
 const TITLE_LENGTH = 60
 
@@ -31,9 +31,17 @@ export function sanitizedTitle(title: string | null): string | null {
 /** Factory Droid's default placeholder title sent before a session has a real title. */
 const DROID_PLACEHOLDER_TITLE = 'Start new chat'
 
-/** Whether `title` is Codex's internal `/root` multi-agent node name and must never title a session. */
-export function isIgnoredCodexTitle(agentId: AgentId, title: string | null | undefined): boolean {
-  return harnessOf(agentId) === 'codex' && typeof title === 'string' && isReservedCodexTitle(title)
+export function hasKeyTitles(agentId: AgentId): boolean {
+  const harness = harnessOf(agentId)
+  return harness === 'codex' || harness === 'openclaw'
+}
+
+/** Codex node names and OpenClaw session keys stand in for a missing title. */
+export function isIgnoredAgentTitle(agentId: AgentId, title: string | null | undefined): boolean {
+  if (typeof title !== 'string') return false
+  const harness = harnessOf(agentId)
+  if (harness === 'codex') return isReservedCodexTitle(title)
+  return harness === 'openclaw' && isOpenClawKey(title)
 }
 
 /** Whether `title` is Factory Droid's non-user-set `"Start new chat"` placeholder title. */
@@ -56,5 +64,5 @@ export function isIgnoredUpstreamTitle(
   title: string | null | undefined,
   options?: { byUser?: boolean },
 ): boolean {
-  return isIgnoredCodexTitle(agentId, title) || isIgnoredDroidTitle(agentId, title, options)
+  return isIgnoredAgentTitle(agentId, title) || isIgnoredDroidTitle(agentId, title, options)
 }

@@ -13,6 +13,8 @@ export interface PendingConfig {
 
 export interface ConfigOption {
   id: string
+  /** The current model for display while the agent's catalog is unavailable. */
+  currentModelOnly?: true
   name: string
   description?: string
   nameTemplate?: MessageTemplate

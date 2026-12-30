@@ -4100,6 +4100,42 @@ describe('agent-given session titles', () => {
     await s2.flush()
   })
 
+  it('keeps OpenClaw session keys out of both the live title and the session list', async () => {
+    const agent = titleAgent({ ownTitles: 'sent' })
+    const { sessions } = manager({}, { agents: agent.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'openclaw', projectPath: '/repo' })
+    const initial = await sessions.open(id)
+    const target = agent.targets.get(initial.session.acpSessionId!)!
+    const sendTitle = (title: string) => {
+      target.apply({
+        patches: [{ op: 'session.update', changes: { title } }],
+        effects: [{ kind: 'title', title }],
+      })
+    }
+    const check = async (title: string | null) => {
+      expect((await sessions.snapshot(id)).session.title).toBe(title)
+      expect(sessions.summary(id).title).toBe(title)
+    }
+    for (const key of ['acp-bridge:acp-1', 'agent:main:acp-bridge:acp-1', 'agent:main:main']) {
+      sendTitle(key)
+      await check(initial.session.title)
+    }
+    sendTitle('agent:配置:排查')
+    await check('agent:配置:排查')
+    sendTitle('Investigate the gateway')
+    await check('Investigate the gateway')
+    sendTitle('agent:main:main')
+    await check('Investigate the gateway')
+    sessions.rename(id, 'agent:main:main')
+    sendTitle('Another agent title')
+    expect(sessions.title(id)).toBe('agent:main:main')
+    expect(sessions.summary(id).title).toBe('agent:main:main')
+    sessions.rename(id, null)
+    await check('Investigate the gateway')
+    await sessions.flush()
+  })
+
   it('protects explicit start_session and custom titles from automatic title and self-subagent root overwrites (#5710)', async () => {
     const sent = titleAgent({ ownTitles: 'sent' })
     const { sessions } = manager({}, { agents: sent.agents, settings: titleSettings })
@@ -51331,6 +51367,67 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
     }
   }
 
+  it.each([
+    ['openclaw', 'agent:main:acp-bridge:acp-1', 1],
+    ['openclaw', 'agent:main:acp-bridge:acp-1', 650],
+    ['codex', 'root', 650],
+  ] as const)('recovers the first message for %s %s (%i)', async (agentId, title, count) => {
+    const db = ThreadDb.open(path.join(dir, 'threads-openclaw.db'), log)
+    try {
+      const file = sessionsFile(dir, log)
+      const record = {
+        id: 'old',
+        agentId,
+        acpSessionId: 'acp-1',
+        projectPath: '/repo',
+        title,
+        titleSource: 'agent' as const,
+        createdAt: 1,
+        updatedAt: 1,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user' as const,
+        description: null,
+        branch: null,
+      }
+      file.save({
+        version: 1,
+        sessions: [record, { ...record, id: 'custom', customTitle: record.title }],
+      })
+      await file.flush()
+      db.write(record.id, {
+        head: { acpSessionId: record.acpSessionId, agentId: record.agentId },
+        entries: Array.from({ length: count }, (_, pos) => ({
+          pos,
+          entry: {
+            kind: 'user' as const,
+            id: 'u' + pos,
+            content: [{ type: 'text' as const, text: pos === 0 ? 'Check setup' : 'Continue' }],
+          },
+        })),
+        session: EMPTY_SESSION,
+      })
+      const threads: Partial<ThreadStore> = {
+        ...makeThreadStore(db),
+        pageWindow: async (id, before, options, images, digest) =>
+          db.pageWindow(id, before, options, images, digest),
+      }
+      const { sessions } = manager({}, { threads })
+      await sessions.load()
+      expect(sessions.summary('custom').title).toBe(record.title)
+      const snapshot = await sessions.snapshot(record.id)
+      if (count > 1) expect(snapshot.older).not.toBeNull()
+      expect(snapshot.session.title).toBe('Check setup')
+      expect(sessions.summary(record.id).title).toBe('Check setup')
+      await sessions.flush()
+      const reloaded = manager({}, { threads }).sessions
+      await reloaded.load()
+      expect(reloaded.summary(record.id).title).toBe('Check setup')
+    } finally {
+      db.close()
+    }
+  })
+
   it('never overwrites an existing Codex parent title with root or null when subagents are active and repairs stale root records (#6238)', async () => {
     const server = new FakeAppServer()
     const connection = new CodexConnection(server.transport, {
@@ -51496,12 +51593,16 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
       expect(listed.sessions).toEqual([
         expect.objectContaining({ acpSessionId: 'thread-root-import', title: null }),
       ])
-      const imported = await sessions.importSession({
-        agentId: 'codex',
+      const params = {
+        agentId: 'codex' as const,
         acpSessionId: 'thread-root-import',
         projectPath: '/repo',
-      })
+      }
+      const imported = await sessions.importSession(params)
       expect(imported.title).toBeNull()
+      const again = await sessions.importSession({ ...params, title: '/root' })
+      expect(again.id).toBe(imported.id)
+      expect(again.title).toBeNull()
     } finally {
       connection.close()
       db.close()
