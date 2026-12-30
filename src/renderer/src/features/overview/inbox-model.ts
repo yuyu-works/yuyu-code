@@ -239,11 +239,22 @@ export function shouldIncludeReplicaOnlyWaiting(
 }
 
 /**
- * Reconciles host `sessions.requests` entries with a local thread replica so neither a stale
- * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
- * Replica-only waiting entries are skipped only when the host bucket loaded cleanly for
- * `currentVersion` and the local replica is not fresh.
+ * Whether a specific replica-only waiting entry (absent from the host's `sessions.requests` list)
+ * should be accepted. Once the host bucket loaded cleanly for `currentVersion`, entries inherited
+ * from a pre-reconnect page and still awaiting `sessions.entry` confirmation are excluded while
+ * newly arriving live cards still pass immediately.
  */
+export function shouldIncludeReplicaOnlyEntry(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  replicaFresh: boolean,
+  entryId: string,
+  unverifiedWaiting?: ReadonlySet<string> | null,
+  currentVersion = 0,
+): boolean {
+  if (!isHostRequestsBucketFresh(bucket, currentVersion)) return true
+  return replicaFresh && !unverifiedWaiting?.has(entryId)
+}
+
 const waitingEntriesCache = new WeakMap<ThreadState, readonly ThreadEntry[]>()
 
 /** Cached waiting entries of a `ThreadState`, shared across Overview and Swarm reconciliation. */
@@ -259,11 +270,18 @@ export function waitingEntriesOfState(state: ThreadState): readonly ThreadEntry[
   return out
 }
 
+/**
+ * Reconciles host `sessions.requests` entries with a local thread replica so neither a stale
+ * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
+ * Replica-only waiting entries are skipped when the host bucket loaded cleanly for `currentVersion`
+ * and either the replica is not fresh or the entry is still awaiting pre-reconnect verification.
+ */
 export function reconcileWaitingEntries(
   bucket: WaitingRequestsBucketLike | null | undefined,
   replicaState: ThreadState | null | undefined,
   replicaFresh: boolean,
   currentVersion = 0,
+  unverifiedWaiting?: ReadonlySet<string> | null,
 ): ThreadEntry[] {
   const bucketEntries = bucket?.entries
   const out: ThreadEntry[] = []
@@ -278,8 +296,10 @@ export function reconcileWaitingEntries(
     }
   }
   if (replicaState && shouldIncludeReplicaOnlyWaiting(bucket, replicaFresh, currentVersion)) {
+    const hostFresh = isHostRequestsBucketFresh(bucket, currentVersion)
     for (const entry of waitingEntriesOfState(replicaState)) {
       if (seen.has(entry.id)) continue
+      if (hostFresh && unverifiedWaiting?.has(entry.id)) continue
       seen.add(entry.id)
       out.push(entry)
     }

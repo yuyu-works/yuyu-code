@@ -23,7 +23,7 @@ import {
   isReplicaFresh,
   pickFresherRequestEntry,
   reconcileWaitingEntries,
-  shouldIncludeReplicaOnlyWaiting,
+  shouldIncludeReplicaOnlyEntry,
   sortInboxItems,
   suggestionToInboxItem,
   type InboxEntryItem,
@@ -319,7 +319,13 @@ export function isCurrentBatchRequest(item: InboxEntryItem): boolean {
   const version = inbox.versions[sessionId] ?? 0
   const entry = bucketEntry
     ? pickFresherRequestEntry(bucketEntry, replicaEntry)
-    : shouldIncludeReplicaOnlyWaiting(bucket, isReplicaFresh(replica), version)
+    : shouldIncludeReplicaOnlyEntry(
+          bucket,
+          isReplicaFresh(replica),
+          entryId,
+          replica?.unverifiedWaiting,
+          version,
+        )
       ? replicaEntry
       : undefined
   return (
@@ -376,6 +382,11 @@ export function useInboxRequests(
   const waitingReplicaFresh = useThreadsStore(
     useShallow((s) => waitingSessions.map((summary) => isReplicaFresh(s.replicas[summary.id]))),
   )
+  const waitingReplicaUnverified = useThreadsStore(
+    useShallow((s) =>
+      waitingSessions.map((summary) => s.replicas[summary.id]?.unverifiedWaiting ?? null),
+    ),
+  )
 
   const referencedSessionIds = useMemo(() => {
     const ids = new Set<string>()
@@ -396,6 +407,7 @@ export function useInboxRequests(
         waitingReplicaStates[i],
         waitingReplicaFresh[i] ?? false,
         version,
+        waitingReplicaUnverified[i],
       )) {
         if (entry.kind === 'bot_work_request') {
           const workId = sessionKeyForHost(
@@ -407,7 +419,15 @@ export function useInboxRequests(
       }
     }
     return [...ids]
-  }, [rows, waitingSessions, buckets, versions, waitingReplicaStates, waitingReplicaFresh])
+  }, [
+    rows,
+    waitingSessions,
+    buckets,
+    versions,
+    waitingReplicaStates,
+    waitingReplicaFresh,
+    waitingReplicaUnverified,
+  ])
 
   const referencedSessions = useSessionsStore(
     useShallow((s) => {
@@ -468,6 +488,7 @@ export function useInboxRequests(
         waitingReplicaStates[i],
         waitingReplicaFresh[i] ?? false,
         version,
+        waitingReplicaUnverified[i],
       )) {
         // bot_work tool permissions are handled by the owning Bot or escalated to bot_main;
         // keep only direct non-tool waits (site/app/device/control asks) here.
@@ -556,6 +577,7 @@ export function useInboxRequests(
     versions,
     waitingReplicaStates,
     waitingReplicaFresh,
+    waitingReplicaUnverified,
     suggestionsById,
     referencedSessions,
     rows,

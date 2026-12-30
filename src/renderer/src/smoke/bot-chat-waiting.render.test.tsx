@@ -1481,4 +1481,228 @@ describe('ChatWaitingRow', () => {
     })
     expect(useThreadsStore.getState().replicas[SESSION_ID]?.stale).toBeUndefined()
   })
+
+  for (const arrivalOrder of ['requests-first', 'snapshot-first'] as const) {
+    it(`hides unverified prefix W1 until reread confirms it (${arrivalOrder})`, async () => {
+      const w1: ToolEntry = {
+        kind: 'tool',
+        id: 'w1',
+        title: 'Read file',
+        toolKind: 'read',
+        status: 'pending',
+        content: [],
+        locations: [{ path: '/Users/me/code/app/src/a.ts' }],
+        permission: permission('req-w1'),
+        permissionResult: null,
+      }
+      const boundary: ThreadEntry = {
+        kind: 'agent',
+        id: 'boundary',
+        markdown: 'Checked earlier step.',
+        attachments: [],
+        streaming: false,
+      }
+      const w2 = decisionCardEntry('w2', 'Choose rollout window')
+      const w3 = questionEntry('w3', 'Confirm post-reconnect check?')
+
+      const makeSnap = (
+        entries: ThreadEntry[],
+        seq: number,
+        epoch: string,
+        older: number | null,
+      ): SessionSnapshot => ({
+        session: {
+          id: SESSION_ID,
+          agentId: 'codex',
+          projectPath: '/Users/me/code/app',
+          acpSessionId: null,
+          status: 'awaiting_permission',
+          origin: 'bot_main',
+          parentId: null,
+          title: 'Release thread',
+          commands: [],
+          config: [],
+          usage: null,
+          error: null,
+          turnStartedAt: 1_500,
+          turnStartUsed: null,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+          subagent: null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries,
+        seq,
+        epoch,
+        older,
+        plan: null,
+      })
+
+      const boundaryReread = deferred<ThreadEntry>()
+      const w1Reread = deferred<ThreadEntry>()
+      let requestsReply: () => Promise<RequestsResult> = async () => ({
+        entries: [w1],
+        askedAt: { w1: 1_000 },
+        suggestions: [],
+      })
+      let snapshotReply = async (): Promise<SessionSnapshot> =>
+        makeSnap([w1, boundary], 1, 'epoch-1', 0)
+
+      const baseRequest = BASE_KETTU.agents.request
+      const requestAgents: AgentsApi['request'] = <M extends HostMethod>(
+        method: M,
+        params: HostRequestParams<M>,
+      ): Promise<HostResult<M>> => {
+        if (method === 'sessions.requests') return requestsReply() as Promise<HostResult<M>>
+        if (method === 'sessions.open') return snapshotReply() as Promise<HostResult<M>>
+        if (method === 'sessions.snapshot') return snapshotReply() as Promise<HostResult<M>>
+        if (method === 'sessions.entry') {
+          const id = (params as { entryId?: string }).entryId
+          if (id === 'boundary') return boundaryReread.promise as Promise<HostResult<M>>
+          if (id === 'w1') return w1Reread.promise as Promise<HostResult<M>>
+        }
+        if (method === 'sessions.watch') return Promise.resolve(undefined) as Promise<HostResult<M>>
+        return baseRequest(method, params)
+      }
+      const agentsProxy = new Proxy(BASE_KETTU.agents, {
+        get(target, prop, receiver) {
+          if (prop === 'request') return requestAgents
+          return Reflect.get(target, prop, receiver)
+        },
+      })
+      Object.defineProperty(window, 'kettu', {
+        value: new Proxy(BASE_KETTU, {
+          get(target, prop, receiver) {
+            if (prop === 'agents') return agentsProxy
+            return Reflect.get(target, prop, receiver)
+          },
+        }),
+        configurable: true,
+      })
+
+      const summaryBefore = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+      const w1Item = entryToInboxItem(w1, summaryBefore, 1_000)!
+      expect(w1Item.batchOptions).not.toBeNull()
+
+      useSessionsStore.getState().setAll([summaryBefore])
+      await settle()
+      await focusSession(SESSION_ID)
+      await settle()
+
+      let latest: InboxRequestItem[] = []
+      function InboxAndRow({
+        summary,
+        waitingCount,
+      }: {
+        summary: SessionSummary
+        waitingCount: number
+      }) {
+        latest = useInboxRequests([], 'en')
+        return renderRow({ summary, waitingCount })
+      }
+
+      const view = render(
+        <InboxAndRow summary={summaryBefore} waitingCount={1} />,
+        guard.rootOptions,
+      )
+      await settle()
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w1',
+      ])
+
+      // Reconnect: W1 is on the kept prefix while W2 is on the new page (older: 2); both boundary
+      // and W1 rereads stay suspended.
+      const pendingRequests = deferred<RequestsResult>()
+      const pendingSnapshot = deferred<SessionSnapshot>()
+      requestsReply = () => pendingRequests.promise
+      snapshotReply = () => pendingSnapshot.promise
+      const summaryAfter = makeSummary({ permissionCount: 1, updatedAt: 3_000 })
+
+      act(() => {
+        inboxHostOpened(null)
+        rewatchAll((id) => id === SESSION_ID)
+        useSessionsStore.getState().upsert(summaryAfter)
+      })
+      view.rerender(<InboxAndRow summary={summaryAfter} waitingCount={1} />)
+      await settle()
+
+      if (arrivalOrder === 'requests-first') {
+        await act(async () => {
+          pendingRequests.resolve({ entries: [w2], askedAt: { w2: 2_000 }, suggestions: [] })
+          await settle()
+        })
+        await act(async () => {
+          pendingSnapshot.resolve(makeSnap([w2], 2, 'epoch-2', 2))
+          await settle()
+        })
+      } else {
+        await act(async () => {
+          pendingSnapshot.resolve(makeSnap([w2], 2, 'epoch-2', 2))
+          await settle()
+        })
+        await act(async () => {
+          pendingRequests.resolve({ entries: [w2], askedAt: { w2: 2_000 }, suggestions: [] })
+          await settle()
+        })
+      }
+
+      const replica = useThreadsStore.getState().replicas[SESSION_ID]
+      expect(replica?.status).toBe('ready')
+      expect(replica?.stale).toBeUndefined()
+      expect(replica?.unverifiedWaiting?.has('w1')).toBe(true)
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w2',
+      ])
+      expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('Choose rollout window')
+      expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+
+      // A brand-new real-time card arriving while W1 is still unverified shows immediately.
+      act(() => {
+        receiveBatch({
+          sessionId: SESSION_ID,
+          epoch: 'epoch-2',
+          seq: 3,
+          patches: [{ op: 'entry.add', entry: w3 }],
+        })
+        flushFrame('all')
+      })
+      await settle()
+
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w3',
+        'w2',
+      ])
+      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+
+      // Boundary reread resolves first; W1 stays hidden until its own reread finishes.
+      await act(async () => {
+        boundaryReread.resolve(boundary)
+        await settle()
+      })
+      expect(useThreadsStore.getState().replicas[SESSION_ID]?.unverifiedWaiting?.has('w1')).toBe(
+        true,
+      )
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w3',
+        'w2',
+      ])
+      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+
+      // Once W1's reread confirms W1 is still waiting on the host, it reappears and is batchable.
+      await act(async () => {
+        w1Reread.resolve(w1)
+        await settle()
+      })
+      expect(useThreadsStore.getState().replicas[SESSION_ID]?.unverifiedWaiting).toBeUndefined()
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w1',
+        'w3',
+        'w2',
+      ])
+      expect(isCurrentBatchRequest(w1Item)).toBe(true)
+    })
+  }
 })

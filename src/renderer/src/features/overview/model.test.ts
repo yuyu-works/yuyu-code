@@ -18,6 +18,7 @@ import {
   isReplicaFresh,
   pickFresherRequestEntry,
   reconcileWaitingEntries,
+  shouldIncludeReplicaOnlyEntry,
   shouldIncludeReplicaOnlyWaiting,
   waitingEntriesOfState,
 } from './inbox-model'
@@ -1397,5 +1398,33 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
     expect(reconcileWaitingEntries(null, state, true, 0).map((e) => e.id)).toEqual(['dec-1'])
     expect(reconcileWaitingEntries(null, state, true, 0).map((e) => e.id)).toEqual(['dec-1'])
     expect(orderReads).toBe(1)
+  })
+
+  it('excludes unverified pre-reconnect waiting entries while allowing live cards and RPC fallbacks', () => {
+    const w1 = { kind: 'decision', id: 'w1', status: 'waiting' } as unknown as ThreadEntry
+    const w2 = { kind: 'decision', id: 'w2', status: 'waiting' } as unknown as ThreadEntry
+    const w3 = { kind: 'decision', id: 'w3', status: 'waiting' } as unknown as ThreadEntry
+    const state = {
+      order: ['w1', 'w2', 'w3'],
+      byId: { w1, w2, w3 },
+    } as never
+    const freshBucket = { entries: [w2], loaded: true, error: null, version: 1 }
+    const failedBucket = { entries: [], loaded: true, error: 'timeout', version: 1 }
+    const unverified = new Set(['w1'])
+
+    expect(shouldIncludeReplicaOnlyEntry(freshBucket, true, 'w1', unverified, 1)).toBe(false)
+    expect(shouldIncludeReplicaOnlyEntry(freshBucket, true, 'w3', unverified, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyEntry(failedBucket, true, 'w1', unverified, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyEntry(freshBucket, true, 'w1', undefined, 1)).toBe(true)
+
+    expect(
+      reconcileWaitingEntries(freshBucket, state, true, 1, unverified).map((e) => e.id),
+    ).toEqual(['w2', 'w3'])
+    expect(
+      reconcileWaitingEntries(failedBucket, state, true, 1, unverified).map((e) => e.id),
+    ).toEqual(['w1', 'w2', 'w3'])
+    expect(
+      reconcileWaitingEntries(freshBucket, state, true, 1, undefined).map((e) => e.id),
+    ).toEqual(['w2', 'w1', 'w3'])
   })
 })

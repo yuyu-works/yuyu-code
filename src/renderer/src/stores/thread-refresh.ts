@@ -2,12 +2,15 @@ import {
   isOptimisticSendingId,
   prependEntries,
   threadFromSnapshot,
+  type Patch,
   type SessionSnapshot,
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
+import { classifyMissingKeptEntry, classifyRereadEntry } from '@shared/thread-sync'
 import type { Item } from '@shared/thread-items'
 import { isEntryWaiting } from '@shared/thread-waiting'
+import { errorCode, host } from '@renderer/lib/host'
 import type { HistoryGap, Replica } from './threads'
 
 // Joins the latest page of a thread to what the window had loaded before it, so a refresh asks for
@@ -259,4 +262,167 @@ function mayChange(entry: ThreadEntry): boolean {
     OPEN.has(state) ||
     OPEN.has((outcome as { kind?: unknown } | undefined)?.kind)
   )
+}
+
+/** Marks loaded replicas matching `match` stale and clears stale per-entry unverified marks. */
+export function markStaleReplicas(
+  replicas: Record<string, Replica>,
+  match?: (sessionId: string) => boolean,
+): Record<string, Replica> | null {
+  let next: Record<string, Replica> | null = null
+  for (const [sessionId, replica] of Object.entries(replicas)) {
+    if (!replica.state || (replica.stale && !replica.unverifiedWaiting)) continue
+    if (match && !match(sessionId)) continue
+    next ??= { ...replicas }
+    next[sessionId] = { ...replica, stale: true, unverifiedWaiting: undefined }
+  }
+  return next
+}
+
+/** Removes `entryId` from an `unverifiedWaiting` set, returning undefined when empty. */
+export function dropUnverifiedWaiting(
+  unverified: ReadonlySet<string> | undefined,
+  entryId: string,
+): ReadonlySet<string> | undefined {
+  if (!unverified?.has(entryId)) return unverified
+  if (unverified.size === 1) return undefined
+  const next = new Set(unverified)
+  next.delete(entryId)
+  return next
+}
+
+/** Keeps only unverified waiting ids still present in `state.byId`, or undefined when empty. */
+export function pruneUnverifiedWaiting(
+  unverified: ReadonlySet<string> | undefined,
+  state: ThreadState,
+): ReadonlySet<string> | undefined {
+  if (!unverified?.size) return undefined
+  let next: Set<string> | null = null
+  for (const id of unverified) {
+    if (id in state.byId) continue
+    next ??= new Set(unverified)
+    next.delete(id)
+  }
+  if (!next) return unverified
+  return next.size > 0 ? next : undefined
+}
+
+/** Clears waiting ids confirmed or removed by `patches`, keeping identity when unchanged. */
+export function updateUnverifiedWaitingFromPatches(
+  unverified: ReadonlySet<string> | undefined,
+  patches: readonly Patch[],
+  state: ThreadState,
+): ReadonlySet<string> | undefined {
+  if (!unverified?.size) return undefined
+  let next: Set<string> | null = null
+  const drop = (id: string): void => {
+    if (!(next ?? unverified).has(id)) return
+    next ??= new Set(unverified)
+    next.delete(id)
+  }
+  for (const patch of patches) {
+    if (patch.op === 'thread.reset') return undefined
+    if (patch.op === 'entry.add') drop(patch.entry.id)
+    else if (
+      patch.op === 'entry.update' ||
+      patch.op === 'entry.appendText' ||
+      patch.op === 'entry.appendOutput'
+    ) {
+      drop(patch.id)
+    }
+  }
+  return pruneUnverifiedWaiting(next ?? unverified, state)
+}
+
+const MAX_REREAD_RETRIES = 3
+
+export interface RereadKeptHost {
+  isCurrent(): boolean
+  readReplica(): Replica | undefined
+  writeReplica(replica: Replica): void
+  flushFrame(): void
+  onFailed(error: unknown): void
+  onDropBefore(): void
+  onRefetchWhole(): void
+}
+
+/**
+ * Reads again, one by one, entries kept from an earlier page. Clears each verified id from
+ * `replica.unverifiedWaiting` once confirmed by the host or removed by a patch.
+ */
+export async function runRereadBatch(
+  sessionId: string,
+  unsure: Set<string>,
+  pageEntryId: string,
+  batch: string[],
+  io: RereadKeptHost,
+): Promise<void> {
+  let retries = 0
+  for (let left = MAX_REREADS; left > 0 && batch.length && io.isCurrent(); left--) {
+    const entryId = batch[0]!
+    const held = io.readReplica()
+    const before = held?.state?.byId[entryId]
+    if (!before) {
+      unsure.delete(batch.shift()!)
+      if (held?.unverifiedWaiting?.has(entryId)) {
+        io.writeReplica({
+          ...held,
+          unverifiedWaiting: dropUnverifiedWaiting(held.unverifiedWaiting, entryId),
+        })
+      }
+      retries = 0
+      continue
+    }
+    try {
+      const entry = await host('sessions.entry', { sessionId, entryId })
+      if (!io.isCurrent()) return
+      // The host sends a session's patches before the entry, which has what they changed.
+      io.flushFrame()
+      if (!io.isCurrent()) return
+      const replica = io.readReplica()
+      const action = classifyRereadEntry(before, replica?.state?.byId[entryId], entry)
+      if (action === 'reread' && retries < MAX_REREAD_RETRIES) {
+        retries++
+        continue
+      }
+      unsure.delete(batch.shift()!)
+      retries = 0
+      if (!replica?.state) continue
+      const unverifiedWaiting = dropUnverifiedWaiting(replica.unverifiedWaiting, entryId)
+      if (action === 'apply') {
+        const byId = { ...replica.state.byId, [entryId]: entry }
+        io.writeReplica({ ...replica, state: { ...replica.state, byId }, unverifiedWaiting })
+      } else if (unverifiedWaiting !== replica.unverifiedWaiting) {
+        io.writeReplica({ ...replica, unverifiedWaiting })
+      }
+    } catch (error: unknown) {
+      if (!io.isCurrent()) return
+      const code = errorCode(error)
+      if (code !== 'not_found' && code !== 'unknown_method') {
+        // Keep the unread ids for the next snapshot without retrying a failed batch on a timer.
+        delete rereads.get(sessionId)!.schedule
+        io.onFailed(error)
+        return
+      }
+      io.flushFrame()
+      if (!io.isCurrent()) return
+      const latest = io.readReplica()
+      const action = classifyMissingKeptEntry(latest?.state?.byId, entryId, pageEntryId)
+      if (action === 'drop_before') return io.onDropBefore()
+      if (action === 'refetch_whole') {
+        rereads.delete(sessionId)
+        io.onRefetchWhole()
+        return
+      }
+      // It was taken back just now, which its patch told; those before it are still to be read.
+      unsure.delete(batch.shift()!)
+      if (latest?.unverifiedWaiting?.has(entryId)) {
+        io.writeReplica({
+          ...latest,
+          unverifiedWaiting: dropUnverifiedWaiting(latest.unverifiedWaiting, entryId),
+        })
+      }
+      retries = 0
+    }
+  }
 }

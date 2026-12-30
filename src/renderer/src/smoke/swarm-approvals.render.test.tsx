@@ -1001,4 +1001,159 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     expect(titles).toHaveLength(1)
     expect(titles[0]).toContain('git diff')
   })
+
+  it('hides unverified prefix worker card after reconnect until reread confirms it', async () => {
+    const w1 = makeTool({ id: 'w1', rawInput: 'git status' })
+    const boundary: ThreadEntry = {
+      kind: 'agent',
+      id: 'boundary',
+      markdown: 'Earlier step done.',
+      attachments: [],
+      streaming: false,
+    }
+    const w2 = makeTool({ id: 'w2', rawInput: 'git diff' })
+    const w3 = makeTool({ id: 'w3', rawInput: 'git log -1' })
+
+    const makeWorkerSnap = (
+      entries: ThreadEntry[],
+      seq: number,
+      epoch: string,
+      older: number | null,
+    ): SessionSnapshot => ({
+      session: {
+        id: WORKER_ID,
+        agentId: 'codex',
+        projectPath: PROJECT,
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'subagent',
+        parentId: COORD_ID,
+        title: '@alpha',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_770_000_000_000 - 10_000,
+        turnStartUsed: null,
+        createdAt: 1_770_000_000_000 - 20_000,
+        updatedAt: 1_770_000_000_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch,
+      older,
+      plan: null,
+    })
+
+    let resolveBoundary = null as ((value: ThreadEntry) => void) | null
+    let resolveW1 = null as ((value: ThreadEntry) => void) | null
+    let hostEntries: ThreadEntry[] = [w1]
+    let snapshotSeq = 1
+
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.resolve({
+          entries: hostEntries,
+          askedAt: Object.fromEntries(
+            hostEntries.map((entry, idx) => [entry.id, 1_000 + idx * 100]),
+          ),
+          suggestions: [],
+        })
+      }
+      if (
+        (method === 'sessions.open' || method === 'sessions.snapshot') &&
+        params.sessionId === WORKER_ID
+      ) {
+        return Promise.resolve(
+          snapshotSeq === 1
+            ? makeWorkerSnap([w1, boundary], 1, 'epoch-1', 0)
+            : makeWorkerSnap([w2], 2, 'epoch-2', 2),
+        )
+      }
+      if (method === 'sessions.entry' && params.sessionId === WORKER_ID) {
+        if (params.entryId === 'boundary') {
+          return new Promise<ThreadEntry>((resolve) => {
+            resolveBoundary = resolve
+          })
+        }
+        if (params.entryId === 'w1') {
+          return new Promise<ThreadEntry>((resolve) => {
+            resolveW1 = resolve
+          })
+        }
+      }
+      if (method === 'sessions.watch') return Promise.resolve(undefined)
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+
+    seedSwarm({ [WORKER_ID]: [w1] })
+    useThreadsStore.setState((s) => {
+      const next = { ...s.replicas }
+      delete next[WORKER_ID]
+      return { replicas: next }
+    })
+    await focusSession(WORKER_ID)
+    await settle()
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    // Reconnect: new page has W2 while W1 stays unverified in the kept prefix.
+    hostEntries = [w2]
+    snapshotSeq = 2
+    act(() => {
+      inboxHostOpened(null)
+      rewatchAll((id) => id === WORKER_ID)
+    })
+    await settle()
+
+    const afterReconnect = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterReconnect).toHaveLength(1)
+    expect(afterReconnect[0]).toContain('git diff')
+
+    // A live card arriving during reread shows immediately while W1 remains suppressed.
+    act(() => {
+      receiveBatch({
+        sessionId: WORKER_ID,
+        epoch: 'epoch-2',
+        seq: 3,
+        patches: [{ op: 'entry.add', entry: w3 }],
+      })
+      flushFrame('all')
+    })
+    await settle()
+
+    const withLive = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(withLive).toHaveLength(2)
+    expect(withLive.some((text) => text?.includes('git log -1'))).toBe(true)
+    expect(withLive.some((text) => text?.includes('git status'))).toBe(false)
+
+    // Once boundary and W1 rereads confirm W1 is still waiting, W1 reappears.
+    await act(async () => {
+      resolveBoundary?.(boundary)
+      await settle()
+      resolveW1?.(w1)
+      await settle()
+    })
+
+    const afterConfirm = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterConfirm).toHaveLength(3)
+    expect(afterConfirm.some((text) => text?.includes('git status'))).toBe(true)
+  })
 })

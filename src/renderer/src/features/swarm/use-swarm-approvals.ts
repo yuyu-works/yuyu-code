@@ -356,6 +356,12 @@ export function useSwarmApprovals(
       return waitingIdsKey.split('\0').map((id) => isReplicaFresh(s.replicas[id]))
     }),
   )
+  const threadReplicaUnverified = useThreadsStore(
+    useShallow((s) => {
+      if (!waitingIdsKey) return []
+      return waitingIdsKey.split('\0').map((id) => s.replicas[id]?.unverifiedWaiting ?? null)
+    }),
+  )
 
   // Fetch `sessions.requests` for waiting member sessions that aren't cached yet at the current version.
   useEffect(() => {
@@ -381,6 +387,7 @@ export function useSwarmApprovals(
         threadReplicaStates[i],
         threadReplicaFresh[i] ?? false,
         versions[i] ?? 0,
+        threadReplicaUnverified[i],
       )
       const askedAt = bucket?.askedAt ?? {}
 
@@ -406,7 +413,15 @@ export function useSwarmApprovals(
       }
     }
     return out
-  }, [waitingBindings, buckets, versions, threadReplicaStates, threadReplicaFresh, fallbackTitle])
+  }, [
+    waitingBindings,
+    buckets,
+    versions,
+    threadReplicaStates,
+    threadReplicaFresh,
+    threadReplicaUnverified,
+    fallbackTitle,
+  ])
 
   const memberTurnStartedAt = useMemo(() => {
     const map: Record<string, number> = {}
