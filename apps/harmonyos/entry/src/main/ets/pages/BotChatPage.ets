@@ -2285,6 +2285,10 @@ export struct BotChatPage {
         lang: this.lang(),
         isDark: this.isDark,
         onClose: (): void => { this.quickDispatchOpen = false; },
+        onManageAccess: (): void => {
+          this.quickDispatchOpen = false;
+          this.onOpenSettings(this.hostId, this.botId, 'access');
+        },
         onDispatched: (req: BotRequest): void => {
           const place = req.projectName.length > 0 ? req.projectName : req.targetHostName;
           const msg = req.status === 'queued'

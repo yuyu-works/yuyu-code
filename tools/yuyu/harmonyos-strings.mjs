@@ -773,6 +773,20 @@ function patchCode(source, path) {
     )
     return { text, changed: Number(text !== source) }
   }
+  if (path.endsWith('/BotV2Strings.ets')) {
+    let text = source
+    for (const line of [
+      '  replyModeSilent: string;\n',
+      "  replyModeSilent: 'Silent',\n",
+      "  replyModeSilent: '静默',\n",
+      '  collabBlockExceptions: string;\n',
+      "  collabBlockExceptions: 'Block handoffs from these Bots',\n",
+      "  collabBlockExceptions: '屏蔽以下 Bot 交接任务',\n",
+    ]) {
+      text = text.replace(line, '')
+    }
+    return { text, changed: Number(text !== source) }
+  }
   if (path.endsWith('/WorkflowStrings.ets')) {
     let text = source
     for (const [from, to] of [

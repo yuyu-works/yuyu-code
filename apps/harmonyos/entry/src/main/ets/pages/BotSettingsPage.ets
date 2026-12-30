@@ -3032,34 +3032,36 @@ export struct BotSettingsPage {
 
       // Collaboration & Private mode card
       Column({ space: 0 }) {
-        Row({ space: 10 }) {
-          Column({ space: 2 }) {
-            Text(botV2Strings(this.lang()).acceptHandoffsLabel)
-              .id(this.rowAnchor('others'))
-              .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink);
-            Text(botV2Strings(this.lang()).acceptHandoffsBody)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
+        if (!this.currentCollab().isPrivate) {
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Text(botV2Strings(this.lang()).acceptHandoffsLabel)
+                .id(this.rowAnchor('others'))
+                .fontSize(scaledFont(14, this.store.textSizeIndex))
+                .fontColor(this.palette.ink);
+              Text(botV2Strings(this.lang()).acceptHandoffsBody)
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3);
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            .opacity(this.online() ? 1 : 0.45);
+            HostSwitch({
+              on: this.currentCollab().acceptHandoffs,
+              usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('collab-accept')),
+              palette: this.palette,
+              language: this.lang(),
+              current: (): boolean => this.currentCollab().acceptHandoffs,
+              change: async (v: boolean): Promise<void> => {
+                await this.updateCollab(v, undefined, undefined, 'collab-accept');
+              },
+            });
           }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-          .opacity(this.online() ? 1 : 0.45);
-          HostSwitch({
-            on: this.currentCollab().acceptHandoffs,
-            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('collab-accept')),
-            palette: this.palette,
-            language: this.lang(),
-            current: (): boolean => this.currentCollab().acceptHandoffs,
-            change: async (v: boolean): Promise<void> => {
-              await this.updateCollab(v, undefined, undefined, 'collab-accept');
-            },
-          });
-        }
-        .width('100%')
-        .padding(14);
+          .width('100%')
+          .padding(14);
 
-        Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+          Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
+        }
 
         Row({ space: 10 }) {
           Column({ space: 2 }) {
@@ -3085,6 +3087,7 @@ export struct BotSettingsPage {
             },
           });
         }
+        .id(this.currentCollab().isPrivate ? this.rowAnchor('others') : '')
         .width('100%')
         .padding(14);
 
@@ -3101,12 +3104,10 @@ export struct BotSettingsPage {
           .alignItems(VerticalAlign.Top);
         }
 
-        if (this.peerBots().length > 0) {
+        if (this.currentCollab().isPrivate && this.peerBots().length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Column({ space: 8 }) {
-            Text(this.currentCollab().isPrivate
-              ? botV2Strings(this.lang()).collabAllowExceptions
-              : botV2Strings(this.lang()).collabBlockExceptions)
+            Text(botV2Strings(this.lang()).collabAllowExceptions)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3)
               .width('100%');
