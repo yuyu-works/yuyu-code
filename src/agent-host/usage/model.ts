@@ -142,6 +142,8 @@ export interface ScanContext {
   ownsPath?(file: string): Promise<boolean>
   codexOwner?(sessionId: string): AgentId | undefined
   cursor(id: string): FileCursor | null
+  /** The saved cursor as stored, even when a full rescan hides `cursor()` from the reader. */
+  stored?(id: string): FileCursor | null
   /** Stores a file's new rows, its running totals and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor, totals?: SessionTotals): void
   /** Announces how much this scan will read, once the files are listed. */

@@ -261,6 +261,7 @@ export function startUsageService(
             },
           }),
           cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
+          stored: (id) => store.cursor(id),
           commit: (rows, cursor, totals) => {
             if (store.write(rows, cursor, totals) > 0) changed.call()
           },
@@ -376,6 +377,7 @@ export function startUsageService(
             // Keep the whole account when any old folder is outside the readable set.
             const readableRoots = new Map<AgentId, string[]>()
             for (const id of requestedAccounts) {
+              if (aborted()) return abortOutcome
               const dirs = directories.get(id)
               if (!dirs?.length) {
                 clear.delete(id)
@@ -389,6 +391,7 @@ export function startUsageService(
             }
             if (aborted()) return abortOutcome
             for (const { id, agentId } of cursors) {
+              if (aborted()) return abortOutcome
               if (!clear.has(agentId)) continue
               const cursorKey = await normalize(id)
               if (

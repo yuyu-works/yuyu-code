@@ -1612,6 +1612,11 @@ export const antigravityReader: LogReader = {
     let foundAnyRoot = false
     const pendingDbs: PendingDb[] = []
     const dbSessionsWithUsage = new Set<string>()
+    const sessionKeyOf = (agentId: AgentId, sessionId: string): string => `${agentId}:${sessionId}`
+    const storedCursorFor = (file: string, agentId: AgentId): FileCursor | null => {
+      const saved = (context.stored ?? context.cursor)(file)
+      return saved && saved.agentId === agentId ? saved : null
+    }
 
     // 1. 收集各产品目录下已就绪的 conversations/*.db 文件。
     for (const { agentId, root } of roots) {
@@ -1625,23 +1630,33 @@ export const antigravityReader: LogReader = {
         const match = SESSION_DB_RE.exec(entry.name)
         if (!match?.[1]) continue
         const sessionId = match[1].toLowerCase()
+        const sessionKey = sessionKeyOf(agentId, sessionId)
         const file = path.join(convDir, entry.name)
-        if (!isSqliteReadyForRead(file)) continue
+        const savedCursor = storedCursorFor(file, agentId)
+        if (!isSqliteReadyForRead(file)) {
+          if (cursorHasSteps(savedCursor?.state)) dbSessionsWithUsage.add(sessionKey)
+          continue
+        }
 
         const info = await statSqliteWithWal(file)
-        if (!info) continue
+        if (!info) {
+          if (cursorHasSteps(savedCursor?.state)) dbSessionsWithUsage.add(sessionKey)
+          continue
+        }
         const cursor = context.cursor(file)
         // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
           const prevState = parseConversationCursorState(effectiveCursor?.state)
           if (prevState) {
-            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionId)
+            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionKey)
             continue
           }
         }
         if (failed.waits(file, info)) {
-          if (cursorHasSteps(effectiveCursor?.state)) dbSessionsWithUsage.add(sessionId)
+          if (cursorHasSteps((effectiveCursor ?? savedCursor)?.state)) {
+            dbSessionsWithUsage.add(sessionKey)
+          }
           continue
         }
         pendingDbs.push({
@@ -1686,7 +1701,7 @@ export const antigravityReader: LogReader = {
           if (read !== null) {
             const nextState = parseConversationCursorState(read.state)
             if (read.rows.length > 0 || (nextState !== null && nextState.totalSteps > 0)) {
-              dbSessionsWithUsage.add(item.sessionId)
+              dbSessionsWithUsage.add(sessionKeyOf(item.agentId, item.sessionId))
             }
             context.commit(read.rows, {
               id: item.file,
@@ -1706,8 +1721,11 @@ export const antigravityReader: LogReader = {
         }
         // The transcript may number the same steps differently, so it never stands in for a database
         // that was counted before and only cannot be read right now.
-        if (read === null && cursorHasSteps(item.cursor?.state)) {
-          dbSessionsWithUsage.add(item.sessionId)
+        if (
+          read === null &&
+          cursorHasSteps((item.cursor ?? storedCursorFor(item.file, item.agentId))?.state)
+        ) {
+          dbSessionsWithUsage.add(sessionKeyOf(item.agentId, item.sessionId))
         }
         context.done(item.stat.bytes)
         // Yield between databases so interactive queries can run.
@@ -1728,7 +1746,7 @@ export const antigravityReader: LogReader = {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
         if (!SESSION_UUID_RE.test(entry.name)) continue
         const sessionId = entry.name.toLowerCase()
-        if (dbSessionsWithUsage.has(sessionId)) continue
+        if (dbSessionsWithUsage.has(sessionKeyOf(agentId, sessionId))) continue
 
         const file = path.join(
           brainDir,
