@@ -1730,6 +1730,15 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
   const workspace = o.workspace === true ? (true as const) : undefined
   const reassignedTo = normalizeBotReassignRef(o.reassignedTo)
   const reassignedFrom = normalizeBotReassignRef(o.reassignedFrom)
+  // A hand-off kept only once it ended never stays running.
+  const status = o.status === 'running' ? 'failed' : o.status
+  const dismissedAt =
+    status === 'failed' &&
+    typeof o.dismissedAt === 'number' &&
+    Number.isFinite(o.dismissedAt) &&
+    o.dismissedAt >= 0
+      ? o.dismissedAt
+      : undefined
   return {
     id: o.id,
     fromBotId,
@@ -1738,8 +1747,7 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
     ...(entryId ? { entryId } : {}),
     title: cutText(o.title, BOT_HANDOFF_TITLE_CHARS),
     chain: parseChain(o.chain, fromBotId, o.toBotId),
-    // A hand-off kept only once it ended never stays running.
-    status: o.status === 'running' ? 'failed' : o.status,
+    status,
     ...(deliverables.length > 0 ? { deliverables } : {}),
     ...(routingReason ? { routingReason } : {}),
     ...(targetHostId !== undefined ? { targetHostId } : {}),
@@ -1749,6 +1757,7 @@ function parseHandoffView(raw: unknown): HandoffHistoryEntry | null {
     ...(workspace ? { workspace } : {}),
     createdAt: o.createdAt,
     endedAt: typeof o.endedAt === 'number' && Number.isFinite(o.endedAt) ? o.endedAt : null,
+    ...(dismissedAt !== undefined ? { dismissedAt } : {}),
     ...(reassignedTo ? { reassignedTo } : {}),
     ...(reassignedFrom ? { reassignedFrom } : {}),
   }

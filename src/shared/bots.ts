@@ -1617,12 +1617,10 @@ export interface BotHandoffView {
   originalPromptUnavailable?: true
   createdAt: number
   endedAt: number | null
-  /** Set when this handoff was replaced by reassigning the job elsewhere. */
-  reassignedTo?: BotReassignRef
-  /** Set when this handoff was created by reassigning an earlier job. */
-  reassignedFrom?: BotReassignRef
-  /** The chat of an external Bot the job was sent in. */
-  chatId?: string
+  dismissedAt?: number // Timestamp (ms) when a failed handoff was dismissed from Not done.
+  reassignedTo?: BotReassignRef // Replaced by reassigning the job elsewhere.
+  reassignedFrom?: BotReassignRef // Created by reassigning an earlier job.
+  chatId?: string // Chat of an external Bot the job was sent in.
 }
 
 /** The most characters of a hand-off's title. */

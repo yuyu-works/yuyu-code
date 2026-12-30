@@ -13352,9 +13352,11 @@ export class AgentHost {
         return this.bots.moveIn(p, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
-      'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
+      'bots.archiveRequests': ({ requestIds, handoffIds }) =>
+        this.bots.archiveRequests(requestIds ?? [], handoffIds ?? []),
       'bots.cleanupRequests': ({ requestIds }) => this.bots.cleanupRequests(requestIds),
-      'bots.unarchiveRequests': ({ requestIds }) => this.bots.unarchiveRequests(requestIds),
+      'bots.unarchiveRequests': ({ requestIds, handoffIds }) =>
+        this.bots.unarchiveRequests(requestIds ?? [], handoffIds ?? []),
       'bots.deleteRequests': ({ requestIds }) => this.bots.deleteRequests(requestIds),
       'bots.answerChange': (
         { sessionId, entryId, decision, keepSessions, createdBotId, shown },

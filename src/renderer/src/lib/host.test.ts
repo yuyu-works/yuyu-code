@@ -6085,6 +6085,28 @@ describe('Personal Agent remote-host qualification and deliverables decoding (#4
       expect(reassigned.handoff.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
       expect(reassigned.handoff.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-zhuli001'))
 
+      for (const method of ['bots.archiveRequests', 'bots.unarchiveRequests'] as const) {
+        const res = fromHost(HOST_A, method, {
+          requests: [],
+          handoffs: [
+            {
+              id: 'ho-dismiss-1',
+              fromBotId: 'bot-zhuli001',
+              toBotId: 'bot-ops00001',
+              fromSessionId: 's-main',
+              title: 'Export report',
+              chain: ['bot-zhuli001', 'bot-ops00001'],
+              status: 'failed',
+              createdAt: 300,
+              endedAt: 400,
+              dismissedAt: method === 'bots.archiveRequests' ? 500 : undefined,
+            },
+          ],
+        }) as { handoffs: Array<{ fromBotId: string; toBotId: string }> }
+        expect(res.handoffs[0]?.fromBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+        expect(res.handoffs[0]?.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      }
+
       // Shared BotDeliverable normalization filters traversal paths, respects explicit empty arrays
       // (clearing deleted artifacts), and deduplicates legacy files.
       const items = readDeliverables(
