@@ -241,6 +241,12 @@ export struct WorkflowDetailPage {
     );
   }
 
+  private versionDiffPairKey(): string {
+    const currentHash = this.wfFile?.entry.hash ?? '';
+    const pendingHash = this.versionMatchedPending()?.hash ?? '';
+    return `${currentHash}:${pendingHash}`;
+  }
+
   private versionDiffLines(): PlanDiffLine[] {
     const pending = this.versionMatchedPending();
     const currentText = this.wfFile?.text;
@@ -1361,7 +1367,7 @@ export struct WorkflowDetailPage {
               .width('100%')
               .alignItems(VerticalAlign.Center);
             },
-            (step: WorkflowAddedStep): string => `add:${step.id}:${step.name}`,
+            (step: WorkflowAddedStep): string => `add:${this.versionDiffPairKey()}:${step.id}:${step.name}`,
           );
         }
 
@@ -1385,7 +1391,7 @@ export struct WorkflowDetailPage {
               .width('100%')
               .alignItems(VerticalAlign.Center);
             },
-            (step: WorkflowRemovedStep): string => `rem:${step.id}:${step.name}`,
+            (step: WorkflowRemovedStep): string => `rem:${this.versionDiffPairKey()}:${step.id}:${step.name}`,
           );
         }
 
@@ -1409,7 +1415,7 @@ export struct WorkflowDetailPage {
               .width('100%')
               .alignItems(VerticalAlign.Center);
             },
-            (step: WorkflowModifiedStep): string => `mod:${step.id}:${step.changes.join(',')}`,
+            (step: WorkflowModifiedStep): string => `mod:${this.versionDiffPairKey()}:${step.id}:${step.name}:${step.changes.join(',')}`,
           );
         }
 
@@ -1432,7 +1438,7 @@ export struct WorkflowDetailPage {
                     .borderRadius(6)
                     .backgroundColor(this.palette.attTint);
                 },
-                (toolName: string): string => `newtool:${toolName}`,
+                (toolName: string): string => `newtool:${this.versionDiffPairKey()}:${toolName}`,
               );
             }
             .width('100%');
@@ -1549,7 +1555,7 @@ export struct WorkflowDetailPage {
                               .borderRadius(6)
                               .backgroundColor(this.palette.subtle);
                           },
-                          (toolLabel: string): string => `${step.id}:tool:${toolLabel}`,
+                          (toolLabel: string): string => `${this.versionDiffPairKey()}:${step.id}:tool:${toolLabel}`,
                         );
                       }
                       .width('100%');
@@ -1564,7 +1570,7 @@ export struct WorkflowDetailPage {
               }
               .width('100%');
             },
-            (step: WorkflowStep): string => `${this.versionMatchedPending()!.hash}:${step.id}:${step.prompt.length}`,
+            (step: WorkflowStep, idx: number): string => `${this.versionDiffPairKey()}:${idx}:${step.id}:${step.prompt.length}`,
           );
         }
         .width('100%')
@@ -1634,7 +1640,7 @@ export struct WorkflowDetailPage {
                   : (line.kind === 'removed' ? this.palette.diffDel : Color.Transparent))
                 .alignItems(VerticalAlign.Top);
               },
-              (line: PlanDiffLine, idx: number): string => `vdiff:${idx}:${line.kind}:${line.text.slice(0, 20)}`,
+              (line: PlanDiffLine, idx: number): string => `vdiff:${this.versionDiffPairKey()}:${idx}:${line.kind}:${line.text.slice(0, 20)}`,
             );
           }
         }
@@ -1788,7 +1794,7 @@ export struct WorkflowDetailPage {
                         .borderRadius(10)
                         .backgroundColor(this.palette.dangerTint);
                       },
-                      (prob: WorkflowProblem, idx: number): string => `vprob:${idx}:${prob.message}`,
+                      (prob: WorkflowProblem, idx: number): string => `vprob:${this.versionDiffPairKey()}:${idx}:${prob.at}:${prob.message}`,
                     );
                   }
                   .width('100%')
@@ -1973,7 +1979,7 @@ export struct WorkflowDetailPage {
                         : (line.kind === 'removed' ? this.palette.diffDel : Color.Transparent))
                       .alignItems(VerticalAlign.Top);
                     },
-                    (line: PlanDiffLine, idx: number): string => `${idx}:${line.kind}:${line.text.slice(0, 20)}`,
+                    (line: PlanDiffLine, idx: number): string => `${this.wfFile?.approved?.hash ?? ''}:${this.wfFile?.entry.hash ?? ''}:${idx}:${line.kind}:${line.text.slice(0, 20)}`,
                   );
                 }
                 .width('100%')
