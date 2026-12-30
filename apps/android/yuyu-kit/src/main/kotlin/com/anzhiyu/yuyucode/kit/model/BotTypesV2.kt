@@ -524,6 +524,7 @@ data class BotChat(
     val level: BotGrantLevel? = null,
     val channel: BotChatChannel? = null,
     val unread: Boolean? = null,
+    val titleManuallySet: Boolean? = null,
 ) {
     /** Eligible to serve as the Bot's default conversation (unarchived and non-channel). */
     val isDefaultCandidate: Boolean
