@@ -266,15 +266,11 @@ export class TeamStore {
   async teams(): Promise<string[]> {
     const ids = new Set<string>();
     for (const name of await this.files.list(this.folder)) {
-      if (isTeamUuid(name)) {
-        ids.add(name);
-      } else if (name.endsWith(ISOLATED)) {
-        const id = name.slice(0, -ISOLATED.length);
-        if (isTeamUuid(id)) {
-          this.isolated.add(id);
-          ids.add(id);
-        }
-      }
+      const pending = name.endsWith(ISOLATED);
+      const id = pending ? name.slice(0, -ISOLATED.length) : name;
+      if (!isTeamUuid(id)) continue;
+      if (pending) this.isolated.add(id);
+      ids.add(id);
     }
     return [...ids].sort();
   }
