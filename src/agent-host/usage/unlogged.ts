@@ -1,6 +1,6 @@
 // What Kettu recorded of an agent that the agent's logs do not hold. It is shown among them, so the
 // page adds up to everything the agent used: the requests Kettu made for itself, and every session
-// of Codex and Antigravity no log is left of, which importing the logs again no longer finds.
+// of a harness in EVERY_SESSION no log is left of, which importing the logs again no longer finds.
 
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { harnessOf } from '@shared/agents'
@@ -11,11 +11,19 @@ import type { UsageRow } from './model'
 type Row = Record<string, SQLOutputValue>
 
 /**
- * Harnesses whose logs name a session as Kettu's record does, which tells one no log is left of
- * from one that would count twice. Their accounts can share a folder or pass it on, so they are
- * settled together, and a session is looked for in the logs of them all.
+ * Harnesses whose logs name a session as Kettu's record does and never leave a deleted session's
+ * usage counted under a fork or subagent, which tells one no log is left of from one that would
+ * count twice. Their accounts can share a folder or pass it on, so they are settled together, and
+ * a session is looked for in the logs of them all.
  */
-const EVERY_SESSION: ReadonlySet<HarnessId> = new Set(['antigravity', 'codex'])
+const EVERY_SESSION: ReadonlySet<HarnessId> = new Set([
+  'antigravity',
+  'codex',
+  'deveco',
+  'kilo',
+  'opencode',
+  'pi',
+])
 
 /** The agent to settle for `agentId`: one stands for all accounts that are settled together. */
 export function settledWith(agentId: AgentId): AgentId {
@@ -28,6 +36,11 @@ export function unloggedRecord(db: DatabaseSync) {
   const logRow = db.prepare(`
     SELECT 1 FROM usage WHERE source = 'log' AND agent_id BETWEEN ? AND ?
       AND key NOT GLOB '${GAP_PREFIX}*' AND key NOT GLOB '${HIDDEN_PREFIX}*' LIMIT 1`)
+  // A Pi log read before copies were left out may have its messages under a fork's session.
+  const mayHoldCopies = db.prepare(`
+    SELECT 1 FROM cursors WHERE agent_id BETWEEN 'pi' AND 'pi~\uffff'
+      AND (state IS NULL OR NOT json_valid(state) OR COALESCE(json_extract(state, '$.v'), 0) < 2)
+    LIMIT 1`)
   // The index is named because SQLite would go through all the agent's log rows for each session.
   const record = db.prepare(`
     WITH unlogged AS MATERIALIZED (
@@ -52,9 +65,11 @@ export function unloggedRecord(db: DatabaseSync) {
   return {
     /** The keys of the rows of the record to show among the logs, and the rows shown so far. */
     of(agentId: AgentId): { wanted: string[]; shown: Row[] } {
-      const everySession = EVERY_SESSION.has(harnessOf(agentId))
+      const harness = harnessOf(agentId)
+      const together = EVERY_SESSION.has(harness)
+      const everySession = together && !(harness === 'pi' && mayHoldCopies.get())
       const agent = settledWith(agentId)
-      const agents = [agent, everySession ? `${agent}~\uffff` : agent]
+      const agents = [agent, together ? `${agent}~\uffff` : agent]
       const wanted: string[] = []
       // While no log was read, Kettu's own record counts for the agent instead.
       if (logRow.get(...agents)) {
@@ -76,16 +91,24 @@ export function unloggedRecord(db: DatabaseSync) {
 
     /** The rows shown of the sessions `read` from a log, which count from it from now on. */
     replacedBy(read: readonly UsageRow[]): Row[] {
-      const sessions = new Set<string>()
+      const sessions = new Map<string, Set<HarnessId>>()
       for (const { source, agentId, sessionId } of read) {
-        if (source === 'log' && sessionId && EVERY_SESSION.has(harnessOf(agentId))) {
-          sessions.add(sessionId)
+        const harness = harnessOf(agentId)
+        if (source !== 'log' || !sessionId || !EVERY_SESSION.has(harness)) continue
+        const id = sessionId.toLowerCase()
+        let harnesses = sessions.get(id)
+        if (!harnesses) {
+          harnesses = new Set()
+          sessions.set(id, harnesses)
         }
+        harnesses.add(harness)
       }
-      return [...sessions].flatMap((id) =>
+      return [...sessions].flatMap(([id, harnesses]) =>
         shownOfSession.all(id).filter((row) => {
+          const agentId = String(row.agent_id) as AgentId
+          if (!harnesses.has(harnessOf(agentId))) return false
           const hidden = isHiddenKey(String(row.key).slice(HIDDEN_PREFIX.length))
-          return !hidden || !leavesNoLog(String(row.agent_id) as AgentId)
+          return !hidden || !leavesNoLog(agentId)
         }),
       )
     },
