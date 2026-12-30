@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { AccountError } from '../main/ets/index.ts';
 import { DAY, HOUR, MINUTE, reply } from './company-server.mjs';
 import { newcomer, newPhone, obstacleOf, Phone } from './team-phone.mjs';
-import { fields, paymentsTeam, person, PHONE } from './team-world.mjs';
+import { fields, paymentsTeam, person, PHONE, TeamWorld } from './team-world.mjs';
 
 /** The phone of somebody in the team, which is approved and has read it. */
 async function approvedPhone(name = 'chen') {
@@ -836,4 +836,34 @@ test('nobody is let into a team that is being restored, or that the server does 
   await phone.approve(device, code);
   await second.sync.refresh();
   assert.equal(second.team.approval, 'approved');
+});
+
+test('a failed first removal notice isolates only that directory through an offline restart', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  const second = await TeamWorld.start(chen);
+  const other = Object.assign(new Phone(second, chen), { files: phone.files, safe: phone.safe });
+  other.start();
+  await other.holds(second.computer);
+  await other.sync.refresh();
+  assert.ok(other.content);
+  assert.equal(phone.content.projects.length, 2);
+  await world.remove(chen);
+  let failed = false;
+  phone.files.fails = step => {
+    if (failed || !step.startsWith('write ') || !step.endsWith('/' + world.teamId + '/farewell.json')) return false;
+    failed = true;
+    return true;
+  };
+  await assert.rejects(phone.sync.refresh(), /no storage/);
+  assert.ok(failed);
+  assert.equal(phone.content, null);
+  assert.ok(phone.files.log.some(step => step.startsWith('move ') && step.endsWith('/' + world.teamId)));
+  world.answer = () => { throw new AccountError('network'); };
+  await phone.restart();
+  const visible = () => phone.sync.teams().filter(row => row.content).map(row => row.teamId);
+  assert.deepEqual(visible(), [second.teamId]);
+  await phone.sync.refresh();
+  assert.deepEqual(visible(), [second.teamId]);
+  assert.equal(phone.safe.keys.size, 1);
+  assert.deepEqual(phone.files.find('/keys').map(path => path.split('/').at(-2)), [second.teamId]);
 });

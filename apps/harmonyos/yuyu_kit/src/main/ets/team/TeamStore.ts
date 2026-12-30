@@ -22,7 +22,7 @@ export interface TeamFiles {
   read(path: string): Promise<Uint8Array | null>;
   /** Writes all of it or leaves what was there, and makes the folders it needs. */
   write(path: string, bytes: Uint8Array): Promise<void>;
-  /** Replaces what is at `to`. */
+  /** Rename a file or directory on the same volume, without copying its contents. */
   move(from: string, to: string): Promise<void>;
   /** A file, or a folder with everything in it. There may be none. */
   remove(path: string): Promise<void>;
@@ -164,6 +164,7 @@ const KEYS = 'keys';
 const CONTENT = 'content';
 const MARKS = 'marks.json';
 const FAREWELL = 'farewell.json';
+const ISOLATED = '.pending-removal';
 const LEAVING = 'leave.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
@@ -237,6 +238,7 @@ export class TeamStore {
   private readonly files: TeamFiles;
   private readonly safe: TeamSafe;
   private readonly folder: string;
+  private readonly isolated = new Set<string>();
   /** What ties a sealed file to the server and the account it is for. */
   private readonly owner: string;
 
@@ -257,7 +259,19 @@ export class TeamStore {
 
   /** The teams there is something of. */
   async teams(): Promise<string[]> {
-    return (await this.files.list(this.folder)).filter((name: string): boolean => isTeamUuid(name)).sort();
+    const ids = new Set<string>();
+    for (const name of await this.files.list(this.folder)) {
+      if (isTeamUuid(name)) {
+        ids.add(name);
+      } else if (name.endsWith(ISOLATED)) {
+        const id = name.slice(0, -ISOLATED.length);
+        if (isTeamUuid(id)) {
+          this.isolated.add(id);
+          ids.add(id);
+        }
+      }
+    }
+    return [...ids].sort();
   }
 
   /** Written before dispatch so that a lost receipt or an interrupted cleanup cannot reopen old data. */
@@ -316,6 +330,7 @@ export class TeamStore {
   }
 
   async read(teamId: string): Promise<TeamSaved> {
+    await this.finishIsolation(teamId);
     const farewell = await this.readFarewell(teamId);
     const marks = await this.readMarks(teamId);
     if (farewell !== null) {
@@ -383,8 +398,39 @@ export class TeamStore {
   /** Destroys what this device has of a team, and keeps why, and what became of its requests. */
   async sayFarewell(teamId: string, farewell: TeamFarewell): Promise<void> {
     const text = JSON.stringify({ format: FORMAT, reason: farewell.reason, name: farewell.name, at: farewell.at });
-    await this.files.write(this.path(teamId, FAREWELL), utf8Encode(text));
+    const path = this.path(teamId, FAREWELL);
+    try {
+      await this.files.write(path, utf8Encode(text));
+    } catch (error) {
+      // A full disk may still allow a rename. Keep the ID discoverable for key
+      // deletion, but never let the old folder be opened as a live team again.
+      if (!this.isolated.has(teamId)) {
+        const folder = `${this.folder}/${teamId}`;
+        await this.files.move(folder, folder + ISOLATED);
+        this.isolated.add(teamId);
+      }
+      throw error as Error;
+    }
     await this.wipe(teamId);
+    await this.removeIsolation(teamId);
+  }
+
+  /** Only a confirmed removal creates this sibling. Leave it in place until
+   * the key store is available, so another restart can finish offline. */
+  private async finishIsolation(teamId: string): Promise<void> {
+    if (!this.isolated.has(teamId)) return;
+    try {
+      await this.safe.forget(await this.keyName(teamId));
+      await this.removeIsolation(teamId);
+    } catch {
+      throw new TeamStoreError('unreadable');
+    }
+  }
+
+  private async removeIsolation(teamId: string): Promise<void> {
+    if (!this.isolated.has(teamId)) return;
+    await this.files.remove(`${this.folder}/${teamId}${ISOLATED}`);
+    this.isolated.delete(teamId);
   }
 
   /** Goes on without a farewell. Whoever was in the team before is let in by digits. */
@@ -398,6 +444,7 @@ export class TeamStore {
   async forget(teamId: string): Promise<void> {
     await this.safe.forget(await this.keyName(teamId));
     await this.files.remove(`${this.folder}/${teamId}`);
+    await this.removeIsolation(teamId);
   }
 
   static async readLastUse(files: TeamFiles, server: string): Promise<TeamLastUse> {
