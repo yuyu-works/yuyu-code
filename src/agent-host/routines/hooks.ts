@@ -6,6 +6,7 @@ import type { AgentId, SessionProviderView, StopReason, TokenTotals } from '@sha
 import type { SessionSummary } from '@shared/agent-host'
 import type { BotSessionRef } from '@shared/bots'
 import { tYuyu } from '../i18n'
+import type { RunRemoval } from '../sessions/run-removals'
 
 export function routineAccessRevokedNotice() {
   return { severity: 'warning' as const, title: tYuyu('routineAccessRevoked') }
@@ -93,7 +94,9 @@ export interface RoutineSessions {
    * Deletes the session of a run. With `routineAccessRevoked`, what the run started and leaves
    * behind loses the access it had from the routine.
    */
-  delete(sessionId: string, routineAccessRevoked?: boolean): Promise<void>
+  delete(sessionId: string, routineAccessRevoked?: boolean, guard?: RunRemoval): Promise<void>
+  /** Tracks use throughout the checks, deletion and any conversion to a user session. */
+  beginRemoval?(sessionId: string): RunRemoval
   /** Stops a run with all it started, and leaves what the user queued in it. */
   stop?(sessionId: string): Promise<void>
   /**

@@ -1249,6 +1249,7 @@ import {
   runAccessReduced,
   runConfig,
 } from './sessions/routine-access'
+import { RunRemovals, startedBelow, takenOver, type RunRemoval } from './sessions/run-removals'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -1740,6 +1741,7 @@ export class SessionManager {
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
+  private readonly runRemovals = new RunRemovals()
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -9979,7 +9981,8 @@ export class SessionManager {
     const done = new Set(going.map((record) => record.id))
     for (;;) {
       // Found again after each, since one that still had its access may have started another.
-      const id = this.startedBelow(runId).find((below) => !done.has(below))
+      const below = startedBelow(runId, this.records, this.live.values())
+      const id = below.find((id) => !done.has(id))
       if (id === undefined) return
       done.add(id)
       while (this.isTeardownPending(id)) await this.teardownEnd(id)
@@ -9990,22 +9993,6 @@ export class SessionManager {
       this.dropGivenAccess(record)
       this.saveRecord(id)
     }
-  }
-
-  /** The user's sessions below a run, each after the one it is from, even if moved out of there. */
-  private startedBelow(runId: string): string[] {
-    const records = new Map(this.records)
-    for (const live of this.live.values()) if (!live.prepared) records.set(live.id, live.record)
-    const found = new Set([runId])
-    for (const id of found) {
-      const left = records.get(id)?.leftSubSessions
-      for (const record of records.values()) {
-        const from = [record.parentId, record.formerParentId, record.startedBy]
-        if (record.origin !== 'user' || !(from.includes(id) || left?.includes(record.id))) continue
-        found.add(record.id)
-      }
-    }
-    return [...found].slice(1)
   }
 
   /**
@@ -10070,7 +10057,8 @@ export class SessionManager {
       harness === 'grok' &&
       limit < FULL_ACCESS_RANK &&
       open?.connection &&
-      effectiveModeOf(agentId, open.thread.session.config)?.planning
+      effectiveModeOf(agentId, open.thread.session.config)?.planning &&
+      open.connection.modeBeforePlan?.(open.record.acpSessionId) !== 'default'
     // An agent that does not take it now lets go of the session, to come back in that mode.
     if (planning || (attached && wide())) {
       await this.closeAll([...this.descendants(record.id, 'subagent'), record], true)
@@ -20331,6 +20319,7 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
+    this.runRemovals.retain(sessionId)
     this.checkRemoteRetry(sessionId)
     this.importTimes.check(sessionId)
     const inFlightSync = this.outsideSyncing.get(sessionId)
@@ -27578,6 +27567,8 @@ export class SessionManager {
   ): Promise<void> {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
+    const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -30002,6 +29993,8 @@ export class SessionManager {
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
+    const keeping = options?.source === 'user' && this.runRemovals.beforeWrite(sessionId)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     const itemId = await this.sends.once(
       sessionId,
@@ -41330,6 +41323,8 @@ export class SessionManager {
     value: string | boolean,
     opts?: { remember?: boolean },
   ): Promise<void> {
+    const keeping = this.runRemovals.beforeMode(sessionId, optionId, this.live.get(sessionId))
+    if (keeping) await keeping
     // A level set before it goes first, as the last one set holds.
     const level = this.botLevels.pending(sessionId)
     if (level) await level
@@ -42711,6 +42706,7 @@ export class SessionManager {
   }
 
   pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
+    if (pinned) this.runRemovals.retain(sessionId)
     const record = this.topLevel(sessionId)
     if (!pinned) {
       if (record.pinnedAt === undefined && record.pinScope === undefined) return
@@ -48584,21 +48580,23 @@ export class SessionManager {
     }
   }
 
-  /**
-   * With `routineAccessRevoked`, the session is a run's whose routine is going: what it started and
-   * leaves behind keeps only the permissions of sessions the user starts themselves.
-   */
-  async delete(sessionId: string, routineAccessRevoked = false): Promise<void> {
+  /** Revoking a routine also narrows access in the sessions it leaves behind. */
+  async delete(sessionId: string, routineAccessRevoked = false, guard?: RunRemoval): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.deletedWithParent'))
     }
+    const removal = guard ?? (routineAccessRevoked ? this.runRemovals.begin(sessionId) : null)
     const leaveTeardown = this.enterTeardown(sessionId)
     try {
       await this.settled(sessionId)
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
-      if (routineAccessRevoked) await this.narrowBelow(sessionId, all)
+      if (removal) {
+        removal.include(all)
+        await this.narrowBelow(sessionId, all)
+        removal.commit(all.some((item) => this.stillInUse(item, sessionId)))
+      }
       for (const item of all) {
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
@@ -48720,6 +48718,7 @@ export class SessionManager {
         files ? [] : deletedIds.flatMap((id) => ownSentById.get(id) ?? []),
       )
     } finally {
+      if (!guard) removal?.end()
       leaveTeardown()
     }
   }
@@ -48731,11 +48730,11 @@ export class SessionManager {
     )
   }
 
-  /**
-   * Whether a routine must leave the session of an older run alone, which it would delete with all
-   * below it: the user pinned it or has it open, someone wrote in it since, it works or waits for
-   * the user, or its worktree holds changes. True as well when that cannot be told.
-   */
+  beginRunRemoval(sessionId: string): RunRemoval {
+    return this.runRemovals.begin(sessionId, this.descendants(sessionId))
+  }
+
+  /** Keep the whole run when any session in it is in use or cannot be checked. */
   async mustStay(sessionId: string): Promise<boolean> {
     const family = () => [this.recordOf(sessionId), ...this.descendants(sessionId)]
     const inUse = () => family().some((record) => this.stillInUse(record))
@@ -48762,14 +48761,18 @@ export class SessionManager {
   }
 
   /** Whether a session is pinned, open, at work, or has something left to do or to hear. */
-  private stillInUse(record: SessionRecord): boolean {
+  private stillInUse(record: SessionRecord, removing?: string): boolean {
     const live = this.live.get(record.id)
     if (record.origin === 'subagent')
       return live !== undefined && this.subagentActivity(live) !== null
+    const changing =
+      removing !== undefined &&
+      (this.userActions.has(record.id) || this.configQueues.has(record.id))
     return (
+      takenOver(record, live, changing) ||
       record.pinnedAt !== undefined ||
       this.inFront(record.id) ||
-      this.isTeardownPending(record.id) ||
+      (this.teardownPending.get(record.id) ?? 0) > (record.id === removing ? 1 : 0) ||
       this.isWorkSessionActive(record.id) ||
       this.waitingRequestsOf(record, live) > 0 ||
       // A session under it may be among those whose record did not read.
