@@ -313,4 +313,60 @@ describe('RoutinesManager.update phone fallback', () => {
     expect(updated.permissionMode).toBe('ask')
     expect(saved.at(-1)?.routines[0]?.permissionMode).toBe('ask')
   })
+
+  it('keeps full-access untouched when an old phone sends full scope without changing level', async () => {
+    const initial = makeRoutine({
+      scope: { level: 'commands', web: false },
+      permissionMode: 'full-access',
+    })
+    const { manager, saved } = makeManager(initial)
+
+    // Prompt edit carrying the full unchanged scope must leave full-access intact.
+    const afterPrompt = await manager.update(
+      ID,
+      { prompt: 'Updated prompt', scope: { level: 'commands', web: false } },
+      undefined,
+      undefined,
+      undefined,
+      { kind: 'ios' },
+    )
+    expect(afterPrompt.prompt).toBe('Updated prompt')
+    expect(afterPrompt.permissionMode).toBe('full-access')
+    expect(saved.at(-1)?.routines[0]?.permissionMode).toBe('full-access')
+
+    // Schedule and time-limit edits carrying the full unchanged scope must leave full-access intact.
+    const nextTrigger: Routine['trigger'] = {
+      kind: 'schedule',
+      schedule: { kind: 'weekly', days: [2, 4], time: '10:30' },
+    }
+    const afterSchedule = await manager.update(
+      ID,
+      {
+        trigger: nextTrigger,
+        timeLimitMinutes: 30,
+        scope: { level: 'commands', web: false },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { kind: 'android' },
+    )
+    expect(afterSchedule.trigger).toEqual(nextTrigger)
+    expect(afterSchedule.timeLimitMinutes).toBe(30)
+    expect(afterSchedule.permissionMode).toBe('full-access')
+    expect(saved.at(-1)?.routines[0]?.permissionMode).toBe('full-access')
+
+    // Web-only toggle carrying the full unchanged scope level must leave full-access intact.
+    const afterWeb = await manager.update(
+      ID,
+      { scope: { level: 'commands', web: true } },
+      undefined,
+      undefined,
+      undefined,
+      { kind: 'harmonyos' },
+    )
+    expect(afterWeb.scope).toEqual({ level: 'commands', web: true })
+    expect(afterWeb.permissionMode).toBe('full-access')
+    expect(saved.at(-1)?.routines[0]?.permissionMode).toBe('full-access')
+  })
 })
