@@ -4183,10 +4183,13 @@ class DiscoveryPairing {
     const listed = await this.client.accountHosts(ownKey)
     if (this.done) return
     if (listed.state !== 'ok') {
+      if (listed.state === 'signed_out' && this.client.discoveryBlocked(relayId))
+        return this.fail('relay_not_allowed')
       return this.fail(listed.state === 'signed_out' ? 'signed_out' : 'unreachable')
     }
     const found = listed.hosts.find((host) => host.relayId === relayId)
-    if (!found) return this.fail('host_offline')
+    if (!found)
+      return this.fail(this.client.discoveryBlocked(relayId) ? 'relay_not_allowed' : 'host_offline')
     const relayClient = options.relay
     if (!relayClient) return this.fail('unreachable')
     const token = relayClient.token()
@@ -6985,10 +6988,25 @@ export class HostClient {
     this.maybeAutoHeal({ force: true })
   }
 
+  // An open pairing dialog can outlive the list it came from. Remember only the
+  // last own-only source for error reporting, never as a route to try.
+  private readonly discoveredViaOwn = new Map<string, string>()
+
+  discoveryBlocked(relayId: string): boolean {
+    const url = this.discoveredViaOwn.get(relayId)
+    return url !== undefined && !this.relayPaths.allows(url)
+  }
+
   /** The hosts of the account or own relay this computer may pair with. */
   async discover(ownKey: string | null): Promise<DiscoveredHosts> {
     const listed = await this.accountHosts(ownKey)
     if (listed.state !== 'ok') return listed
+    for (const { relayId, ownRelay } of listed.hosts) {
+      this.discoveredViaOwn.delete(relayId)
+      if (ownRelay) this.discoveredViaOwn.set(relayId, ownRelay)
+    }
+    while (this.discoveredViaOwn.size > 1024)
+      this.discoveredViaOwn.delete(this.discoveredViaOwn.keys().next().value!)
     return {
       state: 'ok',
       hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId, ownRelay }) => ({
