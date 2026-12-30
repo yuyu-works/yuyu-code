@@ -1019,6 +1019,30 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(await relay.token()).toBe('relay-3')
   })
 
+  it.each([false, true])('applies the legacy renewal margin to nodes (equal %s)', async (equal) => {
+    const at = exchangeClock()
+    const expiresAt = Date.now() + 40_000
+    const deadline = { expiresAt, ...(equal && { validUntil: expiresAt }) }
+    const node = { token: 'kr2.eyJuIjoiaGstMSJ9.sig', ...deadline }
+    const exchange = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ token: 'short', ...deadline, nodeTokens: { 'hk-1': node } }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    mockNetwork({ exchange })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('short')
+    await relay.refreshSpeeds()
+    const dial = relay.credentials(() => null)
+    expect(dial.tokenFor(HK)).toBe(node.token)
+    at(30_000)
+    await relay.token()
+    expect(exchange).toHaveBeenCalledTimes(2)
+    expect(dial.tokenFor(HK)).toBeNull()
+    expect(relay.allowed([MAIN, HK])).toEqual([MAIN])
+  })
+
   it('waits 15 seconds after a network failure and drops an expiring token meanwhile', async () => {
     const at = exchangeClock()
     const exchange = vi

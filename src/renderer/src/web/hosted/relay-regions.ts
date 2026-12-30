@@ -30,6 +30,7 @@ import {
   reportsPath,
   trustedRelay,
   type HostRelay,
+  type NodeToken,
   type NodeTokens,
   type RelayGroup,
   type RelayPolicy,
@@ -445,12 +446,14 @@ export class HostedRelay {
     }
   }
 
+  private usable(grant: RelayDeadline | NodeToken): boolean {
+    const left = relayValidRemaining(grant)
+    const legacy = (grant.validUntil ?? 0) <= grant.expiresAt
+    return left > 0 && !(legacy && this.exchangeRetryAt > 0 && left < 30_000)
+  }
+
   private cachedRelayToken(): string | null {
-    if (this.relay) {
-      const left = relayValidRemaining(this.relay)
-      const legacy = (this.relay.validUntil ?? 0) <= this.relay.expiresAt
-      if (left <= 0 || (legacy && this.exchangeRetryAt > 0 && left < 30_000)) this.relay = null
-    }
+    if (this.relay && !this.usable(this.relay)) this.relay = null
     return this.relayOnly ? (this.relay?.token ?? null) : null
   }
 
@@ -466,9 +469,7 @@ export class HostedRelay {
     const region = this.source.regionByUrl(url)
     if (!region || region.pin || region.state !== 'active') return null
     const node = this.nodes[region.id]
-    return node && relayValidRemaining(node) > 0 && this.bindings.accept(region, node)
-      ? node.token
-      : null
+    return node && this.usable(node) && this.bindings.accept(region, node) ? node.token : null
   }
 
   /** A delayed socket must never send the previous login or a grant for another region. */
