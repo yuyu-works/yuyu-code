@@ -2485,7 +2485,7 @@ test('#2414: HTML direct submit preserves draft on failure/offline, clears on su
   {
     const h = terminalSubmitHarness(t);
     const id = 'html-submit-ok-and-locked';
-    const view = h.mountOverview(makeHtmlEntry(id));
+    const view = h.mountInbox(makeHtmlEntry(id));
     const card = view.card();
     h.setSubmitImpl(async () => ({ gone: true }));
 
