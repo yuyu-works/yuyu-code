@@ -20,6 +20,15 @@ import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { HostsNote } from '@renderer/features/settings/hosts-section'
 import { openHostSettings } from '@renderer/features/settings/host-sections'
 import { useClientParts, useSettingsSections } from '@renderer/features/settings/pages'
+import { NO_USAGE, type UsageSummary } from '@shared/usage'
+import { Activity } from '@renderer/features/usage/activity'
+import {
+  addDays,
+  dayStarts,
+  dayTotals,
+  heatmapRange,
+  type RangeChoice,
+} from '@renderer/features/usage/model'
 import UsagePage from '@renderer/features/usage/usage-page'
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -36,7 +45,7 @@ import { useAgentProvidersStore } from '@renderer/stores/agent-providers'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { receiveSshVault } from '@renderer/stores/ssh-vault'
-import { setUsageView } from '@renderer/stores/usage'
+import { setUsageView, type UsagePage as UsagePageData } from '@renderer/stores/usage'
 import {
   openSettings,
   openSettingsItem,
@@ -1050,5 +1059,139 @@ describe('Agent subscription details', () => {
     expect(rawEl?.textContent).not.toContain('A&B')
     expect(rawEl?.getAttribute('title')).toContain('A\\u0026B')
     expect(rawEl?.getAttribute('title')).not.toContain('A&B')
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)('Usage activity heatmap (%s)', (locale) => {
+  const renderActivity = (
+    choice: RangeChoice,
+    range: { from: number; to: number },
+    today: number,
+  ) => {
+    const firstDay = 1
+    const heat = heatmapRange(today, firstDay)
+    const starts = dayStarts(heat)
+    const lastIndex = starts.length - 2
+    const pastIndex = lastIndex - 45
+    const recentIndex = lastIndex - 10
+    const summary: UsageSummary = {
+      days: [
+        { ...NO_USAGE, day: pastIndex, agentId: 'codex', input: 1000, requests: 2 },
+        { ...NO_USAGE, day: recentIndex, agentId: 'codex', input: 500, requests: 1 },
+        { ...NO_USAGE, day: lastIndex, agentId: 'codex', input: 200, requests: 1 },
+      ],
+      clock: [],
+      models: [],
+      projects: [],
+      sources: {},
+      first: starts[pastIndex]!,
+      agents: ['codex'],
+      pricesAsOf: '2026-06-15',
+    }
+    const days = dayTotals(summary, starts, 'all')
+    const page: UsagePageData = {
+      key: '',
+      filters: { range: choice, scope: 'all', model: null, project: null },
+      generation: 1,
+      today,
+      firstDay,
+      starts,
+      range,
+      summary,
+      used: { '': ['codex'] },
+      hours: null,
+      clock: range,
+      compare: { kind: 'none' },
+      sameTime: null,
+      byHost: { summaries: new Map(), hours: new Map(), sameTime: new Map() },
+      missing: [],
+      unread: false,
+    }
+    const view = render(
+      <Activity
+        days={days}
+        page={page}
+        metric="tokens"
+        scope="all"
+        currency={{ code: 'USD', name: null }}
+      />,
+    )
+    return { view, lastIndex, pastIndex }
+  }
+
+  it('keeps past active days colored when the range is today and omits the range outline', () => {
+    applyLanguage(locale)
+    const today = new Date(2026, 5, 15).getTime()
+    const { view, lastIndex, pastIndex } = renderActivity(
+      { kind: '1' },
+      { from: today, to: addDays(today, 1) },
+      today,
+    )
+    const pastCell = view.container.querySelector(`.k-u-act__grid i[data-i="${pastIndex}"]`)
+    const todayCell = view.container.querySelector(`.k-u-act__grid i[data-i="${lastIndex}"]`)
+    expect(pastCell).not.toBeNull()
+    expect(Number(pastCell?.getAttribute('data-v'))).toBeGreaterThan(0)
+    expect(pastCell?.hasAttribute('data-out')).toBe(false)
+    expect(view.container.querySelectorAll('.k-u-act__grid i[data-out]')).toHaveLength(0)
+    expect(todayCell?.hasAttribute('data-today')).toBe(true)
+    expect(view.container.querySelector('.k-u-act__outline')).toBeNull()
+
+    const meta = view.container.querySelector('.k-u-meta')?.textContent ?? ''
+    expect(meta).toBe(locale === 'en' ? 'Last 12 months' : '近 12 个月')
+    expect(meta).not.toMatch(/gray|灰/i)
+  })
+
+  it('draws a range outline for the last 30 days and omits it for all time and a full year', () => {
+    applyLanguage(locale)
+    const today = new Date(2026, 5, 15).getTime()
+    const month = renderActivity(
+      { kind: '30' },
+      { from: addDays(today, -29), to: addDays(today, 1) },
+      today,
+    )
+    const outlinePathEl = month.view.container.querySelector('.k-u-act__outline path')
+    expect(outlinePathEl?.getAttribute('d')).toMatch(/^M.+Z$/)
+    expect(month.view.container.querySelectorAll('.k-u-act__grid i[data-out]')).toHaveLength(0)
+    const outsideCell = month.view.container.querySelector(
+      `.k-u-act__grid i[data-i="${month.pastIndex}"]`,
+    )
+    expect(Number(outsideCell?.getAttribute('data-v'))).toBeGreaterThan(0)
+    expect(month.view.container.querySelector('.k-u-meta')?.textContent).toBe(
+      locale === 'en' ? 'Last 12 months' : '近 12 个月',
+    )
+    month.view.unmount()
+
+    const allTime = renderActivity(
+      { kind: 'all' },
+      { from: addDays(today, -400), to: addDays(today, 1) },
+      today,
+    )
+    expect(allTime.view.container.querySelector('.k-u-act__outline')).toBeNull()
+    allTime.view.unmount()
+
+    const year = renderActivity(
+      { kind: '365' },
+      { from: addDays(today, -364), to: addDays(today, 1) },
+      today,
+    )
+    expect(year.view.container.querySelector('.k-u-act__outline')).toBeNull()
+    year.view.unmount()
+
+    const noOverlap = renderActivity(
+      { kind: 'custom', from: addDays(today, -800), to: addDays(today, -790) },
+      { from: addDays(today, -800), to: addDays(today, -789) },
+      today,
+    )
+    expect(noOverlap.view.container.querySelector('.k-u-act__outline')).toBeNull()
+    noOverlap.view.unmount()
+
+    const yesterday = addDays(today, -1)
+    const onePastDay = renderActivity(
+      { kind: 'custom', from: yesterday, to: yesterday },
+      { from: yesterday, to: today },
+      today,
+    )
+    const pastOutline = onePastDay.view.container.querySelector('.k-u-act__outline path')
+    expect(pastOutline?.getAttribute('d')).toMatch(/^M.+Z$/)
   })
 })

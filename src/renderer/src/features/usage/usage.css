@@ -2540,13 +2540,15 @@ button.k-u-legend__item:hover {
   color: var(--faint);
 }
 .k-u-act__grid {
+  --heat-gap: calc(3px * var(--spacing-scale));
+  position: relative;
   display: grid;
   grid-row: 2;
   grid-column: 2;
   grid-auto-flow: column;
   grid-template-columns: repeat(var(--weeks), minmax(0, 1fr));
   grid-template-rows: repeat(7, auto);
-  gap: calc(3px * var(--spacing-scale));
+  gap: var(--heat-gap);
   min-width: 0;
   border-radius: calc(var(--radius) * 0.5);
   outline: none;
@@ -2573,24 +2575,31 @@ button.k-u-legend__item:hover {
 :is(.k-u-act__grid, .k-u-act__legend) i[data-v='4'] {
   background: var(--heat-4);
 }
-/* A day outside the range keeps its step in gray */
-.k-u-act__grid i[data-out][data-v='1'] {
-  background: var(--heat-out-1);
+.k-u-act__outline {
+  position: absolute;
+  inset: calc(-0.5 * var(--heat-gap));
+  z-index: 1;
+  width: calc(100% + var(--heat-gap));
+  height: calc(100% + var(--heat-gap));
+  overflow: visible;
+  pointer-events: none;
 }
-.k-u-act__grid i[data-out][data-v='2'] {
-  background: var(--heat-out-2);
-}
-.k-u-act__grid i[data-out][data-v='3'] {
-  background: var(--heat-out-3);
-}
-.k-u-act__grid i[data-out][data-v='4'] {
-  background: var(--heat-out-4);
+.k-u-act__outline path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ink) 55%, transparent);
+  stroke-width: 1px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .k-u-act__grid i[data-today] {
+  position: relative;
+  z-index: 2;
   outline: 1.2px solid var(--ink);
   outline-offset: 1px;
 }
 .k-u-act__grid i[data-on] {
+  position: relative;
+  z-index: 2;
   outline: 1.5px solid var(--accent);
   outline-offset: 1px;
 }
