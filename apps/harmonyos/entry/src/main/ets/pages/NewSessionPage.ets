@@ -329,7 +329,9 @@ export struct NewSessionPage {
   }
 
   private restoreDraft(): void {
-    this.draftPending = !this.routeCurrent() || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
+    const current = this.routeCurrent();
+    if (current && this.shareId) this.store.prepareDraftSend(this.draftId());
+    this.draftPending = !current || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
     if (this.draftPending) return;
     if (this.shareId) {
       this.prompt = this.store.draftText(this.draftId());

@@ -826,7 +826,8 @@ test('#2334: reopening an unread session or bot first draft retries disk read an
 });
 
 test('#2417: forgetting a host strips its shareSends from new-session share drafts stored in DraftStore', async () => {
-  const host = pairingFixture();
+  const host = pairedDevice();
+  host.blocked = false;
   const coldKey = 'new-session:share-stored';
   const loadedKey = 'new-session:share-loaded';
   host.disk.set(coldKey, JSON.stringify({
@@ -844,7 +845,7 @@ test('#2417: forgetting a host strips its shareSends from new-session share draf
     sharedFileIds: [],
     shareSends: [{ hostId: 'h1', projectPath: '/p', message: '["loaded",[]]', requestId: 'r-only' }],
   }));
-  const store = host.open();
+  const store = host.start();
   store.savedHosts.set('h1', { id: 'h1', name: 'Mac' });
   assert.equal(store.draftText(loadedKey), 'loaded');
   await store.removeHost('h1');

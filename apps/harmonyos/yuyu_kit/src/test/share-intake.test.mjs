@@ -1613,3 +1613,49 @@ test('forgetting a computer strips its shareSends across share drafts, keeps oth
   assert.equal(await failing.store.forgetPairing('h2'), true);
   assert.deepEqual(forgotten, ['h1', 'h2']);
 });
+
+test('reopening a share editor after a failed first read retries reading without overwriting the saved draft', async () => {
+  const disk = new Map();
+  const initial = computers([photo, { content: 'first' }], disk);
+  await choose(initial, 'h2');
+  const firstPage = initial.editor();
+  await tick();
+  const key = firstPage.draftId();
+  firstPage.editPrompt('saved edit');
+  initial.create = () => { throw new Error('host_restarted'); };
+  await firstPage.start();
+  firstPage.aboutToDisappear();
+  await tick();
+  const savedCopy = structuredClone(disk.get(key));
+
+  // Fresh app instance where reading the share draft fails initially.
+  const reopened = computers([photo, { content: 'first' }], disk);
+  reopened.record = { ...reopened.record, hostId: 'h2', projectPath: '/p' };
+  const realRead = reopened.store.draftStorage.read.bind(reopened.store.draftStorage);
+  reopened.store.draftStorage.read = id => {
+    if (id === key) throw new Error('storage busy');
+    return realRead(id);
+  };
+
+  // Initial read fails: share editor stays pending and never overwrites the saved draft with empty content.
+  assert.equal(reopened.store.hasSharedDraft('share-one'), false);
+  const failedPage = reopened.editor();
+  await tick();
+  assert.equal(failedPage.draftPending, true);
+  assert.equal(failedPage.prompt, '');
+  failedPage.editPrompt('should not overwrite');
+  failedPage.aboutToDisappear();
+  reopened.store.flushDraft(key);
+  await tick();
+  assert.deepEqual(disk.get(key), savedCopy);
+
+  // Storage recovers: reopening the share editor retries reading and restores text, warning, and attachments.
+  reopened.store.draftStorage.read = realRead;
+  const recoveredPage = reopened.editor();
+  await tick();
+  assert.equal(recoveredPage.draftPending, false);
+  assert.equal(recoveredPage.prompt, 'saved edit');
+  assert.equal(recoveredPage.shareUnconfirmed, true);
+  assert.equal(recoveredPage.tiles().length, 1);
+  assert.deepEqual(disk.get(key), savedCopy);
+});
