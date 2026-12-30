@@ -61,7 +61,6 @@ export interface ThreadLifecycleHost {
   closedOrAfter(threadId: string, ms: number, signal?: AbortSignal): Promise<void>
   noteHeld?(threadId: string, error: unknown): void
   canLoadTemporarily(threadId: string): boolean
-  releaseTemporary(threadId: string): Promise<void>
   codexHome(): string | null
   log(message: string): void
 }
@@ -302,13 +301,17 @@ export class ThreadLifecycle {
       { ...configured.transports.get(name), enabled: false },
     ])
     const config = { mcp_servers: Object.fromEntries(entries), thread_unload_delay_secs: 0 }
-    const load = this.host.call('thread/resume', {
-      threadId,
-      excludeTurns: true,
-      ...(entries.length ? { config } : {}),
-    })
+    const params = { threadId, excludeTurns: true }
+    const load = entries.length
+      ? this.host.call('thread/resume', { ...params, config }).catch((error: unknown) => {
+          // Some Codex configurations reject the disabled transport override. Fall back only
+          // on an actual refusal, never on a timeout or after a live session has taken over.
+          if (!available() || Date.now() >= until) throw error
+          return this.host.call('thread/resume', params)
+        })
+      : this.host.call('thread/resume', params)
     const release = (): void => {
-      if (available()) void this.host.releaseTemporary(threadId).catch(() => {})
+      if (available()) void this.host.call('thread/unsubscribe', { threadId }).catch(() => {})
     }
     if ((await within(until, load)) !== null) return release
     // A timeout leaves the RPC in flight. Its subscription may land after the first release.

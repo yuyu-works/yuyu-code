@@ -322,29 +322,3 @@ describe('Windows .cmd and .bat launches (#8676)', () => {
     expect(call.options.windowsVerbatimArguments).toBe(false)
   })
 })
-
-it('ends stdin without escalating an idle stop to taskkill after the grace period', async () => {
-  const fake = makeFakeChild(4242)
-  const events: string[] = []
-  const run = await spawnAgentWithRetry(CODEX_SPEC, {
-    platform: 'win32',
-    env: {},
-    cwd: '.',
-    onStderr: () => {},
-    onEvent: (event) => events.push(event),
-    spawnImpl: (() => fake as unknown as ChildProcess) as unknown as SpawnImpl,
-    timings: { eofMs: 1, termMs: 1 },
-    control: {
-      platform: 'win32',
-      list: async () => [],
-      kill: () => {},
-      taskkill: async () => {},
-      delay: async () => {},
-    },
-  })
-  const result = await run.stop({ graceful: true })
-  expect(result.error).toBe('did not exit after EOF')
-  expect(fake.stdin.writableEnded).toBe(true)
-  expect(events).not.toContain('taskkill')
-  fake.emit('exit', 0, null)
-})

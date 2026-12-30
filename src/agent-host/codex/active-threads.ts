@@ -5,10 +5,6 @@ import type { ThreadStatus } from './protocol'
 export class ActiveThreads {
   private readonly active = new Set<string>()
 
-  get busy(): boolean {
-    return this.active.size > 0
-  }
-
   note(threadId: string, status: ThreadStatus | undefined): void {
     if (status?.type === 'active') this.active.add(threadId)
     else this.active.delete(threadId)

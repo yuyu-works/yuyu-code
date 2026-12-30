@@ -55,11 +55,11 @@ export interface AgentRun {
   readonly exited: Promise<ExitInfo>
   readonly hasExited: boolean
   /**
-   * A graceful stop ends with EOF. Otherwise, if it still runs, SIGTERM to its whole process tree and SIGKILL to what is left,
+   * EOF; then, if it still runs, SIGTERM to its whole process tree and SIGKILL to what is left,
    * or `taskkill /T /F` on Windows. What it leaves behind once it exits is `AgentTrees`' to stop.
    * When it still runs at the end, the result's `error` names the step that failed.
    */
-  stop(tools?: ToolOptions & { graceful?: boolean }): Promise<ExitInfo>
+  stop(tools?: ToolOptions): Promise<ExitInfo>
   /**
    * Ends it now, for a quit that cannot wait for `stop` any longer, wherever the stop has got to:
    * `SIGKILL` to the groups its stop listed, else to its own, or `taskkill /T /F` with the quit's
@@ -215,14 +215,12 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
   }
 
   let stopping: Promise<ExitInfo> | null = null
-  const stop = (tools: ToolOptions & { graceful?: boolean } = {}): Promise<ExitInfo> => {
+  const stop = (tools: ToolOptions = {}): Promise<ExitInfo> => {
     stopping ??= (async () => {
       if (!hasExited) {
         child.stdin?.end()
-        if (!(await waitForExit(exited, timings.eofMs)) && child.pid) {
-          if (tools.graceful) failure = 'did not exit after EOF'
-          else await endTree(child.pid, tools)
-        }
+        if (!(await waitForExit(exited, timings.eofMs)) && child.pid)
+          await endTree(child.pid, tools)
       }
       return hasExited ? exited : { code: null, signal: null, error: failure }
     })()

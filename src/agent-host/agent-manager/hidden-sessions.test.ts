@@ -11,7 +11,6 @@ import type { AgentAccount } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type AddedAgent, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { ExitInfo, SpawnedAgent } from '../agent-process'
-import { AgentTrees } from '../agent-trees'
 import { AgentManager } from '../agents'
 import { ANTIGRAVITY } from '../agents/antigravity'
 import { CODEBUDDY } from '../agents/codebuddy'
@@ -26,6 +25,8 @@ import {
   type AgentInit,
   type ConnectionHooks,
 } from '../connection'
+import { CodexConnection } from '../codex/connection'
+import { FakeAppServer } from '../testing/fake-app-server'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import { glmCredentialsFile } from '../glm/credentials'
@@ -33,7 +34,6 @@ import { LocalizedError } from '../localized-error'
 import { askSmallModel } from '../outline-titles'
 import { runReport } from '../reports'
 import { EnvironmentService } from '../shell-env'
-import type { AgentProcessesFile, JsonFile } from '../storage'
 import { hostSettings } from '../../main/settings-schema'
 
 const IDLE_MS = 5 * 60_000
@@ -68,8 +68,7 @@ interface Launch {
 }
 
 interface SetUpOptions {
-  trees?: AgentTrees
-  onGracefulStop?: () => void
+  codex?: FakeAppServer
   def?: AgentDefinition
   version?: string
   addedAgents?: (root: string) => AddedAgent[]
@@ -107,6 +106,7 @@ async function setUp(options?: SetUpOptions) {
   const cancelledSessions: string[] = []
 
   const connect: ProcessDriver['connect'] = (_transport, ctx) => {
+    if (options?.codex) return new CodexConnection(options.codex.transport, ctx.hooks)
     const launch = launches.at(-1)!
     return {
       get isClosed() {
@@ -201,8 +201,7 @@ async function setUp(options?: SetUpOptions) {
           pending: new Map(),
         }
         launches.push(launch)
-        const stop = async (tools?: { graceful?: boolean }): Promise<ExitInfo> => {
-          if (tools?.graceful) options?.onGracefulStop?.()
+        const stop = async (): Promise<ExitInfo> => {
           await options?.onStop?.(launch)
           const info = { code: 0, signal: null }
           launch.stopped = true
@@ -224,7 +223,6 @@ async function setUp(options?: SetUpOptions) {
       },
     },
     drivers: { 'codex-app-server': driver, 'acp-providers': driver },
-    ...(options?.trees ? { trees: options.trees } : {}),
     settings: () => settings,
     reportsDir: path.join(root, 'reports'),
     adaptersDir: root,
@@ -292,102 +290,24 @@ async function setUp(options?: SetUpOptions) {
   }
 }
 
-describe('AgentManager idle checks', () => {
-  it('forgets a gracefully retired tree without signaling any of its processes', async () => {
-    const save = vi.fn()
-    const kill = vi.fn()
-    const onGracefulStop = vi.fn()
-    let startedAt = 0
-    const trees = new AgentTrees({
-      control: {
-        platform: 'linux',
-        list: async () => [{ pid: 6001, ppid: 1, pgid: 6001, startedAt }],
-        delay: async () => {},
-        taskkill: async () => {},
-        kill,
-      },
-      file: { save } as unknown as JsonFile<AgentProcessesFile>,
-      graceMs: 100,
-      log: () => {},
-    })
-    const { agents } = await setUp({ trees, onGracefulStop })
-    vi.useFakeTimers()
-    startedAt = Date.now()
-    const runtime = await agents.ensureReady('codex')
-    Object.assign(runtime.connection, { canStopIdle: async () => true, isIdle: () => true })
-    await vi.advanceTimersByTimeAsync(IDLE_MS)
-    expect(onGracefulStop).toHaveBeenCalledOnce()
-    expect(save).toHaveBeenLastCalledWith({ version: 1, processes: [] })
-    expect(kill).not.toHaveBeenCalled()
-  })
-
-  it('rechecks a refused or failed stop, waiting for queued messages and background work', async () => {
-    const { agents, launches, setUserSessions } = await setUp()
-    vi.useFakeTimers()
-    const runtime = await agents.ensureReady('codex')
-    const probe = vi
-      .fn(async () => true)
-      .mockResolvedValueOnce(false)
-      .mockRejectedValueOnce(new Error('no answer'))
-    Object.assign(runtime.connection, { canStopIdle: probe, isIdle: () => true })
-    let queued = true
-    Object.assign(agents.hooks, { hasQueuedPrompts: () => queued })
-    await vi.advanceTimersByTimeAsync(IDLE_MS)
-    expect(launches[0]?.stopped).toBe(false)
-    queued = false
-    setUserSessions(0, 1)
-    await vi.advanceTimersByTimeAsync(IDLE_MS)
-    expect(probe).not.toHaveBeenCalled()
-    setUserSessions(0)
-    await vi.advanceTimersByTimeAsync(2 * IDLE_MS)
-    expect(probe).toHaveBeenCalledTimes(2)
-    expect(launches[0]?.stopped).toBe(false)
-    await vi.advanceTimersByTimeAsync(IDLE_MS)
-    expect(launches[0]?.stopped).toBe(true)
-  })
-
-  it.each(['hidden', 'queued', 'connection', 'opening'])(
-    'keeps the same runtime when %s work arrives during an idle check',
-    async (work) => {
-      const { agents, launches } = await setUp()
-      vi.useFakeTimers()
-      const runtime = await agents.ensureReady('codex')
-      const gate = deferred<boolean>()
-      const probe = vi.fn(() => gate.promise)
-      let idle = true
-      Object.assign(runtime.connection, { canStopIdle: probe, isIdle: () => idle })
-      await vi.advanceTimersByTimeAsync(IDLE_MS)
-      expect(probe).toHaveBeenCalledOnce()
-      const release = work === 'hidden' ? runtime.beginHiddenSession!() : undefined
-      if (work === 'queued') Object.assign(agents.hooks, { hasQueuedPrompts: () => true })
-      if (work === 'connection') idle = false
-      if (work === 'opening') expect(await agents.ensureReady('codex')).toBe(runtime)
-      gate.resolve(true)
-      await vi.advanceTimersByTimeAsync(0)
-      expect(agents.runtime('codex')).toBe(runtime)
-      expect(launches[0]?.stopped).toBe(false)
-      release?.()
-    },
-  )
-
-  it('shares one fresh runtime between requests arriving during an idle stop', async () => {
-    const stopping = deferred<void>()
-    const { agents, launches, agentExits } = await setUp({ onStop: () => stopping.promise })
-    vi.useFakeTimers()
-    const runtime = await agents.ensureReady('codex')
-    Object.assign(runtime.connection, { canStopIdle: async () => true, isIdle: () => true })
-    await vi.advanceTimersByTimeAsync(IDLE_MS)
-    const requests = [agents.ensureReady('codex'), agents.ensureReady('codex')]
-    stopping.resolve()
-    const [first, second] = await Promise.all(requests)
-    expect(first).not.toBe(runtime)
-    expect(first).toBe(second)
-    expect(launches).toHaveLength(2)
-    expect(agentExits).toEqual([])
-  })
-})
-
 describe('AgentManager hidden session activity', () => {
+  it('stops Codex five idle minutes after a limits-only read', async () => {
+    const codex = new FakeAppServer()
+    const { agents, launches } = await setUp({ codex, version: '0.180.0' })
+    const runtime = await agents.ensureReady('codex')
+    const release = runtime.beginHiddenSession!()
+    await runtime.connection.readLimits!()
+    expect(codex.sent('account/rateLimits/read')).not.toHaveLength(0)
+    expect(codex.sent('thread/start')).toHaveLength(0)
+    vi.useFakeTimers()
+    release()
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1)
+    expect(launches[0]?.stopped).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(launches[0]?.stopped).toBe(true)
+    expect(agents.runtime('codex')).toBeNull()
+  })
+
   it('does not idle-stop while a lightweight question runs and restarts the 5-minute timer afterwards', async () => {
     const { agents, launches, pendingCollects, root } = await setUp()
     vi.useFakeTimers()

@@ -2806,15 +2806,6 @@ export class SessionManager {
       activeSessions: (agentId) => this.connectedCount(agentId, false),
       attachedSessions: (agentId) => this.attachedCount(agentId),
       busySessions: (agentId) => this.busyCount(agentId),
-      hasQueuedPrompts: (agentId) => {
-        for (const run of this.sideRuns.values()) if (run.agentId === agentId) return true
-        for (const live of this.live.values()) {
-          if (live.record.agentId !== agentId) continue
-          if (live.thread.session.queue.length || live.pendingInterSession.length) return true
-          if (live.promptSubmitHolds > 0 || this.workOpen(live, true, true)) return true
-        }
-        return false
-      },
       activeTurnSessions: (agentId) => this.activeTurnCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
       signedIn: (agentId) => this.agentSignedIn(agentId),
@@ -22088,7 +22079,7 @@ export class SessionManager {
     acpSessionId: string,
   ): Promise<void> {
     const exit = connection
-      .closeSession(acpSessionId, { waitExit: true })
+      .closeSession(acpSessionId, { waitExit: true, keepSubagents: true })
       .catch((error: unknown) => {
         // One the agent no longer has open is closed already.
         if (connection.isClosed) return
@@ -29482,7 +29473,7 @@ export class SessionManager {
     connection: AgentConnection,
     acpSessionId: string,
   ): Promise<boolean> {
-    const closing = connection.closeSession(acpSessionId).then(
+    const closing = connection.closeSession(acpSessionId, { keepSubagents: true }).then(
       () => false,
       (error: unknown) => {
         this.deps.diagnostics.log(

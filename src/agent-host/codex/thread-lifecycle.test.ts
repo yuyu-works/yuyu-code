@@ -124,6 +124,33 @@ describe('a thread Codex does not find (#10640)', () => {
     await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
   })
 
+  it('retries a rejected MCP override once without config and releases the temporary load', async () => {
+    await writeFile(active, '')
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({ config: { mcp_servers: { local: { command: 'node' } } } }))
+    server.on('thread/resume', ({ config }) => {
+      if (config) throw new FakeRpcError(-32602, 'invalid MCP override')
+      return threadResponse(ID)
+    })
+    server.on('thread/archive', () => {
+      if (server.sent('thread/archive').length === 1) refuse()
+      return {}
+    })
+    await connection.archiveSession(ID)
+    expect(server.sent('thread/resume')).toEqual([
+      {
+        threadId: ID,
+        excludeTurns: true,
+        config: {
+          mcp_servers: { local: { command: 'node', enabled: false } },
+          thread_unload_delay_secs: 0,
+        },
+      },
+      { threadId: ID, excludeTurns: true },
+    ])
+    await expect.poll(() => server.sent('thread/unsubscribe')).toEqual([{ threadId: ID }])
+  })
+
   it('retries without loading when the local commands are unknown', async () => {
     await writeFile(active, '')
     const { server, connection } = await connect()

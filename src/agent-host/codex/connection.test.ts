@@ -13289,6 +13289,49 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
 })
 
 describe('Codex subscription lifetime', () => {
+  it.each([false, true])(
+    'keeps a registered child until unregister (unload: %s)',
+    async (unload) => {
+      const { server, connection } = await connect()
+      await connection.newSession('/project')
+      const root = threadTarget()
+      const worker = threadTarget()
+      connection.register('thread-1', root.target)
+      server.notify('item/completed', {
+        threadId: 'thread-1',
+        turnId: 't',
+        item: { type: 'subAgentActivity', kind: 'started', id: 'a', agentThreadId: 'worker' },
+      })
+      await until(() => root.effects.some((e) => e.kind === 'subagent'))
+      connection.register('worker', worker.target)
+      connection.unregister('thread-1', root.target)
+      await connection.closeSession('thread-1')
+      expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+      connection.unregister('worker', worker.target, { unload })
+      await until(() => server.sent('thread/unsubscribe').length === 2)
+      expect(server.sent('thread/unsubscribe')[1]).toEqual({ threadId: 'worker' })
+    },
+  )
+
+  it('retains native children across a temporary detach until the resumed root is released', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 't',
+      item: { type: 'subAgentActivity', kind: 'started', id: 'a', agentThreadId: 'worker' },
+    })
+    await until(() => root.effects.some((e) => e.kind === 'subagent'))
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1', { keepSubagents: true })
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+    await connection.resumeSession('thread-1', '/project')
+    await connection.closeSession('thread-1')
+    expect(server.sent('thread/unsubscribe')).toContainEqual({ threadId: 'worker' })
+  })
+
   it('releases nested subscriptions and waits for a running child even after unregister', async () => {
     const { server, connection } = await connect()
     await connection.newSession('/project')
@@ -13315,7 +13358,6 @@ describe('Codex subscription lifetime', () => {
         .map((p) => p.threadId)
         .sort()
     expect(unsubscribed()).toEqual(['leaf', 'thread-1'])
-    expect(connection.isIdle()).toBe(false)
     server.notify('turn/completed', { threadId: 'worker', turn: turn('busy', 'completed') })
     await until(() => unsubscribed().length === 3)
     expect(unsubscribed()).toEqual(['leaf', 'thread-1', 'worker'])
@@ -13379,32 +13421,5 @@ describe('Codex subscription lifetime', () => {
     server.notify('turn/completed', { threadId: 'child', turn: turn('busy', 'completed') })
     await until(() => root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'idle'))
     expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
-  })
-
-  it('requires confirmed old unsubscriptions on every page and no background work', async () => {
-    const { server, connection } = await connect()
-    let second = 'other'
-    let commands: string[] = []
-    server.on('thread/loaded/list', (p) =>
-      p.cursor ? { data: [second], nextCursor: null } : { data: ['old'], nextCursor: 'more' },
-    )
-    server.on('thread/backgroundTerminals/list', () => ({ data: commands }))
-    await connection.closeSession('old')
-    await connection.closeSession('second')
-    expect(await connection.canStopIdle()).toBe(false)
-    const now = Date.now()
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 301_000)
-    try {
-      expect(await connection.canStopIdle()).toBe(false)
-      second = 'second'
-      commands = ['running']
-      expect(await connection.canStopIdle()).toBe(false)
-      commands = []
-      expect(await connection.canStopIdle()).toBe(true)
-      connection.reopen('old')
-      expect(await connection.canStopIdle()).toBe(false)
-    } finally {
-      clock.mockRestore()
-    }
   })
 })
