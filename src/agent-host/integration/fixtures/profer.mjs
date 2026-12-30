@@ -24,7 +24,12 @@ function askNext() {
     method: 'session/request_permission',
     params: {
       sessionId,
-      toolCall: { toolCallId: id, title, kind: 'other' },
+      toolCall: {
+        toolCallId: id,
+        title,
+        kind: 'other',
+        ...(id.endsWith('-input') ? { rawInput: {} } : {}),
+      },
       options: [
         { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
         { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
@@ -33,22 +38,52 @@ function askNext() {
   })
 }
 
+const invalidText = (value) => value.length > 8192 || value.includes('\0')
+function reservedName(name) {
+  return (
+    name.includes('__') ||
+    name in Object.prototype ||
+    name === 'prototype' ||
+    /^(plugin_[a-f0-9]{16}|browser|web|host|automation|memory-archive|collaboration|task-graph|goal|agent-presets|planning|visualization|agent-preview|agent-image-output|agent-gpt-image|agent-skin|ppt-delivery|clipboard|global-memory|lark-mcp|memos-cloud)$/i.test(
+      name,
+    )
+  )
+}
+
 function resourceTitles({ mcpServers, additionalDirectories = [] }) {
   const seen = new Set()
   const titles = mcpServers.map((server) => {
     const { name, type = 'stdio', command, args, headers } = server
-    const key = name.replace(/[^a-zA-Z0-9]/g, '_')
+    const segment =
+      name
+        .replace(/[^A-Za-z0-9_]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '') || 'unnamed'
+    const key = (/^\d/.test(segment) ? '_' + segment : segment).toLowerCase()
     if (
+      name.length > 256 ||
       !/^[a-zA-Z0-9_-]+$/.test(name) ||
-      name.includes('__') ||
       seen.has(key) ||
-      /^(browser|web|host|automation|memory-archive|collaboration|task-graph|goal|agent-presets|planning|visualization|agent-preview|agent-image-output|agent-gpt-image|agent-skin|ppt-delivery|clipboard|global-memory|lark-mcp|memos-cloud)$/i.test(
-        name.replaceAll('_', '-'),
-      ) ||
-      /^plugin_[a-f0-9]{16}$/i.test(name)
+      [name, key, key.replaceAll('_', '-')].some(reservedName)
     )
       throw new Error('name')
     seen.add(key)
+    if (type === 'stdio') {
+      if (invalidText(command) || args.some(invalidText)) throw new Error('command')
+      const names = new Set()
+      for (const { name: variable, value } of server.env) {
+        if (
+          !variable.trim() ||
+          variable.includes('=') ||
+          names.has(variable) ||
+          variable in Object.prototype ||
+          variable === 'prototype' ||
+          invalidText(value)
+        )
+          throw new Error('environment')
+        names.add(variable)
+      }
+    }
     const url = type === 'stdio' ? null : new URL(server.url)
     if (
       url
@@ -158,7 +193,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       const titles = [
         ...resources,
         ['near', resources[0]?.[1] + 'x'],
-        ['tool', 'mcp__notes__write'],
+        ['input', resources[0]?.[1]],
+        ['tool', 'mcp__docs_api__write'],
       ]
       questions = titles.map(([key, title]) => [String(promptId) + '-' + key, title])
       askNext()

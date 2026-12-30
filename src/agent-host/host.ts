@@ -4421,7 +4421,8 @@ export class AgentHost {
                 'warn',
                 `Profer skipped MCP ${JSON.stringify(server.name)}: ${reason}`,
               )
-              if (!aside) this.mcpProblems.failed(sessionId, server, reason)
+              if (!aside)
+                this.mcpProblems.failed(sessionId, server, t(`notice.mcp.profer.${reason}`))
             },
             ...own,
             holds: (server) => this.mcpProblems.holdsBack(sessionId, server),
@@ -9228,7 +9229,7 @@ export class AgentHost {
   private marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
     // Routed servers compare by where they go, without a session's token.
     const oauth = { access: (server: MarketServer) => this.marketConnections.access(server) }
-    const router = { origin: '', token: '', allow: () => undefined }
+    const router = { origin: 'http://127.0.0.1', token: '', allow: () => undefined }
     const options = {
       platform: this.options.platform,
       oauth,

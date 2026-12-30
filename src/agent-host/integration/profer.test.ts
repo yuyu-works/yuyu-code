@@ -178,7 +178,7 @@ it.each(['resume', 'load'] as const)(
     const start = async () => {
       const host = await startProfer(dir, mode)
       const { settings } = host.host as unknown as { settings: HostSettings }
-      const mcp = ['notes', 'browSer', 'bad__name'].map((name): MarketServer => ({
+      const mcp = ['docs-api', 'lark-mcp', 'docs--api'].map((name): MarketServer => ({
         id: 'manual:' + name,
         name,
         title: name,
@@ -193,6 +193,18 @@ it.each(['resume', 'load'] as const)(
         agents: ['profer'],
         on: true,
       }))
+      mcp.push({
+        ...mcp[0]!,
+        id: 'manual:bad-env',
+        name: 'bad-env',
+        run: { mode: 'agent' },
+        spec: {
+          type: 'stdio',
+          command: process.execPath,
+          args: [],
+          env: [{ name: 'prototype', value: 'private-value' }],
+        },
+      })
       await host.host.updateSettings({ ...settings, marketplace: { skills: [], mcp } })
       return host
     }
@@ -214,17 +226,23 @@ it.each(['resume', 'load'] as const)(
         })
         await port.untilStatus(sessionId, 'awaiting_permission')
         const log = await events()
-        for (const key of ['enable-kettu', 'enable-notes', 'directory']) {
+        for (const key of [
+          'enable-kettu',
+          'enable-docs-api',
+          'enable-lark-mcp-kettu',
+          'enable-docs--api-2',
+          'directory',
+        ]) {
           expect(log.split('-' + key + '=allow').length - 1).toBe(count)
         }
         expect(log).not.toContain('unavailable in this session')
         expect(log).toContain('own tools are on the kettu MCP server')
-        for (const key of ['near', 'tool']) {
+        for (const key of ['near', 'input', 'tool']) {
           await vi.waitFor(async () => {
             const { entries } = await port.request('sessions.requests', { sessionId })
             const entry = entries[0]
             expect(entry?.kind === 'tool' && entry.permission && entry.title).toContain(
-              key === 'near' ? '本轮启用 MCP' : 'write',
+              key !== 'tool' ? '本轮启用 MCP' : 'write',
             )
           })
           const { entries } = await port.request('sessions.requests', { sessionId })
@@ -238,14 +256,17 @@ it.each(['resume', 'load'] as const)(
         }
         await port.untilStatus(sessionId, 'ready')
         expect((await events()).split('-tool=deny').length - 1).toBe(count)
+        expect((await events()).split('-input=deny').length - 1).toBe(count)
         expect((await events()).split('-near=deny').length - 1).toBe(count)
       }
       await run(1)
-      for (const id of ['manual:browSer', 'manual:bad__name']) {
-        expect(port.entries(sessionId)).toContainEqual(
-          expect.objectContaining({ mcpServer: { id, why: 'failed' } }),
-        )
-      }
+      expect(port.entries(sessionId)).toContainEqual(
+        expect.objectContaining({
+          mcpServer: { id: 'manual:bad-env', why: 'failed' },
+          description: expect.stringMatching(/Profer.*(environment variable|环境变量)/),
+        }),
+      )
+      expect(JSON.stringify(port.entries(sessionId))).not.toContain('private-value')
       await run(2)
       await host.stop()
       host = await start()
@@ -254,7 +275,11 @@ it.each(['resume', 'load'] as const)(
       await run(3)
       const log = await events()
       expect(log).toContain('session/' + mode)
-      expect(log.split('["enable-kettu","enable-notes","directory"]').length - 1).toBe(2)
+      expect(
+        log.split(
+          '["enable-kettu","enable-docs-api","enable-lark-mcp-kettu","enable-docs--api-2","directory"]',
+        ).length - 1,
+      ).toBe(2)
     } finally {
       await host.stop()
     }

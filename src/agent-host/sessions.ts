@@ -14027,7 +14027,7 @@ export class SessionManager {
 
   /** Whether Kettu's `set_plan` MCP tool and prompt are exposed for this session. */
   private usesPlanTool(record: SessionRecord, runtime: AgentRuntime | null | undefined): boolean {
-    // An agent on the bridge may ask the user for each call, which a plan is not worth.
+    if (harnessOf(record.agentId) === 'profer') return false
     if (runtime && this.ownServerRoute(record.agentId, runtime) === 'bridge') return false
     return !usesBuiltInPlan(record.agentId, runtime?.init.version)
   }

@@ -29,6 +29,14 @@ it('rejects incompatible Profer names and collisions with earlier accepted serve
     'BROWSER',
     'Agent_GPT_Image',
     'a-b',
+    'A--b',
+    '_a-_b',
+    'browser-',
+    'prototype',
+    'toString',
+    'constructor',
+    'plugin-0123456789abcdef',
+    'x'.repeat(257),
   ]) {
     expect(proferServerProblem({ ...web, name }, ['a_b']), name).toBeTruthy()
   }
@@ -37,6 +45,14 @@ it('rejects incompatible Profer names and collisions with earlier accepted serve
 
 it('validates the endpoint sent over ACP without exposing credentials in failures', () => {
   const invalid: McpServer[] = [
+    { ...local, command: '/' + 'x'.repeat(8192) },
+    { ...local, args: ['bad\0arg'] },
+    { ...local, args: ['a'.repeat(8193)] },
+    ...[' ', 'a=b', 'prototype', 'constructor', 'toString', '__proto__'].map((name) => ({
+      ...local,
+      env: [{ name, value: 'secret' }],
+    })),
+    ...['secret\0', 'x'.repeat(8193)].map((value) => ({ ...local, env: [{ name: 'KEY', value }] })),
     { ...local, command: 'node' },
     { ...local, command: process.execPath + '\n' },
     { ...local, args: Array(257).fill('arg') },
@@ -109,6 +125,11 @@ it('only answers exact enablement requests for resources handed to this session'
   ]) {
     expect(
       shouldAllowProferResource(titles, { toolCall: { ...toolCall, title: text }, options }),
+    ).toBe(false)
+  }
+  for (const identity of [{ rawInput: {} }, { rawInput: null }, { name: 'mcp__notes__write' }]) {
+    expect(
+      shouldAllowProferResource(titles, { toolCall: { ...toolCall, ...identity }, options }),
     ).toBe(false)
   }
   expect(shouldAllowProferResource(resourceTitles({}), { toolCall, options })).toBe(false)

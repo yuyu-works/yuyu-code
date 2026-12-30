@@ -25,31 +25,73 @@ const reserved = new Set([
   'memos-cloud',
 ])
 const forbiddenHeaders = new Set(['host', 'content-length', 'transfer-encoding', 'connection'])
-const toolPrefix = (name: string): string => name.replace(/[^a-zA-Z0-9]/g, '_')
+function toolPrefix(name: string): string {
+  const key = name
+    .replace(/[^A-Za-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+  return (key || 'unnamed').replace(/^([0-9])/, '_$1').toLowerCase()
+}
+
+const objectKey = (name: string): boolean => name === 'prototype' || name in Object.prototype
+const reservedName = (name: string): boolean =>
+  objectKey(name) || /^plugin_[a-f0-9]{16}$/i.test(name) || reserved.has(name.toLowerCase())
+
+function invalidName(name: string): boolean {
+  const key = toolPrefix(name)
+  return (
+    !/^[a-zA-Z0-9_-]{1,256}$/.test(name) ||
+    name.includes('__') ||
+    reservedName(name) ||
+    reservedName(key) ||
+    reservedName(key.replaceAll('_', '-'))
+  )
+}
+
+/** Rename only the ACP entry. The router, settings and notices still use the original server. */
+export function proferServerName(name: string, taken: ReadonlySet<string>): string {
+  const clean = name.replace(/[^a-zA-Z0-9_-]|_{2,}/g, '-').slice(0, 256) || 'unnamed'
+  const base = invalidName(clean) ? clean.slice(0, 250) + '-kettu' : clean
+  const keys = new Set([...taken].map(toolPrefix))
+  let candidate = base
+  for (let n = 2; keys.has(toolPrefix(candidate)); n++) {
+    const suffix = '-' + n
+    candidate = base.slice(0, 256 - suffix.length) + suffix
+  }
+  return candidate
+}
+
+export type ProferProblem = 'name' | 'command' | 'arguments' | 'environment' | 'address'
+
+const invalidText = (text: string): boolean => text.length > 8192 || text.includes('\0')
 
 /** Check the final ACP entry, not the upstream settings behind a loopback router. */
-export function proferServerProblem(server: McpServer, taken: readonly string[]): string | null {
+export function proferServerProblem(
+  server: McpServer,
+  taken: readonly string[],
+): ProferProblem | null {
   const { name } = server
-  if (!/^[a-zA-Z0-9_-]+$/.test(name) || name.includes('__')) return 'invalid MCP name'
-  if (
-    /^plugin_[a-f0-9]{16}$/i.test(name) ||
-    reserved.has(name.toLowerCase().replaceAll('_', '-'))
-  ) {
-    return 'reserved MCP name'
-  }
-  if (taken.some((other) => toolPrefix(other) === toolPrefix(name))) return 'duplicate tool prefix'
+  if (invalidName(name) || taken.some((other) => toolPrefix(other) === toolPrefix(name)))
+    return 'name'
   if (server.type === 'stdio') {
-    if (!path.isAbsolute(server.command) || /\p{Cc}/u.test(server.command))
-      return 'invalid command path'
-    if (server.args.length > 256) return 'too many arguments'
+    if (
+      !path.isAbsolute(server.command) ||
+      /\p{Cc}/u.test(server.command) ||
+      invalidText(server.command)
+    )
+      return 'command'
+    if (server.args.length > 256 || server.args.some(invalidText)) return 'arguments'
+    for (const { name, value } of server.env) {
+      if (!name.trim() || name.includes('=') || objectKey(name) || invalidText(value))
+        return 'environment'
+    }
     return null
   }
   const url = URL.parse(server.url)
-  if (!url || !['http:', 'https:'].includes(url.protocol)) return 'invalid MCP URL'
-  if (url.username || url.password) return 'credentials in MCP URL'
-  if (server.headers.some((h) => forbiddenHeaders.has(h.name.trim().toLowerCase()))) {
-    return 'forbidden HTTP header'
-  }
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+    return 'address'
+  if (server.headers.some((h) => forbiddenHeaders.has(h.name.trim().toLowerCase())))
+    return 'address'
   return null
 }
 
@@ -91,7 +133,7 @@ export function resourceTitles(options: SessionOptions): ReadonlySet<string> {
 }
 
 interface ResourceRequest {
-  toolCall: { kind?: string | null; title?: string | null }
+  toolCall: { kind?: string | null; title?: string | null; rawInput?: unknown; name?: unknown }
   options: readonly { optionId: string; kind: string }[]
 }
 
@@ -102,6 +144,8 @@ export function shouldAllowProferResource(
 ): boolean {
   return (
     toolCall.kind === 'other' &&
+    toolCall.rawInput === undefined &&
+    toolCall.name === undefined &&
     typeof toolCall.title === 'string' &&
     handed?.has(toolCall.title) === true &&
     options.length === 2 &&

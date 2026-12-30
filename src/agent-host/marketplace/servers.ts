@@ -14,7 +14,7 @@ import {
   type McpSpec,
   type McpValue,
 } from '@shared/marketplace'
-import { proferServerProblem } from '../acp/profer'
+import { proferServerName, proferServerProblem, type ProferProblem } from '../acp/profer'
 import { harnessOf } from '@shared/agents'
 import { mcpFingerprint, type McpEndpoint } from '@shared/mcp-fingerprint'
 import { carriesTool, type BotCarry } from '@shared/bot-tools'
@@ -555,7 +555,7 @@ export function libraryServers(
     fellBack?(server: MarketServer, why: string): void
     /** A server the session should get was left out, for what the user has yet to give it. */
     skipped?(server: MarketServer, why: McpSkip): void
-    rejected?(server: MarketServer, reason: string): void
+    rejected?(server: MarketServer, reason: ProferProblem): void
     /**
      * The servers the agent's own configuration sets up. One that is a library server as it is
      * stays the agent's; for one Kettu asks more of, Kettu's stands in where the agent lets it.
@@ -643,8 +643,12 @@ export function libraryServers(
     let name = same?.name ?? (free ? bare : server.name)
     // Another server of that name is the agent's own, and both stay.
     if (!same && others.has(key(name))) name = `${name}-kettu`
-    const base = name
-    for (let n = 2; taken(name) || (!same && others.has(key(name))); n++) name = `${base}-${n}`
+    if (profer) {
+      name = proferServerName(name, new Set([...used, ...others]))
+    } else {
+      const base = name
+      for (let n = 2; taken(name) || (!same && others.has(key(name))); n++) name = `${base}-${n}`
+    }
     used.add(name)
     used.add(key(name))
     // Copies of the same server under other names, such as an alias in the agent's configuration
@@ -704,6 +708,10 @@ export function libraryServers(
         options.node,
         options.env,
       )
+      if (profer && entry?.type === 'stdio') {
+        // ACP rejects duplicate keys. Configured values override the runtime environment.
+        entry.env = [...new Map(entry.env.map((pair) => [pair.name, pair])).values()]
+      }
       if (entry && accept(server, entry)) {
         out.push(entry)
         options.handed?.(server, entry.name, 'agent')
