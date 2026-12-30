@@ -503,9 +503,15 @@ function isNonEmptyStringArray(value: unknown): boolean {
   return true;
 }
 
+function isRequiredInt(value: unknown, min: number, max?: number): boolean {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min) return false;
+  if (max !== undefined && value > max) return false;
+  return true;
+}
+
 function isOptionalPositiveInt(value: unknown): boolean {
   if (value === undefined || value === null) return true;
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+  return isRequiredInt(value, 1);
 }
 
 function validPendingWorkflowStep(step: WireObj, seenIds: Set<string>, seenTrimmedIds: Set<string>): boolean {
@@ -518,9 +524,7 @@ function validPendingWorkflowStep(step: WireObj, seenIds: Set<string>, seenTrimm
   if (typeof step.name !== 'string' || typeof step.prompt !== 'string') return false;
   if (typeof step.by !== 'string' || !RECOGNIZED_PENDING_STEP_BYS.has(step.by)) return false;
   if (typeof step.youReview !== 'boolean') return false;
-  if (step.handIn !== undefined && step.handIn !== null) {
-    if (typeof step.handIn !== 'string' || !RECOGNIZED_PENDING_HAND_INS.has(step.handIn)) return false;
-  }
+  if (typeof step.handIn !== 'string' || !RECOGNIZED_PENDING_HAND_INS.has(step.handIn)) return false;
   if (!Array.isArray(step.outcomes)) return false;
   for (let i = 0; i < step.outcomes.length; i++) {
     const outcome = asObj(step.outcomes[i]);
@@ -532,9 +536,7 @@ function validPendingWorkflowStep(step: WireObj, seenIds: Set<string>, seenTrimm
     }
     if (!isOptionalPositiveInt(outcome.limit)) return false;
   }
-  if (step.reviewOf !== undefined && step.reviewOf !== null && !isNonEmptyStringArray(step.reviewOf)) {
-    return false;
-  }
+  if (!isNonEmptyStringArray(step.reviewOf)) return false;
   const tools = asObj(step.tools);
   if (tools === undefined || !isNonEmptyStringArray(tools.mcp) || !isNonEmptyStringArray(tools.skills)) {
     return false;
@@ -561,10 +563,10 @@ function validPendingWorkflowStep(step: WireObj, seenIds: Set<string>, seenTrimm
 /** Validates the raw staged workflow payload so malformed/unrecognized fields never pass silently. */
 function validPendingWorkflowDefinition(wf: WireObj | undefined): boolean {
   if (wf === undefined || typeof wf.name !== 'string') return false;
-  if (wf.format !== undefined && wf.format !== null && !isOptionalPositiveInt(wf.format)) return false;
+  if (!isRequiredInt(wf.format, 1, 2)) return false;
   if (wf.description !== undefined && wf.description !== null && typeof wf.description !== 'string') return false;
   if (wf.locales !== undefined && wf.locales !== null && asObj(wf.locales) === undefined) return false;
-  if (!isOptionalPositiveInt(wf.sendBackLimit)) return false;
+  if (!isRequiredInt(wf.sendBackLimit, 1)) return false;
   if (!isOptionalPositiveInt(wf.parallel)) return false;
   if (!isOptionalPositiveInt(wf.maxRounds)) return false;
   if (!isOptionalPositiveInt(wf.maxDurationMinutes)) return false;

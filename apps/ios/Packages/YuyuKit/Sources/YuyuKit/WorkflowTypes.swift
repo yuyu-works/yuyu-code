@@ -701,24 +701,37 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
     return false
   }
 
-  private static func isOptionalPositiveInt(_ value: JSONValue?) -> Bool {
-    guard let value, value != .null else { return true }
+  private static func isRequiredInt(_ value: JSONValue?, min: Int, max: Int? = nil) -> Bool {
+    guard let value, value != .null else { return false }
+    let intValue: Int
     switch value {
-    case .int(let n): return n >= 1
-    case .double(let d): return d.isFinite && d >= 1 && d.rounded() == d
+    case .int(let n): intValue = n
+    case .double(let d):
+      guard let exact = Int(exactly: d) else { return false }
+      intValue = exact
     default: return false
     }
+    if intValue < min { return false }
+    if let max, intValue > max { return false }
+    return true
+  }
+
+  private static func isOptionalPositiveInt(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    return isRequiredInt(value, min: 1)
   }
 
   /// Validates the raw JSON structure of a staged workflow so unknown executors, duplicate or empty
   /// step ids, empty step lists, or malformed approval-relevant fields never pass silently.
   public static func isValidRawWorkflow(_ raw: JSONValue) -> Bool {
     guard case .object(let obj) = raw else { return false }
+    guard isRequiredInt(obj["format"], min: 1, max: 2) else { return false }
     guard case .string = obj["name"] else { return false }
     if !isOptionalString(obj["description"]) { return false }
     if let locales = obj["locales"], locales != .null {
       guard case .object = locales else { return false }
     }
+    guard isRequiredInt(obj["sendBackLimit"], min: 1) else { return false }
     if !isOptionalPositiveInt(obj["parallel"]) { return false }
     if !isOptionalPositiveInt(obj["maxRounds"]) { return false }
     if !isOptionalPositiveInt(obj["maxDurationMinutes"]) { return false }
@@ -737,8 +750,8 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
       guard case .string = step["prompt"] else { return false }
       guard case .string(let by) = step["by"], recognizedStepBys.contains(by) else { return false }
       guard case .bool = step["youReview"] else { return false }
-      if let handIn = step["handIn"], handIn != .null {
-        guard case .string(let rawHandIn) = handIn, recognizedHandIns.contains(rawHandIn) else { return false }
+      guard case .string(let rawHandIn) = step["handIn"], recognizedHandIns.contains(rawHandIn) else {
+        return false
       }
       guard case .array(let outcomes) = step["outcomes"] else { return false }
       for outcomeItem in outcomes {
@@ -755,8 +768,8 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
         }
         if !isOptionalPositiveInt(outcome["limit"]) { return false }
       }
-      if let reviewOf = step["reviewOf"], reviewOf != .null {
-        guard isNonEmptyStringArray(reviewOf) else { return false }
+      guard let reviewOf = step["reviewOf"], reviewOf != .null, isNonEmptyStringArray(reviewOf) else {
+        return false
       }
       guard let tools = step["tools"], tools != .null, case .object(let toolsObj) = tools else {
         return false
@@ -784,6 +797,8 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
 
   /// Model-level completeness check for a staged workflow (also catches direct construction).
   public static func isCompleteWorkflow(_ workflow: Workflow) -> Bool {
+    guard workflow.format == 1 || workflow.format == 2 else { return false }
+    guard workflow.sendBackLimit >= 1 else { return false }
     guard !workflow.steps.isEmpty else { return false }
     var seenIds = Set<String>()
     var seenTrimmedIds = Set<String>()
@@ -793,6 +808,12 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
         return false
       }
       guard step.by == .agent || step.by == .you else { return false }
+      guard step.handIn == .document || step.handIn == .outcome || step.handIn == .note else {
+        return false
+      }
+      for target in step.reviewOf where target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
       if let permission = step.permission, !recognizedPermissions.contains(permission) {
         return false
       }

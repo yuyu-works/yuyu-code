@@ -638,16 +638,18 @@ data class PendingWorkflowRead(
         private fun isOptionalStrictJsonBoolean(el: JsonElement?): Boolean =
             el == null || el is JsonNull || isStrictJsonBoolean(el)
 
+        private fun isRequiredInt(el: JsonElement?, min: Int, max: Int? = null): Boolean {
+            if (el == null || el is JsonNull || el !is JsonPrimitive || el.isString) return false
+            val d = el.content.toDoubleOrNull() ?: return false
+            if (!d.isFinite() || d != kotlin.math.floor(d)) return false
+            if (d < min.toDouble() || d > Int.MAX_VALUE.toDouble()) return false
+            if (max != null && d > max.toDouble()) return false
+            return true
+        }
+
         private fun isOptionalInt(el: JsonElement?, min: Int): Boolean = when (el) {
             null, JsonNull -> true
-            is JsonPrimitive -> {
-                if (el.isString) false
-                else {
-                    val d = el.content.toDoubleOrNull()
-                    d != null && d.isFinite() && d >= min.toDouble() && d == kotlin.math.floor(d)
-                }
-            }
-            else -> false
+            else -> isRequiredInt(el, min)
         }
 
         private fun isNonEmptyJsonStringArray(el: JsonElement?): Boolean =
@@ -660,8 +662,8 @@ data class PendingWorkflowRead(
             if (!isOptionalJsonString(obj["description"])) return false
             val localesEl = obj["locales"]
             if (localesEl != null && localesEl !is JsonNull && localesEl !is JsonObject) return false
-            if (!isOptionalInt(obj["format"], 1)) return false
-            if (!isOptionalInt(obj["sendBackLimit"], 1)) return false
+            if (!isRequiredInt(obj["format"], 1, 2)) return false
+            if (!isRequiredInt(obj["sendBackLimit"], 1)) return false
             if (!isOptionalInt(obj["parallel"], 1)) return false
             if (!isOptionalInt(obj["maxRounds"], 1)) return false
             if (!isOptionalInt(obj["maxDurationMinutes"], 1)) return false
@@ -682,11 +684,8 @@ data class PendingWorkflowRead(
                 val byPrim = step["by"] as? JsonPrimitive ?: return false
                 if (!byPrim.isString || byPrim.content !in recognizedStepBys) return false
                 if (!isStrictJsonBoolean(step["youReview"])) return false
-                val handInEl = step["handIn"]
-                if (handInEl != null && handInEl !is JsonNull) {
-                    val handInPrim = handInEl as? JsonPrimitive ?: return false
-                    if (!handInPrim.isString || handInPrim.content !in recognizedHandIns) return false
-                }
+                val handInPrim = step["handIn"] as? JsonPrimitive ?: return false
+                if (!handInPrim.isString || handInPrim.content !in recognizedHandIns) return false
                 val outcomes = step["outcomes"] as? JsonArray ?: return false
                 for (outcomeEl in outcomes) {
                     val outcome = outcomeEl as? JsonObject ?: return false
@@ -700,10 +699,7 @@ data class PendingWorkflowRead(
                     }
                     if (!isOptionalInt(outcome["limit"], 1)) return false
                 }
-                val reviewOfEl = step["reviewOf"]
-                if (reviewOfEl != null && reviewOfEl !is JsonNull && !isNonEmptyJsonStringArray(reviewOfEl)) {
-                    return false
-                }
+                if (!isNonEmptyJsonStringArray(step["reviewOf"])) return false
                 val toolsObj = step["tools"] as? JsonObject ?: return false
                 if (!isNonEmptyJsonStringArray(toolsObj["mcp"])) return false
                 if (!isNonEmptyJsonStringArray(toolsObj["skills"])) return false
@@ -728,6 +724,8 @@ data class PendingWorkflowRead(
 
         /** Model-level completeness check for a staged workflow (also catches direct construction). */
         fun isCompleteWorkflow(workflow: Workflow): Boolean {
+            if (workflow.format != 1 && workflow.format != 2) return false
+            if (workflow.sendBackLimit < 1) return false
             if (workflow.steps.isEmpty()) return false
             val seenIds = HashSet<String>()
             val seenTrimmedIds = HashSet<String>()
@@ -735,6 +733,10 @@ data class PendingWorkflowRead(
                 val trimmedId = step.id.trim()
                 if (trimmedId.isEmpty() || !seenIds.add(step.id) || !seenTrimmedIds.add(trimmedId)) return false
                 if (step.by != StepBy.AGENT && step.by != StepBy.YOU) return false
+                if (step.handIn != HandIn.DOCUMENT && step.handIn != HandIn.OUTCOME && step.handIn != HandIn.NOTE) {
+                    return false
+                }
+                if (step.reviewOf.any { it.trim().isEmpty() }) return false
                 val perm = step.permission
                 if (perm != null && perm !in recognizedPermissions) return false
                 val paths = step.allowedPaths

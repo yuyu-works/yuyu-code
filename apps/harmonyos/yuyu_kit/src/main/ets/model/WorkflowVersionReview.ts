@@ -122,6 +122,8 @@ const RECOGNIZED_STAGED_PERMISSIONS = new Set<string>(['read-only', 'ask', 'acce
 
 /** Model-level completeness check for a staged workflow (also catches direct construction). */
 export function isStagedWorkflowComplete(workflow: WorkflowDefinition): boolean {
+  if (workflow.format !== 1 && workflow.format !== 2) return false;
+  if (!Number.isInteger(workflow.sendBackLimit) || workflow.sendBackLimit < 1) return false;
   if (workflow.steps.length === 0) return false;
   const seenIds = new Set<string>();
   const seenTrimmedIds = new Set<string>();
@@ -132,6 +134,10 @@ export function isStagedWorkflowComplete(workflow: WorkflowDefinition): boolean 
     seenIds.add(step.id);
     seenTrimmedIds.add(trimmedId);
     if (step.by !== 'agent' && step.by !== 'you') return false;
+    if (step.handIn !== 'document' && step.handIn !== 'outcome' && step.handIn !== 'note') return false;
+    for (let j = 0; j < step.reviewOf.length; j++) {
+      if (step.reviewOf[j].trim().length === 0) return false;
+    }
     if (step.permission !== undefined && !RECOGNIZED_STAGED_PERMISSIONS.has(step.permission)) return false;
     if (step.allowedPaths !== undefined) {
       for (let j = 0; j < step.allowedPaths.length; j++) {
