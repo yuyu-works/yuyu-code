@@ -78,6 +78,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.text.AnnotatedString
@@ -3362,6 +3366,7 @@ internal fun NoticeCard(
     onSwitchAgent: (() -> Unit)? = null,
     backupName: String? = null,
     onRetryWithBackup: (() -> Unit)? = null,
+    onOpenMcpServer: ((String) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     val clipboard = LocalClipboardManager.current
@@ -3467,7 +3472,13 @@ internal fun NoticeCard(
                         }
                     }
                 }
-                if (actions.hasAnyAction || (showStartOver && onStartOver != null)) {
+                val mcpAction = actions.mcpServerAction?.takeIf { onOpenMcpServer != null }
+                val hasRenderableActions = actions.primaryAction != null ||
+                    actions.allowAgentSwitch ||
+                    (actions.showUsageAction && onOpenUsage != null) ||
+                    actions.showCopyDetails ||
+                    mcpAction != null
+                if (hasRenderableActions || (showStartOver && onStartOver != null)) {
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3547,6 +3558,25 @@ internal fun NoticeCard(
                                 },
                                 style = YuyuButtonStyle.Ghost,
                                 icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+                                compact = true,
+                            )
+                        }
+                        if (mcpAction != null && onOpenMcpServer != null) {
+                            val buttonLabel = YuyuStrings.t(mcpAction.labelKey)
+                            val spokenLabel = if (mcpAction.labelKey == "Open server") {
+                                buttonLabel
+                            } else {
+                                "$buttonLabel, ${YuyuStrings.t("Open server")}"
+                            }
+                            YuyuButton(
+                                text = buttonLabel,
+                                onClick = { onOpenMcpServer(mcpAction.serverId) },
+                                modifier = Modifier.semantics {
+                                    role = Role.Button
+                                    contentDescription = spokenLabel
+                                },
+                                style = YuyuButtonStyle.Subtle,
+                                icon = YuyuIcon.Mcp,
                                 compact = true,
                             )
                         }

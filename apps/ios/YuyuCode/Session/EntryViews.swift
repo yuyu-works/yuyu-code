@@ -1028,6 +1028,21 @@ struct NoticeCard: View {
               .fixedSize(horizontal: false, vertical: true)
               .environment(\.openURL, OpenURLAction { LinkConfirmation.shared.ask($0) ? .handled : .discarded })
           }
+          if let server = entry.mcpServer {
+            let serverId = server.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !serverId.isEmpty {
+              Button {
+                app.open(.mcpServer(hostId: model.host.id, serverId: serverId))
+              } label: {
+                mcpServerActionLabel(server.action)
+              }
+              .buttonStyle(.secondary(.small))
+              .accessibilityHint(
+                server.action == .openServer ? Text(verbatim: "") : Text("Open server", tableName: "Yuyu")
+              )
+              .padding(.top, 9)
+            }
+          }
         }
         Spacer(minLength: 0)
       }
@@ -1043,6 +1058,15 @@ struct NoticeCard: View {
       Image(icon: .alertCircle).font(Typography.icon(17)).foregroundStyle(Palette.dangerStrong)
         .accessibilityHidden(true)
       Text(localizedTitle).threadFont(15.5, .medium, relativeTo: .callout).foregroundStyle(Palette.threadInk)
+    }
+  }
+
+  @ViewBuilder private func mcpServerActionLabel(_ action: NoticeEntry.McpServer.Action) -> some View {
+    switch action {
+    case .reviewChanges: Text("Review changes")
+    case .fillIn: Text("Fill in", tableName: "Yuyu")
+    case .signIn: Text("Sign in")
+    case .openServer: Text("Open server", tableName: "Yuyu")
     }
   }
 

@@ -53,7 +53,7 @@ import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
+  parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMcpServer, parseNoticeMessages,
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
@@ -2278,6 +2278,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
     };
     if (raw.dismissed === true) entry.dismissed = true;
+    const mcpServer = parseNoticeMcpServer(raw.mcpServer);
+    if (mcpServer !== undefined) entry.mcpServer = mcpServer;
     return entry;
   }
   if (raw.kind === 'compaction') {

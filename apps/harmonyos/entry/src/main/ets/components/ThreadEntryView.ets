@@ -191,6 +191,7 @@ export struct ThreadEntryView {
   onSwitchAgentNotice: (failure?: RetryTarget) => void = () => {};
   onRetryNoticeWithBackup: (failure?: RetryTarget) => void = () => {};
   onViewUsageNotice: () => void = () => {};
+  onOpenMcpServer?: (hostId: string, serverId: string) => void;
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
   @State private userBubbleAvailableWidthVp: number = 0;
@@ -560,6 +561,11 @@ export struct ThreadEntryView {
           onSwitchAgent: (): void => this.onSwitchAgentNotice(this.noticeActions?.failure),
           onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(this.noticeActions?.failure),
           onViewUsage: (): void => this.onViewUsageNotice(),
+          onOpenMcpServer: this.onOpenMcpServer !== undefined && this.hostId.length > 0
+            ? (serverId: string): void => {
+              if (this.onOpenMcpServer !== undefined) this.onOpenMcpServer(this.hostId, serverId);
+            }
+            : undefined,
         });
       } else if (this.row.entries[0].kind === 'unsupported' && swarmReceiptOf(this.row.entries[0]) === undefined) {
         UnknownEntryCard({
