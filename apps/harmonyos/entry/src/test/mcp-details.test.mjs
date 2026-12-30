@@ -756,6 +756,53 @@ test('MCP key edits keep the target shown when the sheet opened and refresh afte
   assert.deepEqual(protocol.buildMarketplaceSetKeysParams('test', {}), { patch: { serverId: 'test', values: {} } });
 });
 
+for (const type of ['http', 'stdio']) {
+  test('MCP ' + type + ' drafts can be reviewed on the computer when the new destination is hidden', async () => {
+    const { McpKeysSheet } = load('components/McpImportSheet.ets', {
+      ...kit, ...protocol, ...market, friendlyErrorWords, HostCallError,
+      ...load('theme/McpStrings.ets'), scaledFont: n => n, yuyuUiCopy,
+    });
+    const inputs = [{ name: 'TOKEN', input: true, secret: true }, { name: 'HOST', input: true }];
+    const spec = type === 'http'
+      ? { type, url: 'https://same.example/mcp?hidden=1', headers: inputs }
+      : { type, command: 'C:\\Program Files\\工具\\server.exe', args: ['--hidden'], env: inputs };
+    const server = version => protocol.mcpInstallServers({
+      marketplace: { mcp: [{ id: 'test', name: 'Example', spec }] },
+      mcpKeyTargetVersions: { test: version.repeat(64) },
+    })[0];
+    const sent = [];
+    let pairing = 'original';
+    const store = {
+      hostPairingKey: () => pairing, hostWriteGuard: () => () => true,
+      async requestHost(host, method, params) {
+        sent.push([params.expectedTargetVersion, params.patch.values.TOKEN === 'sample']);
+        if (sent.length === 1) throw new HostCallError('invalid_params', 'Changed');
+      },
+    };
+    const sheet = Object.assign(new McpKeysSheet.struct(), {
+      store, hostId: 'A', server: server('a'), lang: 'en', palette: {},
+      onRefresh: () => { sheet.server = server('b'); },
+    });
+    sheet.aboutToAppear();
+    sheet.fields[0].value = 'sample';
+    await sheet.saveKeys();
+    assert.match(textOn(sheet), /Check it on your computer/);
+    assert.doesNotMatch(textOn(sheet), /hidden|Program Files|工具|server\.exe/);
+    const review = controls(sheet).find(c => c.label === "I've checked");
+    assert.ok(review);
+    pairing = 'changed';
+    review.press();
+    assert.equal(controls(sheet).some(c => c.label === 'Save'), false);
+    pairing = 'original';
+    review.press();
+    await settle();
+    assert.equal(sent.length, 1);
+    controls(sheet).find(c => c.label === 'Save').press();
+    await settle();
+    assert.deepEqual(sent, [['a'.repeat(64), true], ['b'.repeat(64), true]]);
+  });
+}
+
 test('MCP details use the saved address and its key target version together', async () => {
   const { page, store, server, writes } = detail({ spec: { type: 'http', url: 'https://first.example' } });
   library(store, () => ({

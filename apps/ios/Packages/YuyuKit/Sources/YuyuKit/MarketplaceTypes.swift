@@ -733,13 +733,14 @@ public struct McpStatus: Hashable, Sendable, Codable {
 public struct MarketKeyDraft: Sendable, CustomStringConvertible {
   public enum Review: Equatable, Sendable {
     case ready
-    case changed(version: String, origin: String?)
+    case changed(version: String, origin: String?, checkOnComputer: Bool)
     case unavailable
   }
 
   private let hostId: String
   public let serverId: String
   private let inputs: [McpInput]
+  private var reviewedOrigin: String?
   public private(set) var targetVersion: String?
   public var values: [String: String] = [:]
   public var description: String { "MarketKeyDraft" }
@@ -747,30 +748,43 @@ public struct MarketKeyDraft: Sendable, CustomStringConvertible {
   public init(hostId: String, server: MarketServer, targetVersion: String?) {
     self.hostId = hostId
     serverId = server.id
-    inputs = server.spec.inputs
+    inputs = Self.bindings(server.spec)
+    reviewedOrigin = Self.origin(server.spec)
     self.targetVersion = targetVersion
   }
 
   public func review(hostId: String, settings: MarketSettings?) -> Review {
     guard self.hostId == hostId, let settings,
-      let server = settings.mcp.first(where: { $0.id == serverId }), server.spec.inputs == inputs
+      let server = settings.mcp.first(where: { $0.id == serverId }), Self.bindings(server.spec) == inputs
     else { return .unavailable }
     let version = settings.mcpKeyTargetVersions[serverId]
     if version == targetVersion { return .ready }
     guard let version, !version.isEmpty else { return .unavailable }
-    return .changed(version: version, origin: Self.origin(server.spec))
+    let origin = Self.origin(server.spec)
+    return .changed(version: version, origin: origin, checkOnComputer: origin == nil || origin == reviewedOrigin)
   }
 
   public mutating func confirm(_ shown: Review, hostId: String, settings: MarketSettings?) {
-    guard case .changed(let version, _) = shown, shown == review(hostId: hostId, settings: settings) else { return }
+    guard case .changed(let version, let origin, _) = shown,
+      shown == review(hostId: hostId, settings: settings)
+    else { return }
+    reviewedOrigin = origin
     targetVersion = version
+  }
+
+  private static func bindings(_ spec: McpSpec) -> [McpInput] {
+    spec.inputs.map { input in
+      var binding = input
+      binding.description = nil
+      return binding
+    }
   }
 
   // Paths, queries, credentials and command arguments can contain secrets.
   private static func origin(_ spec: McpSpec) -> String? {
     guard let raw = spec.url, let url = URL(string: raw, encodingInvalidCharacters: false),
       let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-      let host = url.host(), !host.isEmpty
+      let host = url.host()?.lowercased(), !host.isEmpty
     else { return nil }
     return "\(scheme)://\(host)" + (url.port.map { ":\($0)" } ?? "")
   }

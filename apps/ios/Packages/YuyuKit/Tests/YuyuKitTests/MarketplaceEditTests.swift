@@ -84,7 +84,7 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   }
   let refreshed = try await client.marketplace()
   let review = draft.review(hostId: "host", settings: refreshed)
-  #expect(review == .changed(version: "next", origin: "https://new.example.com:8443"))
+  #expect(review == .changed(version: "next", origin: "https://new.example.com:8443", checkOnComputer: false))
   #expect(draft.targetVersion == "first")
   #expect(draft.review(hostId: "other", settings: refreshed) == .unavailable)
   var changed = refreshed
@@ -101,6 +101,39 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
     serverId: server.id, values: draft.values, expectedTargetVersion: draft.targetVersion)
   #expect(saved[server.id] == ["Authorization"])
   #expect(channel.recorded.map(\.method) == ["marketplace.setKeys", "settings.get", "marketplace.setKeys"])
+}
+
+@Test func keyDraftIgnoresDescriptionsAndRequiresComputerReviewForAnUnchangedOrigin() throws {
+  func settings(_ version: String, _ help: String, prefix: String = "Bearer ") throws -> MarketSettings {
+    var server = makeServer(id: "io.example/alpha", name: "alpha")
+    server.spec = McpSpec(json: [
+      "type": "http", "url": "https://same.example/mcp?hidden=1",
+      "headers": [
+        ["input": true, "name": "Authorization", "secret": true,
+         "description": .string(help), "prefix": .string(prefix)],
+        ["input": true, "name": "Host"],
+      ],
+    ])
+    return try MarketSettings(hostSettings: [
+      "marketplace": ["mcp": [try JSONValue(encoding: server)], "skills": []],
+      "mcpKeyTargetVersions": ["io.example/alpha": .string(version)],
+    ])
+  }
+  let opened = try settings("first", "Old description")
+  var draft = MarketKeyDraft(hostId: "host", server: opened.mcp[0], targetVersion: "first")
+  draft.values["Authorization"] = "sample"
+  let edited = try settings("first", "New description")
+  #expect(draft.review(hostId: "host", settings: edited) == .ready)
+  let rebound = try settings("next", "New description", prefix: "Basic ")
+  #expect(draft.review(hostId: "host", settings: rebound) == .unavailable)
+  let moved = try settings("next", "New description")
+  let review = draft.review(hostId: "host", settings: moved)
+  #expect(review == .changed(version: "next", origin: "https://same.example", checkOnComputer: true))
+  #expect(draft.targetVersion == "first")
+  draft.confirm(review, hostId: "host", settings: moved)
+  #expect(draft.targetVersion == "next")
+  #expect(draft.values.count == 1)
+  #expect(draft.review(hostId: "host", settings: moved) == .ready)
 }
 
 @Test(arguments: [false, true]) func marketKeysUseTheTargetFromTheOpenedSettings(versioned: Bool) async throws {

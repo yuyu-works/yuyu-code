@@ -55,7 +55,7 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
                 val next = latest.mcpKeyTargetVersions[server.id]
                 if (next != version) {
                     val target = latest.mcp.singleOrNull { it.id == server.id }
-                    val matches = target?.spec?.inputs == server.spec.inputs
+                    val matches = target?.bindings() == server.bindings()
                     val address = target?.origin()
                     review = Review(
                         origin = address,
@@ -70,6 +70,8 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
             busy = false
         }
     }
+
+    private fun MarketServer.bindings() = spec.inputs.map { it.copy(description = null) }
 
     // Never show URL credentials, paths, query strings or command arguments.
     private fun MarketServer.origin(): String? {

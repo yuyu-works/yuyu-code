@@ -13,10 +13,15 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ServerKeyFormTest {
-    private fun server(url: String, input: String = "Authorization") = MarketServer(
+    private fun server(
+        url: String,
+        input: String = "Authorization",
+        description: String = "",
+        prefix: String = "",
+    ) = MarketServer(
         id = "service", name = "service", title = "Service", source = "manual",
         spec = McpSpec(Json.parseToJsonElement(
-            """{"type":"http","url":"$url","headers":[{"input":true,"secret":true,"name":"$input"}]}""",
+            """{"type":"http","url":"$url","headers":[{"input":true,"secret":true,"name":"$input","description":"$description","prefix":"$prefix"}]}""",
         )),
     )
 
@@ -52,10 +57,35 @@ class ServerKeyFormTest {
     }
 
     @Test
+    fun `changing help text preserves the binding but changing address still requires review`() = runTest {
+        val form = ServerKeyForm(opened, "old")
+        form.drafts["Authorization"] = "sample"
+        val updated = server("https://new.example", description = "Updated help")
+        val sent = mutableListOf<String?>()
+        suspend fun save() = form.save(
+            send = { values, version ->
+                sent += version
+                assertTrue(values["Authorization"] == "sample")
+                if (version == "old") throw HostRpcException("invalid_params", "changed")
+                mapOf("service" to listOf("Authorization"))
+            },
+            refresh = { latest.copy(mcp = listOf(updated)) },
+        )
+        assertNull(save())
+        assertEquals("new", form.review?.nextVersion)
+        assertFalse(form.canSave)
+        form.confirm()
+        assertEquals(listOf("old"), sent)
+        assertEquals(listOf("Authorization"), save()?.get("service"))
+        assertEquals(listOf("old", "new"), sent)
+    }
+
+    @Test
     fun `missing targets and changed inputs cannot inherit the draft`() = runTest {
         for (replacement in listOf(
             latest.copy(mcp = listOf(moved.copy(id = "other"))),
             latest.copy(mcp = listOf(server("https://new.example", "Another"))),
+            latest.copy(mcp = listOf(server("https://new.example", prefix = "Basic "))),
             latest.copy(mcpKeyTargetVersions = emptyMap()),
         )) {
             val form = ServerKeyForm(opened, "old")

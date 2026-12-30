@@ -15426,6 +15426,23 @@
         }
       }
     },
+    "Your phone can’t show the new destination. Check it on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your phone can’t show the new destination. Check it on your computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新的去处在手机上看不出来，请到电脑上核对。"
+          }
+        }
+      }
+    },
     "Check the destination on your computer.": {
       "extractionState": "manual",
       "localizations": {

@@ -726,6 +726,7 @@ export struct McpKeysSheet {
   onClose: () => void = () => {};
   @State private rejected: boolean = false;
   private targetVersion?: string;
+  private reviewedEndpoint: string = '';
   private inputs: string = '';
   private sameServer?: () => boolean;
 
@@ -737,6 +738,7 @@ export struct McpKeysSheet {
     this.sameServer = (): boolean => this.hostId === host && this.server.id === id &&
       this.store.hostPairingKey(host) === pairing;
     this.targetVersion = this.server.keyTargetVersion;
+    this.reviewedEndpoint = safeEndpoint(this.server.spec);
     this.inputs = keyInputs(this.server.spec);
     this.rejected = false;
     const items: KeyFieldItem[] = [];
@@ -782,14 +784,16 @@ export struct McpKeysSheet {
   }
 
   private canReview(): boolean {
-    return !!this.sameServer?.() && !!this.server.keyTargetVersion && !!safeEndpoint(this.server.spec) &&
-      this.inputs === keyInputs(this.server.spec);
+    const spec = this.server.spec;
+    const valid = spec.type === 'stdio' ? (spec.command ?? '').trim().length > 0 : !!safeEndpoint(spec);
+    return valid && !!this.sameServer?.() && !!this.server.keyTargetVersion && this.inputs === keyInputs(spec);
   }
 
   private reviewTarget(version: string | undefined): () => void {
     return (): void => {
       if (this.saving || !this.needsReview() || !this.canReview() || this.server.keyTargetVersion !== version) return;
       this.targetVersion = version;
+      this.reviewedEndpoint = safeEndpoint(this.server.spec);
       this.rejected = false;
       this.errorText = '';
     };
@@ -883,12 +887,15 @@ export struct McpKeysSheet {
           .fontColor(this.palette.warning)
           .padding({ left: 18, right: 18, bottom: 4 })
           .width('100%');
-        Text(this.canReview() ? safeEndpoint(this.server.spec) : marketControls(this.lang).serverChanged)
-          .fontSize(scaledFont(14, this.textSizeIndex))
-          .fontColor(this.palette.ink)
-          .padding({ left: 18, right: 18, bottom: 8 })
-          .width('100%');
-        if (this.canReview() && this.server.spec.type === 'stdio') {
+        if (!this.canReview() || safeEndpoint(this.server.spec).length > 0) {
+          Text(this.canReview() ? safeEndpoint(this.server.spec) : marketControls(this.lang).serverChanged)
+            .fontSize(scaledFont(14, this.textSizeIndex))
+            .fontColor(this.palette.ink)
+            .padding({ left: 18, right: 18, bottom: 8 })
+            .width('100%');
+        }
+        if (this.canReview() && (this.server.spec.type === 'stdio' ||
+          safeEndpoint(this.server.spec).toLowerCase() === this.reviewedEndpoint.toLowerCase())) {
           Text(marketControls(this.lang).checkKeyDestination)
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.ink2)

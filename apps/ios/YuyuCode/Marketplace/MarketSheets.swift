@@ -185,11 +185,16 @@ private struct KeysSheet: View {
           .padding(.vertical, 8)
         }
       }
-      if case .changed(_, let origin) = shown {
+      if case .changed(_, let origin, let checkOnComputer) = shown {
         VStack(alignment: .leading, spacing: 6) {
           Text(verbatim: yuyuText("The key destination changed. Check it before saving again."))
-          Text(verbatim: origin ?? yuyuText("Check the destination on your computer."))
-            .font(Typography.mono(14)).fixedSize(horizontal: false, vertical: true)
+          if let origin {
+            Text(verbatim: origin).font(Typography.mono(14)).fixedSize(horizontal: false, vertical: true)
+          }
+          if checkOnComputer {
+            Text(verbatim: yuyuText("Your phone can’t show the new destination. Check it on your computer."))
+              .fixedSize(horizontal: false, vertical: true)
+          }
           Button(yuyuText("Checked")) {
             draft.confirm(shown, hostId: model.host.id, settings: model.kept)
             failure = nil
