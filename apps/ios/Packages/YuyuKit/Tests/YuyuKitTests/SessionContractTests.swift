@@ -145,6 +145,8 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
     #expect(view.queue.first?.id == "queued-1")
     #expect(view.queue.first?.content == [.text("/permission")])
     #expect(snapshot.entries.count == 3)
+    let entry = try tool(snapshot.entries.last)
+    #expect(entry.permission?.version == 1)
   }
 
   @Test(arguments: [false, true]) func readsHistory(older: Bool) async throws {
@@ -188,6 +190,7 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
     #expect(tool.description == "Runs the login tests")
     let permission = try #require(tool.permission)
     #expect(unread(items(sent?["entries"]).first?["permission"], permission) == [])
+    #expect(permission.version == (older ? nil : 1))
     #expect(permission.risky == (older ? nil : false))
     #expect(permission.options.map(\.kind) == [.allowOnce, .allowAlways, .rejectOnce, .rejectAlways])
     try await ask("permissions.respond", older: older) {

@@ -2,14 +2,15 @@
 // Requests are answered in order; a scan runs in the background, so queries keep being answered
 // while the logs are read.
 
+import { open, realpath as fsRealpath, type FileHandle } from 'node:fs/promises'
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
-import { isInside } from '../paths'
+import { isAbsolutePath, isInside } from '../paths'
 import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
 import { FailedReads } from './failed-reads'
-import { canonicalLocationKey } from './locations'
+import { canonicalLocationKey, type RealpathFn } from './locations'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
@@ -27,6 +28,29 @@ const SETTLE_SESSIONS = 40
 export interface ScanOutcome {
   results: ScanResult[]
   cancelled: boolean
+}
+
+export interface RemoveLogsOutcome {
+  cleared: number
+  kept: number
+  cancelled: boolean
+}
+
+/** Upper bound on concurrent file opens when probing stored absolute log cursors. */
+const MAX_PROBE_CONCURRENCY = 32
+
+async function canReadStoredLog(file: string, buf: Buffer): Promise<boolean> {
+  let handle: FileHandle | null = null
+  try {
+    handle = await open(file, 'r')
+    await handle.read(buf, 0, 1, 0)
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code
+    return code === 'ENOENT' || code === 'ENOTDIR'
+  } finally {
+    await handle?.close().catch(() => {})
+  }
 }
 
 export interface UsageReclaimOptions {
@@ -78,6 +102,7 @@ export function startUsageService(
   now?: () => number,
   reclaimOptions?: UsageReclaimOptions,
   walFolding?: WalFoldingOptions,
+  realpath?: RealpathFn,
 ): (request: UsageRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -228,7 +253,7 @@ export function startUsageService(
           ...(isCodex && { codexOwner: (id: string) => store.codexOwner(id) }),
           ...(roots && {
             async ownsPath(file: string) {
-              const key = await canonicalLocationKey(file, request.home, request.platform)
+              const key = await canonicalLocationKey(file, request.home, request.platform, realpath)
               const owner = roots.find(
                 ({ root }) => key === root || isInside(key, root, request.platform),
               )
@@ -236,6 +261,8 @@ export function startUsageService(
             },
           }),
           cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
+          stored: (id) => store.cursor(id),
+          storedCursors: () => store.cursorsOf(agentId),
           commit: (rows, cursor, totals) => {
             if (store.write(rows, cursor, totals) > 0) changed.call()
           },
@@ -295,7 +322,7 @@ export function startUsageService(
       return
     }
     if (!db || !db.open) {
-      if (request.op === 'close') {
+      if (request.op === 'close' || request.op === 'shrinkMemory') {
         answer(() => null)
         return
       }
@@ -309,7 +336,7 @@ export function startUsageService(
         // Both wait for the scan in progress, so a re-import never races the reader it resets.
         const queuedAllGen = cancelAllGen
         const queuedAgentSeq = cancelAgentSeq
-        const run = async (): Promise<ScanOutcome | boolean> => {
+        const run = async (): Promise<ScanOutcome | RemoveLogsOutcome> => {
           const cancelled = closed || cancelAllGen !== queuedAllGen
           // A cancellation before this request must not suppress the scan after a re-import.
           const current = (id: AgentId) => (cancelledAgentGen.get(id) ?? 0) <= queuedAgentSeq
@@ -325,31 +352,94 @@ export function startUsageService(
               peerFolders: checkPeers ? peerFolders : undefined,
             })
           }
-          if (cancelled || !current(request.agentId)) return false
-          const { directories, accounts = [request.agentId], codexPeers } = request.removal ?? {}
-          const clear = new Set(accounts)
+          const aborted = () =>
+            closed || !store.open || cancelAllGen !== queuedAllGen || !current(request.agentId)
+          const abortOutcome: RemoveLogsOutcome = { cleared: 0, kept: 0, cancelled: true }
+          if (aborted()) return abortOutcome
+          const {
+            directories,
+            accounts = [request.agentId],
+            codexPeers,
+            home = '',
+            platform = process.platform,
+          } = request.removal ?? {}
+          const requestedAccounts = new Set(accounts)
+          const clear = new Set(requestedAccounts)
+          const cursors = store.cursorsOf(request.agentId)
           if (directories) {
+            const resolveRealpath =
+              realpath ??
+              ((platform === 'win32') === (process.platform === 'win32') ? fsRealpath : undefined)
+            const normalize = async (value: string): Promise<string | null> => {
+              if (!isAbsolutePath(value, platform)) return null
+              return canonicalLocationKey(value, home, platform, resolveRealpath)
+            }
             // A missing layout matters only if this account actually imported files from it.
             // Keep the whole account when any old folder is outside the readable set.
-            for (const id of accounts) if (!directories.get(id)?.length) clear.delete(id)
-            for (const { id, agentId } of store.cursorsOf(request.agentId)) {
+            const readableRoots = new Map<AgentId, string[]>()
+            for (const id of requestedAccounts) {
+              if (aborted()) return abortOutcome
+              const dirs = directories.get(id)
+              if (!dirs?.length) {
+                clear.delete(id)
+                continue
+              }
+              const roots = (await Promise.all(dirs.map(normalize))).filter(
+                (root): root is string => root !== null,
+              )
+              if (roots.length === 0) clear.delete(id)
+              else readableRoots.set(id, roots)
+            }
+            if (aborted()) return abortOutcome
+            for (const { id, agentId } of cursors) {
+              if (aborted()) return abortOutcome
               if (!clear.has(agentId)) continue
-              if (!directories.get(agentId)?.some((dir) => isInside(id, dir, process.platform))) {
+              const cursorKey = await normalize(id)
+              if (
+                !cursorKey ||
+                !readableRoots.get(agentId)?.some((dir) => isInside(cursorKey, dir, platform))
+              ) {
                 clear.delete(agentId)
               }
             }
+            if (aborted()) return abortOutcome
           }
-          store.removeLogs(request.agentId, { accounts: [...clear], codexPeers })
-          said.clear()
-          // Reset cached reader state (such as Codex deferred rollouts) before re-import.
-          const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
-          if (request.agentId !== base?.agentId) readerCache.delete(request.agentId)
-          else if (base?.forAgent) {
-            readerCache.set(request.agentId, base.forAgent(request.agentId))
+          if (clear.size > 0 && (platform === 'win32') === (process.platform === 'win32')) {
+            const toProbe = cursors.filter(
+              ({ id, agentId }) => clear.has(agentId) && isAbsolutePath(id, platform),
+            )
+            if (toProbe.length > 0) {
+              let next = 0
+              const worker = async (): Promise<void> => {
+                const buf = Buffer.allocUnsafe(1)
+                while (!aborted()) {
+                  const index = next++
+                  if (index >= toProbe.length) return
+                  const item = toProbe[index]!
+                  if (!clear.has(item.agentId)) continue
+                  if (!(await canReadStoredLog(item.id, buf))) clear.delete(item.agentId)
+                }
+              }
+              await Promise.all(
+                Array.from({ length: Math.min(MAX_PROBE_CONCURRENCY, toProbe.length) }, worker),
+              )
+              if (aborted()) return abortOutcome
+            }
           }
-          changed.call()
-          scheduleReclaim(reclaimSliceRestMs)
-          return true
+          const kept = requestedAccounts.size - clear.size
+          if (clear.size > 0) {
+            store.removeLogs(request.agentId, { accounts: [...clear], codexPeers })
+            said.clear()
+            // Reset cached reader state (such as Codex deferred rollouts) before re-import.
+            const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
+            if (request.agentId !== base?.agentId) readerCache.delete(request.agentId)
+            else if (base?.forAgent) {
+              readerCache.set(request.agentId, base.forAgent(request.agentId))
+            }
+            changed.call()
+            scheduleReclaim(reclaimSliceRestMs)
+          }
+          return { cleared: clear.size, kept, cancelled: false }
         }
         queue = queue.then(run, run).then(
           (value) => reply({ type: 'result', id: request.id, value }),
@@ -414,6 +504,12 @@ export function startUsageService(
           queue = queue.then(() => settle(store, []))
           changed.call()
           scheduleReclaim(reclaimSliceRestMs)
+          return null
+        })
+        return
+      case 'shrinkMemory':
+        answer(() => {
+          store.shrinkMemory()
           return null
         })
         return

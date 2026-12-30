@@ -192,6 +192,7 @@ private fun BotLists(
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var expandedSettled by rememberSaveable { mutableStateOf(false) }
     val swipe = remember { mutableStateOf<String?>(null) }
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -234,6 +235,17 @@ private fun BotLists(
         })
     }
     val workTab = tab == ChatTab.Dispatched
+    val activeSections = if (workTab) workSections else chatSections
+    val resolvedExpansion = remember(activeSections, expanded, expandedSettled, query) {
+        SectionExpansionState(expanded, expandedSettled).resolveDefault(
+            sections = activeSections.keys.toList(),
+            searching = query.isNotBlank(),
+        )
+    }
+    SideEffect {
+        if (resolvedExpansion.expanded != expanded) expanded = resolvedExpansion.expanded
+        if (resolvedExpansion.settled != expandedSettled) expandedSettled = resolvedExpansion.settled
+    }
     val selection = remember(selected) { selected.toSet() }
     val chosen = remember(shown, selection, protectedId) { shown.filter { it.id in selection && it.id != protectedId } }
     val chosenWork = remember(workSections, selection) { workSections.values.flatten().filter { it.key in selection } }
@@ -298,6 +310,7 @@ private fun BotLists(
                     select(false)
                     tab = next
                     expanded = emptyList()
+                    expandedSettled = false
                     query = ""
                     scope.launch { scroll.scrollToItem(0) }
                 }
@@ -328,7 +341,8 @@ private fun BotLists(
                     ListMessage(YuyuStrings.t(if (query.isBlank()) "No dispatched work yet" else "No matching sessions"))
                 }
                 cardSections(
-                    workSections, expanded, { expanded = it }, query.isNotBlank(), { it.key },
+                    workSections, resolvedExpansion.expanded,
+                    { expanded = it; expandedSettled = true }, query.isNotBlank(), { it.key },
                     projectLabel = { row -> row.project?.displayName ?: YuyuStrings.t("No project") },
                 ) { row ->
                     CardSessionRow(
@@ -358,7 +372,10 @@ private fun BotLists(
                 if (chatSections.isEmpty()) cardInsetItem("empty") {
                     ListMessage(YuyuStrings.t(if (!showSearch || query.isBlank()) "Nothing here yet" else "No matching chats"))
                 }
-                cardSections(chatSections, expanded, { expanded = it }, query.isNotBlank(), { it.id }) { chat ->
+                cardSections(
+                    chatSections, resolvedExpansion.expanded,
+                    { expanded = it; expandedSettled = true }, query.isNotBlank(), { it.id },
+                ) { chat ->
                     BotListChatRow(
                         owner, chat, byId, nodes.getValue(chat.id),
                         questions.forChat(owner, chat, chat.id == main), now, swipe,

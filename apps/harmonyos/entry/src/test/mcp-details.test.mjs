@@ -106,6 +106,53 @@ test('MCP details retry failed reads and report removal only for a complete list
   assert.doesNotMatch(textOn(page), /Retry/);
 });
 
+test('removing the server while editing keys dismisses the sheet and shows the removed page', async () => {
+  const { page, store } = detail();
+  page.keysSheetOpen = true;
+  library(store, () => ({ marketplace: { mcp: [] } }));
+  await page.loadAll();
+  assert.equal(page.keysSheetOpen, false);
+  assert.match(textOn(page), /Server removed/);
+});
+
+test('MCP check failures follow the open detail page language', () => {
+  const stdio = { type: 'stdio', command: 'example' };
+  const http = { type: 'http', url: 'https://example.org/mcp' };
+  for (const [spec, check, en, zh] of [
+    [stdio, { reason: 'command-not-found' }, 'Command not found: example', '找不到命令：example'],
+    [stdio, { reason: 'exited', detail: 'code 1' }, /^Exited after start.*code 1/, /^启动后退出.*code 1/],
+    [stdio, { reason: 'timeout', step: 'initialize', seconds: 5 }, 'No answer to initialize in 5 s', 'initialize 5 秒没有回答'],
+    [http, { reason: 'http', status: 403 }, 'example.org returned HTTP 403', 'example.org 返回 HTTP 403'],
+    [http, { reason: 'cannot-connect' }, 'Can’t connect to example.org', '连不上 example.org'],
+    [stdio, { reason: 'missing-variable', detail: 'WORKSPACE' }, 'WORKSPACE is not set', '没设 WORKSPACE'],
+    [http, { reason: 'future-failure', detail: 'DNS' }, /^Check failed.*DNS/, /^检查失败.*DNS/],
+  ]) {
+    const { page } = detail({ spec });
+    page.check = protocol.parseMcpCheck({ state: 'error', ...check });
+    for (const [language, expected] of [['en', en], ['zh-CN', zh]]) {
+      page.strings = { language };
+      const text = page.checkStatusText();
+      if (typeof expected === 'string') assert.equal(text, expected);
+      else assert.match(text, expected);
+      assert.ok(!text.includes(check.reason));
+    }
+  }
+});
+
+test('missing MCP check parameters leave a readable message in both languages', () => {
+  const { page } = detail({ spec: { type: 'stdio' } });
+  for (const reason of ['command-not-found', 'exited', 'timeout', 'http', 'cannot-connect', 'missing-variable', 'future-failure']) {
+    page.check = { state: 'error', reason };
+    for (const language of ['en', 'zh-CN']) {
+      page.strings = { language };
+      const text = page.checkStatusText();
+      assert.match(text, language === 'en' ? /[a-z]/i : /[一-龥]/);
+      assert.ok(!text.includes(reason));
+      assert.doesNotMatch(text, /{{|undefined|null|NaN|[（(]\s*[)）]|[:：]\s*$/);
+    }
+  }
+});
+
 test('late MCP detail errors do not replace another computer', async () => {
   const { page, store, server } = detail();
   const late = Promise.withResolvers();

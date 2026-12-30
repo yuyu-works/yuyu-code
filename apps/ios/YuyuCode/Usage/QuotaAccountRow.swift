@@ -49,7 +49,7 @@ struct QuotaAccountRow: View {
         AgentMark(card.card.agentId, size: 22)
         VStack(alignment: .leading, spacing: 1) {
           HStack(spacing: 6) {
-            Text(verbatim: card.name).contentTransition(.opacity).font(
+            Text(verbatim: card.heading).contentTransition(.opacity).font(
               Typography.scaled(16, .semibold, relativeTo: .callout)
             ).tracking(-0.3).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             if let tier = card.card.tier { KindTag(Text(verbatim: tier)) }
@@ -95,6 +95,21 @@ struct QuotaAccountRow: View {
     "\(displayMode.shownPercent(usedPercent: window.percent, reached: window.reached))%"
   }
 
+  private func otherGroupLine(_ kind: QuotaGroup.Kind, windows: some Sequence<QuotaWindow>) -> AttributedString {
+    var line = AttributedString(QuotaCardView.name(kind))
+    for window in windows {
+      line += AttributedString("  \(QuotaWindowRow.name(window.limit)) ")
+      var value = AttributedString(share(window))
+      if window.tone == .bad {
+        value.foregroundColor = Palette.usageBad
+      } else if window.tone == .warn {
+        value.foregroundColor = Palette.usageWarn
+      }
+      line += value
+    }
+    return line
+  }
+
   @ViewBuilder private var readings: some View {
     if card.card.state == .reading, card.windows.isEmpty {
       Text("Reading…")
@@ -132,8 +147,7 @@ struct QuotaAccountRow: View {
         ForEach(Array(card.groups.enumerated()), id: \.offset) { index, group in
           let others = group.windows.dropFirst(index == 0 ? 2 : 0)
           if !others.isEmpty {
-            let amounts = others.map { QuotaWindowRow.name($0.limit) + " " + share($0) }
-            Text(verbatim: ([QuotaCardView.name(group.kind)] + amounts).joined(separator: "  "))
+            Text(otherGroupLine(group.kind, windows: others))
           }
         }
       }.monospacedDigit().opacity(card.card.state == .failed ? 0.42 : 1)
@@ -225,7 +239,7 @@ struct QuotaAccountDrawer: View {
       VStack(spacing: 2) {
         HStack(spacing: 7) {
           AgentMark(card.card.agentId, size: 20)
-          Text(verbatim: card.name)
+          Text(verbatim: card.heading)
             .font(Typography.scaled(17, .semibold, relativeTo: .headline))
             .lineLimit(2).truncationMode(.middle)
           if let tier = card.card.tier { KindTag(Text(verbatim: tier)) }

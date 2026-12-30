@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.BrokenThemeNotice
+import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -24,6 +25,7 @@ import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
 import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
+import kotlinx.coroutines.TimeoutCancellationException
 
 // ============================================================================
 // Pure domain model & grouping helpers for Installed space (PR 2)
@@ -472,3 +474,13 @@ internal fun computeInstalledCounts(
     workflows = workflows.size,
     themes = installedThemes.size,
 )
+
+internal fun MarketSkill.installedMessage(title: String): String =
+    if (on && agents is MarketAgents.All) YuyuStrings.tf("%@ is installed · all your agents can use it", title)
+    else YuyuStrings.tf("%@ installed", title)
+
+internal fun skillInstallError(error: Throwable): String = when (error) {
+    is TimeoutCancellationException -> YuyuStrings.t("Could not install skill") + " · " + YuyuStrings.t("Try again")
+    is SkillSaveFailed -> YuyuStrings.t("Could not save settings") + " · " + YuyuStrings.t("Try again")
+    else -> error.message ?: YuyuStrings.t("Could not install skill")
+}

@@ -159,6 +159,17 @@ describe('createValidators', () => {
       ask: false,
     })
     expect(back({ id, version: 2, replace: true })).toEqual({ id, version: 2, replace: true })
+    expect(back({ id, version: 2, expectedHead: 3 })).toEqual({ id, version: 2, expectedHead: 3 })
+    rejects(() => back({ id, version: 2, expectedHead: 1 }))
+    rejects(() => back({ id, version: 2, expectedHead: '3' }))
+    for (const confirmedStamp of [{ mtime: 15.4, size: 1024 }, null]) {
+      const input = { id, version: 2, replace: true, confirmedStamp }
+      expect(back(input)).toEqual(input)
+      rejects(() => back({ ...input, replace: false }))
+    }
+    for (const confirmedStamp of [{ mtime: 2, size: -1 }, { size: 1 }, 'missing', NaN]) {
+      rejects(() => back({ id, version: 2, replace: true, confirmedStamp }))
+    }
     rejects(() => back({ id: 'nope', version: 2 }))
     rejects(() => back({ id, version: 2, ask: 'no' }))
     rejects(() => back({ id, version: 2, replace: 1 }))
@@ -429,6 +440,19 @@ describe('createValidators', () => {
       posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', maxBytes: 512 * 1024 + 1 }),
     )
     rejects(() => posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', beforeOffset: -1 }))
+  })
+
+  it('validates sessionId and action for sessions.goalAction', () => {
+    const goalAction = posix['sessions.goalAction']
+    for (const action of ['pause', 'resume', 'cancel'] as const) {
+      expect(goalAction({ sessionId: 's', action, extra: 1 })).toEqual({
+        sessionId: 's',
+        action,
+      })
+    }
+    rejects(() => goalAction({ sessionId: 's' }))
+    rejects(() => goalAction({ sessionId: 's', action: 'stop' }))
+    rejects(() => goalAction({ action: 'pause' }))
   })
 
   it('takes a side question, its quote and the agent picked to answer it', () => {
@@ -883,6 +907,45 @@ describe('createValidators', () => {
     })
     rejects(() => posix['plugins.answerPermission']({ requestId: 'r', allow: 'true' }))
     rejects(() => posix['plugins.answerPermission']({ requestId: '', allow: true }))
+  })
+
+  it('preserves decision card versions and answer times when supplied by the client', () => {
+    const card = { sessionId: 's1', entryId: 'e1' }
+    const pick = { ...card, kind: 'pick', optionId: 'A' }
+    const answer = posix['decisions.answer']
+    const undo = posix['decisions.undo']
+    expect(answer(pick)).toStrictEqual(pick)
+    expect(undo(card)).toStrictEqual(card)
+    const current = { ...pick, version: 2 }
+    expect(answer(current)).toStrictEqual(current)
+    for (const shown of [
+      { version: 1 },
+      { answeredAt: 0 },
+      { version: 2, answeredAt: 1_800_000_000_000 },
+    ]) {
+      const params = { ...card, ...shown }
+      expect(undo(params)).toStrictEqual(params)
+    }
+  })
+
+  it('rejects invalid decision card versions and answer times', () => {
+    const card = { sessionId: 's1', entryId: 'e1' }
+    const invalid = [
+      null,
+      '1',
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]
+    for (const version of [0, ...invalid]) {
+      rejects(() => posix['decisions.answer']({ ...card, kind: 'none', version }))
+      rejects(() => posix['decisions.undo']({ ...card, version }))
+    }
+    for (const answeredAt of invalid) {
+      rejects(() => posix['decisions.undo']({ ...card, answeredAt }))
+    }
   })
 
   it('validates optional shown part lists and drops unknown part names silently', () => {
@@ -1711,6 +1774,33 @@ describe('createValidators', () => {
         credentialId: 'one',
       }),
     )
+  })
+
+  it('preserves the displayed card version and the answer being undone across validation', () => {
+    const card = { sessionId: 's', entryId: 'e' }
+    const pick = { ...card, kind: 'pick', optionId: 'A' }
+    const undo = { ...card, version: 3, answeredAt: 123456 }
+    expect(posix['decisions.answer']({ ...pick, version: 3 })).toEqual({ ...pick, version: 3 })
+    expect(posix['decisions.undo'](undo)).toEqual(undo)
+    expect(posix['decisions.answer'](pick)).toEqual(pick)
+    expect(posix['decisions.undo'](card)).toEqual(card)
+    rejects(() => posix['decisions.answer']({ ...pick, version: '3' }))
+    rejects(() => posix['decisions.undo']({ ...undo, version: 1.5 }))
+    rejects(() => posix['decisions.undo']({ ...undo, answeredAt: -1 }))
+  })
+
+  it('validates the optional displayed version for every permission response', () => {
+    const respond = posix['permissions.respond']
+    for (const answer of [
+      { optionId: 'once' },
+      { answers: [{ question: 0, choices: [1] }] },
+      { values: { team: 'eng' } },
+    ]) {
+      const reply = { sessionId: 's', requestId: 'r', ...answer }
+      expect(respond(reply)).toEqual(reply)
+      expect(respond({ ...reply, version: 7 })).toEqual({ ...reply, version: 7 })
+      rejects(() => respond({ ...reply, version: 0 }))
+    }
   })
 
   it('takes one answer to a request: an option with a note, answers or form values', () => {
@@ -5392,6 +5482,15 @@ describe('worktree requests', () => {
       posix['bots.deliveryAction']({ requestId: 'r', action: 'discard', expected: shown }),
     ).toEqual({ requestId: 'r', action: 'discard', expected: shown })
     expect(
+      posix['bots.deliveryAction']({
+        requestId: 'r',
+        action: 'merge',
+        note: 'do not touch config',
+      }),
+    ).toEqual({ requestId: 'r', action: 'merge', note: 'do not touch config' })
+    rejects(() => posix['bots.deliveryAction']({ requestId: 'r', action: 'merge', note: '' }))
+    rejects(() => posix['bots.deliveryAction']({ requestId: 'r', action: 'merge', note: 123 }))
+    expect(
       posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l', expected: shown }),
     ).toEqual({ taskId: 't-0123456789ab', lane: 'l', expected: shown })
     rejects(() => posix['tasks.removeWorktree']({ taskId: 't-0123456789ab', lane: 'l' }))
@@ -5583,6 +5682,7 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.queue']({ sessionId: 's', content, requestId: 42 }))
     const sends = {
       'sessions.prompt': { sessionId: 's', content },
+      'sessions.send': { sessionId: 's', content },
       'sessions.retryEmpty': { sessionId: 's', entryId: 'e' },
       'sessions.switchAgent': { sessionId: 's', agentId: 'codex', content },
       'sessions.delegate': { sessionId: 's', agentId: 'codex', content },
@@ -7456,6 +7556,92 @@ describe('worktree requests', () => {
     )
   })
 
+  it('validates cross-host agent handoff RPC methods (#12766)', () => {
+    expect(
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        sourceHostName: 'Host A',
+        text: 'Please take over this task',
+        contextSummary: 'Short context',
+        title: 'Take over task',
+        mode: 'read-only',
+        callerLevel: 'commands',
+        origin: 'owner',
+        chain: ['bot-1'],
+        fromBotId: 'bot-1',
+        fromBotName: 'Alpha',
+        fromBotHandle: 'alpha',
+        allowedByOwner: true,
+        requestId: 'rho-1',
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      sourceSessionId: 'sess-a',
+      sourceHostId: 'host-a',
+      sourceHostName: 'Host A',
+      text: 'Please take over this task',
+      contextSummary: 'Short context',
+      title: 'Take over task',
+      mode: 'read-only',
+      callerLevel: 'commands',
+      origin: 'owner',
+      chain: ['bot-1'],
+      fromBotId: 'bot-1',
+      fromBotName: 'Alpha',
+      fromBotHandle: 'alpha',
+      allowedByOwner: true,
+      requestId: 'rho-1',
+    })
+    rejects(() =>
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        text: '   ',
+        callerLevel: 'commands',
+        origin: 'owner',
+        chain: [],
+        fromBotId: null,
+      }),
+    )
+    rejects(() =>
+      posix['bots.agentHandoff']({
+        botId: 'bot-aabbcc112233',
+        sourceSessionId: 'sess-a',
+        sourceHostId: 'host-a',
+        text: 'hello',
+        callerLevel: 'commands',
+        origin: 'invalid',
+        chain: [],
+        fromBotId: null,
+      }),
+    )
+    expect(posix['bots.agentHandoffResult']({ handoffId: 'ho-1' })).toEqual({ handoffId: 'ho-1' })
+    rejects(() => posix['bots.agentHandoffResult']({ handoffId: '' }))
+    expect(
+      posix['bots.agentHandoffFollowUp']({
+        handoffId: 'ho-1',
+        sourceSessionId: 'sess-a',
+        text: 'Follow up detail',
+        now: true,
+      }),
+    ).toEqual({
+      handoffId: 'ho-1',
+      sourceSessionId: 'sess-a',
+      text: 'Follow up detail',
+      now: true,
+    })
+    rejects(() =>
+      posix['bots.agentHandoffFollowUp']({
+        handoffId: 'ho-1',
+        sourceSessionId: 'sess-a',
+        text: '  ',
+      }),
+    )
+  })
+
   it('validates bots.show with a bounded botId or null (#3473)', () => {
     expect(posix['bots.show']({ botId: 'bot-aabbcc112233' })).toEqual({
       botId: 'bot-aabbcc112233',
@@ -8491,6 +8677,17 @@ describe('static model provider requests', () => {
 
   it('validates all agentInbox.* RPC params', () => {
     // agentInbox.list
+    const paged = { page: 200, cursor: 'open:5:ibx-1', finished: true }
+    expect(posix['agentInbox.list'](paged)).toEqual(paged)
+    expect(posix['agentInbox.list']({ page: 500, cursor: null })).toEqual({
+      page: 500,
+      cursor: null,
+    })
+    rejects(() => posix['agentInbox.list']({ page: 0 }))
+    rejects(() => posix['agentInbox.list']({ page: 501 }))
+    rejects(() => posix['agentInbox.list']({ page: 1.5 }))
+    rejects(() => posix['agentInbox.list']({ page: '200' }))
+    rejects(() => posix['agentInbox.list']({ page: 200, cursor: 'x'.repeat(201) }))
     expect(posix['agentInbox.list'](undefined)).toEqual({})
     expect(posix['agentInbox.list']({})).toEqual({})
     expect(posix['agentInbox.list']({ status: 'open', limit: 25, extra: 1 })).toEqual({
@@ -8513,6 +8710,12 @@ describe('static model provider requests', () => {
     rejects(() => posix['agentInbox.list']({ cursor: '' }))
     rejects(() => posix['agentInbox.list']({ cursor: 1_000 }))
     rejects(() => posix['agentInbox.list']({ cursor: 'o'.repeat(200) }))
+    expect(posix['agentInbox.list']({ status: 'all', finished: true })).toEqual({
+      status: 'all',
+      finished: true,
+    })
+    rejects(() => posix['agentInbox.list']({ finished: false }))
+    rejects(() => posix['agentInbox.list']({ finished: 'yes' }))
 
     // agentInbox.answer
     expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: 'approve' })).toEqual({
@@ -8530,6 +8733,21 @@ describe('static model provider requests', () => {
       answer: { option: 'opt-b', text: 'use B' },
       label: 'Switched to B',
     })
+    // Replies over the 160-char label cap (up to 4,000 chars) are valid when label is omitted or bounded (#12952).
+    const reply161 = 'a'.repeat(161)
+    const reply4000 = 'b'.repeat(4_000)
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply161 } })).toEqual({
+      id: 'ibx-1',
+      answer: { text: reply161 },
+    })
+    expect(posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply4000 } })).toEqual({
+      id: 'ibx-1',
+      answer: { text: reply4000 },
+    })
+    rejects(() =>
+      posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: reply161 }, label: reply161 }),
+    )
+    rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: 'c'.repeat(4_001) } }))
     rejects(() => posix['agentInbox.answer']({ id: '', answer: 'approve' }))
     rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: {} }))
     rejects(() => posix['agentInbox.answer']({ id: 'ibx-1', answer: { text: '   ' } }))
@@ -8576,6 +8794,26 @@ describe('static model provider requests', () => {
     })
     rejects(() => posix['agentInbox.archiveReports']('bad'))
     rejects(() => posix['agentInbox.archiveReports']({ autoGeneratedOnly: 'yes' }))
+
+    // agentInbox.mute, agentInbox.removeSender, agentInbox.restoreSender
+    expect(
+      posix['agentInbox.mute']({ sender: { kind: 'session', id: 's1' }, muted: true }),
+    ).toEqual({ sender: { kind: 'session', id: 's1' }, muted: true })
+    expect(
+      posix['agentInbox.mute']({ sender: { kind: 'routine', id: 'r1' }, muted: false }),
+    ).toEqual({ sender: { kind: 'routine', id: 'r1' }, muted: false })
+    rejects(() => posix['agentInbox.mute']({ sender: { kind: 'bad', id: 's1' }, muted: true }))
+    rejects(() => posix['agentInbox.mute']({ sender: { kind: 'session', id: '' }, muted: true }))
+    rejects(() => posix['agentInbox.mute']({ sender: { kind: 'session', id: 's1' }, muted: 'yes' }))
+
+    expect(posix['agentInbox.removeSender']({ sender: { kind: 'bot', id: 'b1' } })).toEqual({
+      sender: { kind: 'bot', id: 'b1' },
+    })
+    expect(posix['agentInbox.restoreSender']({ sender: { kind: 'task', id: 't1' } })).toEqual({
+      sender: { kind: 'task', id: 't1' },
+    })
+    rejects(() => posix['agentInbox.removeSender']({ sender: { kind: 'unknown', id: 'x' } }))
+    rejects(() => posix['agentInbox.restoreSender']({}))
   })
 
   it('validates lazy archived session RPCs and excludeArchived on sessions.list', () => {
@@ -10187,5 +10425,28 @@ describe('static model provider requests', () => {
         partialFiles: [{ ...validPartial, oldPath: '../escape.ts' }],
       }),
     )
+  })
+
+  it('validates bots.archiveRequests and bots.unarchiveRequests with optional requestIds and handoffIds', () => {
+    for (const method of ['bots.archiveRequests', 'bots.unarchiveRequests'] as const) {
+      const check = posix[method] as (params: unknown) => unknown
+      expect(check({ requestIds: [' req-1 '] })).toEqual({ requestIds: ['req-1'], handoffIds: [] })
+      expect(check({ handoffIds: [' ho-1 '] })).toEqual({ requestIds: [], handoffIds: ['ho-1'] })
+      expect(check({ requestIds: [], handoffIds: ['ho-1'] })).toEqual({
+        requestIds: [],
+        handoffIds: ['ho-1'],
+      })
+      expect(check({ requestIds: ['req-1'], handoffIds: ['ho-1'] })).toEqual({
+        requestIds: ['req-1'],
+        handoffIds: ['ho-1'],
+      })
+      rejects(() => check({}))
+      rejects(() => check({ requestIds: [] }))
+      rejects(() => check({ requestIds: [], handoffIds: [] }))
+      rejects(() => check({ handoffIds: 'ho-1' }))
+      rejects(() => check({ handoffIds: ['   '] }))
+      rejects(() => check({ handoffIds: Array.from({ length: 201 }, (_, i) => `ho-${i}`) }))
+      rejects(() => check({ requestIds: Array.from({ length: 201 }, (_, i) => `req-${i}`) }))
+    }
   })
 })

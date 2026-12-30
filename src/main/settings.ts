@@ -162,10 +162,9 @@ async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead
     hash: hashSettingsText(text),
     identity,
   }
+  let value: unknown
   try {
-    const value = JSON.parse(stripUtf8Bom(text)) as unknown
-    noteStamp(filePath, value)
-    return { kind: 'ok', value, fingerprint }
+    value = JSON.parse(stripUtf8Bom(text))
   } catch {
     return {
       kind: 'unreadable',
@@ -173,10 +172,34 @@ async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead
       fingerprint,
     }
   }
+  noteStamp(filePath, value)
+  await keepQuickReply(filePath, value)
+  return { kind: 'ok', value, fingerprint }
 }
 
 function fileIdentity(info: { dev: number; ino: number; birthtimeMs: number }): string {
   return [info.dev, info.ino, info.birthtimeMs].join('/')
+}
+
+// 0.2.17 drops unknown fields on every save, even for unrelated edits. Only carry quick reply
+// across a later rewrite that kept its legacy value. Never restore other preferences this way.
+async function keepQuickReply(path: string, raw: unknown): Promise<void> {
+  if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.general) || !stampOf(raw)) return
+  const general = raw.general
+  if (general.runningSend !== 'queue' || Object.hasOwn(general, 'runningSendChoice')) return
+  const saved = await readJsonFile(join(dirname(path), 'settings.preferences.json'))
+  if (saved.kind !== 'ok' || !isRecord(saved.value)) return
+  const { preferences } = saved.value
+  const previous = stampOf(saved.value)
+  if (previous <= 0 || previous >= stampOf(raw) || !isRecord(preferences)) return
+  const before = preferences.general
+  if (
+    isRecord(before) &&
+    before.runningSend === general.runningSend &&
+    before.runningSendChoice === 'quickReply'
+  ) {
+    general.runningSendChoice = 'quickReply'
+  }
 }
 
 // Only the user's portable preferences, never credentials, permissions, commands or relay keys.
@@ -195,6 +218,9 @@ function preferenceCopy(raw: unknown): Record<string, unknown> {
     if (!isRecord(source) || !Object.hasOwn(source, field)) continue
     const target = (copy[section] ??= {}) as Record<string, unknown>
     target[field] = source[field]
+    if (key === 'general.runningSend' && source.runningSendChoice === 'quickReply') {
+      target.runningSendChoice = 'quickReply'
+    }
   }
   return copy
 }
@@ -216,10 +242,11 @@ async function recordSettingsWrite(
   try {
     const info = await stat(filePath)
     const identity = fileIdentity(info)
-    const preferences = preferenceCopy(JSON.parse(payload))
+    const raw = JSON.parse(payload)
+    const preferences = preferenceCopy(raw)
     await writeFileAtomic(
       join(dirname(filePath), 'settings.preferences.json'),
-      JSON.stringify({ identity, preferences }) + '\n',
+      JSON.stringify({ identity, savedAt: stampOf(raw), preferences }) + '\n',
       0o600,
     ).catch((error) => log.warn('Could not save the local preference copy', error))
     return { exists: true, mtimeMs: info.mtimeMs, size: info.size, hash, identity }
@@ -358,6 +385,7 @@ export async function inspectSettingsFile(userDataPath: string): Promise<Setting
   if (read.kind === 'unreadable') {
     return { kind: 'corrupt', settings: parseSettingsFile(null).settings, reason: read.reason }
   }
+  await keepQuickReply(filePath, read.value)
   const parsed = parseSettingsFile(read.value)
   if (parsed.readOnly) {
     return { kind: 'newer-version', settings: parsed.settings, problems: parsed.problems }
@@ -501,6 +529,10 @@ function unsetIn(raw: object, settings: SettingsFile, isDamaged = false): Set<st
 /** `settings` without the values at `keys`. */
 function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<string, unknown> {
   const rest: Record<string, unknown> = { ...settings }
+  // An unset default must stay out of sync without looking like an old opt-in on reload.
+  if (settings.idleSessions.compact && keys.has('idleSessions.compactShortCache')) {
+    rest.idleCompactVersion = 1
+  }
   for (const key of keys) {
     const [section = '', field] = key.split('.')
     if (field === undefined) {
@@ -510,6 +542,16 @@ function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<stri
     const fields = { ...(rest[section] as Record<string, unknown>) }
     delete fields[field]
     rest[section] = fields
+  }
+  // Older readers quarantine the whole version 1 file on an unfamiliar runningSend value.
+  const general = rest.general
+  if (isRecord(general) && general.runningSend !== undefined) {
+    const choice = general.runningSend
+    rest.general = {
+      ...general,
+      runningSend: choice === 'quickReply' ? 'queue' : choice,
+      runningSendChoice: choice,
+    }
   }
   return rest
 }
@@ -832,6 +874,7 @@ export class SettingsStore {
       loaded.problems.length > 0 ||
       settings !== loaded.settings ||
       stampOf(raw) === 0 ||
+      (isRecord(raw.general) && raw.general.runningSend === 'quickReply') ||
       needsRegistration ||
       needsDirect ||
       needsUsageLogs ||

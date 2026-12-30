@@ -41,6 +41,7 @@ export struct YuyuBotChatHeader {
   onNewChat: () => void = () => {};
   onManageChat: () => void = () => {};
   onArchived: () => void = () => {};
+  onWaiting: () => void = () => {};
   onTools: () => void = () => {};
 
   private stateLabel(): string {
@@ -213,6 +214,13 @@ export struct YuyuBotChatHeader {
       .onClick((): void => this.onAbout());
 
       GlassGroup({ palette: this.palette, isDark: this.isDark }) {
+        if (this.waiting > 0) {
+          Stack() {
+            YuyuWaitCount({ count: this.waiting, palette: this.palette });
+          }.width(BarSize.button).height(BarSize.button).accessibilityGroup(true)
+            .accessibilityText(this.stateLabel()).accessibilityRole(AccessibilityRoleType.BUTTON)
+            .onClick((): void => { if (this.bot && !securityLock.isLocked) this.onWaiting(); });
+        }
         Stack({ alignContent: Alignment.TopEnd }) {
           GlassGroupIcon({
             icon: 'chat', label: this.chatLabel(), palette: this.palette,
@@ -249,9 +257,7 @@ export struct YuyuBotChatHeader {
             icon: !this.online ? 'wifi-off' : this.bot?.paused ? 'pause' : 'more',
             label: botStrings(this.strings.language).workbench + ' · ' + this.stateLabel(), palette: this.palette,
           }).accessibilityLevel('no-hide-descendants');
-          if (this.online && !this.bot?.paused && this.waiting > 0) {
-            YuyuWaitCount({ count: this.waiting, palette: this.palette });
-          } else if (this.online && !this.bot?.paused && this.active > 0) {
+          if (this.online && !this.bot?.paused && this.active > 0) {
             Text(this.active > 99 ? '99+' : String(this.active))
               .fontSize(TypeSize.small).fontWeight(FontWeight.Bold)
               .fontColor(this.palette.att).backgroundColor(this.palette.attTint)

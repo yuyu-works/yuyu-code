@@ -108,26 +108,6 @@
   display: inline-flex;
   flex: none;
 }
-/* What a sub-session is doing, as a dot on its icon. */
-.ks-chip__dot {
-  position: absolute;
-  top: -2px;
-  right: -3px;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-  background: var(--status-dot-running);
-  box-shadow: 0 0 0 var(--border-width-strong) var(--bg-app);
-}
-.ks-chip__dot[data-tone='background'] {
-  background: var(--shell-faint);
-}
-.ks-chip__dot[data-tone='waiting'] {
-  background: var(--status-dot-waiting);
-}
-.ks-chip__dot[data-tone='error'] {
-  background: var(--status-dot-error);
-}
 .ks-chip__text {
   min-width: 0;
   max-width: calc(220px * var(--ui-scale));
@@ -899,7 +879,7 @@
 .ks-crumb[data-popup-open] {
   color: var(--shell-ink);
 }
-/* Only the words that ask for the user take a color; the icon keeps its own, with the dot. */
+/* Only the words that ask for the user take a color; the icon keeps its own, even at the narrowest size. */
 .ks-family-chip--waiting .ks-chip__text {
   color: var(--attention);
 }

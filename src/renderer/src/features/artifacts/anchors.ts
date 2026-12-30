@@ -35,6 +35,24 @@ export function anchorOf(picked: Picked, shown: ShownVersion): CommentAnchor {
   }
 }
 
+/**
+ * Drops `point`, `area`, and `quote` when the host is older than 0.2.18, returning the fallback
+ * anchor and whether a coordinate spot/area was dropped.
+ */
+export function normalizeAnchorForHost(
+  anchor: CommentAnchor,
+  supportsAnchorExtras: boolean,
+): { anchor: CommentAnchor; droppedSpot: boolean } {
+  if (supportsAnchorExtras) return { anchor, droppedSpot: false }
+  const droppedSpot = anchor.point !== undefined || anchor.area !== undefined
+  if (!droppedSpot && anchor.quote === undefined) return { anchor, droppedSpot: false }
+  const next: CommentAnchor = { ...anchor }
+  delete next.point
+  delete next.area
+  delete next.quote
+  return { anchor: next, droppedSpot }
+}
+
 /** The anchors of a marquee multi-selection group in the version shown. */
 export function anchorsOfGroup(group: PickedGroup, shown: ShownVersion): CommentAnchor[] {
   const page = group.page === null ? null : (shown.canvas?.pages[group.page] ?? null)

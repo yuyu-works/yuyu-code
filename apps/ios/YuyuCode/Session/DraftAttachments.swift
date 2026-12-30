@@ -244,6 +244,7 @@ final class DraftAttachments {
       for record in restored where seen.insert(record.id).inserted {
         var tile = DraftAttachment(record: record)
         tile.mention = mentions[record.id]
+        tile.mentionPath = DraftMentionPlanner.inferredPath(fromMention: tile.mention)
         tile.pasted = pasted[record.id]
         added.append(tile)
       }
@@ -312,7 +313,8 @@ final class DraftAttachments {
       items.compactMap { item in
         item.record.map {
           SessionDraft.Item(
-            attachment: $0, mention: item.mention, shareKey: item.shareKey,
+            attachment: $0, mention: item.mention, mentionProjectPath: item.mentionProjectPath,
+            mentionPath: item.mentionPath, shareKey: item.shareKey,
             shareDestination: item.shared?.source.destination ?? item.savedDestination, sharedFile: item.sharedFile)
         }
       },
@@ -503,10 +505,31 @@ final class DraftAttachments {
 
   /// Adds a file or folder of the project that an `@` mention chose, by its path in the project;
   /// the host reads it. Its tile stays out of the tray, since the mention in the text stands for it.
-  func attachMention(projectPath: String, path: String, folder: Bool, token: String) {
-    guard let host else { return }
-    var tile = DraftAttachment(name: FilePath.name(path), kind: folder ? .folder : .file)
-    tile.mention = token
+  /// Returns the inserted mention name (without leading `@`), disambiguated by relative path
+  /// whenever another file/folder or existing attachment shares the same basename.
+  @discardableResult
+  func attachMention(projectPath: String, path: String, folder: Bool, peerPaths: [String] = []) -> String {
+    let existing = existingMentionsSnapshot()
+    if let active = DraftMentionPlanner.matchingActiveMention(
+      projectPath: projectPath, path: path, folder: folder, existing: existing)
+    {
+      return active.insertedName
+    }
+    let failedIds = DraftMentionPlanner.matchingFailedMentionIds(
+      projectPath: projectPath, path: path, folder: folder, existing: existing)
+    for id in failedIds {
+      remove(id)
+    }
+    let remaining = failedIds.isEmpty ? existing : existingMentionsSnapshot()
+    let inserted = DraftMentionPlanner.insertName(
+      path: path, folder: folder, peerPaths: peerPaths, existing: remaining)
+    guard let host else { return inserted }
+    var tile = DraftAttachment(
+      name: DraftMentionPlanner.displayName(insertedName: inserted, folder: folder),
+      kind: folder ? .folder : .file)
+    tile.mention = "@" + inserted
+    tile.mentionPath = DraftMentionPlanner.normalizePath(path)
+    tile.mentionProjectPath = DraftMentionPlanner.normalizePath(projectPath)
     items.append(tile)
     Task {
       do {
@@ -515,15 +538,36 @@ final class DraftAttachments {
         fail(tile.id, error)
       }
     }
+    return inserted
   }
 
-  /// Removes the mentions whose words are no longer in `text`.
+  /// Removes the mentions whose words are no longer in `text` (and excess duplicate-token items
+  /// from legacy drafts when fewer occurrences remain).
   func keepMentions(in text: String) {
-    for item in items {
-      guard let token = item.mention, PlainTextEditor.references([token], in: text).isEmpty else { continue }
-      remove(item.id)
+    let mentions = items.compactMap { item -> (id: UUID, token: String)? in
+      guard let token = item.mention else { return nil }
+      return (item.id, token)
     }
-    surfaces.removeAll { !Self.isDocument($0.ref) && PlainTextEditor.references([$0.token], in: text).isEmpty }
+    for id in DraftMentionPlanner.idsToRemove(mentions: mentions, in: text) {
+      remove(id)
+    }
+    let kept = surfaces.filter { Self.isDocument($0.ref) || !PlainTextEditor.references([$0.token], in: text).isEmpty }
+    if kept.count != surfaces.count { surfaces = kept }
+  }
+
+  private func existingMentionsSnapshot() -> [DraftMentionPlanner.ExistingMention] {
+    items.map { item in
+      DraftMentionPlanner.ExistingMention(
+        id: item.id,
+        projectPath: item.mentionProjectPath,
+        path: item.mentionPath,
+        token: item.mention,
+        name: item.name,
+        isFolder: item.kind == .folder,
+        isTextPaste: item.pasted != nil || item.kind == .text,
+        isFailed: item.failure != nil
+      )
+    }
   }
 
   /// The words of the mentions, as the text holds them.
@@ -1041,8 +1085,12 @@ struct DraftAttachment: Identifiable {
   var savedDestination: PendingShare.Destination?
   /// The share and file it came from, kept with the draft.
   var shareKey: String?
-  /// The word an `@` mention wrote for it in the text, such as `@report.ts`.
+  /// The word an `@` mention wrote for it in the text, such as `@report.ts` or `@a/readme.md`.
   var mention: String?
+  /// Normalized project-relative path for an `@` project mention, keying same-basename files uniquely.
+  var mentionPath: String?
+  /// Normalized project root path for an `@` project mention.
+  var mentionProjectPath: String?
   /// A long paste's text, which Paste as text puts back in the box.
   var pasted: String?
 
@@ -1060,6 +1108,8 @@ struct DraftAttachment: Identifiable {
     self.init(record: item.attachment)
     mention = item.mention
     sharedFile = item.sharedFile
+    mentionProjectPath = item.mentionProjectPath
+    mentionPath = item.mentionPath ?? DraftMentionPlanner.inferredPath(fromMention: item.mention)
     shareKey = item.shareKey
     savedDestination = item.shareDestination
     shared = SharedFile(saved: item, host: host)

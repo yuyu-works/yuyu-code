@@ -23,6 +23,7 @@ import {
   effectiveSetting,
   hasPermission,
   PLUGIN_API_VERSIONS,
+  PLUGIN_PLAN_MS,
   pluginItemId,
   pluginStatusText,
   pluginText,
@@ -178,8 +179,7 @@ export const PLATFORM_CLIENT_REVIEW_ISSUE = 'Update this client to review platfo
 export const PLATFORM_CLIENT_CHANGE_ISSUE =
   'Update this client to review changes to a platform 2 plugin.'
 
-/** How long an inspected package waits for Install, and how many wait at once. */
-const PLAN_MS = 15 * 60_000
+/** How many inspected packages wait for Install at once. */
 const MAX_PLANS = 4
 const FIRST_CHECK_MS = 60_000
 export const UPDATE_CHECK_MS = 6 * 60 * 60_000
@@ -1417,7 +1417,7 @@ export class PluginsService {
     }
     const token = randomUUID()
     for (const [key, plan] of this.plans) {
-      if (this.now() - plan.at >= PLAN_MS) this.plans.delete(key)
+      if (this.now() - plan.at >= PLUGIN_PLAN_MS) this.plans.delete(key)
     }
     const open = [...this.plans].filter(([, plan]) => plan.of === null).map(([key]) => key)
     if (of === null) {
@@ -1439,8 +1439,11 @@ export class PluginsService {
     }
     const { skills } = await this.deps.settings()
     const { programs } = fetched.pkg.contents
+    const held = this.plans.get(token)
     return {
       token,
+      // A recheck must cover the same replacement target as installHeld, without exposing its path.
+      digest: held ? sha256Hex(stableJson([held.digest, held.replacesDir ?? null])) : undefined,
       source: { ...source },
       contents: structuredClone(settingsForClients(fetched.pkg.contents)),
       ...this.promptPermissions(fetched.pkg.contents),
@@ -1530,7 +1533,7 @@ export class PluginsService {
 
   private held(token: string, at: number): Plan {
     const plan = this.plans.get(token)
-    if (plan && at - plan.at < PLAN_MS) return plan
+    if (plan && at - plan.at < PLUGIN_PLAN_MS) return plan
     this.discard(token)
     throw notFound(t('plugins.noPlan'))
   }

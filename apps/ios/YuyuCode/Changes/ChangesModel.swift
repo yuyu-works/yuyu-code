@@ -143,14 +143,18 @@ final class DiffSet {
   let projectPath: String
   /// The commit compared with its first parent; nil for what is not committed.
   let commit: CommitSummary?
-  private(set) var generation: UInt64 = 0
   private(set) var files: [ChangedFile] = []
   private(set) var diffs: [String: Diff] = [:]
+  private var commitLoad = CommitLoadTracker()
   /// The hidden lines shown again, by file: a hunk's index for the lines above it, or the number
   /// of hunks for those below the last.
   var revealed: [String: Set<Int>] = [:]
-  private(set) var failure: String?
-  private(set) var loaded = false
+  /// Incremented on every `replace(_:)` so stale async diff/coloring tasks never overwrite a newer
+  /// version and an open `DiffPage` reloads after a refresh.
+  private(set) var generation: UInt64 = 0
+  @ObservationIgnored private var loadTokens: [String: UInt64] = [:]
+  @ObservationIgnored private var nextLoadToken: UInt64 = 0
+  @ObservationIgnored private var coloringTasks: [String: Task<Diff, Never>] = [:]
 
   init(host: HostModel, projectPath: String, commit: CommitSummary? = nil) {
     self.host = host
@@ -158,41 +162,80 @@ final class DiffSet {
     self.commit = commit
   }
 
+  var failure: String? { commitLoad.failure }
+  var loaded: Bool { commitLoad.loaded }
+  var commitLoadState: DiffLoadState { commitLoad.state }
+
+  func loadState(for path: String) -> DiffLoadState {
+    switch diffs[path] {
+    case nil: .idle
+    case .loading: .loading
+    case .ready: .ready
+    case .binary, .tooLarge: .terminal
+    case .failed: .failed
+    }
+  }
+
   func replace(_ files: [ChangedFile]) {
     generation &+= 1
+    for task in coloringTasks.values { task.cancel() }
+    coloringTasks = [:]
+    loadTokens = [:]
     self.files = files
     diffs = [:]
     revealed = [:]
-    loaded = true
+    commitLoad.markLoaded()
   }
 
-  /// Reads a commit's files.
-  func loadCommit() async {
-    guard let commit, !loaded else { return }
+  /// Reads a commit's files; safe to call again after a failure, reconnect, or cancelled load.
+  func loadCommit(force: Bool = false) async {
+    guard !Task.isCancelled,
+      let commit,
+      let attempt = commitLoad.begin(connected: host.state.isConnected, force: force)
+    else { return }
     do {
-      replace(try await host.client.gitCommit(projectPath, oid: commit.oid).files)
-      failure = nil
+      let files = try await host.client.gitCommit(projectPath, oid: commit.oid).files
+      guard commitLoad.finishSuccess(attempt: attempt) else { return }
+      replace(files)
     } catch {
-      if let words = host.words(for: error) { failure = words }
+      commitLoad.finishFailure(attempt: attempt, words: host.words(for: error))
     }
   }
 
   /// Reserve the path before scheduling so navigation and prefetch share one read.
+  /// Retries `.failed` entries when opened again or retried explicitly.
   @discardableResult
-  func open(_ file: ChangedFile) -> Task<Void, Never>? {
-    guard diffs[file.path] == nil, files.contains(file) else { return nil }
+  func open(_ file: ChangedFile, force: Bool = false) -> Task<Void, Never>? {
+    guard files.contains(file) else { return nil }
+    guard force || loadState(for: file.path).shouldLoadOnOpen else { return nil }
+    nextLoadToken &+= 1
+    let attempt = nextLoadToken
+    loadTokens[file.path] = attempt
     diffs[file.path] = .loading
-    return Task { [generation] in await load(file, generation: generation) }
+    return Task { [generation] in await load(file, generation: generation, attempt: attempt) }
   }
 
-  private func load(_ file: ChangedFile, generation started: UInt64) async {
-    guard started == generation else { return }
+  /// Retries a failed file diff once the host reconnects, leaving ready or loading files untouched.
+  @discardableResult
+  func retryOnConnect(_ file: ChangedFile) -> Task<Void, Never>? {
+    guard loadState(for: file.path).shouldRetryOnConnect(connected: host.state.isConnected) else { return nil }
+    return open(file)
+  }
+
+  private func load(_ file: ChangedFile, generation started: UInt64, attempt: UInt64) async {
+    guard file.acceptsDiff(
+      from: started, current: generation, attempt: attempt, currentAttempt: loadTokens[file.path], files: files
+    ) else { return }
+    coloringTasks[file.path]?.cancel()
+    coloringTasks[file.path] = nil
     let result: Diff?
     do {
       let diff = try await host.client.fileDiff(projectPath, path: file.path, oldPath: file.oldPath, ref: commit?.oid)
-      guard started == generation else { return }
+      guard file.acceptsDiff(
+        from: started, current: generation, attempt: attempt, currentAttempt: loadTokens[file.path], files: files
+      ) else { return }
       // Parsing bounded unified patches, diffing full files, and syntax coloring all run off the main thread.
-      result = await Task.detached(priority: .userInitiated) { () -> Diff in
+      let task = Task.detached(priority: .userInitiated) { () -> Diff in
         switch diff.resolvePreview() {
         case .binary:
           return .binary
@@ -203,13 +246,25 @@ final class DiffSet {
         case .full:
           return .ready(DiffDocument(diff))
         }
-      }.value
+      }
+      coloringTasks[file.path] = task
+      result = await task.value
+      guard isCurrent(path: file.path, generation: started, token: attempt) else { return }
+      coloringTasks[file.path] = nil
     } catch {
+      guard isCurrent(path: file.path, generation: started, token: attempt) else { return }
+      coloringTasks[file.path] = nil
       // Given up as the page went: read again when it is opened next.
       result = host.words(for: error).map(Diff.failed)
     }
-    guard file.acceptsDiff(from: started, current: generation, files: files) else { return }
+    guard file.acceptsDiff(
+      from: started, current: generation, attempt: attempt, currentAttempt: loadTokens[file.path], files: files
+    ) else { return }
     diffs[file.path] = result
+  }
+
+  private func isCurrent(path: String, generation loadGeneration: UInt64, token: UInt64) -> Bool {
+    generation == loadGeneration && loadTokens[path] == token
   }
 
   /// A file's added and removed lines, from git or else from its diff once read.
@@ -237,9 +292,18 @@ final class ChangesModel {
   /// git and gh on the host, to say why there is no pull request card.
   private(set) var tools: GitTools?
   let uncommitted: DiffSet
+  /// A refresh after a landed Git operation (or a retry of it) failed; cleared once a refresh
+  /// succeeds.
+  struct RefreshFailure: Equatable {
+    let action: GitMove?
+    let message: String
+  }
+
   /// A Git operation under way.
   private(set) var moving: GitMove?
   var actionError: String?
+  private(set) var refreshFailure: RefreshFailure?
+  private(set) var refreshing = false
   private(set) var failure: String?
   /// When the status shown was read.
   private(set) var readAt: Date?
@@ -247,6 +311,7 @@ final class ChangesModel {
   private(set) var commits: [String: CommitDetails] = [:]
   /// The files left out of the next commit; every other file is ticked, a new one included.
   var unticked: Set<String> = []
+  @ObservationIgnored private var refreshOrder = GitRefreshOrder()
 
   private struct Saved {
     var status: GitStatus
@@ -310,15 +375,34 @@ final class ChangesModel {
   /// Reads the repository, as when the page opens or is pulled to refresh; this also shows the
   /// edits made outside an agent, which the host does not report.
   func load() async {
+    await load(reportRefreshFailure: false)
+  }
+
+  /// Retries reading the repository after a post-write refresh failed.
+  func retryRefresh() async {
+    guard !refreshing else { return }
+    refreshing = true
+    defer { refreshing = false }
+    await load(reportRefreshFailure: true)
+  }
+
+  private func load(reportRefreshFailure: Bool) async {
+    let seq = refreshOrder.begin()
     do {
-      try await show(watch.status())
+      try await show(watch.status(), sequence: seq)
     } catch {
-      if status == nil, let words = host.words(for: error) { failure = words }
+      guard refreshOrder.canApply(seq) else { return }
+      if status == nil, let words = host.words(for: error) {
+        failure = words
+      } else if reportRefreshFailure || refreshFailure != nil, let words = host.words(for: error) {
+        refreshFailure = RefreshFailure(action: refreshFailure?.action, message: words)
+      }
     }
     if tools == nil { tools = try? await host.client.gitTools() }
   }
 
-  private func show(_ status: GitStatus) async throws {
+  private func show(_ status: GitStatus, sequence seq: UInt64) async throws {
+    guard refreshOrder.canApply(seq) else { return }
     async let pullRequest = host.client.currentPullRequest(projectPath)
     let files = status.repo == nil ? [] : try await host.client.gitChanges(projectPath)
     // The pull request needs the GitHub CLI, which the rest does not.
@@ -331,21 +415,59 @@ final class ChangesModel {
       current = nil
     }
     try Task.checkCancellation()
+    guard refreshOrder.canApply(seq) else { return }
+    refreshOrder.applied(seq)
     self.pullRequest = current
     self.status = status
     failure = nil
+    refreshFailure = nil
     readAt = .now
     uncommitted.replace(files)
     unticked.formIntersection(files.map(\.path))
     Self.saved["\(host.id)\n\(projectPath)"] = Saved(
       status: status, pullRequest: self.pullRequest, files: files, readAt: .now)
-    // 仅对缺少 git 增删统计的前少数文件异步预取，避免每次变更串行拉取 30 份全文执行双边 Tree-sitter 引发 CPU 飙升与 60 次刷屏。
-    let missingCounts = files.filter { $0.insertions == nil || $0.deletions == nil }.prefix(8)
     let generation = uncommitted.generation
+    // Prefetch diffs only for a small prefix of files missing git line counts to avoid CPU spikes
+    // from repeated Tree-sitter runs.
+    let missingCounts = files.filter { $0.insertions == nil || $0.deletions == nil }.prefix(8)
     for file in missingCounts {
       guard !Task.isCancelled, uncommitted.generation == generation else { break }
       await uncommitted.open(file)?.value
     }
+  }
+
+  /// Applies the status returned by a landed Git write and refreshes the changed files list; a
+  /// refresh failure records `refreshFailure` without falsely reporting the landed write as failed.
+  private func finishWrite(_ action: GitMove, next: GitStatus) async {
+    let seq = refreshOrder.begin()
+    refreshOrder.applied(seq)
+    applyStatusWithoutFiles(next)
+    do {
+      try await show(next, sequence: seq)
+    } catch {
+      guard refreshOrder.canApply(seq) else { return }
+      if let words = host.words(for: error) {
+        refreshFailure = RefreshFailure(action: action, message: words)
+      }
+    }
+  }
+
+  private func applyStatusWithoutFiles(_ status: GitStatus) {
+    self.status = status
+    failure = nil
+    readAt = .now
+    if status.repo == nil {
+      pullRequest = nil
+      uncommitted.replace([])
+      unticked = []
+    } else if status.changes.staged == 0 && status.changes.unstaged == 0
+      && status.changes.untracked == 0 && status.changes.conflicted == 0
+    {
+      uncommitted.replace([])
+      unticked = []
+    }
+    Self.saved["\(host.id)\n\(projectPath)"] = Saved(
+      status: status, pullRequest: pullRequest, files: uncommitted.files, readAt: .now)
   }
 
   /// Reads a commit's author and files, once.
@@ -360,8 +482,8 @@ final class ChangesModel {
     moving = action
     Task {
       defer { moving = nil }
+      let next: GitStatus
       do {
-        let next: GitStatus
         switch action {
         case .fetch: next = try await host.client.gitFetch(projectPath)
         case .pull: next = try await host.client.gitPull(projectPath)
@@ -371,26 +493,30 @@ final class ChangesModel {
           next = try await host.client.gitPush(projectPath, remote: remote, branch: branch)
         case .publish, .commit, .discard, .switchBranch: return
         }
-        try await show(next)
       } catch {
         actionError = host.words(for: error)
+        return
       }
+      await finishWrite(action, next: next)
     }
   }
 
-  /// Runs a Git write and shows the status after it; false when it failed, with why in
-  /// `actionError`.
+  /// Runs a Git write and shows the status after it; false only when the write itself failed, with
+  /// why in `actionError`. A post-write refresh error leaves the write marked succeeded and records
+  /// `refreshFailure` for retry.
   private func write(_ action: GitMove, _ work: () async throws -> GitStatus) async -> Bool {
     guard moving == nil else { return false }
     moving = action
     defer { moving = nil }
+    let next: GitStatus
     do {
-      try await show(try await work())
-      return true
+      next = try await work()
     } catch {
       actionError = host.words(for: error)
       return false
     }
+    await finishWrite(action, next: next)
+    return true
   }
 
   func commit(message: String, paths: [String]) async -> Bool {
@@ -443,10 +569,12 @@ final class ChangesModel {
         if path == projectPath { self.pullRequest = pullRequest }
         continue
       }
+      let seq = refreshOrder.begin()
       do {
         guard let status = try await watch.status(after: update) else { continue }
-        try await show(status)
+        try await show(status, sequence: seq)
       } catch {
+        guard refreshOrder.canApply(seq) else { continue }
         if status == nil, let words = host.words(for: error) { failure = words }
       }
     }

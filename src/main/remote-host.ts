@@ -1424,7 +1424,11 @@ export class RemoteHost {
     ) {
       port1.postMessage({
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       })
       try {
         webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])

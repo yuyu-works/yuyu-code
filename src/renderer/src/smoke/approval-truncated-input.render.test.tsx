@@ -87,6 +87,9 @@ describe('Truncated 64 KiB tool input handling', () => {
     await settle()
 
     expect(queryProtectedEntryControl('tool-cut', '[data-truncated-input]')).not.toBeNull()
+    expect(queryProtectedEntryControl('tool-cut', '[data-truncated-input]')?.textContent).toBe(
+      'The arguments are too long. The end is not shown.',
+    )
     expect(queryProtectedEntryControl('tool-cut', '.ks-permission__always')).toBeNull()
     expect(queryProtectedEntryControl('tool-cut', '.ks-permission__other')).toBeNull()
 

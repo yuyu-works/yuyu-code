@@ -301,7 +301,7 @@ export class Look {
    * not looked for: it goes along with a move, and is as closed where it comes to, while a copy
    * looks at each entry it comes to.
    */
-  async holds(real: string, reach?: Reach): Promise<Held | null> {
+  async holds(real: string, reach?: Reach, copy?: { skipped?: string }): Promise<Held | null> {
     const { closed, untouched, agents, starts, moved } = this.known
     const change = reach !== undefined
     if (change) await this.learn(real, reach)
@@ -323,16 +323,44 @@ export class Look {
     const inAgent = names.some((name) => this.inAgent(name))
     if (!inAgent && !change) return null
     let held: Held | null = null
-    await this.deep(real, names, inAgent, (below, { link }) =>
+    await this.deep(real, names, inAgent, (below, { link, folder }) =>
       below.some((name) => {
-        if (inAgent && this.closed(name, null)) held = 'closed'
-        else if (change && ((inAgent && this.starting(name, false)) || this.deciding(name, link))) {
+        if (inAgent && this.closed(name, null)) {
+          // Only files.copy can leave the PDF sample behind without opening it.
+          if (
+            !change &&
+            copy &&
+            !link &&
+            !folder &&
+            below.length === 1 &&
+            this.isPdfSample(real, name)
+          ) {
+            copy.skipped = name
+            return false
+          }
+          held = 'closed'
+        } else if (
+          change &&
+          ((inAgent && this.starting(name, false)) || this.deciding(name, link))
+        ) {
           held = 'starts'
         }
         return held !== null
       }),
     )
-    return held
+    if (held || !copy?.skipped) return held
+    const info = await lstat(copy.skipped)
+    if (!info.isFile() || info.nlink !== 1) return 'closed'
+    return (await this.every(copy.skipped)).length === 1 ? null : 'closed'
+  }
+
+  private isPdfSample(root: string, name: string): boolean {
+    const { p } = this.names
+    return this.known.homes.some((home) => {
+      const skills = p.join(home, '.claude', 'skills')
+      const pdf = p.join(skills, 'pdf')
+      return (root === skills || root === pdf) && name === p.join(pdf, 'storage.json')
+    })
   }
 
   /**
@@ -351,12 +379,13 @@ export class Look {
     real: string,
     target: string,
     reach: Reach,
-    { folder }: { folder: boolean },
+    { folder, skipped }: { folder: boolean; skipped?: string },
   ): Promise<Refusal | null> {
     await this.learn(target, reach)
     const names = this.linked(await this.fromAbove(target))
     const read: { file: string; texts: AgentText[] }[] = []
     const refused = (below: readonly string[], entry: Entry): boolean => {
+      if (skipped === entry.real) return entry.link || entry.folder
       if (below.some((name) => this.refuses(name, reach, entry.link ? 'comes' : null))) return true
       const texts = entry.folder ? [] : this.textsOf(below)
       if (texts.length > 0) read.push({ file: entry.real, texts })

@@ -73,15 +73,19 @@ export function statusRead<T>(
 }
 
 /** Give up only this request. RpcPeer drops its pending entry and ignores a late reply. */
-async function withRpcTimeout<T>(
-  probeTimers: Timers | null,
+export async function withRpcTimeout<T>(
+  timers: Timers | null,
   timeoutMs: number,
   request: (signal: AbortSignal) => Promise<T>,
+  kind: 'request' | 'probe' = 'request',
 ): Promise<T | null> {
   const abort = new AbortController()
-  const timer = probeTimers
-    ? stallTimer(probeTimers, timeoutMs, 'probe', () => abort.abort())
-    : setTimeout(() => abort.abort(), timeoutMs).unref()
+  const expire = () => abort.abort()
+  const timer =
+    timers && kind === 'probe'
+      ? stallTimer(timers, timeoutMs, 'probe', expire)
+      : setTimeout(expire, timeoutMs).unref()
+  if (kind === 'request') timers?.add(timer)
   try {
     return await request(abort.signal)
   } catch (error) {
@@ -89,7 +93,7 @@ async function withRpcTimeout<T>(
     throw error
   } finally {
     clearTimeout(timer)
-    probeTimers?.delete(timer)
+    timers?.delete(timer)
   }
 }
 
@@ -103,7 +107,7 @@ export async function probeAppServer(
   for (;;) {
     let received = rpc.receivedCount
     const due = performance.now() + ms
-    const answered = await withRpcTimeout(timers, ms, async (signal) => {
+    const check = async (signal: AbortSignal) => {
       try {
         await rpc.request('config/read', { includeLayers: false }, undefined, signal)
       } catch (error) {
@@ -115,7 +119,8 @@ export async function probeAppServer(
         await rpc.request('account/read', { refreshToken: false }, undefined, signal)
       }
       return true
-    }).catch(() => true)
+    }
+    const answered = await withRpcTimeout(timers, ms, check, 'probe').catch(() => true)
     // A busy server can keep serving other threads while the probe waits in its queue.
     if (answered !== null || rpc.receivedCount !== received || rpc.isClosed) return true
     // A host pause says nothing about the server. Give a fresh probe its full window.

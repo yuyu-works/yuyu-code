@@ -31,6 +31,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
@@ -228,6 +229,35 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Archived · %lld', '已归档 · %lld'],
+    ['Could not update item', '未能更新此项'],
+    ['Failed to send', '发送失败'],
+    ['Latest reply', '最新回复'],
+    ['Open routine', '打开定时任务'],
+    ['More from this sender', '同一来源的其他消息'],
+    ['No matching work', '没有符合条件的工作'],
+    ['Nothing in progress', '没有正在进行的工作'],
+    ['Open session to resume', '打开会话继续'],
+    ['Quiet projects · %lld', '没有动静的项目 · %lld'],
+    ['Quiet sessions', '没有动静的会话'],
+    ['Refresh overview', '刷新总览'],
+    ['Remove from inbox', '从收件箱移除'],
+    ['Removed from inbox', '已从收件箱移除'],
+    ['Reopened in inbox', '已在收件箱重新打开'],
+    ['Restore and send', '恢复并发送'],
+    ['Select a message', '选择一条消息'],
+    ['Sending in 5 seconds', '5 秒后发送'],
+    ['Some items could not be updated', '部分工作未能更新'],
+    ['Stop %lld items?', '停止这 %lld 项工作？'],
+    [
+      'Stopped workflows cannot be resumed. Sessions, worktrees and branches are kept.',
+      '停止的工作流无法恢复。会话、工作树和分支会保留。',
+    ],
+    ['Stopped · %lld', '已停止 · %lld'],
+    ['Sub-sessions · %lld', '子会话 · %lld'],
+    ['While you were away', '你不在的时候'],
+    ['Write a reply…', '写回复…'],
+    ['Your inbox is empty', '收件箱是空的'],
     [
       'The computer hasn’t confirmed these comments. Check the original session before trying again.',
       '电脑还没确认收到这些批注，请先查看原会话再重试。',
@@ -1524,6 +1554,27 @@ function brandTable(source) {
       '你有 1 次重置额度，或者换一个智能体在此会话继续。',
     ],
     ['Your Bots', '你的 Bot'],
+    ['Minimum context usage', '最低上下文占用'],
+    [
+      "Automatically compact Google Antigravity sessions after a turn once context usage reaches this percentage (default 85%; choose Off to disable). Independent of agy's built-in compaction and the Idle sessions switch.",
+      'Google Antigravity 一轮结束后，上下文占用达到该比例就自动压缩（默认 85%；选「关闭」可停用），与 agy 内置压缩和「空闲会话」开关互不影响。',
+    ],
+    [
+      'Only compact idle sessions once context usage reaches this percentage of the window.',
+      '空闲会话的上下文占用达到该比例后，才自动压缩。',
+    ],
+    [
+      'Also compact sessions using a 5-minute prompt cache. Off by default because short caches expire quickly.',
+      '同时覆盖 5 分钟短缓存的空闲会话。短缓存过期很快，默认关闭。',
+    ],
+    [
+      'Currently supported for Claude Code (1-hour prompt caches by default; 5-minute short caches are skipped unless enabled below). Google Antigravity threshold auto-compaction is configured on its own agent page and is unaffected.',
+      '目前支持 Claude Code（默认针对 1 小时提示词缓存；5 分钟短缓存需在下方开启）。Google Antigravity 的阈值自动压缩在其智能体页面单独配置，不受此开关影响。',
+    ],
+    ['Automatic compaction at threshold cancelled', '已取消阈值触发的自动压缩'],
+    ['Compact context while idle', '会话空闲时压缩上下文'],
+    ['Compact before cache expires', '缓存过期前触发'],
+    ['Include 5-minute short caches', '对 5 分钟短缓存也生效'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -1541,6 +1592,11 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Read (Inbox)', 'Read', '已读'],
+    ['Needs you (Inbox)', 'Needs you', '等你'],
+    ['%lld waiting (Overview)', '%lld waiting', '%lld 件等你'],
+    ['%lld running (Overview)', '%lld running', '%lld 件进行中'],
+    ['Quiet (Overview)', 'Quiet', '没有动静'],
     ['Release to archive', 'Release to archive', '松手归档'],
     ['Active only (Home)', 'Active only', '只看有动静的'],
     ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
@@ -1635,6 +1691,30 @@ function brandTable(source) {
       'Access level unknown. Check on that computer.',
       'Access level unknown. Check on that computer.',
       '档位未知，请到那台电脑上看',
+    ],
+    ["Doesn't support download only", "Doesn't support download only", '不支持仅下载'],
+    [
+      '%@ could not continue this session.',
+      '%@ could not continue this session.',
+      '%@ 无法继续此会话。',
+    ],
+    ['Continue in a new conversation', 'Continue in a new conversation', '用新对话继续'],
+    ['Fill in', 'Fill in', '去填写'],
+    ['Open server', 'Open server', '打开服务器'],
+    [
+      'No models to pick here. It uses the one set in the agent itself.',
+      'No models to pick here. It uses the one set in the agent itself.',
+      '没有可选的模型，用的是它自己设好的那个。',
+    ],
+    [
+      'Update Yuyu Code on this computer to pick a model here.',
+      'Update Yuyu Code on this computer to pick a model here.',
+      '把这台电脑上的鱼鱼 Code 更新一下，就能在这里选模型。',
+    ],
+    [
+      'Could not refresh models. Reopen to retry.',
+      'Could not refresh models. Reopen to retry.',
+      '刷新模型失败，重新打开菜单可重试。',
     ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
@@ -1761,6 +1841,11 @@ function brandTable(source) {
   for (const key of chinese.keys()) {
     if (!english.has(key) && brand(key) !== key) english.set(key, ours(key, brand(key)))
   }
+  // Discard labels specific to the former three-tab workbench on every upstream import.
+  for (const key of STALE_OVERVIEW_KEYS) {
+    if (chinese.delete(key)) changed++
+    if (english.delete(key)) changed++
+  }
   const generated = closeHanGaps(generate({ english, chinese }))
   const written = readTable(generated)
   if (!same(written.english, english) || !same(written.chinese, chinese)) {
@@ -1832,6 +1917,11 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
+  text = text.replace(/^ {4}"([^"]+)" to "[^\n]+\n/gm, (line, key) => {
+    if (!STALE_OVERVIEW_COUNTS.includes(key)) return line
+    changed++
+    return ''
+  })
   let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
@@ -1847,6 +1937,7 @@ function brandCountForms(text) {
     ['%lld routines', '%lld {routine|routines}'],
     ['Ends in %lld days', 'Ends in %lld {day|days}'],
     ['Plan: %lld days left', '%lld {day|days} left'],
+    ['Stop %lld items?', 'Stop %lld {item|items}?'],
     [
       'is still running, with no activity for %lld minutes',
       'is still running, with no activity for %lld {minute|minutes}',

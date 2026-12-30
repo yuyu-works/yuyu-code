@@ -79,10 +79,10 @@ export function SessionFamilyPopoverContent({
   initialFilterQuery?: string
 }) {
   const { t } = useTranslation('session')
-  const keptPage = useKeptPage(family.current.id)
   const tokenUnit = useTokenUnit()
   const finishedPanelId = useId()
   const parentId = family.root.id
+  const keptPage = useKeptPage(family.current.id)
   const storedFinishedExpanded = useViewStore((s) => s.familyFinishedExpanded[parentId] === true)
   const [localFinishedExpanded, setLocalFinishedExpanded] = useState<boolean | undefined>(
     initialFinishedExpanded,
@@ -718,7 +718,9 @@ function FamilyMemberRow({
                   {tokens(usageState.usage.used, tokenUnit)}
                 </span>
                 <span className="ks-family__usage-secondary">
-                  {t('sessionFamily.usage.contextShort', { percent: Math.round(context * 100) })}
+                  {t('sessionFamily.usage.contextShort', {
+                    percent: Math.min(100, Math.max(0, Math.round(context * 100))),
+                  })}
                 </span>
               </>
             ) : !tokOk && !costOk ? (

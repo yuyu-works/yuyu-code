@@ -381,6 +381,7 @@ export interface SortableQuotaCard {
   tier: string | null
   state: 'ready' | 'reading' | 'notYet' | 'failed'
   windows: readonly QuotaCardMetricWindow[]
+  main?: readonly QuotaCardMetricWindow[]
 }
 
 interface RiskMetrics {
@@ -394,8 +395,9 @@ interface RiskMetrics {
 }
 
 function riskMetricsOf(card: SortableQuotaCard, now: number): RiskMetrics {
-  const primary = card.windows.filter((w) => !w.analysis.isOverage)
-  const pool = primary.length > 0 ? primary : card.windows
+  const source = card.main ?? card.windows
+  const primary = source.filter((w) => !w.analysis.isOverage)
+  const pool = primary.length > 0 ? primary : source
 
   let uncoveredReached = 0
   let coveredReached = 0
@@ -605,15 +607,28 @@ export function summarizeQuotaCards(
   let reachedCount = 0
   let outCount = 0
   let nextResetAt: number | null = null
+  let reachedResetAt: number | null = null
+  let paceOutResetAt: number | null = null
   let tightestNonOverage: number | null = null
   let tightestAny: number | null = null
 
   for (const card of cards) {
     for (const w of card.windows) {
-      if (w.analysis.reached) reachedCount++
-      if (w.analysis.status.kind === 'paceOut') outCount++
-      if (w.resetsAt !== null && w.resetsAt > now) {
-        if (nextResetAt === null || w.resetsAt < nextResetAt) nextResetAt = w.resetsAt
+      const futureReset = w.resetsAt !== null && w.resetsAt > now ? w.resetsAt : null
+      if (w.analysis.reached) {
+        reachedCount++
+        if (futureReset !== null && (reachedResetAt === null || futureReset < reachedResetAt)) {
+          reachedResetAt = futureReset
+        }
+      }
+      if (w.analysis.status.kind === 'paceOut') {
+        outCount++
+        if (futureReset !== null && (paceOutResetAt === null || futureReset < paceOutResetAt)) {
+          paceOutResetAt = futureReset
+        }
+      }
+      if (futureReset !== null && (nextResetAt === null || futureReset < nextResetAt)) {
+        nextResetAt = futureReset
       }
       if (tightestAny === null || w.percent > tightestAny) tightestAny = w.percent
       if (!w.analysis.isOverage) {
@@ -625,10 +640,10 @@ export function summarizeQuotaCards(
   }
 
   if (reachedCount > 0) {
-    return { kind: 'reached', reachedCount, outCount, nextResetAt }
+    return { kind: 'reached', reachedCount, outCount, nextResetAt: reachedResetAt }
   }
   if (outCount > 0) {
-    return { kind: 'paceOut', outCount, nextResetAt }
+    return { kind: 'paceOut', outCount, nextResetAt: paceOutResetAt }
   }
   return {
     kind: 'ok',

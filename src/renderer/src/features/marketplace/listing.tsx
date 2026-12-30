@@ -86,6 +86,9 @@ export function ListingPage({
   const ref = parseItem(item)
   const back = () => leave(tab, subtab)
   const way: ItemBack = { label: useBackLabel(tab), onBack: back }
+  const sessionWay: ItemBack = from
+    ? { label: t('listing.backToSession'), onBack: () => returnTo(from) }
+    : way
   const shared = sharedAddressOf(item)
   if (shared) return <SharedLinkPage address={shared} back={way} />
   const publishedId = publishedIdOf(item)
@@ -119,8 +122,17 @@ export function ListingPage({
   if (ref?.kind === 'skill') return <SkillPage id={ref.id} tab={tab} back={way} />
   if (ref?.kind === 'workflow') return <WorkflowListing id={ref.id} tab={tab} back={back} />
   if (ref?.kind === 'theme') return <ThemeHome id={ref.id} tab={tab} back={back} />
-  if (ref?.kind === 'community') return <CommunityPage id={ref.id} tab={tab} back={back} />
-  if (ref?.kind === 'mcp') return <ServerPage id={ref.id} tab={tab} back={way} />
+  if (ref?.kind === 'community') {
+    return (
+      <CommunityPage
+        id={ref.id}
+        tab={tab}
+        back={from ? () => returnTo(from) : back}
+        backLabel={from ? t('listing.backToSession') : undefined}
+      />
+    )
+  }
+  if (ref?.kind === 'mcp') return <ServerPage id={ref.id} tab={tab} back={sessionWay} />
   return (
     <ItemFrame back={way}>
       <ItemGone title={t('listing.missingTitle')} line={t('listing.missingText')}>
@@ -134,10 +146,20 @@ export function ListingPage({
  * A listing of the Kettu Marketplace; once its workflow is in the library, that workflow's page,
  * and once its plugin is installed, the plugin's page in its place.
  */
-function CommunityPage({ id, tab, back }: { id: string; tab: MarketplaceTab; back: () => void }) {
+function CommunityPage({
+  id,
+  tab,
+  back,
+  backLabel,
+}: {
+  id: string
+  tab: MarketplaceTab
+  back: () => void
+  backLabel?: string
+}) {
   const workflow = useListingWorkflow(id)
   const plugin = usePluginOfListing(id)
   if (workflow) return <WorkflowListing id={workflow.id} tab={tab} back={back} />
-  if (plugin) return <PluginHome id={plugin.id} tab={tab} back={back} />
-  return <CommunityListingPage id={id} tab={tab} back={back} />
+  if (plugin) return <PluginHome id={plugin.id} tab={tab} back={back} backLabel={backLabel} />
+  return <CommunityListingPage id={id} tab={tab} back={back} backLabel={backLabel} />
 }

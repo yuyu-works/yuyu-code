@@ -108,11 +108,21 @@ data class GitStatus(
 
     /** 将相对仓库根目录的路径转换为相对项目目录的路径；在项目目录外返回 null。 */
     fun projectRelative(path: String): String? {
-        val root = repo?.root ?: return null
-        if (root == projectPath) return path
-        val full = "$root/$path"
-        val prefix = "$projectPath/"
+        val rawRoot = repo?.root ?: return null
+        val cleanRoot = normalizeFolderPath(rawRoot)
+        val cleanProject = normalizeFolderPath(projectPath)
+        if (cleanRoot == cleanProject) return path
+        val full = if (cleanRoot == "/") "/$path" else "$cleanRoot/$path"
+        val prefix = if (cleanProject == "/") "/" else "$cleanProject/"
         return if (full.startsWith(prefix)) full.removePrefix(prefix) else null
+    }
+
+    companion object {
+        private fun normalizeFolderPath(raw: String): String {
+            val slash = raw.replace('\\', '/')
+            val trimmed = slash.trimEnd('/')
+            return if (trimmed.isEmpty() && slash.isNotEmpty()) "/" else trimmed
+        }
     }
 }
 

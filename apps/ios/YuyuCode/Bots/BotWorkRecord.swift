@@ -54,15 +54,12 @@ struct BotWorkRecordView: View {
 
   private var online: Bool { host.state.isConnected }
 
-  /// Newest first, with the tries of one task under its last one.
+  /// Newest first, collapsing retries before applying the 7-day terminal filter so the list
+  /// matches `BotTaskSections.weekCount` and never surfaces superseded attempts during a retry.
   private var rows: [BotRequest] {
-    let since = Date.now.timeIntervalSince1970 * 1000 - 7 * 24 * 3_600_000
-    var all = host.requests(forBot: bot.id)
-    if week {
-      all = all.filter { ($0.status.isTerminal || $0.status == .approvalTimeout) && $0.endTimestampMs >= since }
-    }
+    let base = BotRequest.workRecordRows(from: host.requests(forBot: bot.id), withinLast7Days: week)
     let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return BotRequest.groupedAttempts(all.sorted { $0.endTimestampMs > $1.endTimestampMs }).rows.filter { request in
+    return base.filter { request in
       if let source, !source.holds(request) { return false }
       if notDoneOnly, !isNotDone(request) { return false }
       return words.isEmpty

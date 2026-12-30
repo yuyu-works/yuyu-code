@@ -1,6 +1,6 @@
 import { i18n } from '@kit.LocalizationKit';
-import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
-  usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
+import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsLeadTightest,
+  usageLimitsScope, usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
 import type { UsageExternalCard, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
 import { externalQuotaNote, externalWindowValue, usageLimitsWindowName } from '../state/UsageLimitsFormat';
@@ -49,8 +49,7 @@ export struct UsageLimitsSection {
     if (risk === 'stopped') return 0;
     if (risk === 'login') return 1;
     if (risk === 'soon') return 2;
-    return card.limits.some(limit => (limit.state === 'reached' || (limit.usedPercent ?? 0) >= 100) &&
-      (limit.resetsAt == null || limit.resetsAt > this.now)) ? 3 : 4;
+    return usageLimitsLeadTightest(card.limits, this.now)?.reached === true ? 3 : 4;
   }
 
   private rows(attention: boolean): UsageLimitsCard[] {

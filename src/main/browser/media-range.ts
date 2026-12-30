@@ -298,6 +298,7 @@ export class LocalMediaRangeTracker {
     hooks: {
       tabIdOf: (contentsId: number | undefined) => string | null
       onBeforeRedirect?: (tabId: string, details: Electron.OnBeforeRedirectListenerDetails) => void
+      endUpload: (requestId: number) => void
       onUnsupported: (tabId: string, url: string) => void
     },
   ): void {
@@ -324,10 +325,12 @@ export class LocalMediaRangeTracker {
     if (typeof wr.onCompleted === 'function') {
       wr.onCompleted((d) => {
         this.observeCompleted(d.id)
+        hooks.endUpload(d.id)
       })
     }
     if (typeof wr.onErrorOccurred === 'function') {
       wr.onErrorOccurred((d) => {
+        hooks.endUpload(d.id)
         const tabId = hooks.tabIdOf(d.webContentsId)
         if (!tabId) return
         const failedMediaUrl = this.observeErrorOccurred(tabId, d)

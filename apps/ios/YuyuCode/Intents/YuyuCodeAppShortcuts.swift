@@ -149,7 +149,7 @@ struct CheckPlanLimitsIntent: AppIntent {
     let snapshot = Glance.usage() ?? UsageSnapshot()
     let leading = snapshot.leading(nil, now: now)
     let dialog: IntentDialog
-    if let first = leading.first, let tight = first.allLimits.tightest(now: now.timeIntervalSince1970 * 1000) {
+    if let first = leading.first, let tight = first.allLimits.leadTightest(now: now.timeIntervalSince1970 * 1000) {
       let name = SiriSnippetFormat.spokenTitle(first)
       let window = SiriSnippetFormat.windowLabel(tight.limit)
       if tight.reached {
@@ -161,7 +161,7 @@ struct CheckPlanLimitsIntent: AppIntent {
       dialog = IntentDialog("No plan limits reported yet.")
     }
     let lines = leading.compactMap { account in
-      account.allLimits.tightest(now: now.timeIntervalSince1970 * 1000).map {
+      account.allLimits.leadTightest(now: now.timeIntervalSince1970 * 1000).map {
         "\(SiriSnippetFormat.spokenTitle(account)): \($0.reached ? 100 : $0.percent)%"
       }
     }

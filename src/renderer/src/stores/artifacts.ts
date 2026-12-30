@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { CommentAnchor } from '@shared/artifact-comments'
-import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
+import type { ArtifactOfficeFile, OfficeFileStamp } from '@shared/artifact-office-file'
 import type { ProjectFilePending } from '@shared/artifact-project-file'
 import type { ArtifactImportKind, ArtifactImportResult, ArtifactSummary } from '@shared/artifacts'
 import type { HostEvent } from '@shared/agent-host'
@@ -40,6 +40,8 @@ interface ArtifactsStore {
   awayLists: Readonly<Record<string, ArtifactSummary[]>>
   /** The other hosts whose last read failed, each until a read succeeds. */
   hostsFailed: readonly string[]
+  /** Why each remote host's last read failed, until a read succeeds or the host closes. */
+  hostErrors: Readonly<Record<string, string>>
   /** Why the last read failed, until a read succeeds. */
   error: string | null
   /** The page's filters, kept while the viewer shows so Back returns to the same list. */
@@ -109,6 +111,8 @@ export type ArtifactDialog =
       kind: 'saveBack'
       id: string
       version: number
+      expectedHead: number
+      currentStamp?: OfficeFileStamp
       file: ArtifactOfficeFile
       sync: boolean
       /** The file changed outside Kettu since it was opened or last written. */
@@ -141,6 +145,7 @@ export const useArtifactsStore = create<ArtifactsStore>()(() => ({
   behind: new Set([null]),
   awayLists: {},
   hostsFailed: [],
+  hostErrors: {},
   error: null,
   filter: '',
   kindFilter: null,
@@ -262,11 +267,12 @@ function read(hostId: string | null): Promise<void> {
         if (!readAgain.has(hostId)) setBehind(hostId, false)
       },
       (error: unknown) => {
+        if (!hosts.has(hostId)) return
         stale.add(hostId)
         // Lists of every host show nothing of one that cannot be read; those of one host say it.
         if (hostId === null) useArtifactsStore.setState({ error: errorMessage(error) })
         else {
-          setHostFailed(hostId, true)
+          setHostFailed(hostId, true, errorMessage(error))
           console.warn(`Could not read the artifacts of host ${hostId}`, error)
         }
       },
@@ -364,16 +370,37 @@ export function artifactsHostClosed(hostId: string): void {
   publish()
 }
 
-function setHostFailed(hostId: string, failed: boolean): void {
-  useArtifactsStore.setState((s) =>
-    s.hostsFailed.includes(hostId) === failed
-      ? s
-      : {
-          hostsFailed: failed
-            ? [...s.hostsFailed, hostId]
-            : s.hostsFailed.filter((id) => id !== hostId),
-        },
-  )
+function setHostFailed(hostId: string, failed: boolean, message?: string): void {
+  useArtifactsStore.setState((s) => {
+    const hasFailed = s.hostsFailed.includes(hostId)
+    const prevError = s.hostErrors[hostId]
+    if (failed) {
+      const nextError = message ?? prevError ?? ''
+      if (hasFailed && prevError === nextError) return s
+      return {
+        hostsFailed: hasFailed ? s.hostsFailed : [...s.hostsFailed, hostId],
+        hostErrors: { ...s.hostErrors, [hostId]: nextError },
+      }
+    }
+    if (!hasFailed && prevError === undefined) return s
+    const hostErrors = { ...s.hostErrors }
+    delete hostErrors[hostId]
+    return {
+      hostsFailed: hasFailed ? s.hostsFailed.filter((id) => id !== hostId) : s.hostsFailed,
+      hostErrors,
+    }
+  })
+}
+
+/** Error shown on the Artifacts page: the filtered remote host's error, or the local error. */
+export function artifactsErrorForWindow(
+  state: Pick<ArtifactsStore, 'error' | 'hostErrors'>,
+  windowHost: { kind: 'one'; hostId: string | null } | { kind: 'all' },
+): string | null {
+  if (windowHost.kind === 'one' && windowHost.hostId !== null) {
+    return state.hostErrors[windowHost.hostId] ?? null
+  }
+  return state.error
 }
 
 function forgetAway(hostId: string): void {
@@ -421,8 +448,15 @@ export function receiveArtifactEvent(event: HostEvent, hostId: string | null): v
   for (const listener of [...eventListeners]) listener(event as ArtifactEvent, hostId)
 }
 
-export function retryArtifacts(): void {
-  read(null)
+export function retryArtifacts(hostId?: string | null): void {
+  if (typeof hostId === 'string') {
+    void read(hostId)
+    return
+  }
+  void read(null)
+  if (hostId === undefined) {
+    for (const failed of useArtifactsStore.getState().hostsFailed) void read(failed)
+  }
 }
 
 export function setArtifactsFilter(filter: string): void {

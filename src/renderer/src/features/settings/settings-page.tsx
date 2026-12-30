@@ -22,6 +22,7 @@ import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { EmptyNote } from '@renderer/components/ui/empty'
 import { toast } from '@renderer/components/ui/toast'
+import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useThemeComponent, useThemeLayout } from '@renderer/features/theme-components/hooks'
 import { offers } from '@renderer/features/theme-components/placed'
@@ -320,6 +321,17 @@ function SettingsLayout({
       openSettingsRow('workflows', null, asked)
       return
     }
+    // Redirect legacy Bot rows that previously lived inside Settings › Workflows or Agents.
+    if (
+      (active === 'workflows' || active === 'agents') &&
+      (asked === 'bots-manage' ||
+        asked === 'bots-max-concurrent' ||
+        asked === 'bots-allow-handoff' ||
+        asked === 'auto-archive-finished-bot-work')
+    ) {
+      openSettingsRow('bots', null, asked)
+      return
+    }
     // Redirect legacy `user-roles` jumps that previously targeted Settings › Agents.
     if (asked === 'user-roles' && active === 'agents') {
       openSettingsRow('roles', null, 'roles-custom')
@@ -523,6 +535,7 @@ function SettingsLayout({
           ))}
         </div>
       </div>
+      {!phone && <HostNoticeCard className="mt-2" />}
     </nav>
   )
   const nav = themedNav ? (

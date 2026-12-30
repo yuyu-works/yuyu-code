@@ -14,7 +14,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
-import { supportedFleetStrategy, updateProcessingText } from '../yuyu/YuyuUpdateBatch';
+import { downloadOnlyUnsupportedText, supportedFleetStrategy, updateProcessingText } from '../yuyu/YuyuUpdateBatch';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
@@ -115,6 +115,12 @@ export struct FleetUpdateSheet {
   @State showSkipped: boolean = false;
   @State private agentCheckError: string = '';
   private asking?: AgentUpdateGroup;
+
+  aboutToAppear(): void {
+    if (this.store.fleetStrategy === 'downloadOnly') {
+      this.store.refreshFleetHostDetails();
+    }
+  }
 
   aboutToDisappear(): void {
     this.asking = undefined;
@@ -232,7 +238,7 @@ export struct FleetUpdateSheet {
     });
   }
 
-  private update(id: string, action: 'download' | 'restart' | UpdateConfirmationAction): () => void {
+  private update(id: string, action: 'download' | 'downloadOnly' | 'restart' | UpdateConfirmationAction): () => void {
     const send = this.store.updateAction(id, action);
     return (): void => { void send().catch((): void => {}); };
   }
@@ -307,6 +313,11 @@ export struct FleetUpdateSheet {
             .fontColor(item.phase === 'failed' ? this.palette.dangerStrong
               : item.phase === 'awaitingConfirmation' || item.phase === 'awaitingHostConfirmation' ? this.palette.att
                 : item.phase === 'updated' ? this.palette.success : this.palette.ink2);
+          if (item.downloadOnlyUnsupported) {
+            Text(downloadOnlyUnsupportedText(this.language))
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontColor(this.palette.ink3);
+          }
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1);
@@ -320,13 +331,13 @@ export struct FleetUpdateSheet {
             .fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
             .onClick(this.update(item.id, 'restart'));
-        } else if (item.phase === 'available' || item.phase === 'failed') {
+        } else if ((item.phase === 'available' || item.phase === 'failed') && !item.downloadOnlyUnsupported) {
           Button(hostAdminStrings(this.language).updateDownloadNow)
             .height(28).padding({ left: 10, right: 10 })
             .fontSize(scaledFont(12, this.textSizeIndex)).fontWeight(600)
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(14)
             .enabled(!this.store.hostUpdateBusy(item.id))
-            .onClick(this.update(item.id, 'download'));
+            .onClick(this.update(item.id, this.store.fleetStrategy === 'downloadOnly' ? 'downloadOnly' : 'download'));
         }
       }
       .width('100%');
@@ -425,6 +436,7 @@ export struct FleetUpdateSheet {
           .fontColor(this.palette.ink3);
         this.StrategyPill('whenIdle', hostAdminStrings(this.language).fleetStrategyWhenIdle);
         this.StrategyPill('now', hostAdminStrings(this.language).fleetStrategyNow);
+        this.StrategyPill('downloadOnly', hostAdminStrings(this.language).fleetStrategyDownloadOnly);
       }
       .width('100%');
 

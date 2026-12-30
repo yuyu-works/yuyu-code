@@ -47,7 +47,7 @@ export struct UsageLimitsAccountPage {
   private updateWindows(): void { this.windows = usageLimitsWindows(this.card?.limits ?? [], this.now); }
 
   private accountLine(): string {
-    return [this.card?.provider ? '' : this.card?.places[0]?.harnessName ?? '', this.card?.email ?? '']
+    return [this.card?.provider ? '' : this.card?.places[0]?.harnessName ?? '', this.card?.email ?? this.card?.signInLabel ?? '']
       .filter(part => part.length > 0).join(' · ');
   }
 

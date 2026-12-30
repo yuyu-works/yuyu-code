@@ -249,11 +249,11 @@ async function startBotWork(options: { agentId: AgentId; reportsBack?: boolean }
   const canStartIdleCompact = () => {
     const internal = sessions as unknown as {
       live: Map<string, unknown>
-      canStartIdleCompact(live: unknown): boolean
+      canStartBackgroundCompact(live: unknown): boolean
     }
     const live = internal.live.get(work.sessionId)
     expect(live).toBeDefined()
-    return internal.canStartIdleCompact(live)
+    return internal.canStartBackgroundCompact(live)
   }
 
   return { sessions, work, target, finishTurn, canStartIdleCompact }

@@ -110,6 +110,20 @@ describe("a push's signature", () => {
     return { key, other, hostId, browser, content, keys }
   }
 
+  it('accepts a distinct side chat ID and rejects invalid side chat targets', async () => {
+    const t = await setup()
+    if (t.content.kind !== 'permission') throw new Error('Missing permission')
+    const content = { ...t.content, sideSessionId: 'side' }
+    const read = async (sideSessionId: string) =>
+      openWebPush(
+        await signWebPush({ ...content, sideSessionId }, t.browser, t.key),
+        t.browser,
+        t.keys,
+      )
+    expect(await read('side')).toEqual(content)
+    for (const id of ['s1', '', 'x'.repeat(201)]) expect(await read(id)).toBeNull()
+  })
+
   it('shows what the host it names signed for this browser', async () => {
     const t = await setup()
     const payload = await signWebPush(t.content, t.browser, t.key)

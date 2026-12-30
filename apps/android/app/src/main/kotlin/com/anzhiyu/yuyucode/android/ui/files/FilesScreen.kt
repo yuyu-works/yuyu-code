@@ -152,12 +152,10 @@ import com.anzhiyu.yuyucode.kit.model.ChangeStatus
 import com.anzhiyu.yuyucode.kit.model.CodeChanges
 import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.FileContent
-import com.anzhiyu.yuyucode.kit.model.FileDiffPreview
 import com.anzhiyu.yuyucode.kit.model.FileList
 import com.anzhiyu.yuyucode.kit.model.FileMatch
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.FileTree
-import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MediaKind
 import com.anzhiyu.yuyucode.kit.model.MediaRead
 import com.anzhiyu.yuyucode.kit.model.PathFilter
@@ -1460,6 +1458,10 @@ fun FileViewerScreen(
     }
     val effectiveProjectPath = (viewerTarget as? FileViewerTarget.Valid)?.projectPath ?: projectPath
     val effectiveFilePath = (viewerTarget as? FileViewerTarget.Valid)?.relativePath ?: filePath
+    val targetKey = remember(host.id, effectiveProjectPath, effectiveFilePath) {
+        Triple(host.id, effectiveProjectPath, effectiveFilePath)
+    }
+    val loadCoordinator = remember { FilePreviewLoadCoordinator() }
 
     var content by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<FileContent?>(null) }
     var imageBitmap by remember(host.id, effectiveProjectPath, effectiveFilePath) { mutableStateOf<ImageBitmap?>(null) }
@@ -1637,100 +1639,118 @@ fun FileViewerScreen(
         }
     }
 
-    suspend fun loadFile(silent: Boolean = false) {
+    fun loadFile(silent: Boolean = false) {
         if (viewerTarget is FileViewerTarget.Invalid) {
+            loadCoordinator.reset(targetKey)
             if (!silent) {
                 errorText = YuyuStrings.t(viewerTarget.messageKey)
             }
             loading = false
             return
         }
-        if (!silent) {
-            loading = true
-            errorText = null
-            previewFailureReason = null
-            svgMediaText = null
-            localMediaFile = null
-            downloadedApk = null
-            apkDownloadProgress = null
-            apkError = null
-        }
-        runCatchingActive {
-            val loaded = host.client.readFile(effectiveProjectPath, effectiveFilePath)
-            if (silent && loaded != content) {
-                downloadedApk = null
-                apkError = null
-            }
-            content = loaded
-            if (loaded is FileContent.Media) {
-                when (loaded.media.kind) {
-                    MediaKind.IMAGE -> {
-                        val read = runCatchingActive { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
-                        if (read is MediaRead.Granted) {
-                            imageBytes = read.bytes
-                            if (previewKind == FilePreviewKind.SVG || loaded.media.mimeType.equals("image/svg+xml", ignoreCase = true)) {
-                                val decodedSvg = withContext(Dispatchers.Default) {
-                                    decodeUtf8SvgOrNull(read.bytes)
-                                }
-                                if (decodedSvg != null) {
-                                    svgMediaText = decodedSvg
-                                }
-                            } else {
-                                imageBitmap = withContext(Dispatchers.Default) {
-                                    BitmapFactory.decodeByteArray(read.bytes, 0, read.bytes.size)?.asImageBitmap()
+        loadCoordinator.launchLoad(
+            scope = scope,
+            targetKey = targetKey,
+            silent = silent,
+            onStart = {
+                if (!silent) {
+                    loading = true
+                    errorText = null
+                    previewFailureReason = null
+                    svgMediaText = null
+                    localMediaFile = null
+                    downloadedApk = null
+                    apkDownloadProgress = null
+                    apkError = null
+                    hasGitDiff = false
+                    codeChanges = CodeChanges()
+                }
+            },
+            readContent = {
+                host.client.readFile(effectiveProjectPath, effectiveFilePath)
+            },
+            onContentLoaded = { loaded, keepInlineDiff ->
+                if (silent && loaded != content) {
+                    downloadedApk = null
+                    apkError = null
+                }
+                content = loaded
+                if (loaded !is FileContent.Text || !keepInlineDiff) {
+                    hasGitDiff = false
+                    codeChanges = CodeChanges()
+                }
+                if (loaded is FileContent.Media) {
+                    when (loaded.media.kind) {
+                        MediaKind.IMAGE -> {
+                            val read = runCatchingActive { host.client.readMedia(effectiveProjectPath, effectiveFilePath) }.getOrNull()
+                            if (read is MediaRead.Granted) {
+                                imageBytes = read.bytes
+                                if (previewKind == FilePreviewKind.SVG || loaded.media.mimeType.equals("image/svg+xml", ignoreCase = true)) {
+                                    val decodedSvg = withContext(Dispatchers.Default) {
+                                        decodeUtf8SvgOrNull(read.bytes)
+                                    }
+                                    if (decodedSvg != null) {
+                                        svgMediaText = decodedSvg
+                                    }
+                                } else {
+                                    imageBitmap = withContext(Dispatchers.Default) {
+                                        BitmapFactory.decodeByteArray(read.bytes, 0, read.bytes.size)?.asImageBitmap()
+                                    }
                                 }
                             }
                         }
+                        MediaKind.VIDEO, MediaKind.AUDIO -> {
+                            val downloaded = runCatchingActive {
+                                host.client.downloadFileToDir(
+                                    cacheRoot = context.serverCacheDir,
+                                    path = effectiveFilePath,
+                                    projectPath = effectiveProjectPath,
+                                    hostId = host.id,
+                                ).first
+                            }.getOrNull()
+                            localMediaFile = downloaded
+                        }
+                        else -> Unit
                     }
-                    MediaKind.VIDEO, MediaKind.AUDIO -> {
-                        val downloaded = runCatchingActive {
-                            host.client.downloadFileToDir(
-                                cacheRoot = context.serverCacheDir,
-                                path = effectiveFilePath,
-                                projectPath = effectiveProjectPath,
-                                hostId = host.id,
-                            ).first
+                }
+            },
+            fetchInlineDiff = {
+                val diff = loadFilePreviewDiff(
+                    projectRelativePath = effectiveFilePath,
+                    fetchFileDiff = { path, oldPath ->
+                        runCatchingActive {
+                            host.client.fileDiff(effectiveProjectPath, path, oldPath = oldPath)
                         }.getOrNull()
-                        localMediaFile = downloaded
-                    }
-                    else -> Unit
-                }
-            }
-            if (loaded is FileContent.Text) {
-                val diff = runCatchingActive { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
-                when (val resolved = diff?.resolvePreview()) {
-                    is FileDiffPreview.Patch -> {
-                        hasGitDiff = resolved.diff.insertions > 0 || resolved.diff.deletions > 0
-                        codeChanges = CodeChanges.from(resolved.diff)
-                    }
-                    is FileDiffPreview.Full -> {
-                        if (resolved.oldText != resolved.newText) {
-                            val computed = withContext(Dispatchers.Default) {
-                                LineDiff.compute(resolved.oldText, resolved.newText, context = 0)
-                            }
-                            hasGitDiff = computed.insertions > 0 || computed.deletions > 0
-                            codeChanges = CodeChanges.from(computed)
-                        } else {
-                            hasGitDiff = false
-                            codeChanges = CodeChanges()
-                        }
-                    }
-                    FileDiffPreview.Binary,
-                    is FileDiffPreview.TooLarge,
-                    null,
-                    -> {
-                        hasGitDiff = false
-                        codeChanges = CodeChanges()
-                    }
-                }
-            }
-        }.onFailure { err ->
-            if (!silent) errorText = err.message ?: YuyuStrings.t("Couldn't open this file")
-        }
-        loading = false
+                    },
+                    fetchGitStatus = {
+                        runCatchingActive { host.client.gitStatus(effectiveProjectPath) }.getOrNull()
+                    },
+                    fetchGitChanges = {
+                        runCatchingActive { host.client.gitChanges(effectiveProjectPath) }.getOrDefault(emptyList())
+                    },
+                )
+                computeFilePreviewInlineDiff(diff)
+            },
+            onInlineDiffLoaded = { inlineDiff ->
+                hasGitDiff = inlineDiff.hasGitDiff
+                codeChanges = inlineDiff.codeChanges
+            },
+            onFailure = { err ->
+                if (!silent) errorText = err.message ?: YuyuStrings.t("Couldn't open this file")
+            },
+            onBodyFinished = {
+                loading = false
+            },
+            canRunPendingExternalReload = { !editing },
+            onPendingExternalReload = { loadFile(silent = true) },
+        )
     }
 
-    LaunchedEffect(host.id, effectiveProjectPath, effectiveFilePath) {
+    DisposableEffect(targetKey) {
+        onDispose { loadCoordinator.reset() }
+    }
+
+    LaunchedEffect(targetKey) {
         loadFile(silent = false)
     }
 
@@ -1740,7 +1760,9 @@ fun FileViewerScreen(
         host.channel.events.collect { raw ->
             val type = raw.payload.str("type") ?: raw.name
             if (type == "git.changed" && !editing) {
-                loadFile(silent = true)
+                if (loadCoordinator.onExternalChange(targetKey, canReloadNow = !loading && content != null)) {
+                    loadFile(silent = true)
+                }
             }
         }
     }
@@ -1780,10 +1802,14 @@ fun FileViewerScreen(
                         size = updatedText.toByteArray(Charsets.UTF_8).size,
                     )
                 }
+                if (!loadCoordinator.keepInlineDiffForText(updatedText)) {
+                    hasGitDiff = false
+                    codeChanges = CodeChanges()
+                }
                 if (closeEditor) {
                     editing = false
                     editorDraftId = null
-                    scope.launch { loadFile(silent = true) }
+                    loadFile(silent = true)
                 } else {
                     savedWhileEditing = true
                 }
@@ -1793,7 +1819,7 @@ fun FileViewerScreen(
                 editing = false
                 editorDraftId = null
                 if (needsRefresh) {
-                    scope.launch { loadFile(silent = true) }
+                    loadFile(silent = true)
                 }
             },
         )
@@ -1950,7 +1976,7 @@ fun FileViewerScreen(
                             SelectionContainer {
                                 Text(text = errorText.orEmpty(), style = YuyuType.body, color = colors.ink3)
                             }
-                            YuyuButton(text = YuyuStrings.t("Try again"), compact = true, onClick = { scope.launch { loadFile() } })
+                            YuyuButton(text = YuyuStrings.t("Try again"), compact = true, onClick = { loadFile() })
                         }
                     }
                 }
@@ -2020,6 +2046,7 @@ fun FileViewerScreen(
                                 language = detectedLang,
                                 codeChanges = codeChanges,
                                 initialLine = initialLine,
+                                targetKey = targetKey,
                                 bottomPadding = if (showBottomCapsule) 84.dp else 16.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2434,6 +2461,7 @@ private fun HighlightedCodeScroller(
     language: CodeLanguage?,
     codeChanges: CodeChanges,
     initialLine: Int?,
+    targetKey: Any = Unit,
     bottomPadding: androidx.compose.ui.unit.Dp = 16.dp,
     modifier: Modifier = Modifier,
 ) {
@@ -2447,9 +2475,11 @@ private fun HighlightedCodeScroller(
     val gutterDigits = remember(highlightedLines.size) {
         highlightedLines.size.coerceAtLeast(1).toString().length.coerceAtLeast(3)
     }
+    var scrolledToInitialLine by remember(targetKey, initialLine) { mutableStateOf(false) }
 
-    LaunchedEffect(initialLine, highlightedLines.size) {
-        if (initialLine != null && initialLine in 1..highlightedLines.size) {
+    LaunchedEffect(targetKey, initialLine, highlightedLines.size) {
+        if (!scrolledToInitialLine && initialLine != null && initialLine in 1..highlightedLines.size) {
+            scrolledToInitialLine = true
             listState.scrollToItem((initialLine - 4).coerceAtLeast(0))
         }
     }
