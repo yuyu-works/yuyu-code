@@ -155,7 +155,8 @@ suspend fun HostClient.editMarketServers(
 suspend fun HostClient.editMarketSkills(
     put: List<MarketSkill> = emptyList(),
     remove: List<String> = emptyList(),
-): MarketSettings = editMarketplace("skills", ModelJson.encodeToJsonElement(put).jsonArray, remove) { true }
+    isCurrent: () -> Boolean = { true },
+): MarketSettings = editMarketplace("skills", ModelJson.encodeToJsonElement(put).jsonArray, remove, isCurrent)
 
 private suspend fun HostClient.editMarketplace(
     section: String,
@@ -180,6 +181,8 @@ private suspend fun HostClient.editMarketplace(
             error.hostMessage == "Unknown key marketplace.$field"
         if (error.code != "invalid_params" || !unsupported) throw error
 
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) throw CancellationException()
         // Read the legacy list at write time and retain unknown fields on every untouched entry.
         val settings = channel.request("settings.get") as? JsonObject
         val market = settings?.get("marketplace") as? JsonObject ?: throw error
@@ -241,6 +244,45 @@ suspend fun HostClient.disconnectServer(serverId: String) {
 
 suspend fun HostClient.addSkill(source: SkillSource): MarketSkill =
     call("market.addSkill", buildJsonObject { put("source", source.toJson()) })
+
+/** One install form. A local folder gets a new id on every download, even on retry. */
+class MarketSkillInstall(private val client: HostClient) {
+    private var local: Pair<SkillSource.Local, MarketSkill>? = null
+
+    suspend fun install(
+        source: SkillSource,
+        settings: MarketSettings,
+        isCurrent: () -> Boolean,
+    ): Pair<MarketSettings, MarketSkill> {
+        suspend fun checkCurrent() {
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent()) throw CancellationException()
+        }
+        checkCurrent()
+        val added = local?.takeIf { it.first == source }?.second ?: client.addSkill(source).also {
+            if (source is SkillSource.Local) local = source to it
+        }
+        checkCurrent()
+        val previous = settings.skills.firstOrNull { it.id == added.id }
+        val skill = added.copy(
+            agents = previous?.agents ?: MarketAgents.All,
+            on = previous?.on ?: true,
+            rest = previous?.rest.orEmpty() + added.rest,
+        )
+        val updated = try {
+            client.editMarketSkills(put = listOf(skill), isCurrent = isCurrent)
+        } catch (error: Exception) {
+            checkCurrent()
+            throw SkillSaveFailed(error)
+        }
+        checkCurrent()
+        val saved = updated.skills.firstOrNull { it.id == skill.id } ?: throw SkillSaveFailed()
+        if (source is SkillSource.Local) local = null
+        return updated to saved
+    }
+}
+
+class SkillSaveFailed(cause: Exception? = null) : Exception("Could not save settings", cause)
 
 /** Reads SKILL.md and file list for an installed, built-in, or local skill. */
 suspend fun HostClient.skillFiles(

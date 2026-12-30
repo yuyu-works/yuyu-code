@@ -76,6 +76,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addMcp
 import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.addWorkflow
 import com.anzhiyu.yuyucode.kit.client.bundleCommit
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
@@ -111,6 +112,7 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketShownText
 import com.anzhiyu.yuyucode.kit.model.McpDiscoveryRow
 import com.anzhiyu.yuyucode.kit.model.McpImportPick
@@ -1291,6 +1293,8 @@ internal fun ServerKeysSheet(
 internal fun AddMarketItemSheet(
     host: HostModel,
     defaultMode: String,
+    settings: MarketSettings,
+    onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     currentServers: List<MarketServer>,
     onDismiss: () -> Unit,
     onWorkflowAdded: (WorkflowEntry) -> Unit,
@@ -1300,6 +1304,9 @@ internal fun AddMarketItemSheet(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val skillInstall = remember(host, routes) { MarketSkillInstall(host.client) }
     var mode by remember(defaultMode) { mutableStateOf(defaultMode) }
     var workflowInputMode by remember { mutableStateOf("url") }
     var urlOrPath by remember { mutableStateOf("") }
@@ -1412,6 +1419,7 @@ internal fun AddMarketItemSheet(
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    if (busy) return@YuyuButton
                     busy = true
                     error = null
                     scope.launch {
@@ -1466,9 +1474,10 @@ internal fun AddMarketItemSheet(
                                     } else {
                                         SkillSource.Local(raw)
                                     }
-                                    host.client.addSkill(src)
-                                    val updated = host.client.marketplace()
-                                    onSettingsUpdated(updated)
+                                    val (updated, saved) = skillInstall.install(src, settings) {
+                                        host.state.value.marketRoutes === routes
+                                    }
+                                    onSkillAdded(updated, saved)
                                 }
                                 "plugin" -> {
                                     val raw = urlOrPath.trim()
@@ -1481,7 +1490,11 @@ internal fun AddMarketItemSheet(
                                     onInspectPlugin(plan)
                                 }
                             }
-                        }.onFailure { error = it.message ?: YuyuStrings.t("Could not add item") }
+                        }.onFailure {
+                            if (host.state.value.marketRoutes === routes) {
+                                error = if (mode == "skill") skillInstallError(it) else it.message ?: YuyuStrings.t("Could not add item")
+                            }
+                        }
                         busy = false
                     }
                 },

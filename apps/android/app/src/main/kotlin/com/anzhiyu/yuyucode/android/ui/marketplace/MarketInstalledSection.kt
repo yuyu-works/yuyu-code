@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +57,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.HostFolderBrowserSheet
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
-import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.bundlePrepareLocal
 import com.anzhiyu.yuyucode.kit.client.importExternalSkill
 import com.anzhiyu.yuyucode.kit.client.importMcp
@@ -1344,10 +1345,10 @@ internal fun ImportFromAgentsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddFromFolderSheet(
-    app: AppModel,
     host: HostModel,
     hostName: String,
-    onSkillAdded: () -> Unit,
+    settings: MarketSettings,
+    onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
     onBundlePlanReady: (CommunityItem, BundlePlan) -> Unit,
     onOpenWorkflowManual: () -> Unit,
@@ -1356,6 +1357,9 @@ internal fun AddFromFolderSheet(
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val skillInstall = remember(host, routes) { MarketSkillInstall(host.client) }
     var kind by remember { mutableStateOf("skill") }
     var pathDraft by remember { mutableStateOf("") }
     var skillPreview by remember { mutableStateOf<LocalSkillPreview?>(null) }
@@ -1514,6 +1518,7 @@ internal fun AddFromFolderSheet(
                     enabled = !busy && pathDraft.trim().isNotEmpty(),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
+                        if (busy) return@MarketPillButton
                         val trimmed = pathDraft.trim()
                         busy = true
                         error = null
@@ -1538,14 +1543,17 @@ internal fun AddFromFolderSheet(
                                         onBundlePlanReady(item, plan)
                                     }
                                     else -> {
-                                        val added = host.client.addSkill(SkillSource.Local(trimmed))
-                                        app.showToast(YuyuStrings.tf("%@ added", added.name))
-                                        onSkillAdded()
+                                        val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed), settings) {
+                                            host.state.value.marketRoutes === routes
+                                        }
+                                        onSkillAdded(updated, saved)
                                         onDismiss()
                                     }
                                 }
                             }.onFailure { err ->
-                                error = err.message ?: YuyuStrings.t("Could not open path")
+                                if (host.state.value.marketRoutes === routes) {
+                                    error = if (kind == "skill") skillInstallError(err) else err.message ?: YuyuStrings.t("Could not open path")
+                                }
                             }
                             busy = false
                         }

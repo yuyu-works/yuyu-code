@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.BrokenThemeNotice
+import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
@@ -472,3 +473,11 @@ internal fun computeInstalledCounts(
     workflows = workflows.size,
     themes = installedThemes.size,
 )
+
+internal fun MarketSkill.installedMessage(title: String): String =
+    if (on && agents is MarketAgents.All) YuyuStrings.tf("%@ is installed · all your agents can use it", title)
+    else YuyuStrings.tf("%@ installed", title)
+
+internal fun skillInstallError(error: Throwable): String =
+    if (error is SkillSaveFailed) YuyuStrings.t("Could not save settings") + " · " + YuyuStrings.t("Try again")
+    else error.message ?: YuyuStrings.t("Could not install skill")

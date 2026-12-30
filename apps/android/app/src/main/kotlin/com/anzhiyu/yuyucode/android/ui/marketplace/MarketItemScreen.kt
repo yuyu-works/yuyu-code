@@ -79,7 +79,7 @@ import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
-import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
 import com.anzhiyu.yuyucode.kit.client.communityListing
@@ -487,6 +487,23 @@ private fun MarketItemContent(
         }
     }
 
+    fun installSkill(source: SkillSource, name: String) {
+        busy = true
+        error = null
+        scope.launch {
+            runCatchingActive {
+                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source, settings) {
+                    activeHost.state.value.marketRoutes === routes
+                }
+                settings = updated
+                activeHost.marketplaceState.markInstalledDirty()
+                snackbarState = saved.installedMessage(name) to { showSkillAgentsSheet = saved.id }
+                skillFilesData = runCatchingActive { activeHost.client.skillFiles(saved.id, kind = "installed") }.getOrNull()
+            }.onFailure { if (activeHost.state.value.marketRoutes === routes) error = skillInstallError(it) }
+            busy = false
+        }
+    }
+
     fun handleInstallPrimary() {
         if (resolvedKindFilter == DiscoverKindFilter.Themes) {
             when {
@@ -521,40 +538,9 @@ private fun MarketItemContent(
                     website = srv.website,
                 )
             }
-            // Catalog Skill -> one-tap install for all agents + Snackbar with Change
-            skill != null -> {
-                val sk = skill!!
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching {
-                        activeHost.client.addSkill(SkillSource.Catalog(sk.id))
-                        activeHost.marketplaceState.markInstalledDirty()
-                        reload()
-                        snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", sk.shownName(locale)) to {
-                            showSkillAgentsSheet = sk.id
-                        }
-                    }.onFailure { error = it.message ?: YuyuStrings.t("Could not install skill") }
-                    busy = false
-                }
-            }
-            // Community Skill -> one-tap install for all agents + Snackbar with Change
-            itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Skills -> {
-                busy = true
-                error = null
-                scope.launch {
-                    runCatching {
-                        activeHost.client.addSkill(SkillSource.Yuyu(itemId))
-                        activeHost.marketplaceState.markInstalledDirty()
-                        reload()
-                        val keptId = CommunityIds.kept(itemId)
-                        snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", title) to {
-                            showSkillAgentsSheet = keptId
-                        }
-                    }.onFailure { error = it.message ?: YuyuStrings.t("Could not install skill") }
-                    busy = false
-                }
-            }
+            skill != null -> installSkill(SkillSource.Catalog(skill!!.id), skill!!.shownName(locale))
+            itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Skills ->
+                installSkill(SkillSource.Yuyu(itemId), title)
             // Community Workflow -> one-tap install & approve + Snackbar
             itemKind == "community" && resolvedKindFilter == DiscoverKindFilter.Workflows -> {
                 busy = true

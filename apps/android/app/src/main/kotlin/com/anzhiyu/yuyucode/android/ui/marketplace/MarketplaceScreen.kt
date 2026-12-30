@@ -83,6 +83,7 @@ import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
@@ -96,7 +97,6 @@ import com.anzhiyu.yuyucode.kit.client.marketPublished
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCommunity
 import com.anzhiyu.yuyucode.kit.client.marketSearch
-import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.mcpChecks
 import com.anzhiyu.yuyucode.kit.client.mcpRetry
 import com.anzhiyu.yuyucode.kit.client.mcpStatus
@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.kit.model.MarketCatalog
 import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
 import com.anzhiyu.yuyucode.kit.model.MarketPublished
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketSkills
 import com.anzhiyu.yuyucode.kit.model.McpCheck
 import com.anzhiyu.yuyucode.kit.model.McpCheckChange
@@ -441,26 +442,25 @@ fun MarketplaceScreen(
         navigateFromMarketplace(AppRoute.MarketItem(activeHost.id, entry.itemKind, entry.itemId))
     }
 
+    fun quickInstallSkill(entry: DiscoverEntry, source: SkillSource) {
+        fun current() = latestActiveHostId.value == activeHost.id && activeHost.state.value.marketRoutes === routes
+        marketStore.updateFor(routes) { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
+        scope.launch {
+            try {
+                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source, settings, ::current)
+                marketStore.updateFor(routes) { it.copy(settings = updated) }
+                modals.snackbarState = saved.installedMessage(entry.title) to { modals.skillAgentsTargetId = saved.id }
+            } catch (error: Exception) {
+                if (current()) marketStore.updateFor(routes) { it.copy(error = skillInstallError(error)) }
+            } finally {
+                marketStore.updateFor(routes) { it.copy(installingKeys = it.installingKeys - entry.key) }
+            }
+        }
+    }
+
     fun quickInstallEntry(entry: DiscoverEntry) {
         when (val payload = entry.payload) {
-            is DiscoverPayload.CatalogSkillPayload -> {
-                val sk = payload.skill
-                marketStore.update { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
-                scope.launch {
-                    runCatching {
-                        activeHost.client.addSkill(SkillSource.Catalog(sk.id))
-                        val nextSettings = runCatching { activeHost.client.marketplace() }
-                            .getOrDefault(marketStore.state.value.settings)
-                        marketStore.update { it.copy(settings = nextSettings) }
-                        modals.snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
-                            modals.skillAgentsTargetId = sk.id
-                        }
-                    }.onFailure { err ->
-                        marketStore.showFailure(err, YuyuStrings.t("Could not install skill"))
-                    }
-                    marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
-                }
-            }
+            is DiscoverPayload.CatalogSkillPayload -> quickInstallSkill(entry, SkillSource.Catalog(payload.skill.id))
             is DiscoverPayload.RegistryServer -> {
                 val srv = payload.server
                 modals.installFlowStage = McpInstallFlowStage.Configure(
@@ -475,24 +475,7 @@ fun MarketplaceScreen(
             is DiscoverPayload.Community -> {
                 val ci = payload.item
                 when (ci.kind) {
-                    "skill" -> {
-                        marketStore.update { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
-                        scope.launch {
-                            runCatching {
-                                activeHost.client.addSkill(SkillSource.Yuyu(ci.id))
-                                val nextSettings = runCatching { activeHost.client.marketplace() }
-                                    .getOrDefault(marketStore.state.value.settings)
-                                marketStore.update { it.copy(settings = nextSettings) }
-                                val keptId = CommunityIds.kept(ci.id)
-                                modals.snackbarState = YuyuStrings.tf("%@ is installed · all your agents can use it", entry.title) to {
-                                    modals.skillAgentsTargetId = keptId
-                                }
-                            }.onFailure { err ->
-                                marketStore.showFailure(err, YuyuStrings.t("Could not install skill"))
-                            }
-                            marketStore.update { it.copy(installingKeys = it.installingKeys - entry.key) }
-                        }
-                    }
+                    "skill" -> quickInstallSkill(entry, SkillSource.Yuyu(ci.id))
                     "workflow" -> {
                         marketStore.update { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
                         scope.launch {
@@ -1539,10 +1522,20 @@ private fun MarketplaceModalHost(
         )
     }
 
+    fun skillAdded(updated: MarketSettings, saved: MarketSkill) {
+        onSettingsUpdated(updated)
+        modals.snackbarState = saved.installedMessage(saved.name) to { modals.skillAgentsTargetId = saved.id }
+    }
+
     modals.addSheetMode?.let { mode ->
         AddMarketItemSheet(
             host = activeHost,
             defaultMode = mode,
+            settings = settings,
+            onSkillAdded = { updated, saved ->
+                modals.addSheetMode = null
+                skillAdded(updated, saved)
+            },
             currentServers = settings.mcp,
             onDismiss = { modals.addSheetMode = null },
             onWorkflowAdded = { entry ->
@@ -1570,10 +1563,10 @@ private fun MarketplaceModalHost(
 
     if (modals.showFolderAddSheet) {
         AddFromFolderSheet(
-            app = app,
             host = activeHost,
             hostName = hostName,
-            onSkillAdded = onReloadCore,
+            settings = settings,
+            onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
             onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },
             onOpenWorkflowManual = { modals.addSheetMode = "workflow" },
