@@ -1184,6 +1184,7 @@ export function allBotChats(bot: BotView): BotChat[] {
       kind: c.kind,
       sessionId: c.sessionId,
       title: c.title,
+      titleManuallySet: c.titleManuallySet,
       archived: c.archived,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,

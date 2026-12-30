@@ -3,6 +3,7 @@
 // - ArtifactVersionsSheet (version history list, preview older version, Restore version)
 
 import {
+  artifactCommentTargetTitle,
   rankArtifactCommentSendTargets,
   rawSessionIdOf,
 } from '@yuyu/kit';
@@ -18,6 +19,7 @@ import type { AppStore } from '../state/AppStore';
 import { HostCallError } from '../state/HostSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
+import { botV2Strings } from '../theme/BotV2Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { documentFailure, readDocumentHead, taskDocumentOwner, writeDocumentThreads } from '../yuyu/YuyuDocumentComments';
@@ -114,7 +116,18 @@ export struct ArtifactCommentsSheet {
       this.art.project,
       this.art.sessionId,
       this.art.editing ?? [],
+      this.store.bots,
     );
+  }
+
+  private targetTitle(session: SessionSummary): string {
+    return artifactCommentTargetTitle(session, this.store.bots, botV2Strings(this.language).newChat);
+  }
+
+  private selectedTargetTitle(): string {
+    const targets = this.sendTargets();
+    const selected = targets.find((s: SessionSummary): boolean => s.id === this.selectedSessionId) ?? targets[0];
+    return selected ? this.targetTitle(selected) : '';
   }
 
   async reload(): Promise<void> {
@@ -218,7 +231,7 @@ export struct ArtifactCommentsSheet {
   private sendTargetMenuItems(): ChoiceMenuItem[] {
     return this.sendTargets().slice(0, 8).map((s: SessionSummary): ChoiceMenuItem => ({
       key: `st-${s.id}`,
-      label: s.title,
+      label: this.targetTitle(s),
       selected: s.id === this.selectedSessionId,
       action: (): void => { this.selectedSessionId = s.id; },
     }));
@@ -349,7 +362,7 @@ export struct ArtifactCommentsSheet {
           Row({ space: 10 }) {
             Column({ space: 2 }) {
               Text(this.copy().sendOpenTo).fontSize(11.5).fontColor(this.palette.ink3);
-              Text(this.sendTargets().find((s: SessionSummary): boolean => s.id === this.selectedSessionId)?.title ?? this.sendTargets()[0].title)
+              Text(this.selectedTargetTitle())
                 .fontSize(13.5).fontWeight(600).fontColor(this.palette.ink)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
             }

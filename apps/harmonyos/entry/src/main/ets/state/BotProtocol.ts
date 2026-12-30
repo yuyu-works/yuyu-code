@@ -616,6 +616,7 @@ export function parseBotChat(value: unknown): BotChat | undefined {
     id,
     kind,
     sessionId: optStr(raw.sessionId),
+    titleManuallySet: optBool(raw.titleManuallySet),
     title: str(raw.title),
     archived: bool(raw.archived, false),
     createdAt: num(raw.createdAt, 0),

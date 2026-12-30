@@ -432,6 +432,7 @@ export interface BotChat {
   id: string;
   kind: BotChatKind;
   sessionId?: string;
+  titleManuallySet?: boolean;
   title: string;
   archived: boolean;
   createdAt: number;
