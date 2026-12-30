@@ -4,15 +4,11 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { formatCount } from '../main/ets/state/CountWords.ts';
-import { HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
-import { classifyHostErrorDelivery } from '../main/ets/state/ErrorWords.ts';
-import { needWords } from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as botModel from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as projectList from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as listText from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
-import { openApp } from './app-store.mjs';
 import { fixture, helper, host, project as codeProject, summary } from './home-route-fixture.mjs';
 import { workflowParts } from './workflow-parts.mjs';
 
@@ -62,6 +58,18 @@ test('defaultExpandedGroup matches the shared table across every combination', (
   assert.equal(projectList.defaultExpandedGroup([]), undefined);
 });
 
+let rowReloadCount = 0;
+const observedSources = new WeakSet();
+function observeGroupRows(source) {
+  if (!source || observedSources.has(source)) return;
+  observedSources.add(source);
+  source.registerDataChangeListener({
+    onDataReloaded() {
+      rowReloadCount += 1;
+    },
+  });
+}
+
 const uiScope = {
   ...workflowParts(),
   ...kit,
@@ -77,6 +85,7 @@ const uiScope = {
     scrollToIndex() {}
   },
   LazyForEach(source, draw) {
+    observeGroupRows(source);
     for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);
   },
 };
@@ -180,12 +189,15 @@ test('project list settles once on first content, preserves user toggles and act
   });
   assert.match(textOn(page), /LiveRun.*TodayJob.*EarlierJob/);
 
-  // Reconnect bumping actionVersion must NOT reset expansion state.
+  // Reconnect bumping actionVersion alone (without changing input) reloads LazyForEach rows without resetting fold state.
   press(page, 'Earlier this week');
   assert.doesNotMatch(textOn(page), /EarlierJob/);
+  assert.match(textOn(page), /TodayJob/);
+  const reloadsBefore = rowReloadCount;
   page.actionVersion = 1;
-  page.input = projectInput({ home: olderOnly });
+  assert.match(textOn(page), /TodayJob/);
   assert.doesNotMatch(textOn(page), /EarlierJob/);
+  assert.ok(rowReloadCount > reloadsBefore, 'expected onDataReloaded when only actionVersion changes');
 
   // Switching project resets and re-settles for the new project.
   page.input = projectInput({
@@ -428,11 +440,22 @@ test('HarmonyOS Bot archive counts only that Bot in that project, passes filter 
   assert.match(botText, /mine-added-folder/);
   assert.doesNotMatch(botText, /mine-hidden|other-bot-same-host|same-botid-other-host|user-session|other-project/);
 
+  // Project dropdown facets count only this Bot's archived sessions while the Bot filter is active.
+  assert.deepEqual(
+    archivePage.projectFacets().map(f => [f.name, f.count]),
+    [['Code', 2], ['Elsewhere', 1]],
+  );
+  assert.equal(archivePage.projectFacetSessions().length, 3);
+
   // Tapping the Bot chip clears only the Bot filter, expanding back to all 5 sessions in /code (excluding /elsewhere).
   const botChip = controls(archivePage).find(c => c.label.includes('Bot a') && c.label.includes('close'));
   assert.ok(botChip, 'Bot a chip should be rendered in filter bar');
   botChip.press();
   assert.equal(archivePage.botFilter, null);
+  assert.deepEqual(
+    archivePage.projectFacets().map(f => [f.name, f.count]),
+    [['Code', 5], ['Elsewhere', 1]],
+  );
   const projectText = textOn(archivePage);
   assert.match(projectText, /mine-1/);
   assert.match(projectText, /mine-added-folder/);

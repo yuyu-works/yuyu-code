@@ -155,9 +155,24 @@ export struct ArchivedSessionsPage {
     return groupArchivedByDate(this.filtered(), Date.now());
   }
 
+  private projectFacetSessions(): SessionSummary[] {
+    if (this.botFilter === null) return this.scopedAll();
+    return filterArchivedSessions(
+      this.scopedAll(),
+      archivedFilterAll(),
+      undefined,
+      '',
+      (p: string): string => this.resolveProjectName(p),
+      (a: string): string => this.resolveAgentName(a),
+      this.projectOwners(),
+      this.botFilter,
+      this.resolveBotOwner(),
+    );
+  }
+
   private projectFacets(): ArchivedProjectFacet[] {
     return archivedProjectFacets(
-      this.scopedAll(),
+      this.projectFacetSessions(),
       (p: string): string => this.resolveProjectName(p),
       projectStrings(this.lang()).noProject,
       this.projectOwners(),
@@ -345,7 +360,7 @@ export struct ArchivedSessionsPage {
   private ProjectFilterMenu() {
     Menu() {
       MenuItem({
-        content: projectStrings(this.lang()).allProjectsCount.replace('{n}', String(this.scopedAll().length)),
+        content: projectStrings(this.lang()).allProjectsCount.replace('{n}', String(this.projectFacetSessions().length)),
         labelInfo: this.projectFilter.kind === 'all' ? '✓' : '',
       })
         .onClick((): void => { this.projectFilter = archivedFilterAll(); });

@@ -35,6 +35,10 @@ class GroupRows implements IDataSource {
 
   replace(rows: ListRow[]): void {
     this.items = rows;
+    this.reload();
+  }
+
+  reload(): void {
     this.listeners.forEach((listener: DataChangeListener): void => listener.onDataReloaded());
   }
 
@@ -121,7 +125,7 @@ function swipeIcon(action: ListAction): string {
 @Component
 export struct YuyuSessionList {
   @Prop @Watch('reset') identity: string = '';
-  @Prop rowVersion: number = 0;
+  @Prop @Watch('reloadRows') rowVersion: number = 0;
   @Prop @Watch('update') view: ListView;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
@@ -169,6 +173,10 @@ export struct YuyuSessionList {
     this.sources.clear();
     this.scroller.scrollToIndex(0, false);
     if (this.view !== this.lastView) this.update();
+  }
+
+  private reloadRows(): void {
+    this.sources.forEach((rows: GroupRows): void => rows.reload());
   }
 
   private heading(group: ListGroup): string {
