@@ -351,6 +351,7 @@ export class UsageManager {
     for (const reader of this.activeReaders) {
       if (reader.agentId === agentId || harnessOf(reader.agentId) !== agentId) continue
       if (!(reader.agentId in this.envs)) continue
+      if (agentId === 'codex' && this.disabledLogAgents.has(reader.agentId)) continue
       excluded.push(
         ...reader.locations(
           this.envs[reader.agentId] ?? {},
@@ -750,11 +751,13 @@ export class UsageManager {
         }
         const sharesFormat = scanned.some((id) => LOG_FORMAT_PEERS[harnessOf(id)])
         const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
+        const codexRoots = scanned.some((id) => harnessOf(id) === 'codex') ? this.codexRoots() : []
         const scanDedupeGen = this.dedupeGen
         const outcome = await store.scan({
           agents: scanned,
           envs,
           extraPaths,
+          ...(codexRoots.length ? { codexRoots } : {}),
           ...(Object.keys(excludePaths).length > 0 ? { excludePaths } : {}),
           ...(Object.keys(peerPaths).length > 0 ? { peerPaths } : {}),
           ...(sharesFormat
@@ -909,6 +912,20 @@ export class UsageManager {
       !this.sharedWith.has(agentId) &&
       !this.disabledLogAgents.has(agentId) &&
       this.readerById.has(agentId)
+    )
+  }
+
+  private codexRoots() {
+    const active = [...this.canonicalKeys].filter(
+      ([id]) => harnessOf(id) === 'codex' && !this.sharedWith.has(id),
+    )
+    if (active.length < 2) return []
+    // A targeted scan also needs the claims of accounts that are not being scanned.
+    const roots = active.flatMap(([agentId, keys]) =>
+      keys.map((root, i) => ({ agentId, root, primary: i < 2 })),
+    )
+    return roots.sort(
+      (a, b) => Number(b.primary) - Number(a.primary) || b.root.length - a.root.length,
     )
   }
 

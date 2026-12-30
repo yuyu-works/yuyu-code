@@ -15,6 +15,8 @@ export interface ScanRequest {
   extraPaths?: Partial<Record<AgentId, readonly string[]>>
   /** Optional sibling-claimed paths excluded from default-instance auto-discovery. */
   excludePaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Canonical Codex log roots, with each account's own folders ahead of extra paths. */
+  codexRoots?: { agentId: AgentId; root: string }[]
   /** Log folders of the harness that shares an agent's log format (Pi and Oh My Pi). */
   peerPaths?: Partial<Record<AgentId, readonly string[]>>
   /** Every log folder of the harnesses that share a log format, which decide who owns a file. */

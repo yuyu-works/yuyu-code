@@ -248,8 +248,7 @@ export function createCodexReader(agentId: AgentId = 'codex', open = openLog): L
       for (const key of deferred.keys()) if (!listed.has(key)) deferred.delete(key)
 
       const toRead = pickRollouts(files).filter((file) => {
-        const rawCursor = ctx.cursor(codexCursorId(agentId, file.name))
-        const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
+        const cursor = ownedCursor(ctx, agentId, file)
         if (unchanged(cursor, file.size, file.mtimeNs) && restoreState(cursor?.state ?? null)) {
           return false
         }
@@ -345,7 +344,7 @@ const SESSION_LEVELS = 3
 
 /** Every rollout under one direct sessions folder; null when the folder does not exist. */
 async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout[] | null> {
-  const root = await rootEntries(dir)
+  const root = await rootEntries(dir, ctx)
   if (!root) return null
   const paths: string[] = []
   await addEntries(root, SESSION_LEVELS, paths, ctx)
@@ -383,8 +382,8 @@ async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout
 /** Every rollout under `sessions` and `archived_sessions`; null when neither folder exists. */
 async function listRollouts(root: string, ctx: ScanContext): Promise<Rollout[] | null> {
   const paths: string[] = []
-  const sessions = await rootEntries(path.join(root, 'sessions'))
-  const archived = await rootEntries(path.join(root, 'archived_sessions'))
+  const sessions = await rootEntries(path.join(root, 'sessions'), ctx)
+  const archived = await rootEntries(path.join(root, 'archived_sessions'), ctx)
   if (!sessions && !archived) return null
   if (sessions) await addEntries(sessions, SESSION_LEVELS, paths, ctx)
   if (archived) await addEntries(archived, 0, paths, ctx)
@@ -420,7 +419,11 @@ async function listRollouts(root: string, ctx: ScanContext): Promise<Rollout[] |
   return files
 }
 
-async function rootEntries(dir: string): Promise<{ dir: string; entries: Dirent[] } | null> {
+async function rootEntries(
+  dir: string,
+  ctx: ScanContext,
+): Promise<{ dir: string; entries: Dirent[] } | null> {
+  if (ctx.ownsPath && !(await ctx.ownsPath(dir))) return null
   try {
     return { dir, entries: await readdir(dir, { withFileTypes: true }) }
   } catch (error) {
@@ -438,6 +441,7 @@ async function addEntries(
   await Promise.all(
     entries.map(async (entry) => {
       const full = path.join(dir, entry.name)
+      if (entry.isSymbolicLink() && ctx.ownsPath && !(await ctx.ownsPath(full))) return
       const isDir = entry.isSymbolicLink()
         ? await stat(full).then(
             (info) => info.isDirectory(),
@@ -536,11 +540,19 @@ function uuid(value: string): string | null {
 
 // Reading one rollout
 
+// A reader resuming ownership may still have a matching offset from before the
+// handoff. Read the whole log in that case so its existing rows move back too.
+function ownedCursor(ctx: ScanContext, agentId: AgentId, file: Rollout) {
+  const cursor = ctx.cursor(codexCursorId(agentId, file.name))
+  if (!cursor || cursor.agentId !== agentId) return null
+  const owner = ctx.codexOwner?.(file.leadingId ?? file.rolloutId)
+  return owner && owner !== agentId ? null : cursor
+}
+
 async function readRollout(file: Rollout, scan: Scan): Promise<void> {
   const { agentId, ctx } = scan
   const cursorId = codexCursorId(agentId, file.name)
-  const rawCursor = ctx.cursor(cursorId)
-  const cursor = rawCursor && rawCursor.agentId === agentId ? rawCursor : null
+  const cursor = ownedCursor(ctx, agentId, file)
   const log = await scan.open(file.path, { cutAtLimit: true })
   let start = await resumeOffset(log.source, cursor)
   let state = start > 0 ? restoreState(cursor?.state ?? null) : null

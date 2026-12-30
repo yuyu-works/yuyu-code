@@ -138,6 +138,9 @@ export interface ScanContext {
   readonly excludePaths?: readonly string[]
   /** Log folders of the harness that shares this one's format, whose files are split by owner. */
   readonly peerPaths?: readonly string[]
+  /** Whether a real directory or file belongs to this reader when Codex locations overlap. */
+  ownsPath?(file: string): Promise<boolean>
+  codexOwner?(sessionId: string): AgentId | undefined
   cursor(id: string): FileCursor | null
   /** Stores a file's new rows, its running totals and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor, totals?: SessionTotals): void

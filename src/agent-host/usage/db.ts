@@ -20,6 +20,7 @@ import { harnessOf } from '@shared/agents'
 import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
+import { bucketQuery } from './codex-fallback'
 import {
   GAP_PREFIX,
   HIDDEN_PREFIX,
@@ -942,11 +943,16 @@ const CLOCK_HOUR = `((((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) + $
 
 function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
+  const buckets = (text: string) => bucketQuery(db, text)
   const cursor = sql('SELECT * FROM cursors WHERE id = ?')
   // mtime_ns is past 2^53.
   cursor.setReadBigInts(true)
   return {
     cursor,
+    codexOwner: sql(`
+      SELECT agent_id FROM usage INDEXED BY usage_log_sessions
+      WHERE source = 'log' AND session_id = ? AND (agent_id = 'codex' OR agent_id GLOB 'codex~*')
+      LIMIT 1`),
     row: sql('SELECT * FROM usage WHERE key = ?'),
     insertRow: sql(`
       INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
@@ -1008,7 +1014,7 @@ function prepareAll(db: DatabaseSync) {
         tail = excluded.tail,
         state = excluded.state,
         seen_at = excluded.seen_at`),
-    dayBuckets: sql(`
+    dayBuckets: buckets(`
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.quarter, b.agent_id, b.source, b.model, b.currency`),
@@ -1023,39 +1029,39 @@ function prepareAll(db: DatabaseSync) {
       GROUP BY b.quarter, b.source, b.agent_id, b.model, b.project
       ORDER BY b.quarter, b.source, b.agent_id, b.model, b.project
       LIMIT ?`),
-    filteredDayBuckets: sql(`
+    filteredDayBuckets: buckets(`
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.quarter, b.agent_id, b.source, b.model, b.currency`),
     // The local hour each bucket began in: its quarter moved by the offset, normalized to [0, 23].
-    clockBuckets: sql(`
+    clockBuckets: buckets(`
       SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY hour, b.agent_id, b.source, b.currency`),
-    filteredClockBuckets: sql(`
+    filteredClockBuckets: buckets(`
       SELECT ${CLOCK_HOUR} AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY hour, b.agent_id, b.source, b.currency`),
-    modelBuckets: sql(`
+    modelBuckets: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
-    filteredModelBuckets: sql(`
+    filteredModelBuckets: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
-    projectBuckets: sql(`
+    projectBuckets: buckets(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.project, b.model, b.currency`),
-    filteredProjectBuckets: sql(`
+    filteredProjectBuckets: buckets(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       ${FILTER_WHERE}
       GROUP BY b.agent_id, b.source, b.project, b.model, b.currency`),
     distinctProjects: sql('SELECT DISTINCT project FROM buckets'),
-    totals: sql(`
+    totals: buckets(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.model, b.currency`),
@@ -1552,6 +1558,13 @@ export class UsageDb {
     }, 0)
   }
 
+  codexOwner(sessionId: string): AgentId | undefined {
+    return this.guard(
+      (sql) => sql.codexOwner.get(sessionId)?.agent_id as AgentId | undefined,
+      undefined,
+    )
+  }
+
   cursor(id: string): FileCursor | null {
     return this.guard((sql) => {
       const row = sql.cursor.get(id)
@@ -1656,37 +1669,23 @@ export class UsageDb {
           filter?.model !== undefined ? JSON.stringify(this.storedNames(filter.model)) : null
         const projectsFlag = filter?.projects !== undefined ? 1 : null
         const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
+        const filters = [modelFlag, modelsJson, projectsFlag, projectsJson]
         const queryDays = (a: number, b: number) =>
           filtered
-            ? sql.filteredDayBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
-            : sql.dayBuckets.all(a, b)
+            ? sql.filteredDayBuckets(sources, a, b, ...filters)
+            : sql.dayBuckets(sources, a, b)
         const queryModels = (a: number, b: number) =>
           filtered
-            ? sql.filteredModelBuckets.all(a, b, modelFlag, modelsJson, projectsFlag, projectsJson)
-            : sql.modelBuckets.all(a, b)
+            ? sql.filteredModelBuckets(sources, a, b, ...filters)
+            : sql.modelBuckets(sources, a, b)
         const queryProjects = (a: number, b: number) =>
           filtered
-            ? sql.filteredProjectBuckets.all(
-                a,
-                b,
-                modelFlag,
-                modelsJson,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.projectBuckets.all(a, b)
+            ? sql.filteredProjectBuckets(sources, a, b, ...filters)
+            : sql.projectBuckets(sources, a, b)
         const queryClock = (offsetQuarters: number, a: number, b: number) =>
           filtered
-            ? sql.filteredClockBuckets.all(
-                offsetQuarters,
-                a,
-                b,
-                modelFlag,
-                modelsJson,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.clockBuckets.all(offsetQuarters, a, b)
+            ? sql.filteredClockBuckets(sources, offsetQuarters, a, b, ...filters)
+            : sql.clockBuckets(sources, offsetQuarters, a, b)
 
         const byModel = filter?.model !== undefined
         const counts = (row: Row): boolean =>
@@ -1762,8 +1761,8 @@ export class UsageDb {
   totals(from: number, to: number, sources: SourceMap): (TokenParts & { agentId: AgentId })[] {
     return this.guard((sql) => {
       const agents = new Map<AgentId, TokenParts & { agentId: AgentId }>()
-      for (const row of sql.totals
-        .all(quarterOf(from), quarterOf(to))
+      for (const row of sql
+        .totals(sources, quarterOf(from), quarterOf(to))
         .filter((row) => sources[String(row.agent_id) as AgentId] === String(row.source))) {
         const agentId = String(row.agent_id) as AgentId
         const sum = agents.get(agentId)
