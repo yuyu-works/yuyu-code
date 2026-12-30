@@ -347,9 +347,13 @@ extension Discovery {
   /// endpoint's origin and optional SPKI pin.
   public static func accountHosts(
     endpoints: [RelayEndpoint], token: String?, signedIn: Bool = false, paired: Set<Data>,
-    fetch: @escaping EndpointFetch = Discovery.fetchEndpoint
+    regions: RelayRegionService? = nil, owner expectedOwner: PairingAccount? = nil,
+    fetch: EndpointFetch? = nil, allowed: @escaping @Sendable () -> Bool = { true }
   ) async -> AccountHosts {
-    guard let token else { return signedIn ? .unavailable : .signedOut }
+    guard token != nil || (regions != nil && endpoints.contains(where: { $0.token != nil })) else {
+      return signedIn ? .unavailable : .signedOut
+    }
+    let owner = expectedOwner ?? regions?.relayOwner
     var uniqueEndpoints: [RelayEndpoint] = []
     for endpoint in endpoints where endpoint.sendsToken {
       let origin = Relay.origin(of: endpoint.origin) ?? endpoint.origin
@@ -363,29 +367,90 @@ extension Discovery {
         uniqueEndpoints.append(unique)
       }
     }
-    let answers = await withTaskGroup(of: (Int, [ListedHost]?, Bool).self) { group in
-      for (index, endpoint) in uniqueEndpoints.enumerated() {
-        group.addTask {
-          guard let url = URL(string: endpoint.origin + hostsPath),
-            let (status, body) = try? await fetch(endpoint, url, endpoint.token ?? token)
-          else {
-            return (index, nil, false)
-          }
-          return (index, status == 200 ? listed(body) : nil, status == 401)
+    typealias Answer = (hosts: [ListedHost]?, refused: String?, signedOut: Bool)
+    @Sendable func query(_ endpoint: RelayEndpoint, offered: String?) async -> Answer {
+      guard let url = URL(string: endpoint.origin + hostsPath) else { return (nil, nil, false) }
+      @Sendable func credential() async throws -> String {
+        let value: String?
+        if let regions {
+          value = await regions.credential(for: endpoint, offered: offered, owner: owner)
+        } else {
+          value = endpoint.token ?? offered
         }
+        guard let value, allowed(), owner?.isCurrent != false, !Task.isCancelled else { throw CancellationError() }
+        return value
       }
-      var answers: [(Int, [ListedHost]?, Bool)] = []
+      do {
+        let sent: String
+        let status: Int
+        let body: Data
+        if let pin = endpoint.pin, regions != nil, fetch == nil {
+          // Check both before opening the connection and after the TLS handshake.
+          let original = try await credential()
+          let answer = try await RelayPin.get(
+            origin: endpoint.origin, path: hostsPath, pin: pin, headers: ["Accept": "application/json"],
+            timeout: .seconds(10),
+            authorize: {
+              let current = try await credential()
+              guard original == current || Relay.nodeOfToken(original) == Relay.nodeOfToken(current) else {
+                throw CancellationError()
+              }
+              return current
+            })
+          guard let actual = answer.sent else { return (nil, nil, false) }
+          sent = actual
+          status = answer.response.statusCode
+          body = answer.response.body
+        } else {
+          sent = try await credential()
+          (status, body) = try await (fetch ?? fetchEndpoint)(endpoint, url, sent)
+        }
+        let rejected = status == 401 || status == 403
+        if rejected { await regions?.refuse(sent, owner: owner) }
+        guard owner?.isCurrent != false else { return (nil, nil, false) }
+        let signedOut = status == 401 && (regions == nil || !sent.hasPrefix("kr2."))
+        return (
+          status == 200 ? listed(body) : nil, rejected && endpoint.origin == regions?.main ? sent : nil, signedOut
+        )
+      } catch {
+        return (nil, nil, false)
+      }
+    }
+    var answers = await withTaskGroup(of: (Int, Answer).self) { group in
+      for (index, endpoint) in uniqueEndpoints.enumerated() {
+        group.addTask { (index, await query(endpoint, offered: token)) }
+      }
+      var answers: [(Int, Answer)] = []
       for await answer in group { answers.append(answer) }
       return answers.sorted { $0.0 < $1.0 }
     }
-    guard answers.contains(where: { $0.1 != nil }) else {
-      return answers.contains(where: \.2) ? .signedOut : .unavailable
+    if signedIn, let regions, allowed(), !Task.isCancelled, owner?.isCurrent != false,
+      !answers.contains(where: { $0.1.hosts != nil })
+    {
+      if token == nil, uniqueEndpoints.contains(where: { $0.token != nil }),
+        let fallback = await regions.mainFallback(owner: owner)
+      {
+        let main = RelayEndpoint(origin: regions.main)
+        uniqueEndpoints = [main]
+        answers = [(0, await query(main, offered: fallback))]
+      } else if let (index, answer) = answers.first(where: { $0.1.refused != nil }),
+        let sent = answer.refused
+      {
+        // Retry only the main endpoint that refused the actual request, after all nodes had their turn.
+        let (fresh, _) = await regions.discoveryCredentials(refused: sent, owner: owner)
+        if let fresh {
+          answers[index] = (index, await query(uniqueEndpoints[index], offered: fresh))
+        }
+      }
+    }
+    guard answers.contains(where: { $0.1.hosts != nil }) else {
+      return answers.contains { $0.1.signedOut } ? .signedOut : .unavailable
     }
     var byId: [String: AccountHost] = [:]
     var order: [String] = []
-    for (index, list, _) in answers {
+    for (index, answer) in answers {
       let endpoint = uniqueEndpoints[index]
-      for host in list ?? [] where !paired.contains(host.publicKey) {
+      for host in answer.hosts ?? [] where !paired.contains(host.publicKey) {
         if byId[host.id] != nil {
           if !byId[host.id]!.relays.contains(endpoint.origin) {
             byId[host.id]!.relays.append(endpoint.origin)
