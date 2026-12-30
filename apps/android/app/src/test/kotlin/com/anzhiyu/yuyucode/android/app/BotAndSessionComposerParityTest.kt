@@ -1796,7 +1796,7 @@ class BotAndSessionComposerParityTest {
             resolveBotModeOption(readBot, mainChat, emptyList(), listOf(claudeFull))?.value,
         )
         assertEquals(
-            ConfigValue.Text("acceptEdits"),
+            ConfigValue.Text("default"),
             resolveBotModeOption(unpinnedBot, pinnedChat, emptyList(), listOf(claudeFull))?.value,
         )
         assertEquals(
