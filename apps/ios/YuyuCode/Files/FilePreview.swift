@@ -11,6 +11,7 @@ struct FilePreview: View {
   let projectPath: String
   let target: FileTarget
   let change: ChangeStatus?
+  let changedFile: ChangedFile?
   @State private var state: Loaded = .loading
   @State private var text: String?
   /// SHA-256 version from `files.read` / `files.write` for optimistic save conflict detection.
@@ -41,15 +42,34 @@ struct FilePreview: View {
   @State private var downloadProgress: Double?
   @State private var downloadError: String?
   @State private var sharingFile: SharedFileItem?
+  /// Retries the initial load under the structured `.task` lifecycle when "Try again" is tapped.
+  @State private var loadAttempt = 0
+  /// Coordinates two-phase body/diff rendering and cancels stale work on reload, switch, or exit.
+  @State private var renderCoordinator = FilePreviewRenderCoordinator()
   /// The choice between rendered and source holds for every Markdown file.
   @AppStorage("files.markdownSource") private var markdownSource = false
 
-  init(host: HostModel, projectPath: String, target: FileTarget, change: ChangeStatus?) {
+  init(
+    host: HostModel, projectPath: String, target: FileTarget, change: ChangeStatus?,
+    changedFile: ChangedFile? = nil
+  ) {
     self.host = host
     self.projectPath = projectPath
     self.target = target
     self.change = change
+    self.changedFile = changedFile
     _atLine = State(initialValue: target.line != nil)
+  }
+
+  private struct LoadKey: Equatable {
+    let target: FileTarget
+    let attempt: Int
+  }
+
+  private nonisolated struct RenderedPreviewBody: Sendable {
+    let code: CodeLines
+    let blocks: [MarkdownBlock]?
+    let newFileChanges: CodeChanges?
   }
 
   private enum Loaded {
@@ -58,6 +78,11 @@ struct FilePreview: View {
     case quickLook(URL, size: Int)
     case downloadable(icon: ImageResource, title: Text, detail: Text, size: Int?, openViewer: Bool)
     case failed(String)
+  }
+
+  private var currentCodeChanges: CodeChanges? {
+    if case .code(_, let changes, _) = state { return changes }
+    return nil
   }
 
   private var isOffline: Bool {
@@ -139,31 +164,34 @@ struct FilePreview: View {
           }
         }
       }
-      .task(id: target) { await load() }
+      .task(id: LoadKey(target: target, attempt: loadAttempt)) { await load() }
       .task(id: target.path) { await followExternalUpdates() }
-      .onDisappear { cleanupDownloadedFile() }
+      .onDisappear {
+        if !editing && !showingChanges && viewingMedia == nil && linkedFile == nil {
+          renderCoordinator.cancel()
+        }
+        cleanupDownloadedFile()
+      }
       .sheet(item: $sharingFile) { item in
         ActivityShareSheet(url: item.url)
       }
       .fullScreenCover(isPresented: $editing) {
-        let currentChanges: CodeChanges? = {
-          if case .code(_, let changes, _) = state { return changes }
-          return nil
-        }()
         FileEditorView(
           host: host, projectPath: projectPath, path: target.path,
-          initialText: text ?? "", initialVersion: version, changes: currentChanges
+          initialText: text ?? "", initialVersion: version, changes: currentCodeChanges
         ) { savedText, written in
           self.text = savedText
           self.version = written.version
           self.fileSize = written.size
-          Task { await rerender(text: savedText, size: written.size) }
+          startRerender(text: savedText, size: written.size)
         }
         .progressViewStyle(.dots)
       }
       .failureAlert($downloadError)
       .navigationDestination(isPresented: $showingChanges) {
-        SingleFileDiffDestination(host: host, projectPath: projectPath, path: target.path, status: change ?? .modified)
+        SingleFileDiffDestination(
+          host: host, projectPath: projectPath, path: target.path,
+          status: change ?? .modified, changedFile: changedFile)
       }
       .navigationDestination(item: $linkedFile) { next in
         FilePreview(host: host, projectPath: projectPath, target: next, change: nil)
@@ -295,7 +323,7 @@ struct FilePreview: View {
       .frame(maxHeight: .infinity, alignment: .top)
     case .failed(let message):
       PanelEmpty(icon: .alert, title: Text("Couldn't open this file"), detail: Text(message)) {
-        Button("Try again") { Task { await load() } }
+        Button("Try again") { loadAttempt &+= 1 }
       }
       .frame(maxHeight: .infinity, alignment: .top)
     }
@@ -330,7 +358,7 @@ struct FilePreview: View {
   }
 
   /// As the desktop tells a Markdown file.
-  private static func isMarkdown(_ path: String) -> Bool {
+  private nonisolated static func isMarkdown(_ path: String) -> Bool {
     ["md", "markdown", "mdx"].contains((path as NSString).pathExtension.lowercased())
   }
 
@@ -360,24 +388,48 @@ struct FilePreview: View {
   }
 
   private func load() async {
+    let path = target.path
+    renderCoordinator.reset(path: path)
     state = .loading
     blocks = nil
     do {
-      let path = target.path
       switch try await host.client.readFile(projectPath, path: path) {
       case .text(_, let size, let text, let version, let editable):
+        guard !Task.isCancelled else { return }
         self.text = text
         self.version = version
         self.editable = editable
         self.fileSize = size
-        await rerender(text: text, size: size)
+        let diffTask = await rerender(
+          text: text,
+          size: size,
+          resetChanges: true,
+          canRunPendingExternalReload: { !editing },
+          runPendingExternalReload: { token in
+            await reloadPendingExternalUpdate(path: path, token: token)
+          }
+        )
+        guard !Task.isCancelled else {
+          diffTask?.cancel()
+          return
+        }
         // A file left with unsaved edits opens in the editor again, which shows them.
-        let unsaved = host.unsavedFileDraft(projectPath, path: path, current: text) != nil
-        if target.editOnOpen || unsaved, !openedInitialEdit, editable,
-          !isOffline, size <= FileWriteLimits.limit(for: path)
+        let currentText = self.text ?? text
+        let currentEditable = self.editable
+        let currentSize = self.fileSize
+        let unsaved = host.unsavedFileDraft(projectPath, path: path, current: currentText) != nil
+        if target.editOnOpen || unsaved, !openedInitialEdit, currentEditable,
+          !isOffline, currentSize <= FileWriteLimits.limit(for: path)
         {
           openedInitialEdit = true
           editing = true
+        }
+        if let diffTask {
+          await withTaskCancellationHandler {
+            await diffTask.value
+          } onCancel: {
+            diffTask.cancel()
+          }
         }
       case .media(_, let media):
         switch media.kind {
@@ -454,7 +506,10 @@ struct FilePreview: View {
           detail: Text("Download this file to open it in another app."),
           size: nil, openViewer: false)
       }
+    } catch is CancellationError {
+      return
     } catch {
+      guard !Task.isCancelled else { return }
       state = .failed(host.words(for: error) ?? error.localizedDescription)
     }
   }
@@ -547,32 +602,146 @@ struct FilePreview: View {
     }
   }
 
-  private func rerender(text: String, size: Int) async {
-    let path = target.path
-    var diff: FileDiff?
-    if change == nil || change?.isNew == false {
-      diff = try? await host.client.fileDiff(projectPath, path: path, oldPath: nil)
-    }
+  private nonisolated static func renderPreviewBody(
+    text: String, path: String, isNew: Bool
+  ) -> RenderedPreviewBody {
+    let code = CodeLines(text, language: CodeLanguage(path: path))
+    let blocks = Self.isMarkdown(path) ? MarkdownBlock.parse(text) : nil
+    let newFileChanges =
+      isNew ? CodeChanges(LineDiff(old: nil, new: text), lineCount: code.lines.count) : nil
+    return RenderedPreviewBody(code: code, blocks: blocks, newFileChanges: newFileChanges)
+  }
+
+  private nonisolated static func loadPreviewChanges(
+    client: HostClient,
+    projectPath: String,
+    path: String,
+    text: String,
+    knownChange: ChangedFile?,
+    lineCount: Int
+  ) async -> CodeChanges? {
+    let diff = await FilePreviewDiffTarget.loadDiff(
+      projectRelativePath: path,
+      knownChange: knownChange,
+      fetchDiff: { diffTarget in
+        try? await client.fileDiff(projectPath, path: diffTarget.path, oldPath: diffTarget.oldPath)
+      },
+      fetchStatus: {
+        try? await client.gitStatus(projectPath)
+      },
+      fetchChanges: {
+        (try? await client.gitChanges(projectPath)) ?? []
+      }
+    )
+    guard !Task.isCancelled else { return nil }
     let old = diff?.oldText
     let patch = diff?.tooLarge == true ? diff?.patch : nil
+    if old != nil {
+      return CodeChanges(LineDiff(old: old, new: text), lineCount: lineCount)
+    }
+    if let patch, let parsed = LineDiff(unifiedPatch: patch) {
+      return CodeChanges(parsed, lineCount: lineCount)
+    }
+    return nil
+  }
+
+  private func makeChangesLoader(
+    path: String, text: String, isNew: Bool
+  ) -> (@Sendable (RenderedPreviewBody) async -> CodeChanges?)? {
+    if isNew { return nil }
+    let client = host.client
+    let projectPath = projectPath
+    let knownChange = changedFile
+    return { body in
+      await Self.loadPreviewChanges(
+        client: client,
+        projectPath: projectPath,
+        path: path,
+        text: text,
+        knownChange: knownChange,
+        lineCount: body.code.lines.count
+      )
+    }
+  }
+
+  @discardableResult
+  private func rerender(
+    text: String,
+    size: Int,
+    resetChanges: Bool = false,
+    canRunPendingExternalReload: (@MainActor () -> Bool)? = nil,
+    runPendingExternalReload: (@MainActor (FilePreviewRenderCoordinator.Token) async -> Task<Void, Never>?)? = nil
+  ) async -> Task<Void, Never>? {
+    let path = target.path
     let isNew = change?.isNew == true
-    let markdown = Self.isMarkdown(path)
-    // Syntax highlighting, Myers diff, and Markdown parsing run off the main actor.
-    let (code, changes, parsedBlocks) = await Task.detached(priority: .userInitiated) {
-      let code = CodeLines(text, language: CodeLanguage(path: path))
-      let changes: CodeChanges?
-      if isNew || old != nil {
-        changes = CodeChanges(LineDiff(old: old, new: text), lineCount: code.lines.count)
-      } else if let patch, let parsed = LineDiff(unifiedPatch: patch) {
-        changes = CodeChanges(parsed, lineCount: code.lines.count)
-      } else {
-        changes = nil
+    let loadChanges = makeChangesLoader(path: path, text: text, isNew: isNew)
+    return await renderCoordinator.render(
+      path: path,
+      text: text,
+      resetChanges: resetChanges,
+      renderBody: {
+        Self.renderPreviewBody(text: text, path: path, isNew: isNew)
+      },
+      applyBody: { body, keepExistingChanges in
+        blocks = body.blocks
+        let initialChanges: CodeChanges? =
+          isNew ? body.newFileChanges : (keepExistingChanges ? currentCodeChanges : nil)
+        state = .code(body.code, initialChanges, size: size)
+      },
+      loadChanges: loadChanges,
+      applyChanges: { body, changes in
+        state = .code(body.code, changes, size: size)
+      },
+      canRunPendingExternalReload: canRunPendingExternalReload,
+      runPendingExternalReload: runPendingExternalReload
+    )
+  }
+
+  private func reloadPendingExternalUpdate(
+    path: String,
+    token: FilePreviewRenderCoordinator.Token
+  ) async -> Task<Void, Never>? {
+    guard
+      case .text(_, let latestSize, let latest, let latestVersion, let latestEditable) =
+        try? await host.client.readFile(projectPath, path: path),
+      !Task.isCancelled,
+      !editing,
+      renderCoordinator.isCurrent(token),
+      latestVersion != version
+    else {
+      return nil
+    }
+    MediaLoading.invalidateProject(hostId: host.id, projectPath: projectPath)
+    mediaGeneration &+= 1
+    self.text = latest
+    self.version = latestVersion
+    self.editable = latestEditable
+    self.fileSize = latestSize
+    return await rerender(text: latest, size: latestSize)
+  }
+
+  private func startRerender(text: String, size: Int) {
+    let path = target.path
+    let isNew = change?.isNew == true
+    let loadChanges = makeChangesLoader(path: path, text: text, isNew: isNew)
+    renderCoordinator.startRender(
+      path: path,
+      text: text,
+      resetChanges: false,
+      renderBody: {
+        Self.renderPreviewBody(text: text, path: path, isNew: isNew)
+      },
+      applyBody: { body, keepExistingChanges in
+        blocks = body.blocks
+        let initialChanges: CodeChanges? =
+          isNew ? body.newFileChanges : (keepExistingChanges ? currentCodeChanges : nil)
+        state = .code(body.code, initialChanges, size: size)
+      },
+      loadChanges: loadChanges,
+      applyChanges: { body, changes in
+        state = .code(body.code, changes, size: size)
       }
-      let blocks = markdown ? MarkdownBlock.parse(text) : nil
-      return (code, changes, blocks)
-    }.value
-    blocks = parsedBlocks
-    state = .code(code, changes, size: size)
+    )
   }
 
   /// Seamlessly reloads when the file changes on the host while viewing without unsaved edits.
@@ -580,19 +749,41 @@ struct FilePreview: View {
     let watch = GitWatch(client: host.client, projectPath: projectPath, watcher: "file-preview")
     defer { Task { try? await watch.stop() } }
     for await update in host.updates() {
-      guard !editing, case .code = state else { continue }
+      guard !editing else { continue }
+      switch state {
+      case .loading, .code:
+        break
+      case .quickLook, .downloadable, .failed:
+        continue
+      }
       guard (try? await watch.status(after: update)) != nil else { continue }
+      guard !Task.isCancelled else { return }
+      guard !editing else { continue }
+      let canReloadNow: Bool
+      switch state {
+      case .code:
+        canReloadNow = true
+      case .loading:
+        canReloadNow = false
+      case .quickLook, .downloadable, .failed:
+        continue
+      }
+      guard renderCoordinator.recordExternalChange(for: target.path, canReloadNow: canReloadNow) else {
+        continue
+      }
       MediaLoading.invalidateProject(hostId: host.id, projectPath: projectPath)
       mediaGeneration &+= 1
       if case .text(_, let size, let latest, let latestVersion, let latestEditable) =
         try? await host.client.readFile(projectPath, path: target.path),
+        !Task.isCancelled,
+        !editing,
         latestVersion != version
       {
         self.text = latest
         self.version = latestVersion
         self.editable = latestEditable
         self.fileSize = size
-        await rerender(text: latest, size: size)
+        _ = await rerender(text: latest, size: size)
       }
     }
   }
@@ -606,13 +797,16 @@ private struct SingleFileDiffDestination: View {
   let status: ChangeStatus
   @State private var diffSet: DiffSet
 
-  init(host: HostModel, projectPath: String, path: String, status: ChangeStatus) {
+  init(
+    host: HostModel, projectPath: String, path: String, status: ChangeStatus,
+    changedFile: ChangedFile? = nil
+  ) {
     self.host = host
     self.projectPath = projectPath
-    self.path = path
+    self.path = changedFile?.path ?? path
     self.status = status
     let set = DiffSet(host: host, projectPath: projectPath)
-    set.replace([ChangedFile(path: path, status: status, insertions: nil, deletions: nil)])
+    set.replace([changedFile ?? ChangedFile(path: path, status: status, insertions: nil, deletions: nil)])
     _diffSet = State(initialValue: set)
   }
 

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { preprocessMarkdown } from '../renderer/src/features/session/markdown/preprocess'
 import { validateDisplayTex } from '../renderer/src/features/session/markdown/tex-validate'
@@ -221,6 +222,20 @@ describe('bare TeX negative cases (must remain untouched raw text)', () => {
   it('rejects text-only commands without mathematical signals', () => {
     expect(isBareMathParagraph('\\text{Hello} = \\text{World}')).toBe(false)
     expect(isBareMathParagraph('\\text{Hello world}')).toBe(false)
+  })
+
+  it('matches the shared bare-tex-edges fixture under real KaTeX validation', () => {
+    const edges = JSON.parse(
+      readFileSync(new URL('./yuyu/bare-tex-edges.json', import.meta.url), 'utf8'),
+    ) as { accepted: string[]; rejected: string[] }
+    expect(edges.accepted.length).toBeGreaterThan(0)
+    expect(edges.rejected.length).toBeGreaterThan(0)
+    for (const sample of edges.accepted) {
+      expect(fenceBareMath(sample, false, validateDisplayTex), sample).toBe(`$$\n${sample}\n$$`)
+    }
+    for (const sample of edges.rejected) {
+      expect(fenceBareMath(sample, false, validateDisplayTex), sample).toBe(sample)
+    }
   })
 })
 
