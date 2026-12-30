@@ -24500,6 +24500,57 @@
           }
         }
       }
+    },
+    "No models to pick here. It uses the one set in the agent itself.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No models to pick here. It uses the one set in the agent itself."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可选的模型，用的是它自己设好的那个。"
+          }
+        }
+      }
+    },
+    "Update Yuyu Code on this computer to pick a model here.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Yuyu Code on this computer to pick a model here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这台电脑上的鱼鱼 Code 更新一下，就能在这里选模型。"
+          }
+        }
+      }
+    },
+    "Could not refresh models. Reopen to retry.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not refresh models. Reopen to retry."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新模型失败，重新打开菜单可重试。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

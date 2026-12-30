@@ -99,6 +99,30 @@ class ExternalAgentImportLogicTest {
     }
 
     @Test
+    fun `selecting an MCP source preserves a manually edited name`() {
+        val row = McpDiscoveryRow(
+            id = "row-github",
+            name = "github",
+            spec = emptySpec,
+            sources = listOf(
+                McpDiscoverySource(id = "a", name = "github", path = "~/.claude.json"),
+                McpDiscoverySource(id = "b", name = "github", path = "~/.cursor/mcp.json"),
+            ),
+            differentKeys = listOf("GITHUB_TOKEN"),
+        )
+        val candidates = listOf(
+            ExternalImportCandidate.ExternalMcp(row, "Claude Code, Cursor", listOf("Claude Code", "Cursor")),
+        )
+        val state = ExternalAgentImportState.initial(candidates, listOf("github"))
+            .editMcpName(row, "github-work")
+            .selectMcpSource(row, "b")
+
+        val choice = (state.mcpSelection(candidates, listOf("github")) as ExternalMcpSelection.Ready).choices.single()
+        assertEquals("b", choice.sourceId)
+        assertEquals("github-work", choice.name)
+    }
+
+    @Test
     fun `already-installed MCP row with different keys blocks imported source and emits another=true`() {
         val importedSource = McpDiscoverySource(id = "src-1", name = "slack", path = "~/.claude.json", imported = true)
         val freshSource = McpDiscoverySource(id = "src-2", name = "slack", path = "~/.cursor/mcp.json", imported = false)

@@ -57,6 +57,11 @@ import { DashedFolder, ModelNameLine, OnlineMark, TrayItem } from './ComposerPar
 import { ProjectIconMark } from './ProjectIconMark';
 import { isFullAccessMode, ModeMenuCard, modeIconOf } from './ModeMenuCard';
 import { ModelMenuCard } from './ModelMenuCard';
+import {
+  modelMenuNoModelsText,
+  modelMenuOfflineText,
+  modelMenuSignedOutText,
+} from '../yuyu/YuyuModelMenuText';
 import type { MenuStrings } from './ModelMenuCard';
 import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
@@ -762,6 +767,10 @@ export struct ComposerMenuLayer {
   @Prop officialDisabled: boolean = false;
   @Prop hasTurns: boolean = false;
   @Prop modelRefreshFailed: boolean = false;
+  @Prop modelLoadError: string = '';
+  @Prop modelOnline: boolean = true;
+  @Prop modelLoading: boolean = false;
+  @Prop modelSignedOut: boolean = false;
   @Prop historyRows: SentText[] = [];
   @Prop hasOlder: boolean = false;
   @Prop loadingOlder: boolean = false;
@@ -906,11 +915,17 @@ export struct ComposerMenuLayer {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         ModelMenuCard({
-          refreshError: this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : '',
+          refreshError: this.modelLoadError.length > 0
+            ? this.modelLoadError
+            : (this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : ''),
           options: this.config,
           agents: this.agents,
           agentId: this.agentId,
           hostName: this.host?.name ?? '',
+          hostVersion: this.host?.version ?? '',
+          online: this.modelOnline && (this.host === undefined || this.host.connection !== 'offline'),
+          loading: this.modelLoading,
+          signedOut: this.modelSignedOut,
           boundProviders: this.boundProviders,
           hostProviders: this.hostProviders,
           activeProvider: this.activeProvider,
@@ -1161,6 +1176,11 @@ export struct ComposerMenuLayer {
       providerAuthError: ps.providersStatusAuthError,
       switchNextTurn: ps.providersSwitchNextTurn,
       switchHandoff: ps.providersSwitchHandoff,
+      noModelsAgentManaged: modelMenuNoModelsText(this.strings.language, 'agent_managed'),
+      noModelsUpdateHost: modelMenuNoModelsText(this.strings.language, 'update_host'),
+      loadingModels: sessionStrings(this.strings.language).loading,
+      offlineNotice: modelMenuOfflineText(this.strings.language),
+      signedOutModels: modelMenuSignedOutText(this.strings.language),
     };
   }
 

@@ -320,10 +320,12 @@ object McpImportPlan {
     fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
 
     /** Pasted manifests can share a short name even with no existing server of that name. */
-    fun nameInUse(pick: McpImportPick, picks: List<McpImportPick>, add: Boolean, keptNames: List<String>): Boolean =
-        pick.name.isNotBlank() && (pick.name in keptNames || picks.any {
-            it.id != pick.id && (add || it.checked) && it.name == pick.name
+    fun nameInUse(pick: McpImportPick, picks: List<McpImportPick>, add: Boolean, keptNames: List<String>): Boolean {
+        val name = pick.name.trim()
+        return name.isNotEmpty() && (keptNames.any { it.equals(name, ignoreCase = true) } || picks.any {
+            it.id != pick.id && (add || it.checked) && it.name.trim().equals(name, ignoreCase = true)
         })
+    }
 
     /** Builds an initial pick for a discovered candidate row, including already-installed rows with different keys. */
     fun pickForCandidate(row: McpDiscoveryRow, keptNames: List<String> = emptyList()): McpImportPick {

@@ -1701,6 +1701,21 @@ function brandTable(source) {
     ['Continue in a new conversation', 'Continue in a new conversation', '用新对话继续'],
     ['Fill in', 'Fill in', '去填写'],
     ['Open server', 'Open server', '打开服务器'],
+    [
+      'No models to pick here. It uses the one set in the agent itself.',
+      'No models to pick here. It uses the one set in the agent itself.',
+      '没有可选的模型，用的是它自己设好的那个。',
+    ],
+    [
+      'Update Yuyu Code on this computer to pick a model here.',
+      'Update Yuyu Code on this computer to pick a model here.',
+      '把这台电脑上的鱼鱼 Code 更新一下，就能在这里选模型。',
+    ],
+    [
+      'Could not refresh models. Reopen to retry.',
+      'Could not refresh models. Reopen to retry.',
+      '刷新模型失败，重新打开菜单可重试。',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

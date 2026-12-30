@@ -470,6 +470,26 @@ export struct SessionDetailPage {
     return slash > 0 ? this.sessionId.substring(0, slash) : '';
   }
 
+  private sessionModelOnline(): boolean {
+    return this.store.hostOnline(this.resolvedHostId());
+  }
+
+  private sessionModelLoading(): boolean {
+    if (this.store.threadError === this.sessionId) return false;
+    return !this.store.isLive(this.sessionId) ||
+      this.store.activeThread.sessionId !== this.sessionId ||
+      this.store.activeThread.status === 'starting';
+  }
+
+  private sessionModelLoadError(): string {
+    if (this.store.threadError !== this.sessionId) return '';
+    return !this.store.sessionSyncPending
+      ? this.strings.chatFailed
+      : (this.strings.language === 'zh-CN'
+        ? '同步失败。当前会话内容可能不是最新的。'
+        : 'Sync failed. This conversation may be out of date.');
+  }
+
   private resolvedFolder(): string {
     const summary = this.store.activeSummary;
     const wt = summary?.worktree;
@@ -4271,6 +4291,8 @@ export struct SessionDetailPage {
         agents: this.store.activeSummary !== undefined ? [{
           id: this.store.activeSummary.agentId,
           name: this.store.activeSummary.agentName,
+          harnessId: (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.store.activeSummary?.agentId)?.harnessId,
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
         agentId: this.resolvedAgentId(),
@@ -4283,6 +4305,13 @@ export struct SessionDetailPage {
         hasTurns: this.sessionHasTurns(),
         commands: this.composerCommands(),
         modelRefreshFailed: this.modelRefreshFailed,
+        modelLoadError: this.sessionModelLoadError(),
+        modelOnline: this.sessionModelOnline(),
+        modelLoading: this.sessionModelLoading(),
+        modelSignedOut: this.store.activeThread.status === 'auth_required' ||
+          (!this.sessionOfficialDisabled() && this.sessionBoundProviders().length === 0 &&
+            (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
+              .find((a: LiveAgentStatus): boolean => a.id === this.resolvedAgentId())?.signIn === 'required'),
         showSideChat: this.canOpenBotSideChat(),
         onOpenSideChat: (): void => { if (this.canOpenBotSideChat()) this.openSheet('sideChat'); },
         onHistory: (): void => this.toggleCard('history'),

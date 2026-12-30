@@ -599,7 +599,7 @@ struct WorkflowPage: View {
       }
       if let file = entry.file {
         Button {
-          viewingFile = true
+          fileSheet = .current
         } label: {
           LabeledContent {
             DeskChevron(

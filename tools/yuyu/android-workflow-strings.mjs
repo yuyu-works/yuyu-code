@@ -155,12 +155,30 @@ const TEXT = [
 
   // Pending workflow version review
   ['Compare new version', '对比新版本'],
-  ['You edited this workflow, and its source has a new version', '你改过这个工作流，上游也有新版本'],
-  ['You may have edited this workflow, and its source has a new version', '你可能改过这个工作流，上游也有新版本'],
-  ['Compare the two flows before you approve. Until then, tasks keep using the version you approved.', '对比两张流程图，看过再批准。批准前，新需求照常用你批准过的那一版。'],
-  ['Compare the two flows before you approve. Until then, tasks keep using %@, the version you approved.', '对比两张流程图，看过再批准。批准前，新需求照常用你批准过的 %@。'],
-  ['Your file was left as it is, and tasks keep using it. Compare the two, then use the new version or keep yours.', '你的文件没有动，需求照常用它。对比之后，可以用上游的，也可以保留自己的。'],
-  ['Your file was left as it is. Compare the two, then use the new version or keep yours, which still needs your approval before tasks can use it.', '你的文件没有动。对比之后，可以用上游的，也可以保留自己的；保留的话，还要你批准才能用来做需求。'],
+  [
+    'You edited this workflow, and its source has a new version',
+    '你改过这个工作流，上游也有新版本',
+  ],
+  [
+    'You may have edited this workflow, and its source has a new version',
+    '你可能改过这个工作流，上游也有新版本',
+  ],
+  [
+    'Compare the two flows before you approve. Until then, tasks keep using the version you approved.',
+    '对比两张流程图，看过再批准。批准前，新需求照常用你批准过的那一版。',
+  ],
+  [
+    'Compare the two flows before you approve. Until then, tasks keep using %@, the version you approved.',
+    '对比两张流程图，看过再批准。批准前，新需求照常用你批准过的 %@。',
+  ],
+  [
+    'Your file was left as it is, and tasks keep using it. Compare the two, then use the new version or keep yours.',
+    '你的文件没有动，需求照常用它。对比之后，可以用上游的，也可以保留自己的。',
+  ],
+  [
+    'Your file was left as it is. Compare the two, then use the new version or keep yours, which still needs your approval before tasks can use it.',
+    '你的文件没有动。对比之后，可以用上游的，也可以保留自己的；保留的话，还要你批准才能用来做需求。',
+  ],
   ['In use (workflow)', '在用的版本'],
   ['Your version', '你的版本'],
   ['New version (workflow)', '新版本'],
@@ -172,14 +190,29 @@ const TEXT = [
   ['Use the new version', '用上游的'],
   ['Keep mine (workflow)', '保留自己的'],
   ['A copy of yours is kept first, and you can undo.', '会先为你那一版留一份副本，可以撤销。'],
-  ['You edited this workflow. Approving replaces your changes.', '你改过这个工作流，批准会替换你的修改。'],
-  ['If you edited this workflow, approving replaces your changes.', '如果你改过这个工作流，批准会替换你的修改。'],
-  ['The new version can’t be read. Check for updates again to fetch it.', '新版本读不出来。再检查一次更新，重新下载它。'],
-  ['This change includes details that can’t be fully shown on this phone. Review it on your computer.', '这项改动包含手机上显示不全的内容，请到电脑上查看。'],
+  [
+    'You edited this workflow. Approving replaces your changes.',
+    '你改过这个工作流，批准会替换你的修改。',
+  ],
+  [
+    'If you edited this workflow, approving replaces your changes.',
+    '如果你改过这个工作流，批准会替换你的修改。',
+  ],
+  [
+    'The new version can’t be read. Check for updates again to fetch it.',
+    '新版本读不出来。再检查一次更新，重新下载它。',
+  ],
+  [
+    'This change includes details that can’t be fully shown on this phone. Review it on your computer.',
+    '这项改动包含手机上显示不全的内容，请到电脑上查看。',
+  ],
   ['Approved the new version of %@', '已批准「%@」的新版本'],
   ['Your version was kept as a copy first.', '已先为你那一版保存了副本。'],
   ['Kept your version of %@', '「%@」保留了你的版本'],
-  ['This new version won’t be offered again. A newer one will.', '这个新版本不会再提示，出了更新的才会。'],
+  [
+    'This new version won’t be offered again. A newer one will.',
+    '这个新版本不会再提示，出了更新的才会。',
+  ],
   ['Couldn’t keep your version: %@', '没能保留你的版本：%@'],
   ['Your version of %@ is back', '「%@」已恢复成你那一版'],
   ['Couldn’t undo: %@', '没能撤销：%@'],
