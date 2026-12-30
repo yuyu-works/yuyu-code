@@ -64,6 +64,15 @@ class PlanLeadGroupTest {
                 state = PlanLimit.State.REACHED,
                 observedAt = fixture.now,
             ),
+            // Two windows in one group keep the reported group order, so Gemini leads as it does for a real account.
+            PlanLimit(
+                window = "five_hour_claude_and_gpt_models",
+                label = "5-hour · Claude and GPT models",
+                usedPercent = 20.0,
+                resetsAt = fixture.now + 7_200_000.0,
+                state = PlanLimit.State.OK,
+                observedAt = fixture.now,
+            ),
         )
         assertNull(fiveHourPrimaryOnly.leadTightest(fixture.now, weekMs))
     }
