@@ -702,6 +702,166 @@ test('success at a second computer retargets the pending share to the sole uncon
   assert.equal(clearedSheet.canSaveDraft(), false);
 });
 
+test('inbox write failure on retarget keeps the succeeded destination dedup id across cold restart', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  app.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await app.sheet.loadProjects('h1');
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  let page = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  const h1Request = app.writes.at(-1)[2].requestId;
+  page.aboutToDisappear();
+  await tick();
+
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/q');
+  await app.sheet.submitSaveDraft();
+  page = app.editor();
+  await tick();
+  const key = page.draftId();
+
+  // Fail only the inbox retarget save (savePendingShare -> false) while draft storage succeeds.
+  let allowInboxSave = true;
+  const retrying = computers([{ content: 'first' }], disk);
+  retrying.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  retrying.record = structuredClone(app.record);
+  const origPending = retrying.store.draftStorage;
+  assert.ok(origPending);
+  const savedInbox = [];
+  const coldApp = openApp(disk, {
+    securityLock: retrying.lock,
+    shareOwner: () => retrying.owner,
+    pendingShares: () => [retrying.record],
+    savePendingShare: (next) => {
+      savedInbox.push(next);
+      if (!allowInboxSave) return false;
+      retrying.record = next;
+      return true;
+    },
+    removePendingShare: () => true,
+  });
+  coldApp.store.hosts.push({ ...coldApp.store.hosts[0], id: 'h2', name: 'Other' });
+  coldApp.store.connections.set('h2', { carriesBytes: true, setDesktopLocked() {} });
+  const h2Writes = [];
+  coldApp.store.clients.set('h2', {
+    wire: coldApp.store.clients.get('h1').wire,
+    async call(req) {
+      if (req.method === 'sessions.create') {
+        h2Writes.push(req.params);
+        return { summary: { id: 'created-h2' } };
+      }
+      return {};
+    },
+  });
+  allowInboxSave = false;
+  await coldApp.store.createSession('h2', 'pi', '/q', {}, 'first', undefined, undefined, undefined, undefined, 'share-one');
+  assert.equal(savedInbox.length, 1);
+  assert.equal(savedInbox[0].hostId, 'h1');
+  assert.equal(retrying.record.hostId, 'h2');
+  assert.equal(retrying.record.projectPath, '/q');
+  assert.equal(h2Writes.length, 1);
+  const h2Request = h2Writes[0].requestId;
+  assert.ok(h2Request);
+  assert.notEqual(h2Request, h1Request);
+  // Draft still retains h2's dedup record on disk so a cold restart reuses h2Request instead of creating a duplicate.
+  assert.deepEqual(
+    disk.get(key).shareSends.map(s => [s.hostId, s.projectPath, s.requestId]),
+    [['h1', '/p', h1Request], ['h2', '/q', h2Request]],
+  );
+
+  // Cold restart with the unchanged inbox pointing to h2/q: reopening warns and re-sending reuses h2Request.
+  const afterRestart = computers([{ content: 'first' }], disk);
+  afterRestart.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  afterRestart.record = structuredClone(retrying.record);
+  const sheet = open(SystemShareSheet, {
+    store: afterRestart.store, palette: {}, lang: 'en', payload: afterRestart.record.payload,
+    saved: () => afterRestart.record, save: (next) => { afterRestart.record = next; return true; },
+    onNewSession: (...args) => afterRestart.routes.push(args),
+  });
+  await tick();
+  assert.equal(sheet.selectedHostId, 'h2');
+  assert.equal(sheet.projectPath, '/q');
+  assert.ok(textOn(sheet).includes(personalAgentCopy('en').shareSendUnconfirmed));
+  await sheet.submitSaveDraft();
+  const reopenedPage = afterRestart.editor();
+  await tick();
+  assert.equal(reopenedPage.shareUnconfirmed, true);
+  await reopenedPage.start();
+  assert.equal(afterRestart.writes.at(-1)[2].requestId, h2Request);
+  // Now that inbox save succeeded, the share retargets to h1/p and retires h2's record.
+  assert.equal(afterRestart.record.hostId, 'h1');
+  assert.equal(afterRestart.record.projectPath, '/p');
+  assert.deepEqual(disk.get(key).shareSends.map(s => [s.hostId, s.requestId]), [['h1', h1Request]]);
+});
+
+test('draft write failure after inbox retarget still preserves dedup ids across cold restart', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  app.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await app.sheet.loadProjects('h1');
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  let page = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  const h1Request = app.writes.at(-1)[2].requestId;
+  page.aboutToDisappear();
+  await tick();
+
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/q');
+  await app.sheet.submitSaveDraft();
+  page = app.editor();
+  await tick();
+  const key = page.draftId();
+
+  // Let the pre-dispatch draft write succeed (persisting h2's requestId), then fail the post-receipt draft write.
+  const realWrite = app.store.draftStorage.write.bind(app.store.draftStorage);
+  let draftWrites = 0;
+  app.store.draftStorage.write = async (id, encoded) => {
+    if (id === key && ++draftWrites >= 2) throw new Error('disk full');
+    return realWrite(id, encoded);
+  };
+  app.create = undefined;
+  await page.start();
+  const h2Request = app.writes.at(-1)[2].requestId;
+  assert.ok(h2Request);
+  assert.notEqual(h2Request, h1Request);
+  // Inbox retarget succeeded, pointing back to h1/p, while disk still keeps both dedup ids.
+  assert.equal(app.record.hostId, 'h1');
+  assert.equal(app.record.projectPath, '/p');
+  assert.deepEqual(
+    disk.get(key).shareSends.map(s => [s.hostId, s.projectPath, s.requestId]),
+    [['h1', '/p', h1Request], ['h2', '/q', h2Request]],
+  );
+
+  // Cold restart: reopening defaults to h1/p, and even if the user manually switches back to h2/q, h2Request is reused.
+  const afterRestart = computers([{ content: 'first' }], disk);
+  afterRestart.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  afterRestart.record = structuredClone(app.record);
+  const sheet = open(SystemShareSheet, {
+    store: afterRestart.store, palette: {}, lang: 'en', payload: afterRestart.record.payload,
+    saved: () => afterRestart.record, save: (next) => { afterRestart.record = next; return true; },
+    onNewSession: (...args) => afterRestart.routes.push(args),
+  });
+  await tick();
+  assert.equal(sheet.selectedHostId, 'h1');
+  assert.equal(sheet.projectPath, '/p');
+  await sheet.loadProjects('h2');
+  sheet.pickProject('/q');
+  await sheet.submitSaveDraft();
+  const onH2 = afterRestart.editor();
+  await tick();
+  assert.equal(onH2.shareUnconfirmed, true);
+  await onH2.start();
+  assert.equal(afterRestart.writes.at(-1)[2].requestId, h2Request);
+});
+
 test('success at another destination leaves the earlier unanswered share available', async () => {
   const disk = new Map();
   const first = await atDestination(disk, 'h1');

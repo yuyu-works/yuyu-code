@@ -16356,10 +16356,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           const remaining = previous.filter((send: SharedSessionSend): boolean =>
             !destination(send) || send.requestId !== requestId);
           if (remaining.length > 0) {
-            this.changeDraft(key, { shareSends: remaining });
-            await this.persistDraft(key);
             const retargeted = retargetPendingShareAfterSend(share, remaining);
-            if (retargeted !== share) savePendingShare(retargeted);
+            if (retargeted === share || savePendingShare(retargeted)) {
+              this.changeDraft(key, { shareSends: remaining });
+              await this.persistDraft(key);
+            }
           } else if (removePendingShare(shareId, true)) {
             box.releaseTiles(box.take());
             this.discardSharedDraft(shareId);
