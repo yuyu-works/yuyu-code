@@ -553,7 +553,7 @@ export struct ModelMenuCard {
 
   private pickEntry(entry: ModelEntry): void {
     if (entry.disabled) return;
-    if (entry.id === this.selectedId()) {
+    if (entry.id === this.selectedId() && this.modelOption()?.pending !== undefined) {
       this.onClose();
       return;
     }

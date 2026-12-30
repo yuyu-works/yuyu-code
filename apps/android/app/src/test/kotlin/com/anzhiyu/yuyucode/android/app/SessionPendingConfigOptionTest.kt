@@ -10,6 +10,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -19,6 +20,7 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
+import com.anzhiyu.yuyucode.android.ui.composer.shouldDismissPendingModelRepick
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -464,5 +466,29 @@ class SessionPendingConfigOptionTest {
         } finally {
             host.stop()
         }
+    }
+
+    @Test
+    fun `model picker only dismisses checked model repick when a pending model switch exists`() {
+        val idleModel = ConfigOption(
+            id = "model",
+            name = "Model",
+            category = ConfigOption.Category.MODEL,
+            type = "select",
+            value = ConfigValue.Text("claude-sonnet-4-6"),
+            choices = listOf(
+                ConfigOption.Choice("claude-sonnet-4-6", "Sonnet 4.6"),
+                ConfigOption.Choice("claude-opus-4-6", "Opus 4.6"),
+            ),
+        )
+        val pendingModel = idleModel.copy(
+            pending = ConfigOption.Pending("claude-opus-4-6", ConfigOption.PendingWait.TURN),
+        )
+        val shownPendingModel = listOf(pendingModel).showingPendingModel().single()
+
+        assertFalse(shouldDismissPendingModelRepick(chosen = true, modelOption = idleModel))
+        assertFalse(shouldDismissPendingModelRepick(chosen = true, modelOption = null))
+        assertTrue(shouldDismissPendingModelRepick(chosen = true, modelOption = shownPendingModel))
+        assertFalse(shouldDismissPendingModelRepick(chosen = false, modelOption = shownPendingModel))
     }
 }

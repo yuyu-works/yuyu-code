@@ -203,6 +203,7 @@ test('full pending model switch lifecycle: composer & menu follow pending, info 
 
   // Model menu receives pending-wrapped config: Opus is checked, tapping Opus sends nothing, tapping Sonnet cancels.
   const menuPicks = [];
+  let menuClosed = 0;
   const menu = Object.assign(new ModelMenuCard.struct(), {
     options: kit.showingPendingModel(store.activeThread.config),
     agents: [{ id: 'claude-code', name: 'Claude Code', harnessId: 'claude-code' }],
@@ -215,15 +216,18 @@ test('full pending model switch lifecycle: composer & menu follow pending, info 
       menuPicks.push([id, value]);
       void store.setConfig(fullId, id, value);
     },
-    onClose: () => {},
+    onClose: () => {
+      menuClosed += 1;
+    },
   });
   menu.aboutToAppear();
   assert.equal(menu.selectedId(), 'claude-opus-4-6');
 
-  // Tapping the pending choice (Opus) sends nothing.
+  // Tapping the pending choice (Opus) sends nothing and closes the menu.
   const opusEntry = menu.allEntries().find(e => e.id === 'claude-opus-4-6');
   menu.pickEntry(opusEntry);
   assert.equal(menuPicks.length, 0);
+  assert.equal(menuClosed, 1);
   assert.equal(app.calls.length, 1);
 
   // Tapping back to the running model (Sonnet) sends Sonnet to cancel pending and updates UI immediately.
@@ -357,6 +361,7 @@ test('ModelMenuCard disables idleOnly model, effort, select, and switch while ru
   assert.ok(disabledRows.length >= 4);
 
   // Idle (and New Session where running defaults to false): everything is tappable and betweenTurns is hidden.
+  let idleClosed = 0;
   const idleCard = Object.assign(new ModelMenuCard.struct(), {
     options: idleOnlyOptions,
     agents: [{ id: 'cline', name: 'Cline', harnessId: 'cline' }],
@@ -364,17 +369,25 @@ test('ModelMenuCard disables idleOnly model, effort, select, and switch while ru
     palette,
     strings: makeMenuStrings('zh-CN'),
     onPick: (id, value) => picked.push([id, value]),
-    onClose: () => {},
+    onClose: () => {
+      idleClosed += 1;
+    },
   });
   idleCard.aboutToAppear();
   assert.doesNotMatch(textOn(idleCard), /在两轮之间才能改/);
   const idleControls = controls(idleCard);
+  assert.equal(idleControls.some(c => c.label.includes('Sonnet 4.6')), true);
   assert.equal(idleControls.some(c => c.label.includes('Opus 4.6')), true);
   assert.equal(idleControls.some(c => c.label.includes('High')), true);
   assert.equal(idleControls.some(c => c.label.includes('Fast mode')), true);
+  // Without a pending switch, tapping the already-checked model still calls onPick and closes the card.
+  idleControls.find(c => c.label.includes('Sonnet 4.6')).press();
+  assert.deepEqual(picked, [['model', 'claude-sonnet-4-6']]);
+  assert.equal(idleClosed, 1);
   idleControls.find(c => c.label.includes('Opus 4.6')).press();
   idleControls.find(c => c.label.includes('Fast mode')).press();
-  assert.deepEqual(picked, [['model', 'claude-opus-4-6'], ['fast-mode', true]]);
+  assert.deepEqual(picked, [['model', 'claude-sonnet-4-6'], ['model', 'claude-opus-4-6'], ['fast-mode', true]]);
+  assert.equal(idleClosed, 2);
 
   // Pending cancel stays tappable even when idleOnly + running (both ModelMenuCard and ModeMenuCard).
   const cancelPicks = [];

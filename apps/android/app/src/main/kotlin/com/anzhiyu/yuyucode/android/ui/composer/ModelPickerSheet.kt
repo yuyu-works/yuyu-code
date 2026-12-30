@@ -207,6 +207,16 @@ import kotlin.math.roundToInt
 
 private enum class ModelPickerLevel { Main, More, Agents }
 
+/**
+ * Returns true when tapping an already-checked model row should only dismiss the picker without
+ * invoking the pick callback: only when the model option actually carries a pending switch so
+ * New Session / sub-session / Bot pre-session keep receiving checked-model taps.
+ */
+internal fun shouldDismissPendingModelRepick(
+    chosen: Boolean,
+    modelOption: ConfigOption?,
+): Boolean = chosen && modelOption?.pending != null
+
 private val FloatingMenuCardShape = RoundedCornerShape(20.dp)
 private val FloatingMenuRowShape = RoundedCornerShape(12.dp)
 private val FloatingMenuEnterSpring = spring<Float>(
@@ -1003,7 +1013,7 @@ fun ModelPickerSheet(
                                                     footHint = YuyuStrings.t("Computer is offline")
                                                 } else if (entry.disabled) {
                                                     footHint = entry.footCaption
-                                                } else if (chosen) {
+                                                } else if (shouldDismissPendingModelRepick(chosen, modelOption)) {
                                                     dismissAnimated()
                                                 } else {
                                                     haptics.segmentTick()
@@ -1113,7 +1123,7 @@ fun ModelPickerSheet(
                                                 footHint = YuyuStrings.t("Computer is offline")
                                             } else if (modelLocked) {
                                                 footHint = YuyuStrings.t("Changes between turns")
-                                            } else if (chosen) {
+                                            } else if (shouldDismissPendingModelRepick(chosen, modelOption)) {
                                                 dismissAnimated()
                                             } else {
                                                 haptics.segmentTick()
@@ -1566,7 +1576,7 @@ fun ModelPickerSheet(
                                                     chosen = chosen,
                                                     enabled = !entry.disabled,
                                                     onClick = {
-                                                        if (chosen) {
+                                                        if (shouldDismissPendingModelRepick(chosen, modelOption)) {
                                                             dismissAnimated()
                                                         } else {
                                                             haptics.segmentTick()
@@ -1654,7 +1664,7 @@ fun ModelPickerSheet(
                                                     chosen = currentModelValue == choice.value,
                                                     enabled = !moreLocked,
                                                     onClick = {
-                                                        if (currentModelValue == choice.value) {
+                                                        if (shouldDismissPendingModelRepick(currentModelValue == choice.value, modelOption)) {
                                                             dismissAnimated()
                                                         } else if (modelOption != null) {
                                                             haptics.segmentTick()

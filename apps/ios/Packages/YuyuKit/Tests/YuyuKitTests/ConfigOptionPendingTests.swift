@@ -540,4 +540,78 @@ private func modeOptionJSON(value: String = "default", pending: JSONValue? = nil
     #expect(thread.session.config.showingPendingModel()[0].stringValue == "claude-opus-4-6")
     #expect(thread.session.config.showingPendingModel()[0].pending == nil)
   }
+
+  @Test func agentPanelOnlyDismissesCheckedModelRepickWhenPendingSwitchExists() throws {
+    let choices = [
+      ConfigOption.Choice(value: "claude-sonnet-4-6", name: "Sonnet 4.6"),
+      ConfigOption.Choice(value: "claude-opus-4-6", name: "Opus 4.6"),
+    ]
+    let idleModel = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil
+    )
+    let pendingModel = ConfigOption(
+      id: "model",
+      name: "Model",
+      description: nil,
+      category: .model,
+      type: "select",
+      value: .string("claude-sonnet-4-6"),
+      choices: choices,
+      idleOnly: nil,
+      defaultValue: nil,
+      pending: ConfigOption.Pending(value: "claude-opus-4-6", wait: .turn)
+    )
+    let shownPendingModel = try #require([pendingModel].showingPendingModel().first)
+
+    // Without a pending switch (New Session / idle / provider session), tapping the checked row still fires pick.
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-sonnet-4-6",
+        chosenId: "claude-sonnet-4-6",
+        modelOption: idleModel
+      ))
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-sonnet-4-6",
+        chosenId: "claude-sonnet-4-6",
+        modelOption: nil
+      ))
+
+    // With a pending switch, tapping the checked pending model only dismisses; tapping another model or agent still fires pick.
+    #expect(
+      AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-opus-4-6",
+        chosenId: "claude-opus-4-6",
+        modelOption: shownPendingModel
+      ))
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "claude-code",
+        activeAgentId: "claude-code",
+        entryId: "claude-sonnet-4-6",
+        chosenId: "claude-opus-4-6",
+        modelOption: shownPendingModel
+      ))
+    #expect(
+      !AgentPanelSelection.shouldDismissPendingModelRepick(
+        viewedAgentId: "codex",
+        activeAgentId: "claude-code",
+        entryId: "claude-opus-4-6",
+        chosenId: "claude-opus-4-6",
+        modelOption: shownPendingModel
+      ))
+  }
 }

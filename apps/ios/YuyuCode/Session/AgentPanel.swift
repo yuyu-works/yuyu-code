@@ -470,7 +470,13 @@ struct AgentPanel: View {
   }
 
   private func pick(_ entry: ModelSources.Entry, of id: String, sources: ModelSources) {
-    if id == agentId, entry.id == sources.chosenId {
+    if AgentPanelSelection.shouldDismissPendingModelRepick(
+      viewedAgentId: id,
+      activeAgentId: agentId,
+      entryId: entry.id,
+      chosenId: sources.chosenId,
+      modelOption: sources.modelOption
+    ) {
       putAway()
       return
     }
