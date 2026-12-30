@@ -1,8 +1,8 @@
 import {
-  compareSemver, formatDiskBytes, formatRecordingElapsed, formatLoadPercent, formatSponsorRouteLabel, hostMemoryPercent, initialAccountState,
+  compareSemver, formatDeviceJoinHosts, formatDiskBytes, formatRecordingElapsed, formatLoadPercent, formatSponsorRouteLabel, hostMemoryPercent, initialAccountState,
   IOS_PARITY_UI, sanitizeOfficialRegionLabel, TEAM_INSTANCES, trackerIsRestarting, trackerIsRestartTimedOut, updateTargetVersion,
 } from '@yuyu/kit';
-import type { AccountComputer, AccountViewState, HostSummary, RichAgentStatus, TeamDeskState } from '@yuyu/kit';
+import type { AccountComputer, AccountViewState, DeviceJoinHost, HostSummary, RichAgentStatus, TeamDeskState } from '@yuyu/kit';
 import { Drawer, DrawerBar } from '../../components/Drawer';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { HostIcon } from '../../components/HostIcon';
@@ -107,7 +107,8 @@ export struct YuyuComputersPage {
   @Prop @Watch('revealChoice') choice: string = '';
   private chips: Scroller = new Scroller();
   @Prop @Watch('endSelection') adding: boolean = false;
-  @Prop advanced: boolean = false;
+  @Prop @Watch('syncDeviceJoinsViewing') advanced: boolean = false;
+  @Prop @Watch('syncDeviceJoinsViewing') pageVisible: boolean = true;
   @Prop showBack: boolean = false;
   @Prop pairingsRead: boolean = false;
   @Prop @Watch('endSelection') actionEpoch: number = 0;
@@ -130,6 +131,7 @@ export struct YuyuComputersPage {
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   private menuHost: string = '';
   private menuLocks: number = 0;
+  private mounted: boolean = false;
 
   onChoose: (id: string) => void = () => {};
   onOpen: (link: ComputersLink) => Promise<void> = async () => {};
@@ -143,6 +145,27 @@ export struct YuyuComputersPage {
   onConnectAll: (computers: AccountComputer[], owner: string) => void = () => {};
   onConnectSelected: (keys: string[], scope: string) => void = () => {};
   onTeam: (serverId: string, teamId: string) => boolean = () => false;
+
+  aboutToAppear(): void {
+    this.mounted = true;
+    this.syncDeviceJoinsViewing();
+  }
+
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.store.setDeviceJoinsViewing(false);
+  }
+
+  private showingDeviceJoins(): boolean {
+    if (!this.mounted || !IOS_PARITY_UI || !this.pageVisible || this.security.locked || securityLock.isLocked) {
+      return false;
+    }
+    return !(this.advanced && this.view().chosen?.online === true);
+  }
+
+  private syncDeviceJoinsViewing(): void {
+    this.store.setDeviceJoinsViewing(this.showingDeviceJoins());
+  }
 
   private words(): ComputersWords {
     return computersWords(this.strings.language);
@@ -230,6 +253,7 @@ export struct YuyuComputersPage {
       this.drawerOpen = false;
       this.pulledUp = false;
     }
+    this.syncDeviceJoinsViewing();
   }
 
   private capture(tap?: () => void, locks?: number): () => void {
@@ -519,10 +543,16 @@ export struct YuyuComputersPage {
       else if (n) line.title = n === 1 ? damaged.oneDamaged : damaged.manyDamaged.replace('%d', String(n));
       cards.push({ lines: [line] });
     }
+    const knownHosts: DeviceJoinHost[] = this.store.hosts.map((host: HostSummary): DeviceJoinHost => ({
+      hostId: host.id,
+      hostName: host.name,
+      platform: host.platform,
+    }));
     for (const join of this.store.deviceJoins) {
       const copy = pairingText(s.language);
+      const hostLabels = formatDeviceJoinHosts(join, knownHosts, s.language);
       cards.push({ lines: [{ title: copy.joined.replace('%t', new Date(join.receivedAt).toLocaleTimeString())
-        .replace('%d', () => join.name).replace('%h', () => join.hosts.join(s.language === 'zh-CN' ? '、' : ', ')),
+        .replace('%d', () => join.name).replace('%h', () => hostLabels.join(s.language === 'zh-CN' ? '、' : ', ')),
         icon: 'shield', note: copy.manage }] });
     }
     const card = this.store.frontPairingRequest;
@@ -843,6 +873,7 @@ export struct YuyuComputersPage {
   }
 
   private revealChoice(): void {
+    this.syncDeviceJoinsViewing();
     if (this.advanced || this.adding || this.hosts().length < 2) return;
     const ui = this.getUIContext();
     const utils = ui.getComponentUtils();

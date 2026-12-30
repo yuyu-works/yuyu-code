@@ -234,3 +234,4 @@ export * from './model/CardCopy';
 export * from './model/NewBotFormModel';
 export * from './model/GenUiStateDraft';
 export * from './model/ShareDraftPolicy';
+export * from './model/SessionBlobCache';

@@ -334,7 +334,7 @@ import {
   PairingAnswerOutcome,
   PairingHostMeta,
   PairingQueueNotificationSummary,
-  DeviceJoins, DeviceJoinNotice, PairingRequestQueue,
+  DeviceJoinHost, DeviceJoins, DeviceJoinNotice, PairingRequestQueue,
   ParentSubSessionStats,
   RetrySwitchAgentParams,
   RetryTarget,
@@ -367,6 +367,7 @@ import {
   resolveBotPin,
   RichAgentStatus,
   seedSequence,
+  SessionBlobCache,
   SharingStatus,
   SubmittedReport,
   summarizeFleetUpdates,
@@ -2033,6 +2034,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private inboxWrites: Set<string> = new Set();
   readonly inboxTaskWrites: Set<string> = new Set<string>();
   readonly inboxReplies: Map<string, string[]> = new Map<string, string[]>();
+  private sessionBlobCache: SessionBlobCache = new SessionBlobCache();
   private sessionBlobInFlight: Map<string, Promise<string>> = new Map();
   private hydratingEntries: Set<string> = new Set();
   private hostLoadWatchCounts: Map<string, number> = new Map();
@@ -2041,6 +2043,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   deviceJoins: DeviceJoinNotice[] = [];
   private readonly recentJoins = new DeviceJoins();
   private joinTimer: number = -1;
+  private deviceJoinsViewing: boolean = false;
   private readonly pairingQueue: PairingRequestQueue = new PairingRequestQueue();
   private pairingExpiryTimer: number = -1;
   private hostDeviceIds: Map<string, string> = new Map();
@@ -13089,6 +13092,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.knownDraftIds.delete(fullSessionId);
     this.coordDraftsLoaded.delete(fullSessionId);
     if (!removingHost) void this.drafts.discard(fullSessionId);
+    this.dropSessionBlobs(`${fullSessionId}:`);
     this.sessionIssues.delete(fullSessionId);
     if (fullSessionId === this.activeSessionId) {
       this.activeDraft.text = '';
@@ -13979,6 +13983,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.fleetInBatchHosts.clear();
     }
     this.foreground = foreground;
+    this.publishDeviceJoins();
     if (returning) this.hostUpdatesRevision++;
     // A QR scan can background the input sheet. Leaving during review or pairing cancels it.
     if (!foreground && (this.pairing.step === 'review' || this.pairing.step === 'resolving' ||
@@ -16761,12 +16766,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return meta;
   }
 
+  setDeviceJoinsViewing(viewing: boolean): void {
+    if (this.deviceJoinsViewing === viewing) return;
+    this.deviceJoinsViewing = viewing;
+    this.publishDeviceJoins();
+  }
+
   private publishDeviceJoins(): void {
     clearTimeout(this.joinTimer);
-    this.deviceJoins = this.desktopLocked ? [] : this.recentJoins.recent();
+    const now = Date.now();
+    this.recentJoins.setDisplayActive(this.deviceJoinsViewing && !this.desktopLocked && this.foreground, now);
+    const knownHosts: DeviceJoinHost[] = this.hosts.map((host: HostSummary): DeviceJoinHost => ({
+      hostId: host.id,
+      hostName: host.name,
+      platform: host.platform,
+    }));
+    this.deviceJoins = this.desktopLocked ? [] : this.recentJoins.recent(now, knownHosts);
     const expiry = this.recentJoins.nextExpiry();
     if (expiry !== undefined && !this.desktopLocked) {
-      this.joinTimer = setTimeout((): void => this.publishDeviceJoins(), Math.max(1, expiry - Date.now()));
+      this.joinTimer = setTimeout((): void => this.publishDeviceJoins(), Math.max(1, expiry - now));
     }
   }
 
@@ -18005,11 +18023,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const liveLink = this.connections.get(host.id);
     const nextConnGen = liveLink?.connectionGeneration ?? 0;
     this.subscriptionInbox?.welcome(host.id, nextConnGen, resumed);
+    const nextGitGen = liveLink?.welcomeGeneration ?? nextConnGen;
     const previous = this.gitWatchConnections.get(host.id);
-    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextConnGen;
+    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextGitGen;
     if (restoreGit) {
       this.disconnectGitWatches(host.id);
-      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextConnGen });
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextGitGen });
     }
     if (!resumed) this.appIssues = recordDropKey(this.appIssues, host.id);
     const wasOnline = this.hostOnline(host.id);
@@ -18744,7 +18763,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.shareArtifactTitles();
     this.sessionViewers = recordDropPrefix(this.sessionViewers, hostId + '/');
     this.appIssues = recordDropKey(this.appIssues, hostId);
-    this.sessionBlobsByKey = recordDropPrefix(this.sessionBlobsByKey, hostId + '/');
+    this.dropSessionBlobs(hostId + '/');
     this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, hostId);
     this.attentionEventHosts.delete(hostId);
     this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, hostId + '\n');
@@ -18932,8 +18951,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // ==================================================================  // HM-6 Wire Protocol (image-refs / tool-digests) & Host Admin Suite Methods
   // ==================================================================
+  private dropSessionBlobs(prefix: string): void {
+    this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+    this.sessionBlobInFlight.forEach((_: Promise<string>, key: string): void => {
+      if (key.startsWith(prefix)) this.sessionBlobInFlight.delete(key);
+    });
+    const result = this.sessionBlobCache.dropPrefix(prefix);
+    if (result.changed) {
+      this.sessionBlobsByKey = result.snapshot;
+      this.sessionBlobsRevision++;
+    }
+  }
+
   sessionBlobUrl(fullSessionId: string, hash: string): string | undefined {
-    return this.sessionBlobsByKey[`${fullSessionId}:${hash}`];
+    const key = `${fullSessionId}:${hash}`;
+    const url = this.sessionBlobsByKey[key];
+    if (url !== undefined) {
+      this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+      this.sessionBlobCache.touch(key);
+    }
+    return url;
   }
 
   /** One read at a time for each picture, whoever asks for it meanwhile. */
@@ -18941,17 +18978,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (hash.length === 0) return Promise.resolve('');
     const key = `${fullSessionId}:${hash}`;
     const existing = this.sessionBlobsByKey[key];
-    if (existing !== undefined && existing.length > 0) return Promise.resolve(existing);
+    if (existing !== undefined && existing.length > 0) {
+      this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+      this.sessionBlobCache.touch(key);
+      return Promise.resolve(existing);
+    }
     const underWay = this.sessionBlobInFlight.get(key);
     if (underWay !== undefined) return underWay;
-    const reading = this.readSessionBlob(fullSessionId, hash).then((url: string): string => {
-      if (url.length > 0) {
-        this.sessionBlobsByKey = recordSet(this.sessionBlobsByKey, key, url);
+    let reading: Promise<string> | undefined = undefined;
+    reading = this.readSessionBlob(fullSessionId, hash).then((url: string): string => {
+      if (url.length > 0 && reading !== undefined && this.sessionBlobInFlight.get(key) === reading) {
+        this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+        const protectedPrefix = this.activeSessionId !== null && this.activeSessionId.length > 0
+          ? `${this.activeSessionId}:` : undefined;
+        this.sessionBlobsByKey = this.sessionBlobCache.set(key, url, protectedPrefix);
         this.sessionBlobsRevision++;
       }
       return url;
     }).catch((): string => '').finally((): void => {
-      this.sessionBlobInFlight.delete(key);
+      if (reading !== undefined && this.sessionBlobInFlight.get(key) === reading) {
+        this.sessionBlobInFlight.delete(key);
+      }
     });
     this.sessionBlobInFlight.set(key, reading);
     return reading;
