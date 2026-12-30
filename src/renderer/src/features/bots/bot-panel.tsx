@@ -45,6 +45,8 @@ import { useTranslation } from 'react-i18next'
 import { i18n } from '@renderer/lib/i18n'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  botDeliveryCanAct,
+  botDeliveryHasPr,
   botDeliveryMerged,
   botDeliveryPr,
   type BotDelivery,
@@ -620,6 +622,13 @@ export const BotProfileColumn = memo(function BotProfileColumn({
       }}
       onDrop={(event) => void handleSpaceDrop(event)}
     >
+      {!floating && (
+        <div
+          aria-hidden="true"
+          data-kettu-region="topbar"
+          className="kbp-drag-bar app-region-drag"
+        />
+      )}
       <div className="kbp-tools app-region-no-drag">
         <Tooltip>
           <TooltipTrigger
@@ -675,10 +684,10 @@ export const BotProfileColumn = memo(function BotProfileColumn({
                 />
               ) : (
                 <>
-                  <div className="kbp-subhead app-region-no-drag">
+                  <div className="kbp-subhead">
                     <button
                       type="button"
-                      className="kbp-subhead__back"
+                      className="kbp-subhead__back app-region-no-drag"
                       onClick={() => setTasksPage({ kind: 'list' })}
                     >
                       <Glyph icon={ArrowLeft01Icon} size={14} />
@@ -1955,14 +1964,18 @@ export function TaskRow({
         {!offline &&
           (choosing ? (
             <>
-              {request.delivery?.base && (
+              {(request.delivery?.base || botDeliveryHasPr(request.delivery)) && (
                 <DeliveryMergeButton
                   type="button"
                   size="xs"
                   disabled={busy}
                   onClick={() => actions.deliver(request, 'merge')}
-                  base={request.delivery.base}
-                  label={t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })}
+                  base={request.delivery?.base ?? null}
+                  label={
+                    request.delivery?.base
+                      ? t('delivery.merge', { base: deliveryBaseName(request.delivery.base) })
+                      : t('delivery.mergeAny')
+                  }
                 />
               )}
               <Button
@@ -2208,6 +2221,11 @@ export function TaskRow({
   if (status === 'delivered') {
     tile = <Glyph icon={CheckmarkCircle02Icon} size={15.5} />
     tileTone = 'done'
+    // yuyu: a PR may have closed since the chat summary. Keep retries off the attention list.
+    const retryPr =
+      request.delivery?.passedInChat &&
+      botDeliveryHasPr(request.delivery) &&
+      botDeliveryCanAct(request.delivery)
     when = endTime(request.endedAt ?? request.updatedAt, now, t)
     endNode = <span>{when}</span>
     const lead = deliveryLeadDesc(outcome, request, t)
@@ -2233,6 +2251,17 @@ export function TaskRow({
     )
     quickActs = (
       <>
+        {!offline && retryPr && (
+          <button
+            type="button"
+            className="kbp-q2a"
+            disabled={busy}
+            onClick={() => actions.deliver(request, 'push_pr')}
+          >
+            <Glyph icon={Upload01Icon} size={12} />
+            <span>{t('delivery.pushPr')}</span>
+          </button>
+        )}
         <button type="button" className="kbp-q2a" onClick={onOpen}>
           <Glyph icon={InformationCircleIcon} size={12} />
           <span>{t('tasks.detailShort')}</span>
@@ -2460,20 +2489,23 @@ function deliverySteps(delivery: BotDelivery, project: string, t: T): TimelineSt
   const steps = delivery.steps.filter((step) => step.kind !== 'cleanup')
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
-  const passed = delivery.passedAt !== undefined && !discarded && !merged
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !discarded && !merged
+  const triaging = delivery.triaging === true && !discarded && !merged && !passed
   const pr = botDeliveryPr(delivery)
   out.push({
     state: discarded
       ? 'bad'
       : passed
         ? 'done'
-        : steps.some((step) => step.state === 'failed')
-          ? 'bad'
-          : steps.length > 0 && steps.every((step) => step.state === 'done')
-            ? 'done'
-            : steps.some((step) => step.state === 'running')
-              ? 'run'
-              : 'todo',
+        : triaging
+          ? 'run'
+          : steps.some((step) => step.state === 'failed')
+            ? 'bad'
+            : steps.length > 0 && steps.every((step) => step.state === 'done')
+              ? 'done'
+              : steps.some((step) => step.state === 'running')
+                ? 'run'
+                : 'todo',
     title: t('tasks.steps.deliver'),
     detail: discarded
       ? t('delivery.outcome.discarded')
@@ -3041,8 +3073,8 @@ function TaskDetail({
 
   return (
     <div className="kbp-td-shell">
-      <div className="kbp-subhead app-region-no-drag">
-        <button type="button" className="kbp-subhead__back" onClick={onBack}>
+      <div className="kbp-subhead">
+        <button type="button" className="kbp-subhead__back app-region-no-drag" onClick={onBack}>
           <Glyph icon={ArrowLeft01Icon} size={14} />
           <span>{t('panel.tasks')}</span>
         </button>
@@ -3209,8 +3241,8 @@ function WorkflowDetail({
   if (!task) {
     return (
       <div className="kbp-td-shell">
-        <div className="kbp-subhead app-region-no-drag">
-          <button type="button" className="kbp-subhead__back" onClick={onBack}>
+        <div className="kbp-subhead">
+          <button type="button" className="kbp-subhead__back app-region-no-drag" onClick={onBack}>
             <Glyph icon={ArrowLeft01Icon} size={14} />
             <span>{t('panel.tasks')}</span>
           </button>
@@ -3240,8 +3272,8 @@ function WorkflowDetail({
 
   return (
     <div className="kbp-td-shell">
-      <div className="kbp-subhead app-region-no-drag">
-        <button type="button" className="kbp-subhead__back" onClick={onBack}>
+      <div className="kbp-subhead">
+        <button type="button" className="kbp-subhead__back app-region-no-drag" onClick={onBack}>
           <Glyph icon={ArrowLeft01Icon} size={14} />
           <span>{t('panel.tasks')}</span>
         </button>

@@ -81,6 +81,8 @@ export struct YuyuLibraryRoute {
   onCreate: () => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onOpenArtifacts: (destination: ArtifactDestination, hostId?: string, project?: string) => void = () => {};
+  onOpenRoutines: () => void = () => {};
+  onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenTasks: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onTaskActions: (hostId: string, taskId: string) => void = () => {};
@@ -470,6 +472,7 @@ export struct YuyuLibraryRoute {
         onBack: this.onBack, onCreate: this.onCreate, restoration: this.restoration,
         onAddComputer: (revision: number): void => this.addComputer(revision),
         onOpenArtifact: this.onOpenArtifact, onOpenArtifacts: this.onOpenArtifacts, onOpenTasks: this.onOpenTasks,
+        onOpenRoutines: this.onOpenRoutines, onOpenRoutine: this.onOpenRoutine,
         onOpenTask: this.onOpenTask, onTaskActions: this.onTaskActions,
         onRetryStep: (id: string, task: string, step: string): void => this.offerRetry(id, task, step),
         onOpenMarket: this.onOpenMarket, onMarketItem: this.onMarketItem,

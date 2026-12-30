@@ -23,9 +23,14 @@ export function isSessionOverlayOpen(container?: HTMLElement | null): boolean {
   if (useViewStore.getState().sidebarDrawer) return true
   if (container && isOutOfReach(container)) return true
   if (document.querySelector(SHELL_OVERLAY_SELECTOR) !== null) return true
+  return hasAriaOverlay()
+}
+
+/** A popover can handle its own keys, but never through another open overlay. */
+export function hasAriaOverlay(except?: HTMLElement): boolean {
   const candidates = [
     ...document.querySelectorAll<HTMLElement>(ARIA_OVERLAY_SELECTOR),
     ...(queryProtectedOverlayLayers(ARIA_OVERLAY_SELECTOR) as HTMLElement[]),
   ]
-  return candidates.some((el) => !isOutOfReach(el) && isElementVisible(el))
+  return candidates.some((el) => el !== except && !isOutOfReach(el) && isElementVisible(el))
 }

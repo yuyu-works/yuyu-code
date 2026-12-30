@@ -39,6 +39,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t, tYuyu } from '../i18n'
 import { avatarFiles } from './avatar-files'
+import { deliveryEndTriage } from './delivery'
 import { saveBotPatch } from './bot-write'
 import { MoveWithdrawals, validMoveId, type Withdrawal } from './move-withdrawals'
 import type { BotChannelManager } from './channels/manager'
@@ -88,6 +89,8 @@ const READS_AGENT_SINCE: Partial<Record<HarnessId, string>> = {
 // A cancelled attempt is stopped by the sending computer, even after its Bot moves.
 function movedRequest(request: BotRequest): BotRequest {
   const copy = { ...request }
+  // The chat and its pending report stay on the sending computer.
+  if (copy.delivery) copy.delivery = deliveryEndTriage(copy.delivery)
   delete copy.pendingRemoteStop
   delete copy.remoteDispatchPending
   return copy
@@ -261,6 +264,17 @@ export class BotMoves {
     if (!bot || this.isMoving(botId) || bot.relocatedTo?.leaving) {
       throw new HostError('conflict', tYuyu('botMoveBusy'))
     }
+  }
+
+  /** Relocation leaves the old chats open, but may pause dispatch during preparation. */
+  dispatchBot(botId: string, source?: BotRequest['source']): Bot {
+    const bot = this.host.bots.get(botId)
+    if (!bot) throw notFound(`Bot ${botId} not found`)
+    this.assertCanStart(botId, source)
+    if (bot.paused || bot.relocatedTo) {
+      throw new HostError('conflict', `Bot "${bot.name}" is paused. Resume it before dispatching.`)
+    }
+    return bot
   }
 
   assertChatOpen(botId: string, release: () => void): void {

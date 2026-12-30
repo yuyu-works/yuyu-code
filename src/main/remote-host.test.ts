@@ -72,7 +72,7 @@ class FakeUtilityHost {
 
   start(): void {
     this.state = 'ready'
-    this.init = this.config.initMessage()
+    this.init = this.config.initMessage(0, false)
     fakeHosts.onStart?.(this)
   }
 
@@ -547,7 +547,10 @@ describe('RemoteHost liveActivity lifecycle', () => {
       const child = fakeHosts.instances.at(-1)!
       host.setLiveActivity(activity)
       expect(child.posted.at(-1)).toMatchObject({ activity: { limit: null } })
-      expect(child.config.initMessage()).toMatchObject({ account, liveActivity: { limit: null } })
+      expect(child.config.initMessage(0, false)).toMatchObject({
+        account,
+        liveActivity: { limit: null },
+      })
 
       const limit = {
         ...activity.limit,
@@ -560,7 +563,7 @@ describe('RemoteHost liveActivity lifecycle', () => {
         ...activity,
         limit: { ...limit, pausedSessions: 3, pauseTimes: [900, 1100, 1300] },
       })
-      expect(child.config.initMessage()).toMatchObject({
+      expect(child.config.initMessage(0, false)).toMatchObject({
         account,
         liveActivity: { limit: { ...limit, pausedSessions: 2, pauseTimes: [1100, 1300] } },
       })
@@ -590,11 +593,11 @@ describe('RemoteHost liveActivity lifecycle', () => {
       },
     }
     host.setLiveActivity(activity)
-    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: activity })
+    expect(child.config.initMessage(0, false)).toMatchObject({ account, liveActivity: activity })
     account = 'two'
     host.accountChanged()
     const safe = { ...activity, limit: null }
-    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: safe })
+    expect(child.config.initMessage(0, false)).toMatchObject({ account, liveActivity: safe })
     // An unrelated host update can repeat the same pause after the restart.
     host.setLiveActivity(activity)
     expect(child.posted.at(-1)).toEqual({ type: 'remote-host:live-activity', activity: safe })
@@ -1746,7 +1749,11 @@ describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => 
     expect(transferred1.received).toEqual([
       {
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       },
     ])
 
@@ -1766,7 +1773,11 @@ describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => 
     expect(transferred2.received).toEqual([
       {
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       },
     ])
 

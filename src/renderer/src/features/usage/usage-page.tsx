@@ -2042,7 +2042,7 @@ function Body({
         rangeLabel={rangeText(shownDays.from, shownDays.to)}
       />
       <CardSlot slot="usage.card" card="k-u-card" />
-      <Footnote page={page} agent={agent} unpriced={unpricedTokensOf(everyFact.parts)} />
+      <Footnote page={page} agent={agent} parts={everyFact.parts} />
     </div>
   )
 }
@@ -2091,21 +2091,19 @@ function zoneName(language: string, at: number): string {
   return parts.find((part) => part.type === 'timeZoneName')?.value ?? ''
 }
 
-/**
- * What the numbers rest on: the price list and the tokens it has no price for, then where each
- * agent's usage is counted from and the time zone the days and hours are in.
- */
+/** Footnote naming the price list, excluded unpriced/unknown items, log sources, and time zone. */
 function Footnote({
   page,
   agent,
-  unpriced,
+  parts,
 }: {
   page: PageData
   agent: AgentFilter
-  unpriced: number
+  parts: TokenParts
 }) {
   const { t, i18n } = useTranslation('usage')
   const tokenUnit = useTokenUnit()
+  const unpriced = unpricedTokensOf(parts)
   const list = new Intl.ListFormat(i18n.language, { type: 'conjunction' })
   const bySource = new Map<UsageSource, AgentId[]>()
   for (const [id, source] of Object.entries(page.summary.sources) as [AgentId, UsageSource][]) {
@@ -2125,6 +2123,8 @@ function Footnote({
       <span>
         {t('foot.prices', { date: priceDate(page.summary.pricesAsOf, i18n.language) })}
         {unpriced > 0 && ` · ${t('foot.unpriced', { tokens: tokens(unpriced, tokenUnit) })}`}
+        {(parts.unknownRequests ?? 0) > 0 &&
+          ` · ${t('foot.unknown', { count: parts.unknownRequests })}`}
       </span>
       <span className="k-u-note__end" title={zone}>
         {[...sources, t('foot.zone', { zone: zoneName(i18n.language, page.today) })].join(' · ')}

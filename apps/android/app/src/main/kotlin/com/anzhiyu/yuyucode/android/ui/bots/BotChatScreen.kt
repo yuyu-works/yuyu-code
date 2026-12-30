@@ -1946,13 +1946,21 @@ fun BotChatScreen(
                                 isArchived = false,
                             )
                         }
+                        val botMediaProjectPath = sessionState.sessionView?.projectPath.orEmpty()
                         val openImage: (ConversationImage, ByteArray?) -> Unit = { picked, preloadedBytes ->
                             viewingImages = buildViewerGallery(
                                 entries = sessionState.entries,
                                 expandedTools = expandedTools,
                                 picked = picked,
                                 preloadedFullBytes = preloadedBytes,
-                                loadBytes = { item -> loadConversationImageBytes(host, activeSid, item) },
+                                loadBytes = { item ->
+                                    loadConversationImageBytes(
+                                        host = host,
+                                        sessionId = activeSid,
+                                        image = item,
+                                        projectPath = botMediaProjectPath,
+                                    )
+                                },
                             )
                         }
                         LazyColumn(
@@ -2154,6 +2162,7 @@ fun BotChatScreen(
                                             onAnnotated = { app.showToast(YuyuStrings.t("Added to composer")) },
                                             onAskSideChat = if (sideChat == null) null else ::showSideQuestion,
                                             showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
+                                            projectPath = botMediaProjectPath,
                                         )
 
                                         is ThreadEntry.BotDispatch -> BotDispatchCard(
@@ -2828,20 +2837,16 @@ fun BotChatScreen(
                             WaitingBelowChip(
                                 direction = active.direction,
                                 onClick = {
-                                    val target = active.target
-                                    if (target != null) {
-                                        val dockIdx = dockMainPendingRequests.indexOfFirst { it.id == target.entryId }
-                                        if (dockIdx >= 0) {
-                                            sessionModel?.setActiveRequestIndex(dockIdx)
-                                        }
-                                        jumpToWaitingCard(
-                                            lazyIndex = target.lazyListIndex,
-                                            entryId = target.entryId,
-                                            animated = true,
-                                        )
-                                    } else {
-                                        jumpToBottom(animated = true)
-                                    }
+                                    val id = active.target?.entryId
+                                    onNavigate(
+                                        AppRoute.OverviewDetail(
+                                            host.id,
+                                            id?.let { "request:$it" }
+                                                ?: mainSessionId?.let { "session:$it" }
+                                                ?: "bot:$botId",
+                                            mainSessionId,
+                                        ),
+                                    )
                                 },
                             )
                         }
@@ -3287,6 +3292,10 @@ fun BotChatScreen(
             sessionId = sessionModel.ref.sessionId,
             sideChat = sideChat,
             initialQuote = sideQuote,
+            projectPath = sessionState?.sessionView?.projectPath.orEmpty(),
+            projectRoots = emptyList(),
+            isOnline = isOnline,
+            onOpenGallery = { viewingImages = it },
             onLinkClick = { url ->
                 showSideChat = false
                 handleBotLink(url)

@@ -135,6 +135,7 @@ export interface Attention extends NotificationTemplates {
   items?: ExpiryItem[]
   expiry?: ExpiryEvent
   sessionId?: string
+  sideSessionId?: string
   agentId?: string
   /** Number of modified files on turn completion for mobile subtitles. */
   changedFiles?: number
@@ -148,6 +149,8 @@ export interface Attention extends NotificationTemplates {
   limitKey?: string
   /** A session's reminder came due: told as a request that waits is, until it is handled. */
   reminder?: boolean
+  /** Inbox summary item opened when tapping an auto-archive completion notification. */
+  inboxItemId?: string
   title: string
   body: string
   /** What the title and body are made of. */
@@ -419,7 +422,7 @@ const subjectOf = (attention: Attention): string => {
   if (attention.kind === 'routine-paused') return `routines:${attention.agentId}`
   if (attention.kind === 'plan-limit') return `limit:${attention.limitKey ?? attention.agentId}`
   if (attention.reminder) return reminderSubject(attention.sessionId!)
-  return attention.sessionId!
+  return attention.sideSessionId ?? attention.sessionId!
 }
 
 function wants(choices: NotificationChoices, attention: Attention): boolean {
@@ -442,11 +445,13 @@ function wants(choices: NotificationChoices, attention: Attention): boolean {
 }
 
 function pushEvent(attention: Attention): PushEvent {
+  const side = attention.sideSessionId ? { sideSessionId: attention.sideSessionId } : {}
   switch (attention.kind) {
     case 'permission':
       return {
         kind: 'permission',
         sessionId: attention.sessionId!,
+        ...side,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.requestId ? { requestId: attention.requestId } : {}),
         ...(attention.actions ? { actions: attention.actions } : {}),
@@ -458,6 +463,7 @@ function pushEvent(attention: Attention): PushEvent {
       return {
         kind: 'turn-ended',
         sessionId: attention.sessionId!,
+        ...side,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
         ...(attention.changedFiles ? { changedFiles: attention.changedFiles } : {}),
         ...(attention.botId ? { botId: attention.botId } : {}),
@@ -470,17 +476,20 @@ function pushEvent(attention: Attention): PushEvent {
           ? { primaryDeliverable: attention.primaryDeliverable }
           : {}),
         ...(attention.parts ? { parts: attention.parts } : {}),
+        ...(attention.inboxItemId ? { inboxItemId: attention.inboxItemId } : {}),
       }
     case 'error':
       return {
         kind: 'error',
         sessionId: attention.sessionId!,
+        ...side,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
       }
     case 'routine-ended':
       return {
         kind: 'routine-ended',
         sessionId: attention.sessionId!,
+        ...side,
         ...(attention.agentId ? { agentId: attention.agentId } : {}),
       }
     case 'routine-paused':
@@ -727,7 +736,7 @@ export class Notifier {
         )
       }
       if (event.kind === 'permission') {
-        const ids = this.waiting.get(event.sessionId)
+        const ids = this.waiting.get(event.sideSessionId ?? event.sessionId)
         if (!ids) return false
         return event.requestId === undefined || ids.has(event.requestId)
       }
@@ -921,7 +930,7 @@ export class Notifier {
     ) {
       return true
     }
-    const { sessionId } = attention
+    const sessionId = attention.sideSessionId ?? attention.sessionId
     if (sessionId === undefined) return false
     if (
       attention.devices.some((deviceId) =>
@@ -988,7 +997,7 @@ export class Notifier {
       // Agent-host `front.devices` stays populated while a backgrounded mobile session
       // waits to resume, so only suppress on it when the device is actually foregrounded.
       if (attention.devices.includes(device.id) && this.options.foreground?.(device.id)) return
-      if (this.options.showing(device.id, sessionId)) return
+      if (this.options.showing(device.id, attention.sideSessionId ?? sessionId)) return
     }
     const key = `${device.id}\n${subject}`
     const queued = this.queued.get(key)
@@ -1143,7 +1152,8 @@ export class Notifier {
     const device = this.options.devices().find((entry) => entry.id === deviceId)
     if (!device || !reachable(device.push) || this.held(device.push.choices)) return
     if (this.options.notifiesItself?.(deviceId)) return
-    if (attention.sessionId !== undefined && this.options.showing(deviceId, attention.sessionId)) {
+    const sessionId = attention.sideSessionId ?? attention.sessionId
+    if (sessionId !== undefined && this.options.showing(deviceId, sessionId)) {
       return
     }
     if (!this.applies(subject, attention)) return
@@ -1183,7 +1193,7 @@ export class Notifier {
   }
 
   private stillWaiting(attention: Attention): boolean {
-    const ids = this.waiting.get(attention.sessionId!)
+    const ids = this.waiting.get(attention.sideSessionId ?? attention.sessionId!)
     if (!ids) return false
     // A routine's request names none: its session waiting is enough.
     return attention.requestId === undefined || ids.has(attention.requestId)

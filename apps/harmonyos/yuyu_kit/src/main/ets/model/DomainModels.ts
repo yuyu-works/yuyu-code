@@ -387,7 +387,22 @@ export interface SessionActivity {
   toolKind: string;
 }
 
+export interface SessionAutoArchived {
+  at: number;
+  inboxItemId?: string;
+}
+
+export function parseSessionAutoArchived(raw: Object | null | undefined): SessionAutoArchived | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const marker = raw as Record<string, Object>;
+  if (typeof marker.at !== 'number' || !Number.isFinite(marker.at)) return undefined;
+  const result: SessionAutoArchived = { at: marker.at };
+  if (typeof marker.inboxItemId === 'string') result.inboxItemId = marker.inboxItemId;
+  return result;
+}
+
 export interface SessionSummary {
+  autoArchived?: SessionAutoArchived;
   id: string;
   hostId: string;
   hostName: string;
@@ -511,6 +526,10 @@ export interface McpToolRef {
 }
 
 export interface PermissionRequest {
+  /** Any clipped content or locations must be reviewed on the computer. */
+  clippedDetails?: string[];
+  /** The user's rules require a separate review for this call. */
+  mustAsk?: boolean;
   requestId: string;
   sessionId: string;
   actionKind: 'execute' | 'edit' | 'review';
@@ -793,6 +812,50 @@ export interface SubagentEntryInfo {
   title?: string;
 }
 
+export type CompactionStatus = 'in_progress' | 'completed' | 'failed' | 'cancelled';
+
+export interface CompactionEntry {
+  status: CompactionStatus;
+  /** What triggered compaction (`'idle' | 'threshold' | 'user'`), or undefined when absent. */
+  trigger?: string;
+}
+
+export type CompactionLabelKey =
+  | 'inProgress'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'inProgressIdle'
+  | 'completedIdle'
+  | 'failedIdle'
+  | 'cancelledIdle'
+  | 'inProgressThreshold'
+  | 'completedThreshold'
+  | 'failedThreshold'
+  | 'cancelledThreshold'
+  | 'completedByUser';
+
+/** Picks the localized compaction label key from status and optional trigger; unknown triggers fall back to generic status. */
+export function compactionLabelKey(status: CompactionStatus, trigger?: string): CompactionLabelKey {
+  if (trigger === 'idle') {
+    if (status === 'in_progress') return 'inProgressIdle';
+    if (status === 'failed') return 'failedIdle';
+    if (status === 'cancelled') return 'cancelledIdle';
+    return 'completedIdle';
+  }
+  if (trigger === 'threshold') {
+    if (status === 'in_progress') return 'inProgressThreshold';
+    if (status === 'failed') return 'failedThreshold';
+    if (status === 'cancelled') return 'cancelledThreshold';
+    return 'completedThreshold';
+  }
+  if (trigger === 'user' && status === 'completed') return 'completedByUser';
+  if (status === 'in_progress') return 'inProgress';
+  if (status === 'failed') return 'failed';
+  if (status === 'cancelled') return 'cancelled';
+  return 'completed';
+}
+
 export interface ThreadEntry {
   id: string;
   renderId?: string;
@@ -835,6 +898,7 @@ export interface ThreadEntry {
   question?: AgentQuestion;
   planSteps?: PlanStep[];
   planApproved?: boolean;
+  compaction?: CompactionEntry;
   subagent?: SubagentEntryInfo;
   deviceAccess?: DeviceAccessEntry;
   projectMcp?: ProjectMcpEntry;

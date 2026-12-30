@@ -2,10 +2,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RelayProblem } from '@shared/remote/hosts'
-import { FakeRelays } from '@shared/remote/fake-relay'
+import { FakeRelays, FakeSocket } from '@shared/remote/fake-relay'
 import type { HostRelay } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
-import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
+import { importRelayKey, newRelaySeed, RELAY_CLOSE, relayHostId } from '@shared/remote/relay'
 
 vi.mock('./config', () => ({
   relayUrl: 'https://relay.kettu.sh',
@@ -112,6 +112,71 @@ describe('hosted relayDial when signed out', () => {
 })
 
 describe('prioritizeRelays for discovery and code pairing', () => {
+  it.each([
+    { first: 0, expected: 'unreachable' },
+    { first: RELAY_CLOSE.tooMany, expected: null },
+    { first: RELAY_CLOSE.timeout, expected: null },
+    { first: RELAY_CLOSE.offline, expected: 'host_offline' },
+  ])('adds fresh routes after a pairing miss ($first)', async ({ first, expected }) => {
+    const loaded = Promise.withResolvers<void>()
+    const opened: string[] = []
+    class PairingSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url)
+        const main = new URL(url).hostname === 'relay.kettu.sh'
+        opened.push(new URL(url).hostname)
+        this.onSend = () => (main ? this.closed(first) : this.receive('{"type":"joined"}'))
+        queueMicrotask(() => {
+          if (main ? !first : expected !== null) this.closed(1006)
+          else this.opened()
+        })
+      }
+    }
+    vi.stubGlobal('WebSocket', PairingSocket)
+    const missed = vi.fn()
+    const available = [{ url: MAIN }]
+    const regions: DialRegions = {
+      endpoints: () => available,
+      dialed: () => {},
+      drained: () => {},
+    }
+    const dial = relayDial(
+      { id: 'host-1', urls: [MAIN], groups: ['official', 'community'] },
+      async () => 'token',
+      missed,
+      regions,
+      undefined,
+      loaded.promise,
+    )
+    const result = dial().then(
+      (transport) => transport.close(),
+      (error: unknown) => error,
+    )
+    await vi.waitFor(() => expect(opened).toEqual(['relay.kettu.sh']))
+    available.push({ url: 'https://sg.relay.kettu.sh' })
+    loaded.resolve()
+    if (expected === null) expect(await result).toBeUndefined()
+    else expect(await result).toBeInstanceOf(RelayMiss)
+    expect(missed.mock.calls).toEqual([[expected]])
+    expect(opened).toEqual(['relay.kettu.sh', 'sg.relay.kettu.sh'])
+  })
+
+  it('does not join after a pending ticket outlives the connection attempt', async () => {
+    const ticket = Promise.withResolvers<string>()
+    const attempt = new AbortController()
+    const endpoints = vi.fn(() => [{ url: MAIN }])
+    const dial = relayDial({ id: 'host-1', urls: [MAIN] }, () => ticket.promise, vi.fn(), {
+      endpoints,
+      dialed: vi.fn(),
+      drained: vi.fn(),
+    })
+    const result = dial(attempt.signal)
+    attempt.abort()
+    ticket.resolve('token')
+    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    expect(endpoints).not.toHaveBeenCalled()
+  })
+
   it('places confirmed host relays before speculative cold-start regions while preserving relative order', () => {
     const COLD_A = 'https://la-1.o.relay.kettu.sh:24443'
     const COLD_B = 'https://hk-1.o.relay.kettu.sh:24443'

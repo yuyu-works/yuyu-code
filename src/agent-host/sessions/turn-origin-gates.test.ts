@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { ANTIGRAVITY_FULL_ACCESS } from '@shared/agents'
 import type { BotGrantLevel } from '@shared/bots'
+import type { RoutineRun } from '@shared/routines'
 import type { SwarmMemberState, SwarmSnapshot } from '@shared/swarm'
 import type {
   BackgroundTaskView,
@@ -21,8 +22,10 @@ import { TURN_SOURCES } from '@shared/turn-origin'
 import type { AgentManager } from '../agents'
 import { AgentRequestError, type PromptBlock, type SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { routineSessions } from '../host/routine-sessions'
 import type { GateAction } from '../permission-gates'
 import type { Projects } from '../projects'
+import type { RoutineSessionHooksRef } from '../routines/hooks'
 import { RoutinesManager } from '../routines/manager'
 import { CREATE_ROUTINE, DELETE_ROUTINE, RoutineTools, UPDATE_ROUTINE } from '../routines/tools'
 import type { ScratchFolders } from '../scratch'
@@ -1414,6 +1417,27 @@ describe('work of a Bot that can do more than the turn that writes to it', () =>
       entry.kind === 'user' ? entry.content.map((part) => (part as { text: string }).text) : [],
     )
 
+  it('keeps full access when reopening Bot work elevated to Kimi auto', async () => {
+    const { sessions } = await setup([
+      work('job', 'default', 'read', {
+        agentId: 'kimi',
+        botWorkScope: { level: 'read', web: true },
+      }),
+    ])
+    const switched = await sessions.switchAgentFromTool('job', { agentId: 'kimi', mode: AUTO })
+    expect(switched.mode?.id).toBe(AUTO)
+    expect(sessions.toolPermission('job')?.level).toBe('read')
+    expect(await sessions.lowerBotWork('job', 'full')).toBe(true)
+    expect(sessions.toolPermission('job')?.level).toBe('full')
+    sessions.shutdown()
+    await sessions.flush()
+
+    const reopened = await setup([])
+    await reopened.sessions.open('job')
+    expect(reopened.target('job')).toBeDefined()
+    expect(reopened.sessions.toolPermission('job')?.level).toBe('full')
+  })
+
   it('goes by what the work was given and the mode it is in, whichever is higher', async () => {
     const lowered = { optionId: 'mode', value: FULL, applied: 'default' }
     const records: [SessionRecord, BotGrantLevel][] = [
@@ -2354,6 +2378,115 @@ describe("the user's own turns in a Routine's session (#10232)", () => {
     await h.say(id)
     expect(owns(h, id)).toBe(false)
     expect(h.toolsChanged).toEqual([])
+  })
+
+  it.each(['cancelled', 'timed_out', 'succeeded', 'stopped while waiting for children'])(
+    'sends the owner prompt once after the run was %s',
+    async (outcome) => {
+      const hooks: RoutineSessionHooksRef = { current: null }
+      const h = await setup([], {}, { routine: hooks })
+      const waiting = outcome === 'stopped while waiting for children'
+      const ended: RoutineRun[] = []
+      let now = Date.UTC(2026, 10, 25, 12)
+      h.connection.cancel = async () => h.end('run', 'cancelled')
+      const routines = new RoutinesManager({
+        userDataPath: dir,
+        file: routinesFile(dir, () => {}),
+        threads: null,
+        sessions: routineSessions(
+          h.sessions,
+          async () => {},
+          () => waiting,
+        ),
+        agents: {
+          limits: () => [],
+          modelOption: () => undefined,
+          readLimits: async () => {},
+          name: () => 'Claude Code',
+        },
+        events: {
+          run: (run) => {
+            if (run.endedAt !== null) ended.push(run)
+          },
+          changed: () => {},
+          removed: () => {},
+          working: () => {},
+          attention: () => {},
+          paused: () => {},
+        },
+        log: () => {},
+        resolveProject: async (folder) => folder,
+        now: () => now,
+      })
+      hooks.current = routines.hooks
+      try {
+        await routines.load()
+        const { id: routineId } = await routines.create({
+          name: 'Daily check',
+          agentId: 'claude-code',
+          projectPath: repo,
+          options: [],
+          prompt: 'Scheduled',
+          trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+          scope: { level: 'read', web: false },
+          allowSubsessions: waiting,
+          timeLimitMinutes: 15,
+          keptRunSessions: 10,
+        })
+        const run = await routines.runNow(routineId)
+        await h.started('run')
+        const id = routines.activeRuns()[0]!.sessionId!
+        await h.sessions.open(id)
+        if (waiting || outcome === 'succeeded') h.end('run')
+        if (waiting) await vi.waitFor(() => expect(routines.waitingForChildren(id)).toBe(true))
+        if (outcome === 'timed_out') {
+          now += 16 * 60_000
+          routines.power('resume')
+        } else if (outcome !== 'succeeded') {
+          await routines.cancelRun(run.id)
+        }
+        await vi.waitFor(() => {
+          expect(ended).toMatchObject([{ id: run.id, status: waiting ? 'cancelled' : outcome }])
+          expect(h.sessions.summary(id).status).toBe('ready')
+        })
+
+        await h.say(id)
+        await vi.waitFor(() => expect(h.given).toHaveLength(2))
+        expect(h.given[0]).toContain('Scheduled')
+        expect(h.given[1]).toContain('Go on')
+        expect(owns(h, id)).toBe(true)
+        h.end('run')
+        await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
+        expect(h.sessions.summary(id).lastTurn?.reason).toBe('end_turn')
+        expect(ended).toHaveLength(1)
+      } finally {
+        await routines.shutdown()
+      }
+    },
+  )
+
+  it('drops a scheduled first prompt if the run stops while its session opens', async () => {
+    const h = await setup([])
+    const controller = new AbortController()
+    const open = h.connection.newSession
+    h.connection.newSession = async () => {
+      const session = await open()
+      controller.abort()
+      return session
+    }
+    await expect(
+      h.sessions.createRun({
+        agentId: 'claude-code',
+        projectPath: repo,
+        options: {},
+        prompt: 'Scheduled',
+        routine: { routineId: 'r-1', runId: 'run-1', trigger: 'schedule', scheduledFor: 1 },
+        scope: { level: 'read', web: false },
+        mode: null,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(h.given).toEqual([])
   })
 
   it.each([

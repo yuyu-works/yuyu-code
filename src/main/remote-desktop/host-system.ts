@@ -2,10 +2,79 @@
 
 import { execFile as nodeExecFile, type ExecFileOptions } from 'node:child_process'
 import { clipboard, powerMonitor, powerSaveBlocker } from 'electron'
+import type { ComputerHold } from '@shared/computer-use'
+import type { ComputerLiveReason } from '@shared/remote/computer-live'
+import type {
+  RemoteDesktopIndicatorState,
+  RemoteDesktopPermissionKind,
+  RemoteDesktopPointerEvent,
+  RemoteDesktopSettings,
+} from '@shared/remote-desktop'
+import type { RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
+import { powerShellScriptArgs } from '@shared/windows-shell'
+import type { NativePluginLogger } from '../native-plugins/host'
 import { resolveWindowsPowerShellPath } from '../windows-locked-files'
 import { ownClipboard } from './clipboard'
-import type { DisplaySleepBlocker } from './display-wake'
-import { isMacScreenLocked } from './screen-lock'
+import type { DisplaySleepBlocker, DisplayStateInspector, DisplayWaker } from './display-wake'
+import type { RemoteDesktopPluginBridge } from './plugin-bridge'
+import { isMacScreenLocked, type ScreenLocker } from './screen-lock'
+
+export interface RemoteDesktopHostServiceDeps {
+  /** False on headless Linux daemons; true on macOS/Windows desktop hosts. */
+  supported: boolean
+  platform?: NodeJS.Platform
+  /** Reads the live `settings.remoteDesktop` slice. */
+  getSettings(): RemoteDesktopSettings
+  /** Reads the live `settings.computerUse.enabled` switch (defaults to true when omitted). */
+  getComputerUseEnabled?: () => boolean
+  hasAccessibility?(): boolean
+  hasScreenRecording?(): boolean | Promise<boolean>
+  guidePermission?(
+    first: RemoteDesktopPermissionKind,
+    request: (kind: RemoteDesktopPermissionKind, active?: () => boolean) => Promise<void>,
+    enabled: () => boolean,
+  ): Promise<void>
+  revokeComputerLive?(reason: ComputerLiveReason): void
+  /** Reads the independent local-only `settings.computerUse.allowRemoteAgentAutomation` switch. */
+  getAllowRemoteAgentAutomation?: () => boolean
+  /** Display name of this host for clear cross-host setup/error guidance. */
+  getHostName?: () => string
+  /** Where the program is that captures the screen and sends input; null in a build without it. */
+  program: string | null
+  /** Current Computer Use hold, if an agent turn is actively holding the desktop. */
+  getComputerHold?: () => ComputerHold | null
+  /** Pauses / takes over an active Computer Use session when a human remote controller acts. */
+  pauseComputerUse?: (sessionId: string) => void | Promise<void>
+  /** The cover can outlast the indicator and still needs the stop shortcut. */
+  onIndicatorChange?: (indicator: RemoteDesktopIndicatorState | null, covered: boolean) => void
+  /** Notified right before a remote pointer event is injected into this computer. */
+  onPointerInput?: (event: RemoteDesktopPointerEvent, onPrimaryDisplay: boolean) => void
+  /** This computer's clipboard, where it can be shared. */
+  clipboard?: RemoteDesktopOwnClipboard
+  /** Injectable OS screen lock callback used when `autoLockOnDisconnect` is enabled. */
+  lockScreen?: ScreenLocker
+  /** Whether the OS session is locked now; null when that cannot be told. */
+  isScreenLocked?: () => Promise<boolean | null>
+  /** Injectable macOS display wake callback used when 0 active displays are reported. */
+  wakeDisplay?: DisplayWaker
+  /** Injectable macOS display power-state inspector distinguishing asleep vs headless hosts. */
+  inspectDisplayState?: DisplayStateInspector
+  /** Session-scoped assertion preventing idle display sleep while viewers are actively streaming. */
+  displaySleepBlocker?: DisplaySleepBlocker
+  cleanPrivacyPictures?(): Promise<void>
+  onPrivacyInput?(): void
+  onPrivacyApplied?(): void
+  /** Retry intervals (ms) between `rd.probe` polls after waking a sleeping macOS display. */
+  wakeRetryDelaysMs?: readonly number[]
+  /** Injectable plugin bridge (defaults to `LocalRemoteDesktopPluginBridge`). */
+  bridge?: RemoteDesktopPluginBridge
+  /** Optional override for `caller.kind = 'agent'` on-demand frame capture timeout (tests). */
+  agentFrameTimeoutMs?: number
+  /** Optional override for `caller.kind = 'agent'` idle auto-release timeout (tests). */
+  agentIdleReleaseMs?: number
+  socketDir?: string
+  log?: NativePluginLogger
+}
 
 const WINDOWS_LOCK_PROBE_TIMEOUT_MS = 4_000
 const WINDOWS_LOCK_PROBE_MAX_BUFFER = 256 * 1024
@@ -190,7 +259,7 @@ export async function isWindowsScreenLocked(
     try {
       const { stdout } = await execFileFn(
         powershell,
-        ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_SCREEN_LOCK_PS_SCRIPT],
+        powerShellScriptArgs(WINDOWS_SCREEN_LOCK_PS_SCRIPT),
         {
           timeout: options.timeoutMs ?? WINDOWS_LOCK_PROBE_TIMEOUT_MS,
           windowsHide: true,
@@ -230,17 +299,34 @@ export async function resolveHostScreenLocked(
 ): Promise<boolean | null> {
   const platform = deps.platform ?? process.platform
   if (platform === 'darwin') return (deps.isMacScreenLocked ?? isMacScreenLocked)()
+  if (platform === 'win32') {
+    const direct = await (deps.isWindowsScreenLocked ?? isWindowsScreenLocked)()
+    if (direct !== null) return direct
+  }
   const getIdleState =
     deps.getSystemIdleState ?? ((threshold: number) => powerMonitor.getSystemIdleState(threshold))
   const state = getIdleState(1)
-  if (platform !== 'win32' || state !== 'locked') {
-    return state === 'unknown' ? null : state === 'locked'
-  }
+  return state === 'unknown' ? null : state === 'locked'
+}
+
+/** Frequent status polls skip PowerShell on an active desktop and reuse a recent lock check. */
+export async function pollHostScreenLocked(
+  deps: ResolveHostScreenLockedDeps = {},
+): Promise<boolean | null> {
+  const platform = deps.platform ?? process.platform
+  if (platform !== 'win32') return resolveHostScreenLocked(deps)
+  const getIdleState =
+    deps.getSystemIdleState ?? ((threshold: number) => powerMonitor.getSystemIdleState(threshold))
+  const state = getIdleState(1)
+  if (state !== 'locked') return state === 'unknown' ? null : false
   const probe = deps.isWindowsScreenLocked ?? isWindowsScreenLocked
   const now = performance.now()
   let latest = lockProbes.get(probe)
   if (!latest || now - latest.at >= 15_000) {
-    latest = { at: now, result: probe() }
+    latest = {
+      at: now,
+      result: resolveHostScreenLocked({ ...deps, getSystemIdleState: () => state }),
+    }
     lockProbes.set(probe, latest)
   }
   return (await latest.result) ?? true
@@ -255,7 +341,7 @@ export const hostSystem = {
     stop: (id) => powerSaveBlocker.stop(id),
     isStarted: (id) => powerSaveBlocker.isStarted(id),
   } satisfies DisplaySleepBlocker,
-  isScreenLocked: (): Promise<boolean | null> => resolveHostScreenLocked(),
+  isScreenLocked: (): Promise<boolean | null> => pollHostScreenLocked(),
 }
 
 /** Has `changed` called as the OS session is locked and unlocked. */

@@ -132,6 +132,26 @@ describe('messages over a connection that loses answers', () => {
     vi.unstubAllGlobals()
   })
 
+  it('shares repeated file sends only for the same method', async () => {
+    await open()
+    const { sendMessage } = await import('./sent-messages')
+    hostMock.mockClear()
+    hostMock.mockResolvedValueOnce({ itemId: 'one' }).mockResolvedValueOnce({ itemId: 'two' })
+    const params = {
+      place: 'preview-chat' as const,
+      sessionId: SESSION,
+      content: text('same'),
+      optimistic: false,
+    }
+    const replies = await Promise.all([
+      sendMessage(params),
+      sendMessage({ ...params, method: 'queue-file' }),
+      sendMessage({ ...params, method: 'queue-current' }),
+    ])
+    expect(replies.map((reply) => reply.itemId)).toEqual(['one', 'one', 'two'])
+    expect(hostMock).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps a file note pending until its request receipt arrives', async () => {
     const session = await open()
     const { sendFileSelectionNote } = await import('../features/files/file-note-send')

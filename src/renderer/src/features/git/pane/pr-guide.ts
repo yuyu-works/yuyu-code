@@ -21,6 +21,7 @@ import {
 import {
   clearPartialForFiles,
   collectPartialFileCommits,
+  reconcilePartialSelections,
 } from '@renderer/stores/git-partial-selection'
 import { canScopeGitWrite, pushRequest } from '../sync'
 import {
@@ -130,7 +131,17 @@ export async function runPrGuide({
         return failed('commit', errorMessage(failure))
       }
       if (!isAlive()) return { kind: 'stopped' }
-      const check = checkCommit(selection.ticked, files, selection.leftOut)
+      const reconciled = await reconcilePartialSelections(
+        projectPath,
+        files,
+        selection.ticked.map((file) => file.path),
+      )
+      if (!isAlive()) return { kind: 'stopped' }
+      const leftOutBeforeBranch =
+        reconciled.movedToLeftOut.length > 0
+          ? [...new Set([...selection.leftOut, ...reconciled.movedToLeftOut])]
+          : selection.leftOut
+      const check = checkCommit(selection.ticked, files, leftOutBeforeBranch)
       if (check.kind !== 'ok') return refused(check)
       if (
         collectPartialFileCommits(projectPath, check.paths).length &&
@@ -160,8 +171,21 @@ export async function runPrGuide({
       return isAlive() ? failed('commit', errorMessage(failure)) : { kind: 'stopped' }
     }
     if (!isAlive()) return { kind: 'stopped' }
+    const reconciled = await reconcilePartialSelections(
+      projectPath,
+      files,
+      selection.ticked.map((file) => file.path),
+    )
+    if (!isAlive()) return { kind: 'stopped' }
+    const effectiveSelection =
+      reconciled.movedToLeftOut.length > 0
+        ? {
+            ticked: selection.ticked,
+            leftOut: [...new Set([...selection.leftOut, ...reconciled.movedToLeftOut])],
+          }
+        : selection
     // The switch, a hook or an agent may have changed the files again.
-    const check = checkSelection(selection, files)
+    const check = checkSelection(effectiveSelection, files)
     if (check.kind !== 'ok') return refused(check)
     const { paths } = check
     if (paths.length > 0) {
@@ -183,6 +207,7 @@ export async function runPrGuide({
       } else if (partialFiles.length > 0) {
         refreshFiles(projectPath)
         refreshGitProject(projectPath)
+        await reconcilePartialSelections(projectPath, undefined, paths)
       }
       if (!isAlive()) return { kind: 'stopped' }
       if (!committed) return failed('commit')

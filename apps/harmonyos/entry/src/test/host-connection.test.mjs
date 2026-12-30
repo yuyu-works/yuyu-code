@@ -2548,7 +2548,7 @@ test('the legacy interface also keeps its pairing identity across restarts', asy
   assert.equal(next.store.hostPairingKey(travel.id), identity);
 });
 
-const { buildUnifiedReviewItems, buildOverviewResolvedEntries } = load('components/OverviewReviewTypes.ets', kit);
+const { buildUnifiedReviewItems } = load('components/OverviewReviewTypes.ets', kit);
 
 async function handledRequests(...hosts) {
   const f = pairedFixture(...hosts);
@@ -2565,7 +2565,7 @@ async function handledRequests(...hosts) {
       title: 'Review change', projectName: 'Project', answerLabel: 'Allowed', declined: false, at: 2,
     };
   };
-  f.handled = (id = null) => buildOverviewResolvedEntries(store, id, 'en').map(row => row.hostName);
+  f.handled = (id = null) => store.overviewResolvedRecords.filter(row => !id || row.hostId === id).map(row => row.hostName);
   f.receipts = hosts.map(receipt);
   for (const row of f.receipts) store.recordOverviewResolved(row);
   assert.equal(f.handled().length, hosts.length);

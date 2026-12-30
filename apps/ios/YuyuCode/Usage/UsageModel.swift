@@ -71,9 +71,9 @@ final class UsagePageModel {
   @ObservationIgnored private static var keptRange = UsageRange.days(30)
   @ObservationIgnored private static var keptMetric = UsageMetric.tokens
   @ObservationIgnored private static var keptGroup = UsageGroup.model
-  /// Shared across page visits and sheets so automatic limit refreshes coalesce and stay
-  /// rate-limited per account/agent key, while manual refreshes always run immediately.
-  @ObservationIgnored private static var sharedReads = PlanLimitReadTracker()
+  /// Shared across page visits and windows so automatic limit refreshes coalesce, stay
+  /// rate-limited per account/agent key, and broadcast completion to every active Usage view.
+  @ObservationIgnored private static let sharedReads = PlanLimitReadStore()
 
   private(set) var range: UsageRange
   private(set) var window: UsageWindow?
@@ -103,8 +103,9 @@ final class UsagePageModel {
   private(set) var error: String?
   /// Why a filter was taken off again, for a toast.
   var refusal: String?
-  /// By `PlanCard.readKey`.
-  private(set) var limitReads: [String: LimitRead] = [:]
+  /// By `PlanCard.readKey`. Reads directly from the shared observable store so reopened or
+  /// parallel Usage views always receive completion updates for in-flight refreshes.
+  var limitReads: [String: LimitRead] { Self.sharedReads.states }
   /// Each host's agents with usage, by the host's id.
   private(set) var used: [String: [String]] = [:]
   /// When the newest answer came.
@@ -226,6 +227,8 @@ final class UsagePageModel {
     load()
   }
 
+  /// Clears host-scoped filters when the selected computer scope changes so filters bound to one
+  /// host cannot zero out statistics on another host or drop hosts from All computers.
   func resetFiltersForHostChange() {
     focus = nil
     window = nil
@@ -538,8 +541,6 @@ final class UsagePageModel {
         own.map(\.key) + accounts.map(\.key), force: force, quiet: quiet, bypassCooldown: bypassCooldown))
     own.removeAll { !started.contains($0.key) }
     accounts.removeAll { !started.contains($0.key) }
-    // Marked in one go: each change draws the accounts again.
-    if Self.sharedReads.states != limitReads { limitReads = Self.sharedReads.states }
     guard !own.isEmpty || !accounts.isEmpty else { return }
     await withTaskGroup(of: (String, Bool).self) { group in
       for read in own {
@@ -556,7 +557,6 @@ final class UsagePageModel {
       }
       for await (key, ok) in group {
         Self.sharedReads.finish(key, ok: ok, quiet: quiet, cancelled: Task.isCancelled)
-        if Self.sharedReads.states != limitReads { limitReads = Self.sharedReads.states }
       }
     }
   }

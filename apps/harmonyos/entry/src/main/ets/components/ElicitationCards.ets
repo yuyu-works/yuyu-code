@@ -68,6 +68,7 @@ export interface LinkApproval {
   store: AppStore;
   sessionId: string;
   check: AnswerCheck;
+  pendingRead?: () => Promise<boolean> | undefined;
   visible: () => boolean;
   current: () => boolean;
   finish?: () => void;
@@ -272,6 +273,8 @@ export struct ElicitationCard {
       this.request.requestId === requestId && this.request.elicitation?.url === url && approval.current();
     let outcome: AnswerOutcome | undefined;
     const result = await this.pending.run('open', async (): Promise<void> => {
+      const reading = approval.pendingRead?.();
+      if (reading && (!await reading || !current())) return;
       outcome = await approval.store.resolveLink(approval.sessionId, requestId, opt.optionId, url, approval.check,
         { context, visible: approval.visible });
     }, {
@@ -280,7 +283,7 @@ export struct ElicitationCard {
         if (current()) showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert', 3.0);
       },
     });
-    if (result.status !== 'completed' || !current()) return;
+    if (result.status !== 'completed' || !current() || outcome === undefined) return;
     const decision = evaluateAnswerOutcome(outcome, this.lang);
     if (decision.leaveRequest) approval.finish?.();
     else showAppToast(decision.message, '', undefined, 'alert', 3.0);

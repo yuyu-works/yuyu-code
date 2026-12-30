@@ -15,13 +15,11 @@ import {
   buildAgentInboxLaterParams,
   buildAgentInboxListParams,
   buildAgentInboxMarkReadParams,
-  classifyOverviewDecisionGroup,
   countArchivableAgentInboxReports,
   countUnreadOpenAgentInbox,
   createEmptyAgentInboxState,
   defaultAgentInboxAnswerLabel,
   defaultAgentInboxRenderKind,
-  groupOverviewDecisions,
   groupResolvedByDay,
   homeMessageViewModeOf,
   isArchivableInboxReport,
@@ -37,7 +35,6 @@ import {
   parseAgentInboxItemResult,
   parseAgentInboxListResult,
   removeAgentInboxHost,
-  resolveDefaultOverviewTab,
   homeMessageSecondary,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
@@ -326,14 +323,7 @@ test('multi-host AgentInboxStore isolates hosts, orders deferred items at end, a
   assert.equal(store.getState().loadedHosts['host-2'], undefined);
 });
 
-test('three-tier decision grouping, pending Bot worktree delivery, smart default tab, calendar-day resolved grouping, and blocking-only badge', () => {
-  // Smart default landing tab
-  assert.equal(resolveDefaultOverviewTab(3), 'review');
-  assert.equal(resolveDefaultOverviewTab(1), 'review');
-  assert.equal(resolveDefaultOverviewTab(0), 'panorama');
-  assert.equal(resolveDefaultOverviewTab(-2), 'panorama');
-  assert.equal(resolveDefaultOverviewTab(Number.NaN), 'panorama');
-
+test('pending Bot worktree delivery, calendar-day resolved grouping, and blocking-only badge', () => {
   // Orange badge strictly counts blocking only
   assert.deepEqual(resolveOverviewBadge(4, 10), { kind: 'waiting', count: 4, label: '4' });
   assert.deepEqual(resolveOverviewBadge(105, 0), { kind: 'waiting', count: 105, label: '99+' });
@@ -411,20 +401,6 @@ test('three-tier decision grouping, pending Bot worktree delivery, smart default
   const own = selectPendingBotWorktreeDeliveries([{ ...awaitChoice, targetHostId: null }], awaitChoice.hostId);
   assert.deepEqual(own.map((r) => r.id), ['r-choice']);
 
-  // Three-tier grouping
-  const mixed = [
-    { id: 'b1', src: { source: 'blocking' } },
-    { id: 'd1', src: { source: 'bot_delivery' } },
-    { id: 'd2', src: { source: 'inbox', kind: 'hand_off' } },
-    { id: 'f1', src: { source: 'inbox', kind: 'failed' } },
-    { id: 'b2', src: { source: 'blocking' } },
-  ];
-  const grouped = groupOverviewDecisions(mixed, (x) => classifyOverviewDecisionGroup(x.src));
-  assert.deepEqual(grouped.blocking.map((x) => x.id), ['b1', 'b2']);
-  assert.deepEqual(grouped.delivery.map((x) => x.id), ['d1', 'd2']);
-  assert.deepEqual(grouped.failure.map((x) => x.id), ['f1']);
-  assert.deepEqual(grouped.counts, { blocking: 2, delivery: 2, failure: 1, total: 5 });
-
   // Local deferral ordering
   const ordered = orderOverviewQueueItems(
     [{ k: 'a', at: 100 }, { k: 'b', at: 300 }, { k: 'c', at: 200 }],
@@ -494,6 +470,7 @@ test('LiveSessions & HostSessions encode all 8 agentInbox.* RPCs and dispatch li
   );
 
   const listRes = await client.call(client.wire.listAgentInbox('all'));
+  assert.deepEqual(sent[0].params, { status: 'all', finished: true });
   assert.equal(listRes.agentInboxItems?.length, 1);
   assert.equal(listRes.agentInboxItems?.[0].id, 'ibx-10');
 
@@ -533,10 +510,12 @@ test('LiveSessions & HostSessions encode all 8 agentInbox.* RPCs and dispatch li
   published.length = 0;
   client.receive({
     type: 'event',
-    event: { type: 'agentInbox.changed', item: makeRawItem({ id: 'ibx-live', title: 'Live update' }) },
+    event: { type: 'agentInbox.changed', muted: [{ kind: 'bot', id: 'quiet' }],
+      item: makeRawItem({ id: 'ibx-live', title: 'Live update' }) },
   });
   assert.equal(published.length, 1);
   assert.equal(published[0].agentInboxEvent?.item?.id, 'ibx-live');
+  assert.deepEqual(published[0].agentInboxEvent?.muted, [{ kind: 'bot', id: 'quiet' }]);
 
   // Verify standalone LiveSessions state helper compatibility
   const wire = new LiveSessions('host-b', 'Linux Box');

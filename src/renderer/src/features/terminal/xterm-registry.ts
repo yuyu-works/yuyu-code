@@ -67,24 +67,14 @@ function refreshVisibleDomTerminals(): void {
   }
 }
 
-/**
- * Disables WebGL for all terminals for the rest of this renderer session and cleanly falls back
- * any active WebGL terminals to xterm's DOM renderer.
- */
-export function disableTerminalWebgl(reason = 'webgl-fallback'): void {
-  sharedWebglPolicy.disableForSession(reason)
+// Window commands can disable WebGL before the first terminal loads this module.
+if (sharedWebglPolicy.isDisabledForSession()) setWebglAvailable(false)
+sharedWebglPolicy.onDisabled((reason) => {
   setWebglAvailable(false)
   for (const instance of [...webglPool]) {
     releaseWebgl(instance, { skipLoseContext: true })
   }
-  refreshVisibleDomTerminals()
-}
-
-sharedWebglPolicy.onDisabled(() => {
-  setWebglAvailable(false)
-  for (const instance of [...webglPool]) {
-    releaseWebgl(instance, { skipLoseContext: true })
-  }
+  if (reason === 'gpu-process-crashed') refreshVisibleDomTerminals()
 })
 
 /** 允许同时驻留内存的隐藏（离屏）xterm.js 实例上限，超出时按 LRU 释放并取消宿主数据订阅。 */
@@ -628,8 +618,9 @@ export function mount(instance: Instance, container: HTMLElement, webgl: boolean
 }
 
 /**
- * yuyu: Keep the buffer, scroll position, and pooled WebGL context across ordinary tab switches
- * so returning to this tab paints immediately without context rebuild flicker.
+ * Takes the instance off the page while keeping its buffer, scroll position, and live PTY intact.
+ * Releases its WebGL2 context once hidden so offscreen terminals do not hold GPU memory; returning
+ * to the tab transparently rebuilds WebGL in `mount()`.
  */
 export function unmount(instance: Instance, container?: HTMLElement | null): void {
   if (container && instance.container !== container) return
@@ -637,6 +628,12 @@ export function unmount(instance: Instance, container?: HTMLElement | null): voi
   instance.visible = false
   instance.container = null
   instance.element.remove()
+  if (instance.webgl) {
+    // Defer by one microtask so same-commit reparenting (e.g. side <-> bottom dock) keeps its context.
+    queueMicrotask(() => {
+      if (!instance.visible && !instance.disposed) releaseWebgl(instance)
+    })
+  }
   if (ready.get(instance.id) === instance) {
     touchHiddenPool(instance.id)
     evictHiddenIfFull()

@@ -106,6 +106,8 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
 
   /// The answered request's own short text (nil when redacted or absent), used for Live Activity confirmation.
   public var requestText: String?
+  /// Inbox summary item opened when tapping an auto-archive completion notification (`turn-ended`).
+  public var inboxItemId: String?
 
   public init(
     host: String, hostName: String, tag: String, kind: Kind, sessionId: String? = nil, agentId: String? = nil,
@@ -114,7 +116,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     soundScenario: YuyuNotificationSoundScenario? = nil,
     botId: String? = nil, botName: String? = nil, deliverableCount: Int? = nil,
     primaryDeliverable: PushDeliverable? = nil,
-    limitLevel: String? = nil, requestText: String? = nil
+    limitLevel: String? = nil, requestText: String? = nil, inboxItemId: String? = nil
   ) {
     self.host = host
     self.hostName = hostName
@@ -135,6 +137,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     self.primaryDeliverable = primaryDeliverable
     self.limitLevel = limitLevel
     self.requestText = requestText
+    self.inboxItemId = inboxItemId
   }
 
   /// The notice of a notification's content; nil for content no notification shows.
@@ -147,6 +150,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     var quickOptionIds: [String]?
     var allowsTextReply: Bool?
     var requestText: String?
+    var inboxItemId: String?
 
     switch content.kind {
     case .permission(_, let request, let answers):
@@ -178,6 +182,7 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
     case .turnEnded:
       kind = .turnEnded
       requestId = content.facts.requestId
+      inboxItemId = content.facts.inboxItemId
     case .error:
       kind = .error
       requestId = content.facts.requestId
@@ -227,7 +232,15 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
       deliverableCount: detailsVisible ? content.facts.deliverableCount : nil,
       primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
       limitLevel: content.facts.limitLevel,
-      requestText: requestText)
+      requestText: requestText, inboxItemId: inboxItemId)
+  }
+
+  /// The caller resolves the notification signer to this app host before looking up the summary.
+  public func inboxSummary(_ scoped: ScopedAgentInboxItem?, on hostId: String) -> AgentInboxItem? {
+    guard kind == .turnEnded, let scoped, scoped.hostId == hostId,
+      scoped.item.id == inboxItemId, scoped.item.sessionId == sessionId, scoped.item.autoArchiveSummary == true
+    else { return nil }
+    return scoped.item
   }
 
   /// Agent and request text safe to show on the Lock Screen Live Activity confirmation card.
@@ -455,7 +468,7 @@ public struct PushPresentation: Hashable, Sendable {
     let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
 
     if !content.facts.redacted, case (let rawTitle?, let rawBody?) = content.shownText {
-      self.title = rawTitle
+      self.title = Self.cleanTitle(rawTitle, content: content, kind: notice.kind)
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
       let brandsBody = notice.kind == .permission && !isQuestion && content.facts.actionKind != "execute"
       self.body = Self.buildBody(
@@ -491,17 +504,77 @@ public struct PushPresentation: Hashable, Sendable {
     guard content.title != nil, content.body != nil, !content.facts.redacted, let sessionId = notice.sessionId else {
       return
     }
+    let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
+    let statusPrefix = Self.statusPrefix(for: notice.kind, content: content, isQuestion: isQuestion)
     if let (key, face) = faces.face(forSession: sessionId) {
       notice.botKey = key
       category = notice.category ?? ""
-      let chat = title
+      let chat = Self.botChatSubtitle(from: title, face: face, sessionId: sessionId)
       title = face.name
-      subtitle = [notice.kind == .error ? t("Error") : "", chat == face.name ? "" : chat].filter { !$0.isEmpty }
-        .joined(separator: " · ")
+      subtitle = [statusPrefix, chat].filter { !$0.isEmpty }.joined(separator: " · ")
       threadIdentifier = "\(content.host):bot:\(key)"
     } else if let project = faces.projects?[sessionId], !project.isEmpty {
-      subtitle = notice.kind == .error ? "\(t("Error")) · \(project)" : project
+      subtitle = [statusPrefix, project].filter { !$0.isEmpty }.joined(separator: " · ")
       threadIdentifier = "\(content.host):project:\(project)"
+    }
+  }
+
+  private static let mainChatLabels: Set<String> = ["Main chat", "主对话"]
+
+  /// Removes the trailing completion marker on turn-ended titles because iOS notifications already
+  /// express completion via their subtitle or Bot mood avatar. Auto-archive completion notices keep
+  /// the Inbox summary headline verbatim.
+  private static func cleanTitle(_ rawTitle: String, content: PushContent, kind: PushNotice.Kind) -> String {
+    guard kind == .turnEnded else { return rawTitle }
+    if content.facts.inboxItemId != nil { return rawTitle }
+    if case .turnEnded(let turn) = content.parts { return turn.session }
+    return stripDoneSuffix(rawTitle)
+  }
+
+  private static func stripDoneSuffix(_ title: String) -> String {
+    var suffixes = [" · done", " · 已完成"]
+    let marker = "\u{001F}"
+    let localized = t("\(marker) · done")
+    if localized.hasPrefix(marker) {
+      let suffix = String(localized.dropFirst(marker.count))
+      if !suffix.isEmpty, !suffixes.contains(suffix) { suffixes.append(suffix) }
+    }
+    for suffix in suffixes where title.hasSuffix(suffix) {
+      let trimmed = String(title.dropLast(suffix.count))
+      if !trimmed.isEmpty { return trimmed }
+    }
+    return title
+  }
+
+  /// Extracts the secondary chat or task label under a Bot notification, omitting the Bot's own
+  /// name prefix and leaving the Bot's default main chat empty.
+  private static func botChatSubtitle(from sessionTitle: String, face: BotFace, sessionId: String) -> String {
+    if face.mainSessionId == sessionId { return "" }
+    let trimmed = sessionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || trimmed == face.name { return "" }
+    let prefix = "\(face.name) · "
+    let remainder =
+      trimmed.hasPrefix(prefix)
+      ? String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+      : trimmed
+    if remainder.isEmpty || mainChatLabels.contains(remainder) { return "" }
+    return remainder
+  }
+
+  /// Short status prefix kept in Bot and project subtitles when user action or attention is needed.
+  private static func statusPrefix(
+    for kind: PushNotice.Kind, content: PushContent, isQuestion: Bool
+  ) -> String {
+    switch kind {
+    case .error:
+      if let code = content.facts.exitCode {
+        return t("Error (exit \(code))")
+      }
+      return t("Error")
+    case .permission:
+      return isQuestion ? t("Question") : t("Needs approval")
+    default:
+      return ""
     }
   }
 
@@ -512,6 +585,7 @@ public struct PushPresentation: Hashable, Sendable {
     case .permission:
       parts.append(isQuestion ? t("Question") : t("Needs approval"))
     case .turnEnded:
+      if notice.inboxItemId != nil { break }
       if let botName = content.facts.botName, !botName.isEmpty {
         parts.append(ty("\(botName) returned"))
         if let count = content.facts.deliverableCount, count > 0 {

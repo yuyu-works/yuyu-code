@@ -121,7 +121,7 @@
       app.teams.flow = flow
       for page in opened { app.open(.team(TeamRoute(team: team.id, page: page))) }
       if isPicker { app.pickingComputer = true }
-      if state == "inbox" || state == "done" { app.open(.overview) }
+      if state == "inbox" || state == "done" { app.showOverview(.inbox) }
       showsEndIfAsked()
       return true
     }

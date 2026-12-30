@@ -1644,9 +1644,9 @@ internal fun McpImportSheet(
                         }
                     }
 
-                    if (McpImportPlan.needsNameField(row, pick)) {
+                    val nameInUse = McpImportPlan.nameInUse(pick, picks, isAddMode, keptNames)
+                    if (nameInUse || McpImportPlan.needsNameField(row, pick)) {
                         val reservedName = McpImportPlan.isReservedName(pick.name)
-                        val nameInUse = pick.name in keptNames
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = when {
@@ -1661,7 +1661,7 @@ internal fun McpImportSheet(
                         MarketTextField(
                             value = pick.name,
                             onValueChange = { nextName ->
-                                picks = picks.toMutableList().also { it[idx] = pick.copy(name = nextName.lowercase(Locale.ROOT)) }
+                                picks = picks.toMutableList().also { it[idx] = pick.rename(nextName.lowercase(Locale.ROOT)) }
                             },
                             placeholder = "server-name",
                             mono = true,

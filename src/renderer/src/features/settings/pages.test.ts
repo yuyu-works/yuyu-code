@@ -32,7 +32,7 @@ function silentBridge(own: Record<string, unknown>): unknown {
   })
 }
 
-async function readSettings(client: { platform: string; client?: 'web' }) {
+async function readSettings(client: { platform: string; client?: 'web'; hosts?: unknown }) {
   const kettu = silentBridge({
     client: 'desktop',
     systemLocale: 'en',
@@ -101,10 +101,10 @@ async function readSettings(client: { platform: string; client?: 'web' }) {
 const page = (pages: SectionDef[], id: string) => pages.find((p) => p.id === id)!
 const ids = (section: SectionDef) => section.rows.map((row) => row.id)
 
-// Settings reaches most of the renderer, which takes a while to load the first time.
+// The first import transforms most of the renderer. Give just that cold load extra time.
 beforeAll(async () => {
   await readSettings({ platform: 'darwin' })
-}, 60_000)
+}, 180_000)
 
 beforeEach(() => {
   vi.resetModules()
@@ -139,4 +139,58 @@ it('sets the lock screen on General, in the browser only', { timeout: 20_000 }, 
   const app = page((await readSettings({ platform: 'darwin' })).pages, 'general')
   expect(ids(app)).not.toContain('web-lock')
   expect(ids(app)).not.toContain('web-lock-timeout')
+})
+
+it('offers and sends only settings the selected host reports', { timeout: 20_000 }, async () => {
+  const { create } = await import('zustand')
+  const { hostSettingsPart } = await import('@shared/remote/host-admin')
+  const { DEFAULT_SETTINGS } = await import('@shared/settings')
+  const part = hostSettingsPart(DEFAULT_SETTINGS)
+  const writes = vi.fn()
+  const request = async (_id: string, method: string, params: unknown) => {
+    if (method !== 'settings.update') return new Promise<never>(() => {})
+    writes(params)
+    return part
+  }
+  await readSettings({ platform: 'darwin', hosts: silentBridge({ request }) })
+  const { hostScope, hostScopeEvent, HostScopeContext } =
+    await import('@renderer/stores/host-scope')
+  const { useSettingsSections, useClientParts } = await import('./pages')
+  const id = 'settings-host'
+  const scope = hostScope(id)
+  const { update } = scope.useSettingsStore.getState()
+  let pages: SectionDef[] = []
+  function Probe() {
+    pages = useSettingsSections(useClientParts()).flat()
+    return null
+  }
+
+  delete part.general.toolLoopAbortCap
+  delete part.general.replyCards
+  for (const version of ['neither', 'reply only', 'both']) {
+    if (version === 'reply only') part.general.replyCards = 'off'
+    if (version === 'both') part.general.toolLoopAbortCap = null
+    hostScopeEvent(id, { type: 'settings.changed', settings: structuredClone(part) })
+    const cap = version === 'both'
+    const cards = version !== 'neither'
+    const snapshot = scope.useSettingsStore.getState()
+    expect(snapshot.settings.general.toolLoopAbortCap).toBe(cap ? null : undefined)
+    expect(snapshot.settings.general.replyCards).toBe(cards ? 'off' : undefined)
+    // Zustand's server renderer reads the initial snapshot instead of the current one.
+    const value = { ...scope, useSettingsStore: create(() => snapshot) }
+    renderToStaticMarkup(createElement(HostScopeContext.Provider, { value }, createElement(Probe)))
+    expect(ids(page(pages, 'agents')).includes('tool-loop-abort-cap')).toBe(cap)
+    expect(ids(page(pages, 'conversation')).includes('reply-cards')).toBe(cards)
+
+    // A control still on screen as the host changes cannot send an unsupported setting.
+    writes.mockClear()
+    const capPatch = { general: { toolLoopAbortCap: 6 } } as const
+    const cardsPatch = { general: { replyCards: 'auto' } } as const
+    await update(capPatch)
+    await update(cardsPatch)
+    expect(writes.mock.calls).toEqual([
+      ...(cap ? [[{ patch: capPatch }]] : []),
+      ...(cards ? [[{ patch: cardsPatch }]] : []),
+    ])
+  }
 })

@@ -255,8 +255,10 @@ private let removedSession: JSONObject = [
     #expect(failed.failure != nil && failed.inspected != nil && failed.removed == nil)
   }
 
-  @Test(arguments: [false, true])
-  func closesTerminalsOnlyAfterTaskWorktreeRemovalSucceeds(partlyKept: Bool) async throws {
+  enum TaskRemovalReply: CaseIterable, Sendable { case legacy, empty, partlyKept }
+
+  @Test(arguments: TaskRemovalReply.allCases)
+  func closesTerminalsOnlyAfterTaskWorktreeRemovalSucceeds(outcome: TaskRemovalReply) async throws {
     let taskJSON: JSONValue = [
       "id": "t1", "projectPath": "/p", "title": "Fix", "workflowId": "w1", "workflowName": "Fix",
       "status": "ended", "end": "done", "steps": [], "at": 0, "needsYou": false, "error": false,
@@ -268,10 +270,13 @@ private let removedSession: JSONObject = [
       "workflowHash": "h1", "pins": [:], "notes": [], "rounds": [], "waiting": [], "arrows": [], "needs": [],
     ]
     // yuyu: released hosts omit kept on success and list the repositories left on disk otherwise.
-    let reply: JSONValue =
-      partlyKept
-      ? ["task": taskJSON, "kept": [["repo": "/p/a", "path": "/w/a", "why": "failed"]]]
-      : ["task": taskJSON]
+    let partlyKept = outcome == .partlyKept
+    let reply: JSONValue
+    switch outcome {
+    case .legacy: reply = ["task": taskJSON]
+    case .empty: reply = ["task": taskJSON, "kept": [], "saved": []]
+    case .partlyKept: reply = ["task": taskJSON, "kept": [["repo": "/p/a", "path": "/w/a", "why": "failed"]]]
+    }
     let channel = ScriptedChannel([
       "tasks.inspectWorktree": [.success(.object(state())), .success(.object(state(["uncommitted": 1])))],
       "tasks.removeWorktree": [

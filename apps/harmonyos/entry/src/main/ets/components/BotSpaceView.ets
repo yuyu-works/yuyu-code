@@ -382,7 +382,7 @@ export struct BotSpaceView {
                   .textAlign(TextAlign.Center);
               } else if (!this.previewSourceMode) {
                 MarkdownText({
-                  blocks: parseMarkdown(this.previewContent.content),
+                  blocks: parseMarkdown(this.previewContent.content, { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.lang,
                   textSizeIndex: this.store.textSizeIndex,

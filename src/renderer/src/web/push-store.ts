@@ -24,6 +24,8 @@ export interface PushClick {
   /** The host's relay id for Web Push; omitted for notifications shown by the page itself. */
   host?: string
   command: AppCommand
+  /** A summary to prefer over the session when messaging an already open page. */
+  inboxItemId?: string
 }
 
 const DATABASE = 'kettu-push'

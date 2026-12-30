@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { vendorSpawnSpec } from './common'
 import { parseQoderUsage, readQoderCliStatus, readQoderStatus, readQoderUsage } from './qoder'
 import { requestBatchOverStdio, StdioRpcError } from './stdio-rpc'
@@ -729,9 +729,14 @@ describe('parseQoderUsage resource packs, reset timestamps, and fallback semanti
   })
 })
 
-describe('requestBatchOverStdio bounded framing', () => {
+describe('requestBatchOverStdio bounded framing (#12460)', () => {
   it('rejects oversized Content-Length immediately and kills the child before timeout', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const child = new FakeStdioChild()
+    const started = Date.now()
     const pending = requestBatchOverStdio(
       '/usr/bin/fake-rpc',
       [],
@@ -748,6 +753,8 @@ describe('requestBatchOverStdio bounded framing', () => {
     child.stdout.write('Content-Length: 999999999\r\n\r\n')
     expect(child.killed).toBe(true)
     await expect(pending).rejects.toBeInstanceOf(StdioRpcError)
+    expect(Date.now()).toBe(started)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('rejects headers exceeding maxHeaderBytes without a delimiter and kills the child', async () => {

@@ -5,6 +5,12 @@
 // - Shell and the folder worktrees go to
 // - Whether cloud features are on, which only the computer itself changes
 
+import {
+  DEFAULT_IDLE_COMPACT_LEAD_MINUTES,
+  DEFAULT_IDLE_COMPACT_MIN_PERCENT,
+  IDLE_COMPACT_LEAD_MINUTES,
+  IDLE_COMPACT_MIN_PERCENTS,
+} from '@yuyu/kit';
 import type {
   ConfigChoice, HostLightModelConfig, HostSettings, HostSettingsPatch, IdleReleasePolicy, IdleReleaseState, LightAgentChoice,
   RichAgentStatus, SessionConfig,
@@ -22,6 +28,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { HostSwitch } from '../components/HostSwitch';
 import { PageTitleBar } from '../components/PageTitleBar';
 import { computersWords } from '../yuyu/parity/YuyuComputersText';
+import type { SettingChoice } from '../components/SettingChoices';
 import { SettingChoices } from '../components/SettingChoices';
 import { showAppToast, toastFailure } from '../components/ToastOverlay';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
@@ -284,6 +291,45 @@ export struct HostGeneralSettingsPage {
     await this.loadIdleRule();
   }
 
+  private idleCompactMinPercentChoices(): SettingChoice[] {
+    const out: SettingChoice[] = [];
+    for (let i = 0; i < IDLE_COMPACT_MIN_PERCENTS.length; i++) {
+      const percent = IDLE_COMPACT_MIN_PERCENTS[i];
+      out.push({ value: `${percent}`, label: `${percent}%` });
+    }
+    return out;
+  }
+
+  private idleCompactLeadMinuteChoices(): SettingChoice[] {
+    const template = hostAdminStrings(this.strings.language).generalIdleCompactLeadOption;
+    const out: SettingChoice[] = [];
+    for (let i = 0; i < IDLE_COMPACT_LEAD_MINUTES.length; i++) {
+      const minutes = IDLE_COMPACT_LEAD_MINUTES[i];
+      out.push({ value: `${minutes}`, label: template.replace('{minutes}', `${minutes}`) });
+    }
+    return out;
+  }
+
+  private async setIdleCompact(compact: boolean): Promise<void> {
+    await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { compact } });
+  }
+
+  private async setIdleCompactMinPercent(raw: string): Promise<void> {
+    const parsed = Number(raw);
+    if (!IDLE_COMPACT_MIN_PERCENTS.includes(parsed)) return;
+    await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { compactMinPercent: parsed } });
+  }
+
+  private async setIdleCompactLeadMinutes(raw: string): Promise<void> {
+    const parsed = Number(raw);
+    if (!IDLE_COMPACT_LEAD_MINUTES.includes(parsed)) return;
+    await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { compactLeadMinutes: parsed } });
+  }
+
+  private async setIdleCompactShortCache(compactShortCache: boolean): Promise<void> {
+    await this.store.updateHostSettingsPatch(this.hostId, { idleSessions: { compactShortCache } });
+  }
+
   private idleRuleLine(rule: IdleReleasePolicy): string {
     return hostAdminStrings(this.strings.language).generalIdleRule
       .replace('{out}', `${rule.outOfView}`).replace('{in}', `${rule.inView}`);
@@ -498,11 +544,11 @@ export struct HostGeneralSettingsPage {
   private switchNote(field: GeneralSwitch): string {
     const zh = this.strings.language === 'zh-CN';
     if (field === 'strictPermissions') return zh ?
-      '开启后，智能体或 Bot 创建或修改 Bot、访问未授权项目、打开新网址、修改设置，或使用标签页、终端与定时任务前，都会先弹出确认卡片。关闭时仅拦截特别危险或不可逆的操作。' :
-      'Ask for confirmation before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines. When off, only high-risk or irreversible actions ask.';
+      '智能体或 Bot 改设置、操作 Bot、打开新网站或用终端前都先询问；关闭时仅拦截高风险操作。' :
+      'Ask before agents or Bots edit settings, manage Bots, open new sites, or use terminals. Off asks only for high-risk actions.';
     if (field === 'agentPasswords') return zh ?
-      '智能体可以输入你给它的或项目里写着的密码和验证码，比如测试账号的。它输入的内容会经过它的模型服务商。' :
-      'Agents type passwords and codes you gave them or the project holds, such as a test account’s. What they type goes through their model provider.';
+      '允许智能体输入你提供或项目里的密码和验证码；输入内容会经过对应的模型服务商。' :
+      'Let agents type provided passwords and codes; typed input passes through their model provider.';
     return zh ? '定期从远程仓库获取更新。' : 'Check remote repositories periodically for changes.';
   }
 
@@ -760,6 +806,87 @@ export struct HostGeneralSettingsPage {
                     palette: this.palette, textStep: this.store.textSizeIndex,
                     onPick: (release: string): Promise<void> => this.setIdleRelease(release),
                   });
+                }
+                .alignItems(HorizontalAlign.Start)
+                .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+                .border({ width: 0.5, color: this.palette.line }).width('100%');
+              }
+
+              if (this.settings()?.idleSessions?.compact !== undefined) {
+                Column({ space: 10 }) {
+                  Row({ space: 10 }) {
+                    Column({ space: 4 }) {
+                      Text(hostAdminStrings(this.strings.language).generalIdleCompact)
+                        .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                      Text(hostAdminStrings(this.strings.language).generalIdleCompactDesc)
+                        .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                    }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                    HostSwitch({
+                      label: hostAdminStrings(this.strings.language).generalIdleCompact,
+                      usable: this.canChange(),
+                      on: this.settings()?.idleSessions?.compact === true,
+                      current: (): boolean => this.settings()?.idleSessions?.compact === true,
+                      change: (on: boolean): Promise<void> => this.setIdleCompact(on),
+                      palette: this.palette, language: this.strings.language,
+                    });
+                  }.width('100%');
+
+                  Text(hostAdminStrings(this.strings.language).generalIdleCompactSupport)
+                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+
+                  if (this.settings()?.idleSessions?.compact === true) {
+                    if (this.settings()?.idleSessions?.compactMinPercent !== undefined) {
+                      Divider().color(this.palette.lineSubtle);
+                      Column({ space: 6 }) {
+                        Text(hostAdminStrings(this.strings.language).generalIdleCompactMinPercent)
+                          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                        Text(hostAdminStrings(this.strings.language).generalIdleCompactMinPercentDesc)
+                          .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                        SettingChoices({
+                          choices: this.idleCompactMinPercentChoices(),
+                          value: `${this.settings()?.idleSessions?.compactMinPercent ?? DEFAULT_IDLE_COMPACT_MIN_PERCENT}`,
+                          palette: this.palette, textStep: this.store.textSizeIndex,
+                          onPick: (raw: string): Promise<void> => this.setIdleCompactMinPercent(raw),
+                        });
+                      }.alignItems(HorizontalAlign.Start).width('100%');
+                    }
+
+                    if (this.settings()?.idleSessions?.compactLeadMinutes !== undefined) {
+                      Divider().color(this.palette.lineSubtle);
+                      Column({ space: 6 }) {
+                        Text(hostAdminStrings(this.strings.language).generalIdleCompactLeadMinutes)
+                          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                        Text(hostAdminStrings(this.strings.language).generalIdleCompactLeadMinutesDesc)
+                          .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                        SettingChoices({
+                          choices: this.idleCompactLeadMinuteChoices(),
+                          value: `${this.settings()?.idleSessions?.compactLeadMinutes ?? DEFAULT_IDLE_COMPACT_LEAD_MINUTES}`,
+                          palette: this.palette, textStep: this.store.textSizeIndex,
+                          onPick: (raw: string): Promise<void> => this.setIdleCompactLeadMinutes(raw),
+                        });
+                      }.alignItems(HorizontalAlign.Start).width('100%');
+                    }
+
+                    if (this.settings()?.idleSessions?.compactShortCache !== undefined) {
+                      Divider().color(this.palette.lineSubtle);
+                      Row({ space: 10 }) {
+                        Column({ space: 2 }) {
+                          Text(hostAdminStrings(this.strings.language).generalIdleCompactShortCache)
+                            .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink);
+                          Text(hostAdminStrings(this.strings.language).generalIdleCompactShortCacheDesc)
+                            .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+                        }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+                        HostSwitch({
+                          label: hostAdminStrings(this.strings.language).generalIdleCompactShortCache,
+                          usable: this.canChange(),
+                          on: this.settings()?.idleSessions?.compactShortCache === true,
+                          current: (): boolean => this.settings()?.idleSessions?.compactShortCache === true,
+                          change: (on: boolean): Promise<void> => this.setIdleCompactShortCache(on),
+                          palette: this.palette, language: this.strings.language,
+                        });
+                      }.width('100%');
+                    }
+                  }
                 }
                 .alignItems(HorizontalAlign.Start)
                 .padding(14).borderRadius(14).backgroundColor(this.palette.card)

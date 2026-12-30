@@ -2,7 +2,7 @@
 // task delivery blocks, git branches, artifact comments, and session outputs.
 // Mirrors YuyuKit/WorkflowTypes.swift, HostClient+Tasks.swift, ProjectTypes.swift, HostClient+Overview.swift.
 
-import { parseSessionPinScope } from '../../../../../yuyu_kit/src/main/ets/index';
+import { parseSessionPinScope, parseTaskSummaryEdges } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ApprovedWorkflow,
   ArrowView,
@@ -551,6 +551,12 @@ function parseTaskStepSummary(value: unknown): TaskStepSummary | undefined {
   const roundSessions = asArr(raw.roundSessions)
     .map((round: unknown): string => str(asObj(round)?.sessionId))
     .filter((session: string): boolean => session.length > 0);
+  const displayName = optStr(raw.displayName);
+  const mode = optStr(raw.mode);
+  const roundStartedAt = optNum(raw.roundStartedAt);
+  if (displayName !== undefined) step.displayName = displayName;
+  if (mode !== undefined) step.mode = mode;
+  if (roundStartedAt !== undefined) step.roundStartedAt = roundStartedAt;
   if (roundSessions.length > 0) step.roundSessions = roundSessions;
   if (agentId !== undefined) step.agentId = agentId;
   if (sessionId !== undefined) step.sessionId = sessionId;
@@ -593,6 +599,12 @@ export function parseTaskSummary(value: unknown, hostId: string, hostName: strin
     createdAt: num(raw.createdAt, 0),
     updatedAt: num(raw.updatedAt, 0),
   };
+  const workflowShortName = optStr(raw.workflowShortName);
+  const sendBackLimit = optNum(raw.sendBackLimit);
+  const edges = parseTaskSummaryEdges(raw.edges as Object | undefined);
+  if (workflowShortName !== undefined) summary.workflowShortName = workflowShortName;
+  if (sendBackLimit !== undefined) summary.sendBackLimit = sendBackLimit;
+  if (edges !== undefined) summary.edges = edges;
   const end = parseTaskEnd(raw.end);
   const at = optNum(raw.at);
   const needKinds = Array.isArray(raw.needKinds) ? strArray(raw.needKinds) : undefined;

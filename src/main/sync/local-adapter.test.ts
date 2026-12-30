@@ -6217,6 +6217,9 @@ describe('DesktopLocalSyncAdapter settings whose parts have a key of their own',
     await take({ 'idleSessions.compact': true })
     expect(settings.get().idleSessions).toMatchObject({ outOfView: 15, compact: true })
     expect(unset().sort()).toEqual([
+      'idleSessions.compactLeadMinutes',
+      'idleSessions.compactMinPercent',
+      'idleSessions.compactShortCache',
       'idleSessions.inView',
       'idleSessions.limit',
       'idleSessions.release',
