@@ -3200,6 +3200,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         if (!ok(result)) throw gitError('git worktree add', result)
         const verified = await verifyWorktreeDotGit(targetPath, platform)
         if (!verified.ok) throw new HostError('git_error', verified.reason)
+        options?.onCreated?.(targetPath)
       })
     if (!record.repositories || record.repositories.length === 0) {
       await addAt(projectPath, record.path)
@@ -3369,7 +3370,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ...(await create(request)),
       localFilesId: randomBytes(16).toString('hex'),
     }),
-    restoreLocalFiles: (project, previous, next) => local.restore(project, previous, next),
+    restoreLocalFiles: (project, previous, next, created) =>
+      local.restore(project, previous, next, created),
     sweepLocalFiles: () => local.sweep(isGoneForSure),
     renameBranch,
     copyLocalFiles: (projectPath, worktreePath, extra) =>

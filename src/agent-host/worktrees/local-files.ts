@@ -196,8 +196,14 @@ export class LocalFiles {
     if (check) await checked(() => check(leftover))
   }
 
-  restore(project: string, previous: WorktreeRecord, next: WorktreeRecord): Promise<void> {
-    return checked(() => this.store.restore(project, previous, next))
+  async restore(
+    project: string,
+    previous: WorktreeRecord,
+    next: WorktreeRecord,
+    created: ReadonlySet<string>,
+  ): Promise<void> {
+    const kept = await checked(() => this.store.restore(project, previous, next, created))
+    if (kept) this.deps.log?.('warn', 'Skipped restoring ' + kept + ' local files in existing trees')
   }
 
   sweep(gone: (folder: string) => Promise<boolean>): Promise<void> {

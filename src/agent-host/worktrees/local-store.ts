@@ -261,28 +261,44 @@ export class LocalStore {
     return check
   }
 
-  async restore(project: string, previous: WorktreeRecord, next: WorktreeRecord): Promise<void> {
+  async restore(
+    project: string,
+    previous: WorktreeRecord,
+    next: WorktreeRecord,
+    created: ReadonlySet<string>,
+  ): Promise<number> {
     const root = this.root
-    if (!root || !(await info(root))) return
+    if (!root || !(await info(root))) return 0
     requireSafe((await lstat(root)).isDirectory())
     const dir = path.join(root, key(project, previous))
-    await this.using(dir, async () => {
-      if (!(await info(dir))) return
+    return this.using(dir, async () => {
+      if (!(await info(dir))) return 0
       const saved = await readIndex(dir)
       requireSafe(saved.folder === previous.path)
       const targets = next.repositories?.length
         ? next.repositories
         : [{ repo: project, path: next.path }]
+      let kept = 0
       for (const file of saved.files) {
         const target = targets.find((part) => part.repo === file.repo)
-        requireSafe(target)
+        if (!target || !created.has(target.path)) {
+          // Missing files can be deliberate deletions. Never recreate them in a live tree.
+          try {
+            requireSafe(target)
+            await contents(await localPath(target.path, file.name), file)
+          } catch {
+            kept++
+          }
+          continue
+        }
         const dest = await localPath(target.path, file.name, true)
         const existing = await info(dest)
         requireSafe(!existing || existing.isFile())
         await write(dest, await contents(path.join(dir, file.hash), file), file.mode)
         await contents(dest, file)
       }
-      await rm(dir, { recursive: true })
+      if (!kept) await rm(dir, { recursive: true })
+      return kept
     })
   }
 

@@ -1628,6 +1628,52 @@ describe('local file retention', () => {
     }
   }
 
+  it('restores only the repository actually recreated after interrupted cleanup', async () => {
+    let first = ''
+    const { manager, project, record, folders, files, logs, remove } = await setup(
+      ['api', 'web'],
+      async (args, cwd) => {
+        if (args.includes('worktree') && args.includes('remove')) first = args.at(-1)!
+        if (first && args.includes('--ignored=matching') && cwd !== first) {
+          expect(await isThere(first)).toBe(false)
+          await writeFile(path.join(cwd, '.env'), 'newer')
+        }
+      },
+    )
+    for (const folder of folders) await writeFile(path.join(folder, '.env'), 'before')
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(folders).toContain(first)
+    const other = folders.find((folder) => folder !== first)!
+    expect(await isThere(first)).toBe(false)
+    expect(await readFile(path.join(other, '.env'), 'utf8')).toBe('newer')
+    const [id] = await readdir(files)
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(first, '.env'), 'utf8')).toBe('before')
+    expect(await readFile(path.join(other, '.env'), 'utf8')).toBe('newer')
+    expect(await readdir(files)).toEqual([id])
+    expect(logs.at(-1)).toMatch(/1 local file/)
+    expect(logs.join(' ')).not.toMatch(/\.env|newer|before/)
+  })
+
+  it('leaves another checkout at the same path untouched until its contents match', async () => {
+    const { manager, project, record, at, files, remove } = await setup()
+    const file = path.join(at, '.env')
+    await writeFile(file, 'before')
+    await remove()
+    git(project, 'worktree', 'add', '-q', '-b', 'other', at, 'main')
+    await writeFile(file, 'newer')
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('newer')
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(file)
+    await manager.recreate(project, record)
+    expect(await isThere(file)).toBe(false)
+    expect(await readdir(files)).toHaveLength(1)
+    await writeFile(file, 'before')
+    await manager.recreate(project, record)
+    expect(await readdir(files)).toEqual([])
+  })
+
   it('restores a private draft over the project copy when reopening the branch', async () => {
     const { project, record, at, manager, remove, files, logs } = await setup()
     const file = path.join(at, '.env.local')

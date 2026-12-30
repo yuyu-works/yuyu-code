@@ -394,22 +394,28 @@ export class WorktreeManager {
         }
       }
     }
-    const copies = await this.deps.git.recreate(projectPath, record, options)
+    const created = new Set<string>()
+    const copies = await this.deps.git.recreate(projectPath, record, {
+      ...options,
+      onCreated: (folder) => created.add(folder),
+    })
     if (copies.length > 0) {
       const again = new Set(copies.map((copy) => copy.path))
       const kept = (record.agentCopies ?? []).filter((copy) => !again.has(copy.path))
       record.agentCopies = [...kept, ...copies]
     }
     await this.copyLocalFiles(projectPath, record)
-    await this.restoreLocalFiles(projectPath, record, record)
+    await this.deps.git.restoreLocalFiles?.(projectPath, record, record, created)
   }
 
+  /** A replacement from create(), where every repository was just checked out. */
   async restoreLocalFiles(
     projectPath: string,
     previous: WorktreeRecord,
     next: WorktreeRecord,
   ): Promise<void> {
-    await this.deps.git.restoreLocalFiles?.(projectPath, previous, next)
+    const created = new Set(next.repositories?.map((part) => part.path) ?? [next.path])
+    await this.deps.git.restoreLocalFiles?.(projectPath, previous, next, created)
   }
 
   prune(projectPath: string, record: WorktreeRecord): Promise<void> {
