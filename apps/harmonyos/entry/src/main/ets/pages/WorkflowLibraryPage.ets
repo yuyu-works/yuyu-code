@@ -13,6 +13,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import {
   workflowApprovalLabel,
@@ -151,10 +152,14 @@ export struct WorkflowLibraryPage {
           Stack({ alignContent: Alignment.Center }) {
             BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.onBack() });
           }
-          .width(36)
-          .height(36)
-          .borderRadius(18)
+          .width(40)
+          .height(40)
+          .borderRadius(20)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(stringsFor(this.lang).back)
           .onClick((): void => this.onBack());
 
           Text(workflowCopy(this.lang).workflowsTitle)
@@ -165,12 +170,16 @@ export struct WorkflowLibraryPage {
 
           if (this.hostId.length > 0 && this.store.isHostConnected(this.hostId)) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'plus', iconSize: 18, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'plus', iconSize: 18, tint: this.palette.ink2 })
+                .accessibilityLevel('no-hide-descendants');
             }
-            .width(36)
-            .height(36)
-            .borderRadius(18)
+            .width(40)
+            .height(40)
+            .borderRadius(20)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(workflowCopy(this.lang).workflowsAdd)
             .onClick((): void => {
               this.addError = '';
               this.showAddModal = true;
@@ -228,8 +237,16 @@ export struct WorkflowLibraryPage {
             .layoutWeight(1)
             .onChange((val: string): void => { this.searchText = val; });
           if (this.searchText.length > 0) {
-            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
-              .onClick((): void => { this.searchText = ''; });
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
+                .accessibilityLevel('no-hide-descendants');
+            }
+            .width(32)
+            .height(32)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(workflowCopy(this.lang).close)
+            .onClick((): void => { this.searchText = ''; });
           }
         }
         .width('100%')

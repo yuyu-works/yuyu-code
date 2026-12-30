@@ -1,7 +1,8 @@
-import { inboxTabDot } from '@yuyu/kit';
+import { inboxTabDot, MEDIUM_SPLIT_MIN_VP } from '@yuyu/kit';
 import { needWords } from './YuyuNeedText';
 import { BackArrow } from '../../components/BackStep';
 import type { AppStore } from '../../state/AppStore';
+import { WINDOW_WIDTH_KEY } from '../../entryability/EntryAbility';
 import { backSteps } from '../../state/BackSteps';
 import { resolveThreadRefBotChat } from '../../state/ThreadRefDirectory';
 import { BarSize, TypeSize } from '../../theme/Metrics';
@@ -30,7 +31,14 @@ export struct YuyuOverviewShell {
   @Prop awayDurationMs: number = 0;
   nav: ShellNav = new ShellNav();
   @State private inbox: boolean = false;
+  @StorageProp(WINDOW_WIDTH_KEY) private windowWidth: number = 0;
   @State private availableWidth: number = 0;
+
+  private splitWide(): boolean {
+    if (!this.isWide) return false;
+    const w = this.availableWidth > 0 ? this.availableWidth : this.windowWidth;
+    return w > 0 ? w >= MEDIUM_SPLIT_MIN_VP : true;
+  }
   @State private host: string = '';
   @State private target: string = '';
   @State @Watch('syncBack') private detail: string = '';
@@ -124,7 +132,13 @@ export struct YuyuOverviewShell {
     Column() {
       Row({ space: 8 }) {
         if (!this.root) {
-          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.leave() });
+          Stack({ alignContent: Alignment.Center }) {
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.leave() });
+          }
+          .width(48).height(48).borderRadius(24)
+          .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.back)
+          .onClick((): void => this.leave());
         }
         Row() {
           this.Segment(false);
@@ -138,7 +152,7 @@ export struct YuyuOverviewShell {
           YuyuNeedRoute({
             store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
-            topInset: 0, bottomInset: this.bottomInset, isWide: this.isWide && this.availableWidth >= 680,
+            topInset: 0, bottomInset: this.bottomInset, isWide: this.splitWide(),
             pageVisible: this.pageVisible, targetHostId: this.host, targetId: this.detail,
             onSelectTarget: (host, id) => this.switchView(true, host, id),
             onLeave: () => this.leave(), onOpenSession: id => this.session(id),
@@ -152,7 +166,7 @@ export struct YuyuOverviewShell {
           YuyuOverviewView({
             store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
-            topInset: 0, bottomInset: this.bottomInset, isWide: this.isWide && this.availableWidth >= 680,
+            topInset: 0, bottomInset: this.bottomInset, isWide: this.splitWide(),
             pageVisible: this.pageVisible, targetHostId: this.host, targetId: this.target, detailId: $detail,
             awaySinceMs: this.awaySinceMs, awayDurationMs: this.awayDurationMs,
             onOpenSession: id => this.session(id), onOpenTask: this.nav.openTask, onOpenBot: this.nav.openBot,

@@ -54,6 +54,7 @@ export struct YuyuShellTabs {
 
   @StorageProp('activeMenuStep') private activeMenuStep: number = 0;
   @State private visited: number[] = [];
+  @State private dockWidth: number = 0;
   @State private marks: ShellMark[] = [];
 
   aboutToAppear(): void {
@@ -89,7 +90,7 @@ export struct YuyuShellTabs {
   private rootVisible(): boolean {
     const view = this.windowState();
     const layout = resolveAdaptiveLayout(view.width, view.height);
-    if (!this.hasDetail && !view.fullScreen && (this.currentTab === 1 || !layout.canDockSidebar)) return true;
+    if (!this.hasDetail && !view.fullScreen && (this.currentTab !== 0 || !layout.canDockSidebar)) return true;
     const columns = adaptiveColumns(layout, view.sidebarOpenWide, view.sidebarOpenCompact,
       this.hasDetail && view.canOpenWorkbench && view.workbenchOpen, view.fullScreen);
     return columns.dockedSidebar || columns.drawerSidebar;
@@ -129,6 +130,7 @@ export struct YuyuShellTabs {
           .accessibilityLevel('no-hide-descendants');
         if (this.marks[tab]) {
           Text(this.marks[tab] === 'waiting' ? '!' : '×').fontWeight(FontWeight.Bold).fontSize(12)
+            .maxFontScale(1)
             .fontColor(this.marks[tab] === 'waiting' ? this.palette.att : this.palette.dangerStrong)
             .padding({ left: 4, right: 4 }).borderRadius(5).backgroundColor(this.palette.card)
             .translate({ x: 7, y: -5 }).accessibilityLevel('no');
@@ -143,9 +145,22 @@ export struct YuyuShellTabs {
     .onClick((): void => this.nav.selectTab(tab));
   }
 
+  private dockMargin(): number {
+    // Keep each of the 4 tab segments >= 48vp wide even when the sidebar is dragged down to 280vp.
+    const w = this.dockWidth;
+    if (w > 0 && w < 316) {
+      return Math.max(4, Math.floor((w - (4 * 48 + 8 + 6 + BOTTOM_DOCK_FAB_SIZE + 6)) / 2));
+    }
+    return BOTTOM_DOCK_HORIZONTAL_MARGIN;
+  }
+
+  private dockGap(): number {
+    return this.dockWidth > 0 && this.dockWidth < 316 ? 6 : 10;
+  }
+
   @Builder
   private Dock() {
-    Row({ space: 10 }) {
+    Row({ space: this.dockGap() }) {
       Row({ space: 2 }) {
         this.Segment(0, 'home');
         this.Segment(1, 'overview');
@@ -159,8 +174,12 @@ export struct YuyuShellTabs {
         iconSize: 23, palette: this.palette, isDark: this.isDark, onTap: this.nav.newSession });
     }
     .width('100%').constraintSize({ maxWidth: 440 }).hitTestBehavior(HitTestMode.Transparent)
-    .padding({ left: BOTTOM_DOCK_HORIZONTAL_MARGIN, right: BOTTOM_DOCK_HORIZONTAL_MARGIN,
-      bottom: computeDockBottomOffset(this.bottomInset, this.systemBottomInset, this.navIndicatorInset) });
+    .padding({ left: this.dockMargin(), right: this.dockMargin(),
+      bottom: computeDockBottomOffset(this.bottomInset, this.systemBottomInset, this.navIndicatorInset) })
+    .onAreaChange((_: Area, area: Area): void => {
+      const next = Math.round(Number(area.width));
+      if (next > 0 && next !== this.dockWidth) this.dockWidth = next;
+    });
   }
 
   @Builder

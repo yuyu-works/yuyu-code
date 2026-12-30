@@ -758,11 +758,11 @@ export struct YuyuLibraryPage {
         Scroll() {
           Column({ space: 8 }) {
             ForEach([this.strings.language], (lang: string) => { this.Content(); }, (lang: string) => lang);
-          }.width('100%').padding({ bottom: 24 }).alignItems(HorizontalAlign.Start);
-        }.width('100%').layoutWeight(1).align(Alignment.Top);
+          }.width('100%').padding({ bottom: 24 + this.bottomInset }).alignItems(HorizontalAlign.Start);
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
       }
       .width('100%').height('100%').constraintSize({ maxWidth: this.allTasks ? 700 : 760 })
-      .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset })
+      .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset })
       .accessibilityLevel(this.menu ? 'no-hide-descendants' : 'auto');
       if (!this.allTasks) {
         PopMenu({ bottomInset: this.bottomInset, open: this.menu, anchor: this.anchor, entries: (): PopEntry[] => this.filters(),

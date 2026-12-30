@@ -2220,3 +2220,193 @@ test('a late /btw receipt clears only the original unchanged Bot draft', async (
     assert.equal(store.draftText('h1/s'), replacement ?? '');
   }
 });
+
+test('narrow 320vp composer reserves >= 86vp for ModelChip with stop or workflow buttons and speaks full mode label', () => {
+  const modeOption = {
+    id: 'mode', category: 'mode', value: 'bypassPermissions',
+    choices: [{ value: 'bypassPermissions', name: 'Full access' }],
+  };
+  const uiStrings = { language: 'en', nsPermissionMode: 'Permission mode', nsModel: 'Model' };
+  const zhStrings = { language: 'zh-CN', nsPermissionMode: '权限模式', nsModel: '模型' };
+
+  for (const voiceOn of [false, true]) {
+    const scope = {
+      ...parts,
+      attachmentsReady,
+      PendingActionTracker: class { isPending() { return false; } isShowingSpinner() { return false; } },
+      supportsVoiceInput: () => voiceOn,
+      isFullAccessMode: () => true,
+      modeIconOf: () => 'shield',
+    };
+    const { ComposerBar } = load('components/ComposerBar.ets', scope);
+    const { NewSessionComposer } = load('components/NewSessionComposer.ets', scope);
+
+    for (const [screenWide, cardInset, separateStop] of [
+      [320, 0, false], [320, 0, true],
+      [360, 0, false], [360, 0, true],
+      [390, 0, false], [390, 0, true],
+      [1280, 16, false], [1280, 16, true],
+    ]) {
+      const contentWide = Math.min(screenWide, 760);
+      const rowWide = contentWide - 16 - Math.max(0, cardInset - 8) * 2;
+      const bar = Object.assign(new ComposerBar.struct(), {
+        strings: uiStrings, palette: {}, online: true, canSend: true, items: [],
+        session: { id: 'h1/s', agentId: 'claude-code', agentName: 'Claude', hostName: 'Mac', projectName: 'app' },
+        thread: {
+          sessionId: 'h1/s', status: separateStop ? 'running' : 'ready',
+          entries: [], queuedMessages: [], config: [modeOption],
+        },
+        draft: { text: separateStop ? 'queued' : '', refs: [], switchTaken: false, handingOver: false },
+        controlsWide: rowWide, trayWide: rowWide, voiceCloud: false,
+      });
+      assert.equal(bar.controls().separateStop, separateStop);
+      const textMax = bar.modeTextMaxWidth();
+      const childCount = 4 + (voiceOn ? 1 : 0) + (separateStop ? 1 : 0);
+      const usedOutsideModel = 16 + 34 + (30 + textMax) + (voiceOn ? 34 : 0) + (separateStop ? 30 : 0) + 34 +
+        4 * (childCount - 1);
+      const modelSlot = rowWide - usedOutsideModel;
+      assert.ok(textMax >= 0 && textMax <= 180, `ComposerBar textMax out of range: ${textMax}`);
+      assert.ok(
+        modelSlot >= 86,
+        `ComposerBar at ${screenWide}vp (voice=${voiceOn}, stop=${separateStop}) left only ${modelSlot}vp for ModelChip`,
+      );
+      if (screenWide === 390 && !separateStop) {
+        assert.ok(textMax >= 124, `ComposerBar 390vp idle mode text cap should stay >= 124vp (got ${textMax})`);
+      }
+      if (screenWide === 1280) assert.equal(textMax, 180);
+
+      // Verify ModeChip renders ellipsis overflow, dynamic maxWidth, and complete spoken label.
+      bar.build = bar.ModeChip;
+      const chipRow = all(bar, 'Row')[0];
+      const chipText = all(bar, 'Text')[0];
+      assert.deepEqual(chipText.constraintSize, [{ maxWidth: textMax }]);
+      assert.deepEqual(chipText.maxLines, [1]);
+      assert.deepEqual(chipText.textOverflow, [{ overflow: 'TextOverflow.Ellipsis' }]);
+      assert.deepEqual(chipRow.accessibilityGroup, [true]);
+      assert.equal(chipRow.accessibilityText[0], `${parts.sessionStrings('en').mode}: Full access`);
+      bar.strings = zhStrings;
+      assert.equal(bar.modeChipSpoken(), `${parts.sessionStrings('zh-CN').mode}: Full access`);
+      bar.strings = uiStrings;
+    }
+
+    for (const [screenWide, hasWorkflows] of [
+      [320, false], [320, true],
+      [360, false], [360, true],
+      [390, false], [390, true],
+      [1280, false], [1280, true],
+    ]) {
+      const rowWide = Math.min(screenWide, 760) - 16;
+      const bar = Object.assign(new NewSessionComposer.struct(), {
+        strings: uiStrings, palette: {}, agentId: 'claude-code',
+        config: [modeOption], hasWorkflows, hideLocationRow: true,
+        controlsWide: rowWide, trayWide: 0, voiceCloud: false,
+      });
+      const textMax = bar.modeTextMaxWidth();
+      const childCount = 4 + (voiceOn ? 1 : 0) + (hasWorkflows ? 1 : 0);
+      const usedOutsideModel = 16 + 34 + (30 + textMax) + (hasWorkflows ? 30 : 0) + (voiceOn ? 34 : 0) + 34 +
+        4 * (childCount - 1);
+      const modelSlot = rowWide - usedOutsideModel;
+      assert.ok(textMax >= 0 && textMax <= 180, `NewSessionComposer textMax out of range: ${textMax}`);
+      assert.ok(
+        modelSlot >= 86,
+        `NewSessionComposer at ${screenWide}vp (voice=${voiceOn}, wf=${hasWorkflows}) left only ${modelSlot}vp for ModelChip`,
+      );
+      if (screenWide === 390 && !hasWorkflows) {
+        assert.ok(textMax >= 124, `NewSessionComposer 390vp mode text cap should stay >= 124vp (got ${textMax})`);
+      }
+      if (screenWide === 1280) assert.equal(textMax, 180);
+
+      bar.build = bar.ModeChip;
+      const chipRow = all(bar, 'Row')[0];
+      const chipText = all(bar, 'Text')[0];
+      assert.deepEqual(chipText.constraintSize, [{ maxWidth: textMax }]);
+      assert.deepEqual(chipText.maxLines, [1]);
+      assert.deepEqual(chipText.textOverflow, [{ overflow: 'TextOverflow.Ellipsis' }]);
+      assert.deepEqual(chipRow.accessibilityGroup, [true]);
+      assert.equal(chipRow.accessibilityText[0], 'Permission mode: Full access');
+      bar.strings = zhStrings;
+      assert.equal(bar.modeChipSpoken(), '权限模式: Full access');
+      bar.strings = uiStrings;
+    }
+  }
+});
+
+test('first-frame composer mode width estimate fits 320vp and matches measured 390vp and tablet widths', () => {
+  const modeOption = {
+    id: 'mode', category: 'mode', value: 'bypassPermissions',
+    choices: [{ value: 'bypassPermissions', name: 'Full access' }],
+  };
+  const uiStrings = { language: 'en', nsPermissionMode: 'Permission mode', nsModel: 'Model' };
+
+  for (const voiceOn of [false, true]) {
+    const scope = {
+      ...parts,
+      attachmentsReady,
+      PendingActionTracker: class { isPending() { return false; } isShowingSpinner() { return false; } },
+      supportsVoiceInput: () => voiceOn,
+      isFullAccessMode: () => true,
+      modeIconOf: () => 'shield',
+    };
+    const { ComposerBar } = load('components/ComposerBar.ets', scope);
+    const { NewSessionComposer } = load('components/NewSessionComposer.ets', scope);
+
+    for (const [screenWide, cardInset, separateStop] of [
+      [320, 0, false], [320, 0, true],
+      [390, 0, false], [390, 0, true],
+      [1280, 16, false], [1280, 16, true],
+    ]) {
+      const rowWide = Math.min(screenWide, 760) - 16 - Math.max(0, cardInset - 8) * 2;
+      const makeBar = (controlsWide, trayWide) => Object.assign(new ComposerBar.struct(), {
+        strings: uiStrings, palette: {}, online: true, canSend: true, items: [],
+        session: { id: 'h1/s', agentId: 'claude-code', agentName: 'Claude', hostName: 'Mac', projectName: 'app' },
+        thread: {
+          sessionId: 'h1/s', status: separateStop ? 'running' : 'ready',
+          entries: [], queuedMessages: [], config: [modeOption],
+        },
+        draft: { text: separateStop ? 'queued' : '', refs: [], switchTaken: false, handingOver: false },
+        cardInset, windowWidthVp: screenWide, controlsWide, trayWide, voiceCloud: false,
+      });
+      const firstFrame = makeBar(0, 0).modeTextMaxWidth();
+      const measured = makeBar(rowWide, rowWide).modeTextMaxWidth();
+      const childCount = 4 + (voiceOn ? 1 : 0) + (separateStop ? 1 : 0);
+      const totalWidth = 16 + 34 + (30 + firstFrame) + 86 + (voiceOn ? 34 : 0) + (separateStop ? 30 : 0) + 34 +
+        4 * (childCount - 1);
+      if (screenWide === 320) {
+        assert.ok(
+          totalWidth <= rowWide,
+          `ComposerBar first frame at 320vp (voice=${voiceOn}, stop=${separateStop}) overflowed: ${totalWidth} > ${rowWide}`,
+        );
+      } else {
+        assert.equal(firstFrame, measured);
+      }
+    }
+
+    for (const [screenWide, hasWorkflows, parent] of [
+      [320, false, undefined], [320, true, undefined],
+      [320, false, { id: 'h1/p', hostName: 'Mac', projectName: 'app', scratch: false }],
+      [390, false, undefined], [390, true, undefined],
+      [1280, false, undefined], [1280, true, undefined],
+    ]) {
+      const rowWide = Math.min(screenWide, 760) - 16 - (parent !== undefined ? 16 : 0);
+      const makeBar = (controlsWide, trayWide) => Object.assign(new NewSessionComposer.struct(), {
+        strings: uiStrings, palette: {}, agentId: 'claude-code',
+        config: [modeOption], hasWorkflows, hideLocationRow: true, parent,
+        windowWidthVp: screenWide, controlsWide, trayWide, voiceCloud: false,
+      });
+      const firstFrame = makeBar(0, 0).modeTextMaxWidth();
+      const measured = makeBar(rowWide, 0).modeTextMaxWidth();
+      const activeVoice = voiceOn && parent === undefined;
+      const childCount = 4 + (activeVoice ? 1 : 0) + (hasWorkflows ? 1 : 0);
+      const totalWidth = 16 + 34 + (30 + firstFrame) + (hasWorkflows ? 30 : 0) + 86 +
+        (activeVoice ? 34 : 0) + 34 + 4 * (childCount - 1);
+      if (screenWide === 320) {
+        assert.ok(
+          totalWidth <= rowWide,
+          `NewSessionComposer first frame at 320vp (voice=${activeVoice}, wf=${hasWorkflows}, sub=${parent !== undefined}) overflowed: ${totalWidth} > ${rowWide}`,
+        );
+      } else {
+        assert.equal(firstFrame, measured);
+      }
+    }
+  }
+});

@@ -47,6 +47,7 @@ import { ProjectIconMark } from '../components/ProjectIconMark';
 import { TurnDots } from '../components/TurnDots';
 import { agentMarkMedia } from '../components/AgentMark';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const KINDS: string[] = ['all', 'document', 'slides', 'sheet', 'page', 'canvas'];
 const ZH_KINDS: string[] = ['全部', '文档', '幻灯片', '表格', '页面', '画布'];
@@ -612,9 +613,15 @@ export struct ArtifactsTabView {
           if (a.writing) {
             Row({ space: 5 }) {
               TurnDots({ phase: 'write', color: this.palette.fox, dotGridSize: 9, reduceMotion: this.store.reduceMotion });
-              Text(this.copy().writing).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.palette.fox);
+              Text(this.copy().writing)
+                .fontSize(scaledFont(11, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.fox)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1);
             }
-            .height(20).padding({ left: 6, right: 8 }).borderRadius(10)
+            .constraintSize({ minHeight: 20, maxWidth: '92%' }).padding({ left: 6, right: 8, top: 2, bottom: 2 }).borderRadius(10)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
             .margin(6);
@@ -655,44 +662,70 @@ export struct ArtifactsTabView {
   }
 
   @Builder
+  private KindFade() {
+    Column()
+      .width(22)
+      .height('100%')
+      .linearGradient({
+        angle: 90,
+        colors: [[this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0], [this.palette.app, 1]],
+      })
+      .hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   private Tools() {
     Row({ space: 7 }) {
-      List({ space: 5 }) {
-        ForEach(KINDS, (kind: string) => {
-          ListItem() {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(KINDS, (kind: string) => {
             Text(this.label(kind)).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
               .fontColor(this.kind === kind ? this.palette.onFill : this.palette.ink2)
-              .height(32).padding({ left: 10, right: 10 }).borderRadius(20)
+              .constraintSize({ minWidth: 48, minHeight: 32 }).textAlign(TextAlign.Center)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(20)
               .backgroundColor(this.kind === kind ? this.palette.inkFill : this.palette.subtle)
+              .responseRegion(minTouchRegion(32))
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => { this.kind = kind; });
-          }
-        }, (k: string): string => k)
-      }.listDirection(Axis.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(34);
-
-      Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({
-          icon: 'filter',
-          iconSize: 16,
-          tint: (this.agents.length > 0 || this.projects.length > 0) ? this.palette.onFill : this.palette.ink2,
-        });
+          }, (k: string): string => k)
+        }.padding({ right: 20, top: 8, bottom: 8 });
       }
-      .width(32).height(32).borderRadius(16)
-      .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle)
-      .accessibilityText(this.word('筛选', 'Filter'))
-      .bindMenu(this.FilterMenu);
+      .layoutWeight(1)
+      .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
+      .scrollBar(BarState.Off)
+      .overlay(this.KindFade(), { align: Alignment.End });
 
-      Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({
-          icon: 'up-down',
-          iconSize: 16,
-          tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
-        });
+      Row({ space: 8 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({
+            icon: 'filter',
+            iconSize: 16,
+            tint: (this.agents.length > 0 || this.projects.length > 0) ? this.palette.onFill : this.palette.ink2,
+          }).accessibilityLevel('no-hide-descendants');
+        }
+        .width(32).height(32).borderRadius(16)
+        .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle)
+        .responseRegion({ x: -12, y: -8, width: 48, height: 48 })
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.word('筛选', 'Filter'))
+        .bindMenu(this.FilterMenu);
+
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({
+            icon: 'up-down',
+            iconSize: 16,
+            tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
+          }).accessibilityLevel('no-hide-descendants');
+        }
+        .width(32).height(32).borderRadius(16)
+        .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
+        .responseRegion({ x: -4, y: -8, width: 48, height: 48 })
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.word('排序和布局', 'Sort and layout'))
+        .bindMenu(this.SortMenu);
       }
-      .width(32).height(32).borderRadius(16)
-      .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
-      .accessibilityText(this.word('排序和布局', 'Sort and layout'))
-      .bindMenu(this.SortMenu);
-    }.width('100%').padding({ left: 4 }).margin({ bottom: 14 });
+    }.width('100%').padding({ left: 4 }).margin({ top: -8, bottom: 6 }).alignItems(VerticalAlign.Center);
   }
 
   @Builder
@@ -749,13 +782,13 @@ export struct ArtifactsTabView {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.newTitle.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
-          .height(38).layoutWeight(1).borderRadius(10)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.newTitle.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(this.newTitle.trim().length > 0)
           .onClick((): void => { void this.submitRename(); });
@@ -785,13 +818,13 @@ export struct ArtifactsTabView {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.confirmingBatchDelete = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().deleteAction).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger)
           .enabled(!this.deletingBatch)
           .onClick((): void => { void this.deleteSelectedBatch(); });
         }.width('100%').margin({ top: 4 });
@@ -826,7 +859,8 @@ export struct ArtifactsTabView {
           Text(this.copy().deleteAction).fontSize(13.5).fontWeight(600).fontColor('#FFFFFF');
         }
       }
-      .height(34).padding({ left: 14, right: 14 }).borderRadius(17)
+      .constraintSize({ minHeight: 34 }).padding({ left: 14, right: 14, top: 6, bottom: 6 }).borderRadius(17)
+      .responseRegion(minTouchRegion(34))
       .backgroundColor(this.activeSelectedItems().length > 0 ? this.palette.danger : this.palette.disabled)
       .enabled(this.activeSelectedItems().length > 0 && !this.deletingBatch)
       .onClick((): void => { this.confirmingBatchDelete = true; });

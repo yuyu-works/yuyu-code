@@ -879,7 +879,7 @@ export function resolveAdaptiveLayout(widthVp: number, heightVp: number = 840): 
       canDockSidebar: true,
       canDockThreeColumns: false,
       isCompactHeight,
-      sidebarWidthVp: 296,
+      sidebarWidthVp: 320,
       youSidebarWidthVp: 336,
       workbenchWidthVp: 360,
       detailMinWidthVp: 440,

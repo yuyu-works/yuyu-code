@@ -70,6 +70,7 @@ import {
 } from '../yuyu/YuyuWorkflowSource';
 import type { WorkflowLack, WorkflowSource, WorkflowSourceAnswer } from '../yuyu/YuyuWorkflowSource';
 import { workflowPlace, workflowRingStates, workflowTabSpoken, workflowTabText } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 type TaskViewTab = 'flowchart' | 'timeline';
 
@@ -749,6 +750,7 @@ export struct TaskScreen {
       }
       .id(TITLE)
       .layoutWeight(1)
+      .clip(true)
       .justifyContent(FlexAlign.Center);
       if (this.summary() !== undefined) {
         Column() {
@@ -776,7 +778,7 @@ export struct TaskScreen {
         WorkflowRing({
           states: this.ringStates(), ended: this.endedEarly(), box: 16, palette: this.palette,
           reduceMotion: this.store.reduceMotion,
-        });
+        }).flexShrink(0);
         Text(this.taskTitle())
           .fontSize(scaledFont(16, this.store.textSizeIndex))
           .maxFontScale(1.2)
@@ -785,8 +787,9 @@ export struct TaskScreen {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
-        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
       }
+      .constraintSize({ maxWidth: '100%' })
       .justifyContent(FlexAlign.Center);
       Text(this.taskSubtitle())
         .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -794,7 +797,8 @@ export struct TaskScreen {
         .fontColor(this.palette.ink3)
         .fontFeature("'tnum' 1")
         .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis });
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: '100%' });
     }
     .constraintSize({ maxWidth: '100%', minHeight: BarSize.button })
     .justifyContent(FlexAlign.Center)
@@ -1277,7 +1281,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
@@ -1286,7 +1292,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).save).fontSize(14).fontWeight(600).fontColor(this.palette.onFill);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.control)
@@ -1328,7 +1336,9 @@ export struct TaskScreen {
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .height(38)
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)

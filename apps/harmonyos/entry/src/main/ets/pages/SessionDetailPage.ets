@@ -231,6 +231,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY, HOST_FOREGROUND_KEY, KEYBOARD_UP_KEY } from '../entryability/EntryAbility';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const THREAD_HORIZONTAL_INSET_VP: number = 16;
 
@@ -289,6 +290,7 @@ export struct SessionDetailPage {
   @Prop showPanelButton: boolean = true;
   @Prop hideHeader: boolean = false;
   @Prop @Watch('syncDockPlace') hideComposer: boolean = false;
+  @Prop contentMaxWidth: number = 760;
   /** A task the Bot of this chat has running, shown on a strip above the bar. */
   @Prop botWork: BotRequest | undefined = undefined;
   @Prop botWorkCount: number = 0;
@@ -3381,7 +3383,9 @@ export struct SessionDetailPage {
                   .fontWeight(FontWeight.Medium);
               }
             }
-            .height(32)
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .responseRegion(minTouchRegion(36))
             .backgroundColor(Color.Transparent)
             .enabled(!this.isPageActionPending('retrySession'))
             .onClick((): void => this.handleRetrySession());
@@ -3393,7 +3397,7 @@ export struct SessionDetailPage {
               if (this.store.activeThread.older !== undefined) {
                 Button(this.store.pageLoading ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
                   .fontColor(this.palette.control).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .backgroundColor(Color.Transparent).height(32).enabled(!this.store.pageLoading)
+                  .backgroundColor(Color.Transparent).constraintSize({ minHeight: 36 }).padding({ left: 10, right: 10, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).enabled(!this.store.pageLoading)
                   .onClick((): void => { void this.older(); });
               }
               if (this.store.readySession !== this.sessionId &&
@@ -3702,7 +3706,8 @@ export struct SessionDetailPage {
               .margin({ bottom: 7 });
             }.height('100%').hitTestBehavior(HitTestMode.Transparent);
           }
-        }.width('100%').layoutWeight(1);
+        }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).layoutWeight(1);
+        Column() {
         if (this.isComputerUseLive()) {
           Column() {
             ComputerUseLiveBanner({
@@ -3828,9 +3833,10 @@ export struct SessionDetailPage {
                       .fontColor(this.palette.ink);
                   }
                 }
-                .height(34)
-                .padding({ left: 11, right: 11 })
-                .margin({ right: 8, top: 4 })
+                .constraintSize({ minHeight: 38 })
+                .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                .responseRegion(minTouchRegion(38))
+                .margin({ right: 8, top: 5, bottom: 5 })
                 .borderRadius(10)
                 .backgroundColor(this.palette.subtle)
                 .enabled(!this.noticeActionBusy)
@@ -3846,9 +3852,10 @@ export struct SessionDetailPage {
                         .fontColor(this.palette.primaryInk);
                     }
                   }
-                  .height(34)
-                  .padding({ left: 11, right: 11 })
-                  .margin({ top: 4 })
+                  .constraintSize({ minHeight: 38 })
+                  .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                  .responseRegion(minTouchRegion(38))
+                  .margin({ top: 5, bottom: 5 })
                   .borderRadius(10)
                   .backgroundColor(this.palette.primaryBg)
                   .enabled(!this.noticeActionBusy)
@@ -3929,8 +3936,9 @@ export struct SessionDetailPage {
                     .maxLines(2);
                   if (this.canOpenActiveBot()) {
                     Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
-                      .height(32)
-                      .padding({ left: 10, right: 10 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                      .responseRegion(minTouchRegion(36))
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.primaryInk)
@@ -4152,6 +4160,7 @@ export struct SessionDetailPage {
           // No bar, as when the app starts with the computer away: the strip keeps clear of the screen's edge.
           Column().width('100%').height(this.bottomInset);
         }
+        }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth });
       }.width('100%').height('100%').backgroundColor(this.palette.app)
         .onTouch((event: TouchEvent): void => {
           if (event.type === TouchType.Up) this.editor.stopEditing();

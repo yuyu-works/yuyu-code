@@ -402,14 +402,14 @@ export struct ReplyGalleryCard {
             icon: isGalleryExternalUrl(item.path) ? 'globe' : 'artifacts',
             iconSize: 15,
             tint: this.palette.ink3,
-          });
+          }).accessibilityLevel('no-hide-descendants');
           Column({ space: 2 }) {
             Text(this.fallbackRowLabel(item))
               .fontSize(scaledFont(13, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink)
               .decoration({ type: TextDecorationType.Underline, color: this.palette.lineStrong })
-              .maxLines(1)
+              .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             if (item.caption.length > 0) {
               Text(item.caption)
@@ -431,8 +431,11 @@ export struct ReplyGalleryCard {
           .alignItems(HorizontalAlign.Start);
         }
         .width('100%')
+        .constraintSize({ minHeight: 48 })
         .padding({ top: 8, bottom: 8 })
         .alignItems(VerticalAlign.Top)
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
         .onClick((): void => {
           this.openFallbackItem(item);
         });

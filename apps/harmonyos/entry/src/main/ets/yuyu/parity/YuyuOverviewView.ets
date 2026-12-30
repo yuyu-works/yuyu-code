@@ -1,3 +1,4 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { AccountViewState, initialAccountState, OverviewAwayTracker, OverviewBucket, SECOND_TAP_MS, TEAM_INSTANCES } from '@yuyu/kit';
 import type {
   ArtifactSummary, HostSummary, InboxSenderThread, OverviewBatchFailure, OverviewKind, SessionSummary, TeamDeskState,
@@ -329,6 +330,18 @@ export struct YuyuOverviewView {
   }
 
   @Builder
+  private FilterFade() {
+    Column()
+      .width(22)
+      .height(BarSize.button)
+      .linearGradient({
+        angle: 90,
+        colors: [[this.palette.desk ? '#00' + this.palette.desk.slice(-6) : Color.Transparent, 0], [this.palette.desk, 1]],
+      })
+      .hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   private FilterBar() {
     Row({ space: 8 }) {
       Scroll() {
@@ -336,8 +349,9 @@ export struct YuyuOverviewView {
           ForEach(this.filters(), (kind: OverviewKind) => {
             this.Chip(() => overviewKindName(kind, this.w()) + ' ' + this.count(kind), () => this.filter(kind), this.kind === kind);
           }, (kind: OverviewKind): string => JSON.stringify([kind, this.count(kind), this.kind, this.language]));
-        }
-      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off);
+        }.padding({ right: 20 });
+      }.layoutWeight(1).scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
+      .overlay(this.FilterFade(), { align: Alignment.End });
       if (this.options().length || this.editing) {
         if (this.editing) {
           this.Chip(() => this.w().cancel, () => { if (!this.busy) this.cancel(); });
@@ -471,7 +485,7 @@ export struct YuyuOverviewView {
         }.width('100%');
       }
       if (!this.editing && (item.children.length || (item.canResume && item.online))) {
-        Row({ space: 8 }) {
+        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
           if (item.children.length) {
             this.Chip(() => this.w().child + ' ' + item.children.length, () => { this.children = toggle(this.children, item.id); });
           }
@@ -598,7 +612,8 @@ export struct YuyuOverviewView {
       if (this.editing) {
         this.BatchBar();
       }
-    }.height('100%').layoutWeight(1);
+    }.height('100%').layoutWeight(1)
+    .constraintSize({ maxWidth: this.isWide ? 420 : 720 });
   }
 
   @Builder
@@ -610,7 +625,7 @@ export struct YuyuOverviewView {
       onOpenRoutine: this.onOpenRoutine, onOpenBot: this.onOpenBot, onOpenRequest: this.onOpenRequest,
       onOpenInbox: this.onOpenInbox, onOpenDocument: this.onOpenDocument, onOpenArtifact: this.onOpenArtifact,
       onOpenArtifactLink: this.onOpenArtifactLink, onAct: (row, action, title) => this.act(row, action, title),
-    }).layoutWeight(this.isWide ? 1.25 : 1).height('100%');
+    }).layoutWeight(1).height('100%');
   }
 
   build() {
@@ -625,8 +640,10 @@ export struct YuyuOverviewView {
         this.Detail();
       } else if (this.isWide) {
         Text(this.w().selectItem).fontSize(this.font(16)).fontColor(this.palette.ink2)
-          .layoutWeight(1.25).textAlign(TextAlign.Center);
+          .layoutWeight(1).padding(24).textAlign(TextAlign.Center);
       }
-    }.width('100%').height('100%').padding({ top: this.topInset }).backgroundColor(this.palette.desk);
+    }.width('100%').height('100%')
+    .justifyContent(this.isWide || this.detail() ? FlexAlign.Start : FlexAlign.Center)
+    .padding({ top: this.topInset }).backgroundColor(this.palette.desk);
   }
 }

@@ -3,6 +3,7 @@
 import type { ThemePalette } from '../theme/Palette';
 import { YuyuType, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 export type YuyuButtonStyle = 'primary' | 'inkFill' | 'danger' | 'subtle' | 'ghost';
 
@@ -77,6 +78,7 @@ export struct YuyuButton {
     )
     .opacity(this.enabledState ? 1 : 0.45)
     .enabled(this.enabledState)
+    .responseRegion(minTouchRegion(this.compact ? 32 : 44))
     .onClick(() => {
       this.onTap();
     });

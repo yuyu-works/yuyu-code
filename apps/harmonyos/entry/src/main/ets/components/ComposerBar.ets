@@ -11,8 +11,9 @@
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
 import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
 import type { KeepVoice, VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
-import { LengthMetrics } from '@kit.ArkUI';
 import {
   acceptedSuggestionText,
   activeChoice,
@@ -119,9 +120,19 @@ import { showAppToast } from './ToastOverlay';
 import { UsageFormat } from './UsageFormat';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage, slowConnectionShortText } from '../yuyu/YuyuPendingText';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const TRAY_PADDING_VP: number = 8;
+const CONTROLS_ROW_PADDING_VP: number = 16;
+const CONTROLS_ROW_GAP_VP: number = 4;
+const ATTACH_BUTTON_VP: number = 34;
+const MODE_CHIP_CHROME_VP: number = 30;
+const MODEL_SLOT_MIN_VP: number = 86;
+const VOICE_BUTTON_VP: number = 34;
+const STOP_BUTTON_VP: number = 30;
+const SEND_BUTTON_VP: number = 34;
+const MODE_LABEL_MAX_VP: number = 180;
 const KEYCODE_TAB = 2049;
 const KEYCODE_ENTER = 2054;
 
@@ -198,7 +209,12 @@ struct HandoverBanner {
 export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
+  @StorageProp(VOLCENGINE_SELECTED) voiceCloud: boolean = false;
   @State private voice: VoiceDraft | null = null;
+  @State private controlsWide: number = 0;
+  @State private trayWide: number = 0;
+  @State private modelSlotWide: number = 0;
   @State private voiceIssue: VoiceIssue | null = null;
   onOpenVoiceSettings?: () => void;
   editor: TextAreaController = new TextAreaController();
@@ -1250,10 +1266,14 @@ export struct ComposerBar {
       .onClick((): void => this.onToggleSwitchSummarize());
 
       Stack() {
-        YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+        YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+          .accessibilityLevel('no-hide-descendants');
       }
-      .width(24)
-      .height(24)
+      .width(28)
+      .height(28)
+      .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(this.strings.nsClose)
       .onClick((): void => this.onCancelSwitchAgent());
     }
     .width('100%')
@@ -1504,8 +1524,16 @@ export struct ComposerBar {
                       .maxLines(1)
                       .constraintSize({ maxWidth: 140 })
                       .textOverflow({ overflow: TextOverflow.Ellipsis });
-                    YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
-                      .onClick((): void => this.removePendingRef(refKey(ref)));
+                    Stack({ alignContent: Alignment.Center }) {
+                      YuyuIcon({ icon: 'close', iconSize: 10, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
+                    }
+                    .width(22)
+                    .height(22)
+                    .responseRegion({ x: -13, y: -13, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
+                    .onClick((): void => this.removePendingRef(refKey(ref)));
                   }
                   .padding({ left: 8, right: 7, top: 4, bottom: 4 })
                   .borderRadius(9)
@@ -1526,7 +1554,8 @@ export struct ComposerBar {
             .width('100%');
           }
 
-          // TextArea + Plan B1 inline suggestion overlay (`→|` bordered pill, zero "Tab" text)
+          // TextArea + Plan B1 inline suggestion preview (`→|` sits in its own right column, zero overlap)
+          Row() {
           Stack({ alignContent: Alignment.TopStart }) {
             TextArea({ placeholder: this.placeholder(), text: this.draftText(), controller: this.editor })
               .id('session-reply')
@@ -1566,37 +1595,43 @@ export struct ComposerBar {
               .onChange((text: string): void => this.updateDraft(text));
 
             if (this.rawSuggestion() !== undefined) {
-              Row({ space: 8 }) {
-                Text(this.suggestionPreview())
-                  .fontSize(scaledFont(16, this.textSizeIndex))
-                  .lineHeight(scaledFont(22, this.textSizeIndex))
-                  .fontColor(this.palette.faint)
-                  .maxLines(3)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
-                  .hitTestBehavior(HitTestMode.None);
-
-                // Plan B1 trailing 28×22vp bordered pill containing `→|` (`arrow-right-to-line`), no "Tab" text!
-                Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'arrow-right-to-line', iconSize: 13, tint: this.palette.ink3 });
-                }
-                .width(28)
-                .height(22)
-                .borderRadius(7.5)
-                .backgroundColor(this.palette.card)
-                .border({ width: 0.75, color: this.palette.lineStrong })
-                .responseRegion({ x: -8, y: -8, width: 44, height: 38 })
-                .accessibilityText(sessionStrings(this.strings.language).suggestionEditThis)
-                .onClick((): void => { this.acceptSuggestion(true); })
-                .bindContextMenu(this.SuggestionMenu, ResponseType.LongPress);
-              }
-              .width('100%')
-              .alignItems(VerticalAlign.Bottom)
-              .padding({ left: 16, right: 14, top: 9, bottom: 8 })
-              .hitTestBehavior(HitTestMode.Transparent);
+              Text(this.suggestionPreview())
+                .fontSize(scaledFont(16, this.textSizeIndex))
+                .lineHeight(scaledFont(22, this.textSizeIndex))
+                .fontColor(this.palette.faint)
+                .maxLines(3)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+                .padding({ left: 16, right: 6, top: 9, bottom: 8 })
+                .hitTestBehavior(HitTestMode.None);
             }
           }
-          .width('100%');
+          .layoutWeight(1);
+
+          if (this.rawSuggestion() !== undefined) {
+            // Plan B1 trailing 28×22vp visual pill in its own 48×48 hit target beside TextArea (zero overlap).
+            Stack({ alignContent: Alignment.Center }) {
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'arrow-right-to-line', iconSize: 13, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(28)
+              .height(22)
+              .borderRadius(7.5)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.75, color: this.palette.lineStrong });
+            }
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.strings.language).suggestionEditThis)
+            .onClick((): void => { this.acceptSuggestion(true); })
+            .bindContextMenu(this.SuggestionMenu, ResponseType.LongPress);
+          }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom);
 
           // Bottom controls row inside composer card
           if (this.voice !== null) {
@@ -1629,7 +1664,10 @@ export struct ComposerBar {
               this.ModelChip();
             }
             .layoutWeight(1)
-            .justifyContent(FlexAlign.End);
+            .justifyContent(FlexAlign.End)
+            .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+              if (typeof next.width === 'number' && next.width > 0) this.modelSlotWide = next.width;
+            });
             if (!this.isPrimaryBusy()) {
               VoiceButton({
                 palette: this.palette, language: this.strings.language,
@@ -1683,6 +1721,7 @@ export struct ComposerBar {
                   ? this.palette.primaryBg : this.palette.selected,
               );
             }
+            .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
             .onClick(this.primaryClick())
             .enabled((this.controls().enabled || this.canSubmitSwitch()) && !this.isPrimaryBusy())
             .accessibilityText(this.actionLabel())
@@ -1691,6 +1730,9 @@ export struct ComposerBar {
           .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 8 })
+          .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+            if (typeof next.width === 'number' && next.width > 0) this.controlsWide = next.width;
+          })
           .onAreaChange((_old: Area, next: Area): void => {
             this.controlsY = Number(next.globalPosition.y);
             this.measure();
@@ -1720,7 +1762,7 @@ export struct ComposerBar {
                 .fontColor(this.palette.ink2)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .constraintSize({ maxWidth: this.hasPlanLimit() ? 64 : 86 });
+                .constraintSize({ maxWidth: this.trayWide >= 460 ? 220 : (this.hasPlanLimit() ? 88 : 112) });
             }
             .flexShrink(0)
             .onAreaChange((_old: Area, next: Area): void => {
@@ -1845,7 +1887,10 @@ export struct ComposerBar {
           .width('100%')
           .constraintSize({ minHeight: 34 })
           .padding({ left: 18, right: 18 })
-          .alignItems(VerticalAlign.Center);
+          .alignItems(VerticalAlign.Center)
+          .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+            if (typeof next.width === 'number' && next.width > 0) this.trayWide = next.width;
+          });
         }
       }
       .width('100%')
@@ -1878,8 +1923,37 @@ export struct ComposerBar {
     .justifyContent(FlexAlign.Center)
     .borderRadius(10)
     .backgroundColor(this.openCard === 'commands' ? this.palette.subtle : Color.Transparent)
+    .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+    .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick((): void => this.onCardToggle('commands'))
     .accessibilityText(sessionStrings(this.strings.language).addAttachment);
+  }
+
+  private showsVoiceButton(): boolean {
+    return !this.isPrimaryBusy() && (this.voiceCloud || supportsVoiceInput() === true);
+  }
+
+  private estimatedRowWidth(): number {
+    const width = this.windowWidthVp > 0 ? this.windowWidthVp : 390;
+    return Math.min(width, 760) - TRAY_PADDING_VP * 2 - Math.max(0, this.cardInset - TRAY_PADDING_VP) * 2;
+  }
+
+  /** Remaining controls-row width for the mode label after reserving model and trailing buttons. */
+  private modeTextMaxWidth(): number {
+    const rowWide = this.controlsWide > 0 ? this.controlsWide
+      : (this.trayWide > 0 ? this.trayWide : this.estimatedRowWidth());
+    let reserved = CONTROLS_ROW_PADDING_VP + ATTACH_BUTTON_VP + MODE_CHIP_CHROME_VP +
+      MODEL_SLOT_MIN_VP + SEND_BUTTON_VP + CONTROLS_ROW_GAP_VP * 3;
+    if (this.showsVoiceButton()) reserved += VOICE_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    if (this.controls().separateStop) reserved += STOP_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    return Math.max(0, Math.min(MODE_LABEL_MAX_VP, rowWide - reserved));
+  }
+
+  /** Full mode button label for screen readers even when the visible text ellipsizes. */
+  private modeChipSpoken(): string {
+    const title = sessionStrings(this.strings.language).mode;
+    const label = this.modeChipLabel();
+    return label.length > 0 ? `${title}: ${label}` : title;
   }
 
   @Builder
@@ -1891,7 +1965,8 @@ export struct ComposerBar {
           iconSize: 18,
           tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.session.agentId)
             ? this.palette.dangerStrong : this.palette.ink,
-        });
+        })
+          .accessibilityLevel('no-hide-descendants');
         Text(shortPermissionModeLabel(
           this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel(), this.session.agentId))
           .fontSize(14)
@@ -1900,23 +1975,31 @@ export struct ComposerBar {
             ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: 90 });
+          .constraintSize({ maxWidth: this.modeTextMaxWidth() });
       }
       .constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
       .opacity(this.draft.switchTaken ? 0.45 : 1)
+      .responseRegion(minTouchRegion(34))
+      .accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => {
         if (!this.draft.switchTaken) this.onCardToggle('mode');
       })
-      .accessibilityText(sessionStrings(this.strings.language).mode);
+      .accessibilityText(this.modeChipSpoken());
     }
+  }
+
+  private modelLineMaxWidth(): number {
+    if (this.modelSlotWide <= 0) return 220;
+    return Math.max(40, this.modelSlotWide - 46 - (this.speedBadge() !== null ? 58 : 0));
   }
 
   @Builder
   private ModelChip() {
-    Flex({ alignItems: ItemAlign.Center, justifyContent: FlexAlign.End, space: { main: LengthMetrics.vp(4) } }) {
+    Row({ space: 4 }) {
       OnlineMark({
         agentId: this.session.agentId,
         agentName: this.session.agentName,
@@ -1924,30 +2007,31 @@ export struct ComposerBar {
         online: this.online,
         isDark: this.isDark,
         cardColor: this.palette.card,
-      }).flexShrink(0);
+      });
       ModelNameLine({
         words: this.modelChipWords(),
         note: this.shownEffort(),
         nameWeight: FontWeight.Medium,
         nameColor: this.noModelSourcesActive() ? this.palette.warning : this.palette.ink,
         originColor: this.palette.threadMuted,
-      }).flexShrink(1);
+      }).constraintSize({ maxWidth: this.modelLineMaxWidth() });
       if (this.speedBadge() !== null) {
         Row({ space: 2.5 }) {
           YuyuIcon({ icon: 'bolt', iconSize: 11, tint: this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control });
           Text(this.speedLabel())
             .fontSize(11)
+            .maxFontScale(1)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.speedBadge() === 'ultrafast' ? this.palette.warning : this.palette.control);
         }
-        .padding({ left: 5, right: 5 })
-        .height(18)
+        .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+        .constraintSize({ minHeight: 18 })
         .borderRadius(5)
         .backgroundColor(this.speedBadge() === 'ultrafast' ? this.palette.warningTint : this.palette.controlTint);
       }
-      YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint }).flexShrink(0);
+      YuyuIcon({ icon: 'chevron-down', iconSize: 14, tint: this.palette.threadFaint });
     }
-    .width('auto').height(34)
+    .constraintSize({ minHeight: 34, maxWidth: '100%' })
     .padding({ left: 4, right: 4 })
     .borderRadius(10)
     .clip(true)

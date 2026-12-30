@@ -79,8 +79,10 @@ test('long English labels can wrap and single-line secondary text uses an ellips
     assert.match(sources[name], /wrap:\s*FlexWrap\.Wrap/, name);
   }
   assert.match(sources.LibraryPage, /Text\(art\.hostName\)[^;]+wordBreak\(WordBreak\.BREAK_WORD\)/);
-  const chip = nodes.find(node => node.name === 'ComputersPage' && node.attrs.get('id')?.includes('computer-chip-'));
-  assert.match(chip?.attrs.get('constraintSize') ?? '', /maxWidth:.*headingWidth/);
+  const chipRail = nodes.find(node => node.name === 'ComputersPage' && node.kind === 'Scroll' &&
+    node.attrs.get('id')?.includes('computer-chips'));
+  assert.match(chipRail?.attrs.get('align') ?? '', /Alignment\.Start/);
+  assert.match(chipRail?.attrs.get('scrollable') ?? '', /ScrollDirection\.Horizontal/);
   const panels = nodes.find(node => node.name === 'BotAboutPage' && node.kind === 'Flex' &&
     node.children.includes('this.profile.panels'));
   assert.match(panels?.args ?? '', /alignItems:\s*ItemAlign\.Stretch/);

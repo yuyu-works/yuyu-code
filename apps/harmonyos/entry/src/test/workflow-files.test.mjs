@@ -62,7 +62,7 @@ function library(raw = broken(), options = {}) {
     writes.push({ req, current, mode });
     return client.wire.receive({ type: 'response', id: req.id, result: null });
   };
-  const parts = { ...kit, ...words, HostCallError, ...load('theme/WorkflowStrings.ets', kit) };
+  const parts = { ...kit, ...words, HostCallError, ...load('theme/Strings.ets'), ...load('theme/WorkflowStrings.ets', kit) };
   Object.assign(parts, load('pages/WorkflowFileProblem.ets', parts));
   const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
   const page = Object.assign(new WorkflowLibraryPage.struct(), {

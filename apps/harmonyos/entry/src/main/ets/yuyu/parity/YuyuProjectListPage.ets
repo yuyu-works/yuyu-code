@@ -579,7 +579,7 @@ export struct YuyuSessionList {
                 YuyuIcon({ icon: 'user', iconSize: 16, tint: this.palette.ink3 });
               }
             }.width(26).height(26).margin({ left: child.level > 1 ? 40 : 0 }).backgroundColor(this.palette.card);
-          }.width(child.level > 1 ? 66 : 38).height(42);
+          }.width(child.level > 1 ? 66 : 38).height(48);
           Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
@@ -597,7 +597,8 @@ export struct YuyuSessionList {
               .fontColor(child.step?.state === 'error' ? this.palette.danger : this.palette.ink3)
               .constraintSize({ maxWidth: '32%' });
           }
-        }.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')
+        }.padding({ left: 20, right: 16, top: 4, bottom: 4 }).constraintSize({ minHeight: 48 }).width('100%')
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText(child.title + ' ' + this.childStatus(child))
           .enabled(!!child.member || !!child.sessionId).onClick((): void => this.openChild($$.row, child));
       }, (child: HomeNested, index: number): string => JSON.stringify([child, index + 1 === $$.children.length]))
@@ -880,6 +881,7 @@ export struct YuyuProjectListPage {
 
   build() {
     Column() {
+      Column() {
       this.Top();
       YuyuSessionList({
         identity: this.identity(), rowVersion: this.actionVersion, swipeGuard: this.swipeGuard,
@@ -912,8 +914,9 @@ export struct YuyuProjectListPage {
             sessionListWords(this.language).newSession.replace('{name}', this.title()),
           onTap: (): void => this.onNewSession(this.input.hostId, this.input.path) });
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 680 }).backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset })
+      }.width('100%').height('100%').constraintSize({ maxWidth: 680 })
+      .padding({ top: this.topInset, bottom: this.bottomInset });
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.palette.desk)
       .bindSheet($$this.recordShown, this.RecordSheet, {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         onWillAppear: (): void => backSteps.notifyCover(),

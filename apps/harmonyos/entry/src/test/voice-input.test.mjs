@@ -861,7 +861,7 @@ test('docked Bot details allow starting and continuing dictation', async t => {
   await settled();
   assert.equal(second.bar.phase, 'recording');
   const { BotSpaceView } = load('components/BotSpaceView.ets', {
-    ...parts, emptyBotSpaceList: () => ({}), byteSizeText: () => '',
+    ...parts, botV2Strings: () => ({}), emptyBotSpaceList: () => ({}), byteSizeText: () => '',
   });
   const files = new BotSpaceView.struct();
   Object.assign(files, { build: files.PreviewOverlay, store: {}, palette: {}, previewEntry: { name: 'notes.md' } });

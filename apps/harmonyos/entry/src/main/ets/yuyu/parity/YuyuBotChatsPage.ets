@@ -17,6 +17,7 @@ import { botChatsListedText, botListWords, listSearch, sessionListWords } from '
 import { listArchiveCount, listCan, listRowAnchor } from './YuyuProjectListModel';
 import type { ListAction, ListRow } from './YuyuProjectListModel';
 import { listActionLabel, YuyuListCreate, YuyuSessionList } from './YuyuProjectListPage';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 @Component
 export struct YuyuBotChatsPage {
@@ -304,8 +305,8 @@ export struct YuyuBotChatsPage {
               Text(String(item.count)).fontSize(scaledFont(14, this.textSizeIndex))
                 .fontColor(this.palette.ink3).fontWeight(FontWeight.Regular);
             }
-          }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 32 })
-            .padding(4).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
+          }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 36 })
+            .padding({ left: 6, right: 6, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
             .accessibilityText(this.tabName(item.tab) + (item.count === undefined ? '' : ' ' + item.count))
             .accessibilitySelected(this.view.tab === item.tab).accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => {
@@ -344,7 +345,8 @@ export struct YuyuBotChatsPage {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Top }) {
+    Column() {
+      Stack({ alignContent: Alignment.Top }) {
       Column() {
         this.Top();
         YuyuSessionList({
@@ -374,7 +376,8 @@ export struct YuyuBotChatsPage {
       PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, open: this.menuOpen, palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, entries: (): PopEntry[] => this.menu(),
         closeLabel: partsWords(this.language).closeMenu, onClose: (): void => { this.menuOpen = false; } });
-    }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')
-      .backgroundColor(this.palette.desk).onSizeChange((): void => { this.menuOpen = false; });
+      }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')
+      .onSizeChange((): void => { this.menuOpen = false; });
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.palette.desk);
   }
 }

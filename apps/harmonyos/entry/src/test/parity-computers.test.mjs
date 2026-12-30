@@ -721,20 +721,19 @@ test('computer advanced groups the proxy, logs, sharing, name and removal using 
   assert.ok(!textOn(page).includes(h.hostManageSharing));
 });
 
-test('one computer chip fits the visible rail with large English text and after a resize', () => {
+test('computer chips stay single-line and left-aligned inside the horizontal rail', () => {
   const laptop = { ...host('a'), name: 'An unusually long computer name', platform: 'darwin' };
   const data = store([laptop, host('b')]);
   data.textSizeIndex = 6;
   const page = mount(data, 'en');
   page.choice = 'a';
-  for (const width of [332, 252]) {
-    all(page, 'Column').find(node => node.onSizeChange).onSizeChange[0]({}, { width });
-    const chip = all(page, 'Row').find(node => node.id?.[0] === 'computer-chip-a');
-    assert.equal(chip.constraintSize[0].maxWidth, width);
-    assert.equal(chip.accessibilitySelected[0], true);
-    assert.equal(chip.accessibilityText[0], laptop.name + ' ' + page.route(laptop));
-    assert.equal(textNodes(page).find(node => node.text === laptop.name).set.maxLines, undefined);
-  }
+  const rail = all(page, 'Scroll').find(node => node.id?.[0] === 'computer-chips');
+  assert.equal(rail.align?.[0], 'Alignment.Start');
+  const chip = all(page, 'Row').find(node => node.id?.[0] === 'computer-chip-a');
+  assert.equal(chip.accessibilitySelected[0], true);
+  assert.equal(chip.accessibilityText[0], laptop.name + ' ' + page.route(laptop));
+  assert.equal(textNodes(page).find(node => node.text === laptop.name).set.maxLines[0], 1);
+  assert.equal(textNodes(page).find(node => node.text === page.route(laptop)).set.maxLines[0], 1);
 });
 
 test('computer chips reveal a selected computer beyond the viewport and leave visible chips alone', () => {

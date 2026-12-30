@@ -135,7 +135,7 @@ export struct YuyuWideLayout {
 
   private reflow(): void {
     if (this.dragging !== '' && this.frame.width === this.view.width) {
-      const next = measure(this.view, this.hasDetail, this.frame.list, this.frame.tools, this.currentTab === 1);
+      const next = measure(this.view, this.hasDetail, this.frame.list, this.frame.tools, this.currentTab !== 0);
       if (this.frame.list === next.list && this.frame.tools === next.tools &&
         this.frame.drawer === next.drawer && this.frame.floating === next.floating) return;
     }
@@ -144,7 +144,7 @@ export struct YuyuWideLayout {
 
   private cancelDrag(): void {
     this.dragging = '';
-    this.frame = measure(this.view, this.hasDetail, this.savedList, this.savedTools, this.currentTab === 1);
+    this.frame = measure(this.view, this.hasDetail, this.savedList, this.savedTools, this.currentTab !== 0);
   }
 
   private beginDrag(side: string): void {
@@ -156,7 +156,7 @@ export struct YuyuWideLayout {
     if (this.dragging !== side || !Number.isFinite(offset)) return;
     const list = side === 'root' ? fit(this.dragStart + offset, LIST_MIN, LIST_MIN, this.frame.listLimit) : this.savedList;
     const tools = side === 'tools' ? fit(this.dragStart - offset, TOOLS_MIN, TOOLS_MIN, this.frame.toolsLimit) : this.savedTools;
-    this.frame = measure(this.view, this.hasDetail, list, tools, this.currentTab === 1);
+    this.frame = measure(this.view, this.hasDetail, list, tools, this.currentTab !== 0);
   }
 
   private finishDrag(side: string): void {
@@ -167,6 +167,25 @@ export struct YuyuWideLayout {
     if (side === 'root') this.savedList = width;
     else this.savedTools = width;
     writeAppearancePref(side === 'root' ? LIST_PREF : TOOLS_PREF, width);
+  }
+
+  private toolsY(): Length {
+    if (this.frame.floating) return this.topInset + 8;
+    if (this.frame.sheet) return this.view.height > this.topInset + 220 ? Math.max(this.topInset + 8, Math.round(this.view.height * 0.1)) : '10%';
+    return 0;
+  }
+
+  private toolsHeight(): Length {
+    if (this.frame.floating) {
+      const top = this.topInset + 8;
+      const bottom = this.bottomInset + 8;
+      return this.view.height > top + bottom + 200 ? this.view.height - top - bottom : '86%';
+    }
+    if (this.frame.sheet) {
+      const top = this.view.height > this.topInset + 220 ? Math.max(this.topInset + 8, Math.round(this.view.height * 0.1)) : 0;
+      return top > 0 ? this.view.height - top : '90%';
+    }
+    return '100%';
   }
 
   private toolsX(): number {
@@ -255,8 +274,8 @@ export struct YuyuWideLayout {
         }
       }
       .id('shell-tools').width(this.frame.sheet ? '100%' : this.frame.tools)
-      .height(this.frame.floating || this.frame.sheet ? '90%' : '100%')
-      .position({ x: this.frame.sheet ? 0 : this.toolsX(), y: this.frame.sheet ? '10%' : this.frame.floating ? '5%' : 0 })
+      .height(this.toolsHeight())
+      .position({ x: this.frame.sheet ? 0 : this.toolsX(), y: this.toolsY() })
       .padding({ bottom: this.frame.sheet ? this.bottomInset : 0 })
       .backgroundColor(this.palette.desk).border({ width: { left: 0.5 }, color: this.palette.line })
       .borderRadius(this.frame.sheet ? { topLeft: 22, topRight: 22 } : this.frame.floating ? 20 : 0).clip(true)

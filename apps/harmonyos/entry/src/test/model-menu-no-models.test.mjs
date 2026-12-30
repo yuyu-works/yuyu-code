@@ -46,6 +46,7 @@ function makeStrings(lang = 'zh-CN') {
     loadingModels: zh ? '正在加载…' : 'Loading…',
     offlineNotice: modelMenuText.modelMenuOfflineText(lang),
     signedOutModels: modelMenuText.modelMenuSignedOutText(lang),
+    clear: zh ? '清除' : 'Clear',
   };
 }
 
