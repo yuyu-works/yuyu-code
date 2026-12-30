@@ -2328,8 +2328,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
     grantsChecked = (try? c.decode(Bool.self, forKey: .grantsChecked)) == true
-    registerProjectOnly = (try? c.decode(Bool.self, forKey: .registerProjectOnly)) == true
-    unregisterProjectOnly = (try? c.decode(Bool.self, forKey: .unregisterProjectOnly)) == true
+    registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
+    unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
     existingFolderGrantLevel = (try? c.decode(String.self, forKey: .existingFolderGrantLevel))
       .flatMap(BotGrantLevel.init(rawValue:))
     existingComputerGrantLevel = (try? c.decode(String.self, forKey: .existingComputerGrantLevel))

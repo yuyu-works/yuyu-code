@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.requests.permissionActionTagKey
+import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestSingleLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 import com.anzhiyu.yuyucode.kit.model.AnsweredQuestion
 import com.anzhiyu.yuyucode.kit.model.AskingBot
@@ -1207,7 +1208,7 @@ private fun botTargetAccessReceiptNames(
                 ?: entry.hostName.ifBlank { YuyuStrings.t("Resource") }
         }
     }
-    return visibleRequestText(raw)
+    return visibleRequestSingleLine(raw)
 }
 
 internal fun botTargetAccessRegistrationReceiptText(
@@ -1217,15 +1218,16 @@ internal fun botTargetAccessRegistrationReceiptText(
     if (!outcome.registrationIncomplete) return null
     val name = botTargetAccessReceiptNames(entry, outcome)
     val status = outcome.registrationStatus
+    val available = status?.availableLevel
     return when {
         status?.archived == true -> YuyuStrings.tf(
             "“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.",
             name,
         )
-        status?.availableLevel != null -> YuyuStrings.tf(
+        available != null -> YuyuStrings.tf(
             "Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.",
             name,
-            BotV2Labels.grantLevelLabel(status.availableLevel),
+            BotV2Labels.grantLevelLabel(available),
         )
         status != null -> YuyuStrings.tf(
             "Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.",

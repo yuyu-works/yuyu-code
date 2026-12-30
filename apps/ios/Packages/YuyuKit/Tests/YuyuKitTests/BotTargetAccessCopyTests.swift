@@ -419,10 +419,14 @@ import Testing
       #expect(decoded.6 == BotIncompleteRegistration(status: nil))
     }
 
-    let badBoolsRaw = #"{"id":"ta-bad-bools","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","registerProjectOnly":"true","unregisterProjectOnly":1,"outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write"}}"#
-    let badBoolsEntry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(badBoolsRaw.utf8))
-    #expect(!badBoolsEntry.registerProjectOnly)
-    #expect(!badBoolsEntry.unregisterProjectOnly)
+    for badOperationRaw in [
+      #"{"id":"ta-bad-reg","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","registerProjectOnly":"true","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write"}}"#,
+      #"{"id":"ta-bad-unreg","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","unregisterProjectOnly":"true","requestedProjectName":"demo","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"unregisteredProjects":true}}"#,
+    ] {
+      #expect(throws: (any Error).self) {
+        _ = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(badOperationRaw.utf8))
+      }
+    }
 
     // 7. BotTargetAccessLine renders incomplete registration as wrapping error row
     let botCardsV2 = try read("YuyuCode/Bots/BotThreadCardsV2.swift")

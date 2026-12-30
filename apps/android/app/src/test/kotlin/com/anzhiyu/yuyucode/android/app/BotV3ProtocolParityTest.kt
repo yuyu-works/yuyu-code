@@ -729,20 +729,20 @@ class BotV3ProtocolParityTest {
             botTargetAccessLineStatus(unavailEntry, unavailOut),
         )
 
-        // 4. registrationIncomplete only (and hidden chars + multi-path comma join)
+        // 4. registrationIncomplete only (and hidden chars + newline flattening + multi-path comma join)
         val (incEntry, incOut) = parse(
             """{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/a","/work/b"],"level":"write","registrationIncomplete":true}""",
-            availableProjectsJson = """[{"path":"/work/a","name":"Alpha\u202E"},{"path":"/work/b","name":"Beta"}]""",
+            availableProjectsJson = """[{"path":"/work/a","name":"Alpha\u202E\nNext"},{"path":"/work/b","name":"Beta"}]""",
         )
         assertFalse(botTargetAccessReceipt(incEntry, incOut).registered)
         YuyuStrings.currentLocale = "en"
         assertEquals(
-            "The grant for Alpha[U+202E], Beta (Write) was saved. Project registration and current folder access are unconfirmed.",
+            "The grant for Alpha[U+202E] ↵ Next, Beta (Write) was saved. Project registration and current folder access are unconfirmed.",
             botTargetAccessLineStatus(incEntry, incOut),
         )
         YuyuStrings.currentLocale = "zh-CN"
         assertEquals(
-            "已保存“Alpha[U+202E], Beta”的授权记录（写入）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。",
+            "已保存“Alpha[U+202E] ↵ Next, Beta”的授权记录（写入）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。",
             botTargetAccessLineStatus(incEntry, incOut),
         )
 
