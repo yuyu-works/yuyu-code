@@ -4713,10 +4713,6 @@ function isPendingPermissionMcpTool(value: unknown): boolean {
 }
 
 /**
- * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
- * renderer reads without checking. Entries read back from disk pass through it.
- */
-/**
  * Reads a notice's optional `mcpServer` field: returns `{ id, why }` when `id` has non-whitespace
  * characters and `why` is a string (including unknown future values), otherwise `null`.
  */
@@ -4732,6 +4728,10 @@ export function readMcpNoticeServer(value: unknown): { id: string; why: string }
   return { id: value.id, why: value.why }
 }
 
+/**
+ * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
+ * renderer reads without checking. Entries read back from disk pass through it.
+ */
 export function isThreadEntry(value: unknown): value is ThreadEntry {
   if (!isRecord(value) || !isValidEntryId(value.id)) return false
   switch (value.kind) {
