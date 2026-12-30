@@ -1242,7 +1242,7 @@ function SpaceDocumentPreview({
         {kind === 'sheet' ? (
           <SheetStage {...stage} />
         ) : (
-          <BotSpaceAsks bot={bot} path={quotePath}>
+          <BotSpaceAsks key={`${bot.id}\0${quotePath}`} bot={bot} path={quotePath}>
             {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
             {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
             {kind === 'slides' && <PptxStage {...stage} />}
@@ -1281,7 +1281,7 @@ export function BotSpacePreview({
   const wslDistro = useLocalWslDistroForHost(externalHost)
   const canReveal = !isWeb && (externalHost === null || wslDistro !== null)
   const canDownload = !root || isWeb || externalHost !== null
-  const previewKey = root ? `${root}\0${entry.path}` : entry.path
+  const previewKey = root ? `${bot.id}\0${root}\0${entry.path}` : `${bot.id}\0${entry.path}`
   const now = useNow()
   const [reloadSeq, setReloadSeq] = useState(0)
   const [preview, setPreview] = useState<{
@@ -1975,7 +1975,7 @@ export function BotSpacePreview({
                 <span>{t('space.previewEmpty')}</span>
               </div>
             ) : isMarkdown ? (
-              <BotSpaceAsks bot={bot} path={quotePath} flow>
+              <BotSpaceAsks key={`${bot.id}\0${quotePath}`} bot={bot} path={quotePath} flow>
                 <div className="kbs-preview__md" data-selectable="">
                   <Markdown
                     markdown={data.content}
@@ -1984,7 +1984,13 @@ export function BotSpacePreview({
                 </div>
               </BotSpaceAsks>
             ) : (
-              <BotSpaceAsks bot={bot} path={quotePath} code={data.content} flow>
+              <BotSpaceAsks
+                key={`${bot.id}\0${quotePath}`}
+                bot={bot}
+                path={quotePath}
+                code={data.content}
+                flow
+              >
                 <pre className="kbs-preview__code" data-selectable="">
                   <code>{data.content}</code>
                 </pre>
