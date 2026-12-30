@@ -541,6 +541,7 @@ internal class FilePreviewLoadCoordinator {
     private var activeLoadJob: Job? = null
     private var activeDiffJob: Job? = null
     private var appliedDiffText: String? = null
+    private var pendingExternalReloadTargetKey: Any? = null
 
     fun reset(targetKey: Any? = null) {
         generation += 1L
@@ -550,19 +551,38 @@ internal class FilePreviewLoadCoordinator {
         activeDiffJob?.cancel()
         activeDiffJob = null
         appliedDiffText = null
+        pendingExternalReloadTargetKey = null
     }
 
     fun isCurrent(token: Long, targetKey: Any?): Boolean =
         token == generation && targetKey == activeTargetKey
 
     /**
+     * Records an external `git.changed` event. Returns `true` when the caller can start a silent
+     * reload immediately; otherwise coalesces a single follow-up reload for [targetKey] to run
+     * once the active load (or a subsequent retry) succeeds.
+     */
+    fun onExternalChange(targetKey: Any, canReloadNow: Boolean): Boolean {
+        if (canReloadNow) {
+            if (pendingExternalReloadTargetKey == targetKey) {
+                pendingExternalReloadTargetKey = null
+            }
+            return true
+        }
+        pendingExternalReloadTargetKey = targetKey
+        return false
+    }
+
+    /**
      * Returns `true` when the currently displayed gutter markers still belong to [text] and can be
-     * kept while a silent reload refreshes the diff; otherwise clears ownership so stale markers
-     * are not drawn on modified lines.
+     * kept while a silent reload refreshes the diff; otherwise clears ownership and cancels any
+     * in-flight diff job so stale markers are not drawn on modified lines.
      */
     fun keepInlineDiffForText(text: String): Boolean {
         if (appliedDiffText == text) return true
         appliedDiffText = null
+        activeDiffJob?.cancel()
+        activeDiffJob = null
         return false
     }
 
@@ -577,6 +597,8 @@ internal class FilePreviewLoadCoordinator {
         onInlineDiffLoaded: (FilePreviewInlineDiff) -> Unit,
         onFailure: (Throwable) -> Unit,
         onBodyFinished: () -> Unit,
+        canRunPendingExternalReload: () -> Boolean = { true },
+        onPendingExternalReload: () -> Unit = {},
     ): Job {
         generation += 1L
         val token = generation
@@ -584,12 +606,16 @@ internal class FilePreviewLoadCoordinator {
         activeLoadJob?.cancel()
         activeDiffJob?.cancel()
         activeDiffJob = null
+        if (pendingExternalReloadTargetKey != targetKey || silent) {
+            pendingExternalReloadTargetKey = null
+        }
         if (!silent) {
             appliedDiffText = null
         }
         onStart()
 
         val loadJob = scope.launch {
+            var bodyLoaded = false
             var loadedText: FileContent.Text? = null
             runCatchingActive {
                 val loaded = readContent()
@@ -603,6 +629,7 @@ internal class FilePreviewLoadCoordinator {
                 }
                 onContentLoaded(loaded, keepDiff)
                 if (!isCurrent(token, targetKey)) return@launch
+                bodyLoaded = true
                 if (loaded is FileContent.Text) {
                     loadedText = loaded
                 }
@@ -614,11 +641,22 @@ internal class FilePreviewLoadCoordinator {
             if (!isCurrent(token, targetKey)) return@launch
             onBodyFinished()
 
+            if (
+                bodyLoaded &&
+                pendingExternalReloadTargetKey == targetKey &&
+                canRunPendingExternalReload()
+            ) {
+                pendingExternalReloadTargetKey = null
+                onPendingExternalReload()
+                if (!isCurrent(token, targetKey)) return@launch
+            }
+
             val textContent = loadedText ?: return@launch
             val diffJob = scope.launch {
                 val inlineDiff = runCatchingActive {
                     fetchInlineDiff(textContent)
                 }.getOrNull() ?: return@launch
+                currentCoroutineContext().ensureActive()
                 if (!isCurrent(token, targetKey)) return@launch
                 appliedDiffText = textContent.text
                 onInlineDiffLoaded(inlineDiff)

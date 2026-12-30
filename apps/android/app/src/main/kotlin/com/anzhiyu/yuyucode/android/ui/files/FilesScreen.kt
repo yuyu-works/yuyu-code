@@ -1741,6 +1741,8 @@ fun FileViewerScreen(
             onBodyFinished = {
                 loading = false
             },
+            canRunPendingExternalReload = { !editing },
+            onPendingExternalReload = { loadFile(silent = true) },
         )
     }
 
@@ -1757,8 +1759,10 @@ fun FileViewerScreen(
         if (editing || viewerTarget is FileViewerTarget.Invalid) return@LaunchedEffect
         host.channel.events.collect { raw ->
             val type = raw.payload.str("type") ?: raw.name
-            if (type == "git.changed" && !editing && !loading && content != null) {
-                loadFile(silent = true)
+            if (type == "git.changed" && !editing) {
+                if (loadCoordinator.onExternalChange(targetKey, canReloadNow = !loading && content != null)) {
+                    loadFile(silent = true)
+                }
             }
         }
     }

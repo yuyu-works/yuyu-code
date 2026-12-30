@@ -678,4 +678,239 @@ class FilePreviewSupportTest {
         )
         assertEquals(boundedPatch, resolved?.patch)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `external changes during initial load coalesce into one follow-up reload with matching diff`() = runTest {
+        val coordinator = FilePreviewLoadCoordinator()
+        val target = "host:/repo:src/App.kt"
+        val initialReadGate = CompletableDeferred<FileContent>()
+        var loading = true
+        var visibleText: String? = null
+        var hasGitDiff = false
+        var codeChanges = CodeChanges()
+        var readCalls = 0
+        val diffRequestedFor = mutableListOf<String>()
+
+        fun startLoad(silent: Boolean) {
+            coordinator.launchLoad(
+                scope = this,
+                targetKey = target,
+                silent = silent,
+                onStart = {
+                    if (!silent) {
+                        loading = true
+                        hasGitDiff = false
+                        codeChanges = CodeChanges()
+                    }
+                },
+                readContent = {
+                    readCalls += 1
+                    if (readCalls == 1) {
+                        initialReadGate.await()
+                    } else {
+                        FileContent.Text(
+                            path = "src/App.kt",
+                            size = 2,
+                            text = "v2",
+                            version = "h2",
+                            editable = true,
+                        )
+                    }
+                },
+                onContentLoaded = { loaded, keepInlineDiff ->
+                    visibleText = (loaded as FileContent.Text).text
+                    if (!keepInlineDiff) {
+                        hasGitDiff = false
+                        codeChanges = CodeChanges()
+                    }
+                },
+                fetchInlineDiff = { textContent ->
+                    diffRequestedFor += textContent.text
+                    val line = if (textContent.text == "v2") 2 else 1
+                    FilePreviewInlineDiff(hasGitDiff = true, codeChanges = CodeChanges(changed = setOf(line)))
+                },
+                onInlineDiffLoaded = { diff ->
+                    hasGitDiff = diff.hasGitDiff
+                    codeChanges = diff.codeChanges
+                },
+                onFailure = { error("unexpected failure: $it") },
+                onBodyFinished = { loading = false },
+                canRunPendingExternalReload = { true },
+                onPendingExternalReload = { startLoad(silent = true) },
+            )
+        }
+
+        // Initial load is in flight (v1); three git.changed events arrive and must coalesce to one reload.
+        startLoad(silent = false)
+        runCurrent()
+        assertTrue(loading)
+        assertEquals(null, visibleText)
+
+        repeat(3) {
+            assertFalse(coordinator.onExternalChange(target, canReloadNow = !loading && visibleText != null))
+        }
+
+        initialReadGate.complete(
+            FileContent.Text(path = "src/App.kt", size = 2, text = "v1", version = "h1", editable = true),
+        )
+        runCurrent()
+
+        assertFalse(loading)
+        assertEquals(2, readCalls, "three in-flight external changes must coalesce into one follow-up reload")
+        assertEquals("v2", visibleText)
+        assertEquals(listOf("v2"), diffRequestedFor, "inline diff must run for v2, not stale v1")
+        assertTrue(hasGitDiff)
+        assertEquals(CodeChanges(changed = setOf(2)), codeChanges)
+
+        // Failed initial load preserves pending external reload until a subsequent retry succeeds.
+        val retryTarget = "host:/repo:src/Retry.kt"
+        coordinator.reset(retryTarget)
+        loading = true
+        visibleText = null
+        hasGitDiff = false
+        codeChanges = CodeChanges()
+        var retryReads = 0
+        var failures = 0
+        val retryDiffRequestedFor = mutableListOf<String>()
+        val failGate = CompletableDeferred<FileContent>()
+
+        fun startRetryLoad(silent: Boolean) {
+            coordinator.launchLoad(
+                scope = this,
+                targetKey = retryTarget,
+                silent = silent,
+                onStart = {
+                    if (!silent) {
+                        loading = true
+                        hasGitDiff = false
+                        codeChanges = CodeChanges()
+                    }
+                },
+                readContent = {
+                    retryReads += 1
+                    when (retryReads) {
+                        1 -> failGate.await()
+                        2 -> FileContent.Text(path = "src/Retry.kt", size = 2, text = "v1", version = "r1", editable = true)
+                        else -> FileContent.Text(path = "src/Retry.kt", size = 2, text = "v2", version = "r2", editable = true)
+                    }
+                },
+                onContentLoaded = { loaded, keepInlineDiff ->
+                    visibleText = (loaded as FileContent.Text).text
+                    if (!keepInlineDiff) {
+                        hasGitDiff = false
+                        codeChanges = CodeChanges()
+                    }
+                },
+                fetchInlineDiff = { textContent ->
+                    retryDiffRequestedFor += textContent.text
+                    FilePreviewInlineDiff(hasGitDiff = true, codeChanges = CodeChanges(changed = setOf(4)))
+                },
+                onInlineDiffLoaded = { diff ->
+                    hasGitDiff = diff.hasGitDiff
+                    codeChanges = diff.codeChanges
+                },
+                onFailure = { failures += 1 },
+                onBodyFinished = { loading = false },
+                canRunPendingExternalReload = { true },
+                onPendingExternalReload = { startRetryLoad(silent = true) },
+            )
+        }
+
+        startRetryLoad(silent = false)
+        runCurrent()
+        assertFalse(coordinator.onExternalChange(retryTarget, canReloadNow = !loading && visibleText != null))
+        failGate.completeExceptionally(IllegalStateException("offline"))
+        runCurrent()
+        assertFalse(loading)
+        assertEquals(1, failures)
+        assertEquals(1, retryReads)
+
+        // Retry succeeds and still performs the deferred follow-up reload.
+        startRetryLoad(silent = false)
+        runCurrent()
+        assertFalse(loading)
+        assertEquals(3, retryReads)
+        assertEquals("v2", visibleText)
+        assertEquals(listOf("v2"), retryDiffRequestedFor)
+        assertTrue(hasGitDiff)
+        assertEquals(CodeChanges(changed = setOf(4)), codeChanges)
+
+        // Switching targets resets pending external reload so a new file does not inherit it.
+        val otherTarget = "host:/repo:src/Other.kt"
+        assertFalse(coordinator.onExternalChange(retryTarget, canReloadNow = false))
+        coordinator.reset(otherTarget)
+        var otherReads = 0
+        coordinator.launchLoad(
+            scope = this,
+            targetKey = otherTarget,
+            silent = false,
+            readContent = {
+                otherReads += 1
+                FileContent.Text(path = "src/Other.kt", size = 5, text = "other", version = "o1", editable = true)
+            },
+            onContentLoaded = { _, _ -> },
+            fetchInlineDiff = { FilePreviewInlineDiff() },
+            onInlineDiffLoaded = {},
+            onFailure = { error("unexpected failure: $it") },
+            onBodyFinished = {},
+            canRunPendingExternalReload = { true },
+            onPendingExternalReload = { error("pending reload from previous target must be cleared on reset") },
+        )
+        runCurrent()
+        assertEquals(1, otherReads)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `keepInlineDiffForText cancels in-flight diff job when edited text changes`() = runTest {
+        val coordinator = FilePreviewLoadCoordinator()
+        val target = "host:/repo:src/App.kt"
+        val slowDiffGate = CompletableDeferred<FilePreviewInlineDiff>()
+        var visibleText: String? = null
+        var hasGitDiff = false
+        var codeChanges = CodeChanges()
+
+        coordinator.launchLoad(
+            scope = this,
+            targetKey = target,
+            silent = false,
+            readContent = {
+                FileContent.Text(path = "src/App.kt", size = 2, text = "v1", version = "h1", editable = true)
+            },
+            onContentLoaded = { loaded, keepInlineDiff ->
+                visibleText = (loaded as FileContent.Text).text
+                if (!keepInlineDiff) {
+                    hasGitDiff = false
+                    codeChanges = CodeChanges()
+                }
+            },
+            fetchInlineDiff = {
+                withContext(NonCancellable) { slowDiffGate.await() }
+            },
+            onInlineDiffLoaded = { diff ->
+                hasGitDiff = diff.hasGitDiff
+                codeChanges = diff.codeChanges
+            },
+            onFailure = { error("unexpected failure: $it") },
+            onBodyFinished = {},
+        )
+        runCurrent()
+        assertEquals("v1", visibleText)
+        assertFalse(hasGitDiff)
+
+        // Editor saves "v2" without closing while v1's diff job is still in flight.
+        visibleText = "v2"
+        if (!coordinator.keepInlineDiffForText("v2")) {
+            hasGitDiff = false
+            codeChanges = CodeChanges()
+        }
+
+        // v1's stale diff completes late and must not paint old markers onto v2.
+        slowDiffGate.complete(FilePreviewInlineDiff(hasGitDiff = true, codeChanges = CodeChanges(changed = setOf(1))))
+        runCurrent()
+        assertEquals("v2", visibleText)
+        assertFalse(hasGitDiff)
+        assertEquals(CodeChanges(), codeChanges)
+    }
 }
