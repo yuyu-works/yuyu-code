@@ -467,6 +467,10 @@ export function parseWorkflowList(value: unknown, hostId: string, unreadable: Un
         row.removable = !!parsed && raw?.workflow === null && !!usableId && !!file &&
           parsed.approval !== 'official' && parsed.approval !== 'unknown' && source !== 'official' &&
           source !== 'unknown' && parsed.origin?.kind !== 'unknown';
+        if (row.removable && parsed !== undefined) {
+          row.filePath = parsed.file;
+          row.hash = parsed.hash;
+        }
       }
       unreadable.push(row);
     }

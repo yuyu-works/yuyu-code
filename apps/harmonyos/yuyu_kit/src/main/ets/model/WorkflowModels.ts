@@ -123,6 +123,8 @@ export interface UnreadableWorkflow {
   name: string;
   source: WorkflowSource;
   id?: string;
+  filePath?: string;
+  hash?: string;
   fileProblems?: WorkflowProblem[];
   removable?: boolean;
 }
