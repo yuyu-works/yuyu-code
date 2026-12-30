@@ -1,80 +1,15 @@
-// Bilingual (English & Simplified Chinese) strings for the Overview v2 Adaptive Decision Desk
-// & Panorama Workbench (`Needs review / Panorama / Resolved`), aligned with Kettu desktop
-// (`en/overview.json` & `zh-CN/overview.json`).
-
 import type { AppLanguage } from './Strings';
 
 export interface OverviewStrings {
-  title: string;
-  subtitleClear: string;
-  subtitleReviewCount: string;
-  subtitleRunningCount: string;
-  separator: string;
-
-  // Top bar menu
-  menuMore: string;
-  menuBatchSelect: string;
-  menuMarkAllRead: string;
-  menuArchiveReports: string;
-  menuArchiveReportsCount: string;
   menuRefresh: string;
-  menuAllComputers: string;
-  menuComputerScope: string;
-  toastArchivedReports: string;
   toastMarkedAllRead: string;
-  toastRefreshed: string;
   toastReopened: string;
   toastMovedToEnd: string;
-  toastStopped: string;
-  toastRoutineStarted: string;
   toastUndone: string;
   toastUndoFailed: string;
   toastBotDeliveryDone: string;
 
-  // Segmented tabs
-  tabReview: string;
-  tabPanorama: string;
-  tabResolved: string;
-
-  // On-demand system alert strip
-  alertSignInOne: string;
-  alertSignInMany: string;
-  alertSignInAction: string;
-  alertHostOfflineOne: string;
-  alertHostOfflineMany: string;
-  alertHostReconnect: string;
-  alertQuotaHigh: string;
-  alertQuotaHighReset: string;
-  alertQuotaAction: string;
-  alertUpdateReady: string;
-  alertUpdateAction: string;
-  alertDismiss: string;
-
-  // Review view filters & 3-tier groups
-  filterAll: string;
-  filterPermission: string;
-  filterPlan: string;
-  filterDelivery: string;
-  filterFailure: string;
-
-  groupBlocking: string;
-  groupDelivery: string;
-  groupFailure: string;
-
-  // Queue footer & empty states
-  queueRunningFooter: string;
-  queueQuietFooter: string;
-  queueEmptyFiltered: string;
-  queueBatchSelected: string;
-  queueSelectAllSafe: string;
-  queueClearSelection: string;
-  queueBatchAllowAll: string;
-  queueBatchDenyAll: string;
-  queueCancelBatch: string;
-  queueNotBatchEligible: string;
   queueCaughtUpTitle: string;
-  queueCaughtUpDesc: string;
-  queueGoToPanorama: string;
   queueEmptyNoSelection: string;
 
   // Tag labels
@@ -95,7 +30,6 @@ export interface OverviewStrings {
   tagFailed: string;
   tagDeferred: string;
 
-  // Detail stage (`OverviewDetailPage`)
   detailItemGone: string;
   detailItemGoneNext: string;
   detailItemChanged: string;
@@ -122,7 +56,6 @@ export interface OverviewStrings {
   detailRecommended: string;
   detailSuggestions: string;
   detailDefaultChosenHint: string;
-  detailSinceThen: string;
   detailNotePlaceholder: string;
   detailNotePlaceholderPlan: string;
   detailAnswerPlaceholder: string;
@@ -139,7 +72,6 @@ export interface OverviewStrings {
   detailLater: string;
   detailArchive: string;
   detailKeepDefault: string;
-  detailReopen: string;
   detailUndo: string;
   detailSentTitle: string;
   detailSentKeptDefault: string;
@@ -152,7 +84,6 @@ export interface OverviewStrings {
   detailNudgeWriteAnswer: string;
   detailNudgePickOption: string;
   detailFactDirectory: string;
-  detailFactHost: string;
 
   // Context preview chips & half-screen bindSheet
   ctxDiff: string;
@@ -171,157 +102,21 @@ export interface OverviewStrings {
   sheetOpenFullViewer: string;
   sheetYou: string;
   sheetAgent: string;
-  sheetClose: string;
 
-  // Panorama view
-  pulseReview: string;
-  pulseReviewUnit: string;
-  pulseReviewClear: string;
-  pulseReviewBreakdown: string;
-  pulseLive: string;
-  pulseLiveUnit: string;
-  pulseLiveIdle: string;
-  pulseLiveWorkflow: string;
-  pulseLiveBot: string;
-  pulseLiveSession: string;
-  pulseLiveRoutine: string;
-  pulseHosts: string;
-  pulseHostsOnline: string;
-  pulseHostsOffline: string;
-  pulseCpu: string;
-  pulseMem: string;
-  pulseLoadReading: string;
-  pulseQuota: string;
-  pulseQuotaClear: string;
-  pulseQuotaResets: string;
-  pulseQuotaReached: string;
-  pulseQuotaGoUsage: string;
-
-  liveTitle: string;
-  liveFilterAll: string;
-  liveFilterWorkflow: string;
-  liveFilterBot: string;
-  liveFilterSession: string;
-  liveFilterRoutine: string;
-  liveEmpty: string;
-  liveEmptyFiltered: string;
-  liveNewSession: string;
-  liveStop: string;
-  liveOpen: string;
-  liveStatusRunning: string;
   liveStatusWaiting: string;
-  liveStatusStarting: string;
-  liveStatusPaused: string;
-
-  deliveryTitle: string;
-  deliverySubtitle: string;
-  deliveryEmpty: string;
-  deliveryEmptyPr: string;
-  deliveryEmptyArtifacts: string;
-  deliveryPrMerged: string;
-  deliveryPrOpen: string;
-  deliveryPrDraft: string;
-  deliveryTaskDone: string;
-  deliveryBotDone: string;
-  deliveryKindDoc: string;
-  deliveryKindSlides: string;
-  deliveryKindSheet: string;
-  deliveryKindWeb: string;
-  deliveryKindCanvas: string;
-
-  botsTitle: string;
-  botsActiveCount: string;
-  botsBusy: string;
-  botsIdle: string;
-  botsNeedsYou: string;
-  botsPaused: string;
-  botsActiveJobs: string;
-  botsStandby: string;
-
-  routinesTitle: string;
-  routinesUpcomingCount: string;
-  routinesManage: string;
-  routinesRunNow: string;
-  routinesInTime: string;
-
-  // Resolved view
-  resolvedTitle: string;
-  resolvedSubtitle: string;
-  resolvedEmptyTitle: string;
-  resolvedEmptyDesc: string;
-  resolvedDayToday: string;
-  resolvedDayYesterday: string;
-  resolvedNotePrefix: string;
-  resolvedViewSession: string;
 }
 
 const OVERVIEW_EN: OverviewStrings = {
-  title: 'Overview',
-  subtitleClear: 'All clear',
-  subtitleReviewCount: '{n} to review',
-  subtitleRunningCount: '{n} running',
-  separator: ' · ',
-
-  menuMore: 'More',
-  menuBatchSelect: 'Batch select safe permissions',
-  menuMarkAllRead: 'Mark all read',
-  menuArchiveReports: 'Archive notices',
-  menuArchiveReportsCount: 'Archive notices ({n})',
-  menuRefresh: 'Refresh overview',
-  menuAllComputers: 'All computers',
-  menuComputerScope: 'Computer scope',
-  toastArchivedReports: 'Archived {n} notices',
+  menuRefresh: 'Refresh inbox',
   toastMarkedAllRead: 'Marked all read',
-  toastRefreshed: 'Overview refreshed',
-  toastReopened: 'Reopened in Needs review',
+  toastReopened: 'Returned to your inbox',
   toastMovedToEnd: 'Moved to the end of the queue',
-  toastStopped: 'Stopped "{name}"',
-  toastRoutineStarted: 'Started "{name}"',
   toastUndone: 'Undone — asked the agent to hold off',
   toastUndoFailed: 'Could not undo last action',
   toastBotDeliveryDone: 'Delivery action submitted',
 
-  tabReview: 'Needs review',
-  tabPanorama: 'Panorama',
-  tabResolved: 'Resolved',
-
-  alertSignInOne: '{name} needs you to sign in again',
-  alertSignInMany: '{n} agents need you to sign in again',
-  alertSignInAction: 'Sign in',
-  alertHostOfflineOne: '{name} is offline with work waiting',
-  alertHostOfflineMany: '{n} computers are offline with work waiting',
-  alertHostReconnect: 'Reconnect',
-  alertQuotaHigh: '{name} plan limit at {pct}%',
-  alertQuotaHighReset: '{name} plan limit at {pct}% (resets in {reset})',
-  alertQuotaAction: 'Usage',
-  alertUpdateReady: 'Yuyu Code {version} is available',
-  alertUpdateAction: 'Update',
-  alertDismiss: 'Dismiss',
-
-  filterAll: 'All',
-  filterPermission: 'Permissions',
-  filterPlan: 'Plans & decisions',
-  filterDelivery: 'Deliveries',
-  filterFailure: 'Failures',
-
-  groupBlocking: 'Blocking',
-  groupDelivery: 'Delivery & review',
-  groupFailure: 'Failures',
-
-  queueRunningFooter: '{n} jobs running',
-  queueQuietFooter: 'View panorama & recent deliveries',
-  queueEmptyFiltered: 'No review items match this filter',
-  queueBatchSelected: '{n} safe permissions selected',
-  queueSelectAllSafe: 'Select all safe',
-  queueClearSelection: 'Clear',
-  queueBatchAllowAll: 'Allow all once',
-  queueBatchDenyAll: 'Deny all',
-  queueCancelBatch: 'Cancel',
-  queueNotBatchEligible: 'Review individually',
   queueCaughtUpTitle: 'All caught up',
-  queueCaughtUpDesc: 'All review items are cleared. Switch to Panorama to inspect running jobs and recent deliveries.',
-  queueGoToPanorama: 'Go to panorama',
-  queueEmptyNoSelection: 'Select an item to review',
+  queueEmptyNoSelection: 'Select an item to see details',
 
   tagPermission: 'Permission',
   tagPermissionRisky: 'Permission · Risky',
@@ -366,7 +161,6 @@ const OVERVIEW_EN: OverviewStrings = {
   detailRecommended: 'Recommended',
   detailSuggestions: 'Quick replies',
   detailDefaultChosenHint: 'The agent already continued with the recommended default. Keep it as is, or pick another option to redirect it.',
-  detailSinceThen: 'Outcome',
   detailNotePlaceholder: 'Optional note or revision feedback…',
   detailNotePlaceholderPlan: 'Optional revision notes, or leave blank to approve…',
   detailAnswerPlaceholder: 'Write your answer…',
@@ -383,7 +177,6 @@ const OVERVIEW_EN: OverviewStrings = {
   detailLater: 'Later',
   detailArchive: 'Archive',
   detailKeepDefault: 'Keep default',
-  detailReopen: 'Reopen',
   detailUndo: 'Undo',
   detailSentTitle: 'Sent — agent will continue',
   detailSentKeptDefault: 'Kept the default',
@@ -396,7 +189,6 @@ const OVERVIEW_EN: OverviewStrings = {
   detailNudgeWriteAnswer: 'Write an answer first',
   detailNudgePickOption: 'Pick an option first',
   detailFactDirectory: 'Directory',
-  detailFactHost: 'Computer',
 
   ctxDiff: 'Changes diff',
   ctxDiffFiles: 'Diff ({n})',
@@ -407,162 +199,28 @@ const OVERVIEW_EN: OverviewStrings = {
   sheetTabDiff: 'Changes diff',
   sheetTabArtifact: 'Artifacts',
   sheetTabThread: 'Recent thread',
-  sheetNoDiff: 'No code diff available for this item',
-  sheetNoArtifact: 'No artifacts linked to this item',
+  sheetNoDiff: 'No changes for this item',
+  sheetNoArtifact: 'No artifacts for this item',
   sheetNoThread: 'No recent conversation messages yet',
   sheetLoadingDiff: 'Loading diff…',
   sheetOpenFullViewer: 'Open artifact',
   sheetYou: 'You',
   sheetAgent: 'Agent',
-  sheetClose: 'Close',
 
-  pulseReview: 'Needs review',
-  pulseReviewUnit: 'to decide',
-  pulseReviewClear: 'All clear & quiet',
-  pulseReviewBreakdown: '{b} blocking · {d} review · {f} failed',
-  pulseLive: 'Running',
-  pulseLiveUnit: 'jobs',
-  pulseLiveIdle: 'All agents idle',
-  pulseLiveWorkflow: '{n} workflow',
-  pulseLiveBot: '{n} Bot',
-  pulseLiveSession: '{n} session',
-  pulseLiveRoutine: '{n} routine',
-  pulseHosts: 'Computers',
-  pulseHostsOnline: 'online',
-  pulseHostsOffline: '{n} offline',
-  pulseCpu: 'CPU {pct}%',
-  pulseMem: 'Mem {pct}%',
-  pulseLoadReading: 'Reading live load…',
-  pulseQuota: 'Plan quota',
-  pulseQuotaClear: 'No active plan windows',
-  pulseQuotaResets: 'Resets in {time}',
-  pulseQuotaReached: 'Limit reached',
-  pulseQuotaGoUsage: 'View usage',
-
-  liveTitle: 'Live work',
-  liveFilterAll: 'All',
-  liveFilterWorkflow: 'Workflows',
-  liveFilterBot: 'Bots',
-  liveFilterSession: 'Sessions',
-  liveFilterRoutine: 'Routines',
-  liveEmpty: 'No jobs running right now',
-  liveEmptyFiltered: 'No running jobs in this category',
-  liveNewSession: 'New session',
-  liveStop: 'Stop',
-  liveOpen: 'Open',
-  liveStatusRunning: 'Running',
   liveStatusWaiting: 'Needs you',
-  liveStatusStarting: 'Starting',
-  liveStatusPaused: 'Paused',
-
-  deliveryTitle: 'Recent deliveries',
-  deliverySubtitle: 'Last 24 hours · read-only',
-  deliveryEmpty: 'No pull requests, completed deliveries, or artifacts in the last 24 hours',
-  deliveryEmptyPr: 'No pull requests or deliveries in the last 24 hours',
-  deliveryEmptyArtifacts: 'No new artifacts in the last 24 hours',
-  deliveryPrMerged: 'Merged',
-  deliveryPrOpen: 'Open',
-  deliveryPrDraft: 'Draft',
-  deliveryTaskDone: 'Task completed',
-  deliveryBotDone: 'Bot delivered',
-  deliveryKindDoc: 'Doc',
-  deliveryKindSlides: 'Slides',
-  deliveryKindSheet: 'Sheet',
-  deliveryKindWeb: 'Web',
-  deliveryKindCanvas: 'Canvas',
-
-  botsTitle: 'Bots',
-  botsActiveCount: '{n} active',
-  botsBusy: 'Busy',
-  botsIdle: 'Idle',
-  botsNeedsYou: 'Needs you',
-  botsPaused: 'Paused',
-  botsActiveJobs: '{n} active',
-  botsStandby: 'Standing by',
-
-  routinesTitle: 'Upcoming routines',
-  routinesUpcomingCount: 'Next {n}',
-  routinesManage: 'Manage',
-  routinesRunNow: 'Run now',
-  routinesInTime: 'in {time}',
-
-  resolvedTitle: 'Resolved history',
-  resolvedSubtitle: '{n} decisions recorded',
-  resolvedEmptyTitle: 'Nothing resolved yet',
-  resolvedEmptyDesc: 'Permissions, decisions, and deliveries you resolve appear here with what you chose.',
-  resolvedDayToday: 'Today',
-  resolvedDayYesterday: 'Yesterday',
-  resolvedNotePrefix: 'Note: ',
-  resolvedViewSession: 'Open session',
 };
 
 const OVERVIEW_ZH: OverviewStrings = {
-  title: '总览',
-  subtitleClear: '待评审已清空',
-  subtitleReviewCount: '{n} 项待评审',
-  subtitleRunningCount: '{n} 个作业运行中',
-  separator: ' · ',
-
-  menuMore: '更多',
-  menuBatchSelect: '批量选安全授权',
-  menuMarkAllRead: '全部已读',
-  menuArchiveReports: '一键归档通知',
-  menuArchiveReportsCount: '一键归档通知 ({n})',
-  menuRefresh: '刷新态势',
-  menuAllComputers: '全部电脑',
-  menuComputerScope: '电脑范围',
-  toastArchivedReports: '已归档 {n} 条通知',
+  menuRefresh: '刷新收件箱',
   toastMarkedAllRead: '已全部标为已读',
-  toastRefreshed: '已刷新运行态势',
-  toastReopened: '已重新放回待评审',
+  toastReopened: '已放回收件箱',
   toastMovedToEnd: '已移到队列末尾',
-  toastStopped: '已停止「{name}」',
-  toastRoutineStarted: '「{name}」开始跑了',
   toastUndone: '已撤回，已通知智能体先暂停',
   toastUndoFailed: '未能撤回上次操作',
   toastBotDeliveryDone: '已提交交付操作',
 
-  tabReview: '待评审',
-  tabPanorama: '全景',
-  tabResolved: '已处理',
-
-  alertSignInOne: '{name} 登录已过期，需要重新登录',
-  alertSignInMany: '{n} 个智能体登录已过期，需要重新登录',
-  alertSignInAction: '前往登录',
-  alertHostOfflineOne: '{name} 已断连，有任务正在等待',
-  alertHostOfflineMany: '{n} 台配对电脑已断连，有任务正在等待',
-  alertHostReconnect: '重连电脑',
-  alertQuotaHigh: '{name} 额度已用 {pct}%',
-  alertQuotaHighReset: '{name} 额度已用 {pct}%（{reset}后重置）',
-  alertQuotaAction: '查看用量',
-  alertUpdateReady: '鱼鱼 Code {version} 新版本已就绪',
-  alertUpdateAction: '前往更新',
-  alertDismiss: '暂时收起',
-
-  filterAll: '全部',
-  filterPermission: '授权',
-  filterPlan: '方案与计划',
-  filterDelivery: '交付验收',
-  filterFailure: '异常',
-
-  groupBlocking: '阻塞待批',
-  groupDelivery: '交付与评审',
-  groupFailure: '异常待决策',
-
-  queueRunningFooter: '正在跑 {n} 个作业',
-  queueQuietFooter: '查看全景与近期交付',
-  queueEmptyFiltered: '当前筛选下没有待评审项',
-  queueBatchSelected: '已选 {n} 项安全授权',
-  queueSelectAllSafe: '全选安全授权',
-  queueClearSelection: '清空',
-  queueBatchAllowAll: '全部允许一次',
-  queueBatchDenyAll: '全部拒绝',
-  queueCancelBatch: '取消',
-  queueNotBatchEligible: '需单独处理',
-  queueCaughtUpTitle: '待评审已清空',
-  queueCaughtUpDesc: '全部待评审项已处理完毕。你可以前往全景视角查看后台在跑作业与近期交付。',
-  queueGoToPanorama: '前往全景视角',
-  queueEmptyNoSelection: '选择一条待评审项查看详情',
+  queueCaughtUpTitle: '没有等你处理的事了',
+  queueEmptyNoSelection: '选择一项查看详情',
 
   tagPermission: '授权',
   tagPermissionRisky: '授权 · 有风险',
@@ -607,7 +265,6 @@ const OVERVIEW_ZH: OverviewStrings = {
   detailRecommended: '推荐',
   detailSuggestions: '快捷回复',
   detailDefaultChosenHint: '智能体已先按推荐默认继续执行。确认无误可保持默认，换选或补充说明会通知它调整。',
-  detailSinceThen: '后续结果',
   detailNotePlaceholder: '可选附言或打回说明…',
   detailNotePlaceholderPlan: '填写修改意见，留空则直接批准…',
   detailAnswerPlaceholder: '写下你的回答…',
@@ -624,7 +281,6 @@ const OVERVIEW_ZH: OverviewStrings = {
   detailLater: '稍后',
   detailArchive: '归档',
   detailKeepDefault: '保持默认',
-  detailReopen: '重新打开',
   detailUndo: '撤回',
   detailSentTitle: '已发送，它会接着做',
   detailSentKeptDefault: '已保持默认',
@@ -637,7 +293,6 @@ const OVERVIEW_ZH: OverviewStrings = {
   detailNudgeWriteAnswer: '请先写下回答',
   detailNudgePickOption: '请先选一个选项',
   detailFactDirectory: '目录',
-  detailFactHost: '电脑',
 
   ctxDiff: '改动 Diff',
   ctxDiffFiles: '改动 Diff ({n})',
@@ -648,93 +303,15 @@ const OVERVIEW_ZH: OverviewStrings = {
   sheetTabDiff: '改动 Diff',
   sheetTabArtifact: '产物预览',
   sheetTabThread: '最近对话',
-  sheetNoDiff: '此项待评审暂无代码 Diff',
-  sheetNoArtifact: '此项待评审没有关联产物',
+  sheetNoDiff: '这一项暂无代码改动',
+  sheetNoArtifact: '这一项没有关联产物',
   sheetNoThread: '暂无最近对话上下文',
   sheetLoadingDiff: '正在读取 Diff…',
   sheetOpenFullViewer: '打开产物预览',
   sheetYou: '你',
   sheetAgent: '智能体',
-  sheetClose: '收起',
 
-  pulseReview: '待评审',
-  pulseReviewUnit: '项待拍板',
-  pulseReviewClear: '已全部清空，保持安静',
-  pulseReviewBreakdown: '{b} 阻塞 · {d} 评审 · {f} 异常',
-  pulseLive: '正在并行',
-  pulseLiveUnit: '个作业',
-  pulseLiveIdle: '所有智能体当前空闲',
-  pulseLiveWorkflow: '{n} 需求',
-  pulseLiveBot: '{n} Bot',
-  pulseLiveSession: '{n} 会话',
-  pulseLiveRoutine: '{n} 定时',
-  pulseHosts: '电脑集群',
-  pulseHostsOnline: '在线',
-  pulseHostsOffline: '{n} 台离线',
-  pulseCpu: 'CPU {pct}%',
-  pulseMem: '内存 {pct}%',
-  pulseLoadReading: '正在采集实时负载…',
-  pulseQuota: '额度水位',
-  pulseQuotaClear: '暂无套餐窗口读数',
-  pulseQuotaResets: '{time}后重置',
-  pulseQuotaReached: '已达上限',
-  pulseQuotaGoUsage: '前往用量',
-
-  liveTitle: '正在进行',
-  liveFilterAll: '全部',
-  liveFilterWorkflow: '需求',
-  liveFilterBot: 'Bot',
-  liveFilterSession: '会话',
-  liveFilterRoutine: '定时',
-  liveEmpty: '当前没有正在运行的作业',
-  liveEmptyFiltered: '当前分类下没有正在运行的作业',
-  liveNewSession: '新建会话',
-  liveStop: '停止',
-  liveOpen: '打开',
-  liveStatusRunning: '运行中',
   liveStatusWaiting: '等你处理',
-  liveStatusStarting: '启动中',
-  liveStatusPaused: '已暂停',
-
-  deliveryTitle: '近期交付',
-  deliverySubtitle: '近 24 小时 · 只读脉络',
-  deliveryEmpty: '近 24 小时暂无新交付的 PR、任务或产物',
-  deliveryEmptyPr: '近 24 小时暂无 PR 或完成交付',
-  deliveryEmptyArtifacts: '近 24 小时暂无新增产物',
-  deliveryPrMerged: '已合并',
-  deliveryPrOpen: '开放中',
-  deliveryPrDraft: '草稿',
-  deliveryTaskDone: '需求已完成',
-  deliveryBotDone: 'Bot 交付完成',
-  deliveryKindDoc: '文档',
-  deliveryKindSlides: '演示',
-  deliveryKindSheet: '表格',
-  deliveryKindWeb: '网页',
-  deliveryKindCanvas: '画布',
-
-  botsTitle: 'Bot 状态',
-  botsActiveCount: '{n} 个已启用',
-  botsBusy: '忙碌',
-  botsIdle: '空闲',
-  botsNeedsYou: '待处理',
-  botsPaused: '已暂停',
-  botsActiveJobs: '{n} 个作业进行中',
-  botsStandby: '待命中',
-
-  routinesTitle: '即将触发的定时任务',
-  routinesUpcomingCount: '最近 {n} 条',
-  routinesManage: '管理排程',
-  routinesRunNow: '现在跑',
-  routinesInTime: '{time}后',
-
-  resolvedTitle: '已处理记录',
-  resolvedSubtitle: '{n} 条拍板留痕，支持重新打开',
-  resolvedEmptyTitle: '还没有已处理的条目',
-  resolvedEmptyDesc: '你处理过的授权、方案和交付评审会留在这里，并记录当时的选择。',
-  resolvedDayToday: '今天',
-  resolvedDayYesterday: '昨天',
-  resolvedNotePrefix: '附言：',
-  resolvedViewSession: '查看会话',
 };
 
 export function overviewStrings(lang: AppLanguage): OverviewStrings {
@@ -743,39 +320,4 @@ export function overviewStrings(lang: AppLanguage): OverviewStrings {
 
 export function fmtOverviewCount(template: string, n: number): string {
   return template.replace('{n}', `${n}`);
-}
-
-export function fmtOverviewDayHeading(
-  kind: 'today' | 'yesterday' | 'day',
-  dayStartMs: number,
-  lang: AppLanguage,
-): string {
-  const s = overviewStrings(lang);
-  if (kind === 'today') return s.resolvedDayToday;
-  if (kind === 'yesterday') return s.resolvedDayYesterday;
-  const d = new Date(dayStartMs);
-  const month = d.getMonth() + 1;
-  const day = d.getDate();
-  if (lang === 'zh-CN') {
-    return `${month}月${day}日`;
-  }
-  const months: string[] = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return `${months[d.getMonth()] ?? ''} ${day}`;
-}
-
-export function fmtShortCountdown(targetMs: number, nowMs: number, lang: AppLanguage): string {
-  const diffSec = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
-  if (diffSec < 60) return lang === 'zh-CN' ? '不到 1 分钟' : '<1m';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return lang === 'zh-CN' ? `${mins} 分钟` : `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  if (hrs < 24) {
-    if (remMins > 0 && hrs < 6) {
-      return lang === 'zh-CN' ? `${hrs} 小时 ${remMins} 分` : `${hrs}h ${remMins}m`;
-    }
-    return lang === 'zh-CN' ? `${hrs} 小时` : `${hrs}h`;
-  }
-  const days = Math.floor(hrs / 24);
-  return lang === 'zh-CN' ? `${days} 天` : `${days}d`;
 }

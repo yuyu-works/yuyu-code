@@ -86,9 +86,12 @@ indirect enum ConversationItem: Identifiable, Equatable {
   case turnFooter(id: String, reply: AgentEntry, durationMs: Double)
   case unsupported(id: String, kind: String)
 
-  /// A message of the user's own (excluding Kettu system resume/retry dividers).
+  /// A message of the user's own that starts a turn (excluding Kettu system dividers, steered prompts,
+  /// and cross-session messages).
   var isUser: Bool {
-    if case .user(let e) = self { return e.kettuEvent?.isKettuDivider != true }
+    if case .user(let e) = self {
+      return e.kettuEvent?.isKettuDivider != true && e.steered != true && !e.sessionMessage
+    }
     return false
   }
 
@@ -216,8 +219,8 @@ indirect enum ConversationItem: Identifiable, Equatable {
         if allowsClosing {
           endTurn(e, &items)
         } else if e.stopReason != .endTurn {
-          // 异常停止（如取消、触达上限）仍保留事件行，但整轮任务结束前不提前展示文件改动卡片。
-          let afterUser = if case .user = items.last { true } else { false }
+          // Keep abnormal stop lines (e.g. cancelled, max turns) without showing the changes card early.
+          let afterUser = if case .user(let u) = items.last { u.kettuEvent?.isKettuDivider != true } else { false }
           items.append(.turnEnd(e, afterUser: afterUser))
         }
       case .git(let e):
@@ -309,7 +312,7 @@ indirect enum ConversationItem: Identifiable, Equatable {
   /// card and one closing line per message, at its last turn end: a turn that starts with no new
   /// message, as after a background task, takes over those an earlier one left.
   private static func endTurn(_ end: TurnEndEntry, _ items: inout [ConversationItem]) {
-    let start = (items.lastIndex { if case .user = $0 { true } else { false } }).map { $0 + 1 } ?? 0
+    let start = items.lastIndex(where: \.isUser).map { $0 + 1 } ?? 0
     // The closing line says how long the agent worked for the message, every turn of it.
     var earlierMs = 0.0
     if items[start...].contains(where: \.closesTurn) {
@@ -334,7 +337,7 @@ indirect enum ConversationItem: Identifiable, Equatable {
       items.insert(.changes(id: "changes:" + end.id, files: files), at: at)
     }
     if end.stopReason != .endTurn {
-      let afterUser = if case .user = items.last { true } else { false }
+      let afterUser = if case .user(let u) = items.last { u.kettuEvent?.isKettuDivider != true } else { false }
       items.append(.turnEnd(end, afterUser: afterUser))
     } else if let reply = items[start...].last(where: \.isReply)?.reply {
       items.append(.turnFooter(id: "footer:" + end.id, reply: reply, durationMs: earlierMs + end.durationMs))
@@ -467,12 +470,14 @@ indirect enum ConversationItem: Identifiable, Equatable {
     var back = idx
     while back > entries.startIndex {
       back = entries.index(before: back)
-      if case .user = entries[back] { break }
+      if case .user(let user) = entries[back], user.kettuEvent?.isKettuDivider != true, user.steered != true { break }
       if isFileAccessTool(entries[back]) { return true }
     }
     var forward = entries.index(after: idx)
     while forward < entries.endIndex {
-      if case .user = entries[forward] { break }
+      if case .user(let user) = entries[forward], user.kettuEvent?.isKettuDivider != true, user.steered != true {
+        break
+      }
       if isFileAccessTool(entries[forward]) { return true }
       forward = entries.index(after: forward)
     }

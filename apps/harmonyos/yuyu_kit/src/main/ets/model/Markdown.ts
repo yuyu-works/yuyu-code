@@ -24,6 +24,8 @@ import {
 } from './MediaReferences';
 import type { MarkdownAlertKind, MathFenceMarker, MediaReference } from './MediaReferences';
 import { sanitizeSessionText } from './SessionSanitizer';
+import { ReplyCard } from './ReplyCard';
+import type { ReplyGalleryItem } from './ReplyCard';
 import type { ThreadRefPart } from './ThreadRefs';
 
 export type MarkdownStyle = 'plain' | 'code' | 'strong' | 'emphasis' | 'strike' | 'link';
@@ -47,7 +49,7 @@ export interface MarkdownSpan {
 }
 
 export interface MarkdownBlock {
-  kind: 'paragraph' | 'heading' | 'list' | 'quote' | 'code' | 'table' | 'rule';
+  kind: 'paragraph' | 'heading' | 'list' | 'quote' | 'code' | 'table' | 'rule' | 'card_note' | 'card_on_computer' | 'card_gallery';
   spans: MarkdownSpan[];
   marker?: string;
   level?: number;
@@ -64,6 +66,10 @@ export interface MarkdownBlock {
   unclosed?: boolean;
   mediaOnly?: boolean;
   mediaRefs?: MediaReference[];
+  galleryTitle?: string;
+  galleryItems?: ReplyGalleryItem[];
+  galleryNote?: string;
+  galleryDone?: boolean;
   renderKey?: string;
   /** Start of this block in the original Markdown, when requested for document comments. */
   sourceOffset?: number;
@@ -73,12 +79,13 @@ export interface ParseMarkdownOptions {
   streaming?: boolean;
   formulasBefore?: number;
   trackSource?: boolean;
+  allowReplyCards?: boolean | 'gallery';
 }
 
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})\s*(.*)$/;
 const HEADING_RE = /^\s{0,3}(#{1,6})(?:\s+(.*)|\s*)$/;
 const RULE_RE = /^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/;
-const TABLE_RULE_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/;
+const TABLE_RULE_RE = /^\s*(?:\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?|\|\s*:?-{3,}:?\s*\|?|:?-{3,}:?\s*\|)\s*$/;
 const LIST_RE = /^(\s*)([-+*]|\d{1,9}[.)])(?:\s+(?:\[([ xX])\]\s+)?(.*)|\s*)$/;
 const ORDERED_ITEM_RE = /^\d{1,9}[.)](?:[ \t]|$)/;
 const LINK_DEF_RE = /^ {0,3}\[([^\]\n]+)\]:[ \t]*(\S+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?[ \t]*$/;
@@ -1063,6 +1070,18 @@ function computeBlockKey(block: MarkdownBlock, index: number): string {
       }
     }
   }
+  if (block.galleryTitle !== undefined) h = hashAppend(h, `gt:${block.galleryTitle}`);
+  if (block.galleryNote !== undefined) h = hashAppend(h, `gn:${block.galleryNote}`);
+  if (block.galleryDone !== undefined) h = hashAppend(h, block.galleryDone ? 'gd1' : 'gd0');
+  if (block.galleryItems !== undefined) {
+    for (let g = 0; g < block.galleryItems.length; g++) {
+      const item = block.galleryItems[g];
+      h = hashAppend(h, `gi${g}`);
+      h = hashAppend(h, item.path);
+      h = hashAppend(h, item.caption);
+      h = hashAppend(h, item.detail);
+    }
+  }
   return `${index}:${block.kind}:${h.toString(36)}`;
 }
 
@@ -1091,6 +1110,7 @@ function markdownOffsets(source: string, lineCount: number): number[] | undefine
 
 export function parseMarkdown(value: string, options?: ParseMarkdownOptions): MarkdownBlock[] {
   const streaming = options?.streaming === true;
+  const allowReplyCards = options?.allowReplyCards !== false;
   const withSvg = prepareInlineSvgMarkup(value.replace(/\r\n?/g, '\n'), streaming);
   const withMath = prepareMathMarkup(withSvg, streaming);
   const normalized = prepareSpacedMarkdownLinks(withMath);
@@ -1185,20 +1205,92 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
         }
         body.push(fenceIndent > 0 ? stripLeadingIndent(nextLine, fenceIndent) : nextLine);
       }
-      const langLower = (fenceInfo.language ?? '').toLowerCase();
+      const source = body.join('\n');
       const codeBlock: MarkdownBlock = {
         kind: 'code',
         spans: [],
-        code: body.join('\n'),
+        code: source,
         language: fenceInfo.language ?? '',
       };
       if (!fenceClosed) codeBlock.unclosed = true;
-      if (langLower === 'math' && (codeBlock.code ?? '').trim().length > 0) {
+      if (fenceInfo.title !== undefined) codeBlock.title = fenceInfo.title;
+      if (fenceInList && activeList !== undefined) codeBlock.listDepth = activeList.level + 1;
+      if (allowReplyCards && fenceInfo.card !== undefined &&
+        (options?.allowReplyCards !== 'gallery' || fenceInfo.card === 'gallery')) {
+        const done = fenceClosed || !streaming;
+        // The phone shows a table without the desktop's separate recommendation or chart marker.
+        const card = ReplyCard.parse(fenceInfo.card, source, done, true);
+        const cardListDepth = fenceInList && activeList !== undefined ? activeList.level + 1 : undefined;
+        if (card.type === 'gallery') {
+          const items = card.galleryItems();
+          if (items.length > 0 || !done) {
+            const galleryBlock: MarkdownBlock = {
+              kind: 'card_gallery',
+              spans: [],
+              galleryItems: items,
+              galleryDone: done,
+            };
+            const galleryTitle = card.settings.get('title');
+            if (galleryTitle !== undefined && galleryTitle.length > 0) {
+              galleryBlock.galleryTitle = galleryTitle;
+            }
+            if (card.note !== null) {
+              galleryBlock.galleryNote = card.note;
+            }
+            if (cardListDepth !== undefined) {
+              galleryBlock.listDepth = cardListDepth;
+            }
+            blocks.push(galleryBlock);
+            continue;
+          }
+        }
+        const cardMd = card.markdown(false);
+        // A completed example or legacy reply may have no readable card representation.
+        if (done && cardMd.trim().length === 0 && card.note === null && source.trim().length > 0) {
+          append(codeBlock, first);
+          continue;
+        }
+        if (cardMd.length > 0) {
+          const inner = parseMarkdown(cardMd, {
+            streaming: !done,
+            formulasBefore: formulaCounter,
+            allowReplyCards: false,
+          });
+          for (let i = 0; i < inner.length; i++) {
+            const innerBlock = inner[i];
+            if (innerBlock.equationNumber !== undefined) {
+              formulaCounter = Math.max(formulaCounter, innerBlock.equationNumber);
+            }
+            if (cardListDepth !== undefined) {
+              if (innerBlock.kind === 'list') {
+                innerBlock.level = Math.min(5, (innerBlock.level ?? 0) + cardListDepth);
+              } else {
+                innerBlock.listDepth = cardListDepth;
+              }
+            }
+            blocks.push(innerBlock);
+          }
+        }
+        if (card.type === 'app') {
+          const appBlock: MarkdownBlock = { kind: 'card_on_computer', spans: [] };
+          if (cardListDepth !== undefined) appBlock.listDepth = cardListDepth;
+          blocks.push(appBlock);
+        }
+        if (card.note !== null) {
+          const noteBlock: MarkdownBlock = {
+            kind: 'card_note',
+            spans: [{ text: card.note, style: 'plain' }],
+          };
+          if (cardListDepth !== undefined) noteBlock.listDepth = cardListDepth;
+          blocks.push(noteBlock);
+        }
+        continue;
+      }
+      const langLower = (fenceInfo.language ?? '').toLowerCase();
+      if (langLower === 'math' && source.trim().length > 0) {
         formulaCounter++;
         codeBlock.equationNumber = formulaCounter;
       }
-      if (fenceInfo.title !== undefined) codeBlock.title = fenceInfo.title;
-      if (fenceInList && activeList !== undefined) codeBlock.listDepth = activeList.level + 1;
       append(codeBlock, first);
       continue;
     }

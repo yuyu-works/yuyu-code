@@ -179,10 +179,19 @@ export function notifyAttention(
   }
   if (!settings.notifications[attentionSetting(message)]) return false
   const expiry = message.kind === 'subscription-expiry'
+  const missingDirectory =
+    host &&
+    message.kind === 'permission' &&
+    message.allowOnce &&
+    message.sideSessionId === undefined &&
+    !message.allowOnce.targetInTitle &&
+    (!message.parts || message.parts.kind === 'run')
   const title = host
     ? t('notifications.onHost', {
         host: expiry ? expiryHostName(host.name) : host.name,
-        title: message.title,
+        title: missingDirectory
+          ? t('notifications.directoryUnknown', { title: message.title })
+          : message.title,
       })
     : message.title
   const command =
@@ -199,6 +208,14 @@ export function notifyAttention(
       presented?.(true)
       return true
     }
+    // Suppress focused toast and sound when the user is actively viewing the originating side chat.
+    if (
+      'sideSessionId' in message &&
+      typeof message.sideSessionId === 'string' &&
+      message.front?.local
+    ) {
+      return false
+    }
     const notice = attentionNotice(message, title, host?.id)
     if (notice) sendEvent(liveContents(window), 'app:attention', notice)
     playScenarioSound(attentionSoundScenario(message), settings, { focused: true })
@@ -211,7 +228,9 @@ export function notifyAttention(
   const reminder = attentionReminder(message)
   const text = attentionText({ ...message, title })
   const answer =
-    message.kind === 'permission' && !text.body.split('\n').some(hidesText)
+    message.kind === 'permission' &&
+    message.sideSessionId === undefined &&
+    !text.body.split('\n').some(hidesText)
       ? validAnswer(message.allowOnce)
       : null
   const background = attentionBackgroundTasks(message)

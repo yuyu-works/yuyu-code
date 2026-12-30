@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant
@@ -328,6 +329,7 @@ internal fun cardHomeRows(
         rows.filter { it.node.pinnedAt != null }.forEach { pinned.add(it.copy(key = "pinned:${it.key}")) }
         CardHomeSection(
             "card-bot:${item.key}", item.host, rows, bot = item,
+            count = maxOf(bot.openChatCount, rows.size),
             pinnedBot = item.key !in unpinned,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
         )

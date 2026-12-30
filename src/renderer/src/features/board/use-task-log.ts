@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
 import type { TaskLogResult } from '@shared/agent-host'
 import {
   EMPTY_REMOTE_LOG,
@@ -114,8 +115,13 @@ export function useCommandLog(
       } catch (err) {
         // Fall back to `sessions.taskOutput` on older remote hosts for initial/tail reads only.
         if (params.beforeOffset === undefined) {
+          const code = errorCode(err)
           const msg = errorMessage(err)
-          if (/unknown method|not found|unsupported/i.test(msg)) {
+          if (
+            code === 'unknown_method' ||
+            code === 'not_found' ||
+            /unknown method|not found|unsupported/i.test(msg)
+          ) {
             const fallback = await host('sessions.taskOutput', {
               sessionId: targetSessionId,
               taskId: targetTaskId,
@@ -181,11 +187,40 @@ export function useCommandLog(
       })()
     }
 
-    pollTail()
-    const timer = live ? setInterval(pollTail, POLL_MS) : undefined
+    let timer: ReturnType<typeof setInterval> | undefined
+    const stopPolling = () => {
+      if (timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }
+    const startPolling = () => {
+      if (!active || !live || timer !== undefined || isPageHidden()) return
+      timer = setInterval(pollTail, POLL_MS)
+    }
+
+    if (!isPageHidden()) {
+      pollTail()
+      startPolling()
+    }
+
+    const unsubscribeVisibility = subscribePageVisibility((hidden) => {
+      if (!active) return
+      if (hidden) {
+        stopPolling()
+        return
+      }
+      // Catch up immediately once the window returns to view before resuming the live interval.
+      const needsCatchUp =
+        live || stateRef.current.key !== activeKey || stateRef.current.error !== null
+      if (needsCatchUp) pollTail()
+      startPolling()
+    })
+
     return () => {
       active = false
-      if (timer !== undefined) clearInterval(timer)
+      stopPolling()
+      unsubscribeVisibility()
     }
   }, [activeKey, sessionId, taskId, live, fetchSlice, applyRemote])
 

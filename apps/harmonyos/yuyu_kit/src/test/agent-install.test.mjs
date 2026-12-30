@@ -19,8 +19,9 @@ import * as subscriptions from '../../../entry/src/main/ets/state/UsageSubscript
 import * as subscriptionText from '../../../entry/src/main/ets/state/UsageSubscriptionText.ts';
 import { friendlyToastErrorWords } from '../../../entry/src/main/ets/state/ErrorWords.ts';
 import * as settingsModel from '../../../entry/src/main/ets/state/AgentSettingsModel.ts';
+import { parseHostModelProviders } from '../../../entry/src/main/ets/state/ProvidersProtocol.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
-import { harnessesToAddTo, parseRichAgentStatus, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
+import { harnessesToAddTo, parseRichAgentStatus, startModeChoices, takesStartMode } from '../../../entry/src/main/ets/state/HostAgentsProtocol.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { yuyuAgentText } from '../../../entry/src/main/ets/yuyu/YuyuAgentText.ts';
@@ -40,7 +41,7 @@ const told = [];
 let menu;
 const parts = {
   formatAppActionFailure,
-  takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
+  startModeChoices, takesStartMode, friendlyToastErrorWords, ...kit, ...agentPlan, ...subscriptions, ...model, ...format, ...subscriptionText, ...settingsModel, codexSignInText, rpcFailureWords, yuyuAgentText,
   scaledFont: (size) => size, ATTACHMENT_COUNT: 0, LengthMetrics: { vp: (size) => size },
   AppStorage: { get() {}, setOrCreate: (_, toast) => told.push(toast.message) },
   setTimeout() {}, clearTimeout() {},
@@ -64,7 +65,6 @@ const { NewSessionPage } = load('pages/NewSessionPage.ets', {
   NewSessionProjectSheet: (props) => { projectsMenu = props; },
   ComposerMenuLayer: (props) => { composer = props; },
 });
-const { OverviewAlertStrip } = load('components/OverviewAlertStrip.ets', { ...parts, usageLimitsFullest: () => null });
 
 const CURL = ['/usr/bin/curl', '/bin/bash'];
 const BREW = '/opt/homebrew/bin/brew';
@@ -373,11 +373,14 @@ test('New session updates an agent that cannot start without it, and does not of
   assert.deepEqual(fallbackRows.map(({ id, installed }) => [id, installed]), [['Ready', true], ['Missing', false]]);
 });
 
-test('an agent that has to sign in again says so in New session and over Overview', async () => {
+test('New session offers sign-in only to agents that can sign in and start', async () => {
   const signedOut = { ...installed, signIn: 'required', account: null };
   const parsed = (statuses) => Object.entries(statuses)
     .map(([name, status]) => parseRichAgentStatus({ ...status, id: name, name }));
-  const agents = parsed({ Ready: installed, Out: signedOut, Old: { ...tooOld, signIn: 'required' } });
+  const agents = parsed({
+    Ready: installed, Out: signedOut, Old: { ...tooOld, signIn: 'required' },
+    Off: { ...signedOut, disabled: true }, 'Not added': { ...signedOut, registered: false },
+  });
   const asked = [];
   const [tiles, sheet] = [NewSessionAgentBlock, NewSessionAgentSheet].map((part) => open(part, {
     rows: buildAgentDisplayRows([], agents, [], '', 'en'), palette: {}, lang: 'en', store: {},
@@ -388,53 +391,38 @@ test('an agent that has to sign in again says so in New session and over Overvie
   // One that is too old to start has to be updated first.
   assert.match(textOn(sheet), /Old Update to cli\.update\.version Update/);
 
-  const quiet = { Off: { ...signedOut, disabled: true }, 'Not added': { ...signedOut, registered: false } };
-  const strip = open(OverviewAlertStrip, {
-    store: {
-      hosts: [{ id: 'mac' }], hostOnline: () => true, sessions: [], botSessions: [], tasks: [], routines: [],
-      usageLimits: { cards: [] }, hostUpdateTrackersByHost: {}, isOverviewAlertDismissed: () => false,
-      hostRichAgentsByHost: { mac: [...agents, ...parsed(quiet)] },
-    },
-    palette: {}, lang: 'en', onOpenHostAgents: (id) => asked.push(id),
+  assert.doesNotMatch(textOn(tiles), /Off Sign in required|Not added/);
+  assert.equal(controls(sheet).filter(c => c.label === 'Sign in').length, 1);
+  assert.deepEqual(asked, ['Out']);
+});
+
+// The surviving sign-in entry uses the provider bindings on the new-session screen.
+for (const [name, fields, expected] of [
+  ['a bound model provider', { hasUsableProvider: true }, false],
+  ['a disabled official source', { officialDisabled: true }, false],
+  ['only the official account', { officialDisabled: false }, true],
+  ['no usable bound provider', { officialDisabled: false, hasUsableProvider: false }, true],
+  ['an older computer without provider fields', {}, true],
+]) {
+  test('New session offers the right sign-in action with ' + name, () => {
+    const { officialDisabled: _, hasUsableProvider: __, ...older } = installed;
+    const agent = parseRichAgentStatus({ ...older, id: 'claude-code', name: 'Out', signIn: 'required', ...fields });
+    assert.equal(agent.officialDisabled, fields.officialDisabled);
+    assert.equal(agent.hasUsableProvider, fields.hasUsableProvider);
+    const providers = parseHostModelProviders([{
+      id: 'local', name: 'Example', endpoints: { anthropic: 'https://model.example.com' },
+      key: { set: true }, models: [{ id: 'alpha', name: 'Alpha', enabled: true }],
+    }]);
+    const bindings = fields.hasUsableProvider === undefined ? [] :
+      [{ providerId: fields.hasUsableProvider ? 'local' : 'removed' }];
+    const configs = Object.keys(fields).length === 0 ? {} :
+      { [agent.id]: { bindings, officialDisabled: agent.officialDisabled } };
+    const rows = buildAgentDisplayRows([], [agent], [], '', 'en', providers, configs);
+    assert.equal(rows[0].needsSignIn, expected);
+    const sheet = open(NewSessionAgentSheet, { rows, palette: {}, lang: 'en', store: {} });
+    assert.equal(controls(sheet).some(c => c.label === 'Sign in'), expected);
   });
-  assert.match(textOn(strip), /^(\S+ )?Out needs you to sign in again/);
-  await press(strip, 'Sign in');
-  assert.deepEqual(asked, ['Out', 'mac']);
-});
-
-/** What Overview says over a computer whose signed-out agent is reported with these fields. */
-function signInAlert(fields) {
-  const { officialDisabled: _, hasUsableProvider: __, ...older } = installed;
-  const agent = parseRichAgentStatus({ ...older, id: 'claude-code', name: 'Out', signIn: 'required', ...fields });
-  return textOn(open(OverviewAlertStrip, {
-    store: {
-      hosts: [{ id: 'mac' }], hostOnline: () => true, sessions: [], botSessions: [], tasks: [], routines: [],
-      usageLimits: { cards: [] }, hostUpdateTrackersByHost: {}, isOverviewAlertDismissed: () => false,
-      hostRichAgentsByHost: { mac: [agent] },
-    },
-    palette: {}, lang: 'en',
-  }));
 }
-
-test('Overview does not ask to sign in an agent with a usable model provider', () => {
-  assert.equal(signInAlert({ hasUsableProvider: true }), '');
-});
-
-test('Overview does not ask to sign in an agent whose official source is off', () => {
-  assert.equal(signInAlert({ officialDisabled: true }), '');
-});
-
-test('Overview asks to sign in a signed-out agent with only its official account', () => {
-  assert.match(signInAlert({ officialDisabled: false }), /Out needs you to sign in again/);
-});
-
-test('Overview asks to sign in a signed-out agent none of whose providers can be used', () => {
-  assert.match(signInAlert({ officialDisabled: false, hasUsableProvider: false }), /Out needs you to sign in again/);
-});
-
-test('Overview asks to sign in a signed-out agent on a computer that reports neither field', () => {
-  assert.match(signInAlert({}), /Out needs you to sign in again/);
-});
 
 test('a program path refill does not count as an edit until the user changes it', async () => {
   const status = { ...installed, program: 'tool', binaryOverride: '/cached/tool' };
@@ -482,7 +470,8 @@ test('the agent program path stays editable after a failed refresh or save', asy
 });
 
 test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
-  const provider = sampleOf('AgentProvider', shared);
+  const rawProvider = sampleOf('AgentProvider', shared);
+  const provider = { ...rawProvider, accounts: rawProvider.accounts.map((a) => ({ ...a, needsAuth: false })) };
   const status = {
     ...installed, account: { ...sample.account, tier: '20x' },
     providers: [{ ...provider, id: 'a', name: 'One' }, { ...provider, id: 'b', name: 'Two', accounts: [] }],
@@ -497,7 +486,8 @@ test('the agent page shows the plan and which providers are signed in, and takes
 });
 
 test('a provider offers Set API key only when its methods include key or are absent on an older host', () => {
-  const provider = sampleOf('AgentProvider', shared);
+  const rawProvider = sampleOf('AgentProvider', shared);
+  const provider = { ...rawProvider, accounts: rawProvider.accounts.map((a) => ({ ...a, needsAuth: false })) };
   const older = { ...provider, id: 'old', name: 'OlderHost', accounts: [] };
   delete older.methods;
   const status = {
@@ -542,6 +532,28 @@ test('a provider offers Set API key only when its methods include key or are abs
   });
   assert.ok(textOn(enPage).includes('OAuthOnly Not set Set API key'), textOn(enPage));
   assert.equal(controls(enPage).filter((c) => c.label === 'Set API key').length, 1);
+
+  // A provider whose accounts all require re-authentication shows Not signed in instead of Connected.
+  store.report({
+    ...status,
+    providers: [
+      {
+        ...provider, id: 'exp', name: 'ExpiredOnly',
+        methods: [{ type: 'oauth', label: 'Sign in' }, { type: 'key', label: 'API key' }],
+        accounts: [{ id: 'c1', label: 'Work', method: 'oauth', needsAuth: true }],
+      },
+      {
+        ...provider, id: 'mix', name: 'OneGood',
+        methods: [{ type: 'oauth', label: 'Sign in' }],
+        accounts: [
+          { id: 'c1', label: 'Old', method: 'oauth', needsAuth: true },
+          { id: 'c2', label: 'Fresh', method: 'oauth', needsAuth: false },
+        ],
+      },
+    ],
+  });
+  assert.ok(textOn(enPage).includes('ExpiredOnly Not signed in Set API key OneGood Connected'), textOn(enPage));
+  assert.ok(textOn(zhPage).includes('ExpiredOnly 未登录 设置 API 密钥 OneGood 已连接'), textOn(zhPage));
 });
 
 test('a harness installed from a release archive or uvx shows its current version beside an update', async () => {
@@ -807,6 +819,7 @@ test('only a sheet that leaves room for it has the close button of the system', 
     resets: { connected: true, each: [{ id: 'credit', until: null }] } };
   const store = {
     activeSummary: { hostId: 'mac' }, textSizeIndex: 2, hostById() {}, isHostConnected: () => true,
+    hostPairingKey: () => 'first',
     onHostEvent: () => () => {}, usageLimits: { cards: [card] },
   };
   const server = { id: 'test', title: 'Example', spec: { type: 'http', url: 'https://example.invalid',
@@ -1133,4 +1146,113 @@ test('turning off even an idle account requires a current confirmation', async (
   toggle.choose(false);
   alert.secondaryButton.action();
   assert.deepEqual(changes, [['mac', 'codex', false]]);
+});
+
+test('HostHarnessesPage shows Can’t run and localized detail for wrongProgram and failed agents', () => {
+  const wrongRaw = {
+    id: 'pi',
+    name: 'Pi',
+    harnessId: 'pi',
+    harnessName: 'Pi',
+    state: 'not-installed',
+    uninstalled: false,
+    detail: '/opt/other/bin/pi is another program, not Pi. Choose another path, or install Pi.',
+    detailTemplate: { key: 'detect.cliWrongProgram', params: { agent: 'Pi', path: '/opt/other/bin/pi' } },
+    cli: {
+      command: 'pi',
+      installed: {
+        path: '/opt/other/bin/pi',
+        version: null,
+        problem: { kind: 'failed', reason: "Unknown option '--mode'", wrongProgram: true },
+      },
+      method: null,
+      update: null,
+    },
+    installMethods: [{ id: 'npm', label: 'npm', available: true, recommended: true }],
+  };
+  const missingRaw = {
+    id: 'pi',
+    name: 'Pi',
+    harnessId: 'pi',
+    harnessName: 'Pi',
+    state: 'not-installed',
+    uninstalled: false,
+    installMethods: [{ id: 'npm', label: 'npm', available: true, recommended: true }],
+  };
+  const failedRaw = {
+    id: 'codex',
+    name: 'Codex',
+    harnessId: 'codex',
+    harnessName: 'Codex',
+    state: 'failed',
+    detail: 'Binary crashed during probe',
+    installMethods: [],
+  };
+
+  const parsedWrong = parseRichAgentStatus(wrongRaw);
+  assert.equal(parsedWrong?.broken, true);
+  assert.equal(parsedWrong?.wrongProgram, true);
+  assert.equal(parsedWrong?.installed, false);
+  assert.equal(parsedWrong?.supportsUninstall, false);
+  assert.equal(
+    kit.agentProblemDetail(parsedWrong, 'en'),
+    '/opt/other/bin/pi is another program, not Pi. Choose another path, or install Pi.',
+  );
+  assert.equal(
+    kit.agentProblemDetail(parsedWrong, 'zh-CN'),
+    '/opt/other/bin/pi 不是 Pi，是别的程序。请换一个路径，或安装 Pi。',
+  );
+
+  const parsedFailed = parseRichAgentStatus(failedRaw);
+  assert.equal(parsedFailed?.detail, 'Binary crashed during probe');
+
+  const palette = {
+    ink: '#111', ink2: '#444', ink3: '#777', card: '#fff', line: '#ddd', subtle: '#eee',
+    control: '#06f', controlTint: '#def', onFill: '#fff', success: '#090',
+    dangerStrong: '#c00', dangerTint: '#fee',
+  };
+  const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
+  const store = {
+    textSizeIndex: 2,
+    hostAdminRevision: 0,
+    hostById: () => ({ id: 'h1', name: 'Mac', platform: 'macos' }),
+    hostRichAgentsByHost: { h1: [parseRichAgentStatus(missingRaw)] },
+    hostEnvironmentByHost: {},
+    refreshHostEnvironment: async () => {},
+    refreshHostAgents: async () => {},
+    reloadHostEnvironment: async () => {},
+    installHostAgentMethod: async () => {},
+    updateHostAgent: async () => {},
+    reinstallHostAgent: async () => {},
+  };
+  const page = open(HostHarnessesPage, { store, hostId: 'h1', palette, isDark: false, strings: { language: 'en' }, onBack: () => {} });
+  assert.ok(textOn(page).includes('Not installed'));
+  assert.ok(!textOn(page).includes('Can’t run'));
+
+  // Transition to wrongProgram on the same card: cardKey must rebuild and show red badge + detail, never Not installed.
+  store.hostRichAgentsByHost = { h1: [parsedWrong] }; store.hostAdminRevision++;
+  const enText = textOn(page);
+  assert.ok(!enText.includes('Not installed'), enText);
+  assert.ok(enText.includes('Can’t run'), enText);
+  assert.ok(enText.includes('/opt/other/bin/pi is another program, not Pi.'), enText);
+  assert.ok(controls(page).some(c => c.label === 'Install'));
+  const badge = textNodes(page).find(n => n.text === 'Can’t run');
+  assert.equal(badge?.set.fontColor?.[0], palette.dangerStrong);
+  assert.equal(badge?.set.backgroundColor?.[0], palette.dangerTint);
+  const detailNode = textNodes(page).find(n => n.text.includes('/opt/other/bin/pi'));
+  assert.equal(detailNode?.set.fontColor?.[0], palette.dangerStrong);
+
+  // Switching to Chinese updates both badge and localized template detail.
+  page.strings = { language: 'zh-CN' };
+  const zhText = textOn(page);
+  assert.ok(!zhText.includes('未安装'), zhText);
+  assert.ok(!zhText.includes('is another program'), zhText);
+  assert.ok(zhText.includes('无法运行'), zhText);
+  assert.ok(zhText.includes('/opt/other/bin/pi 不是 Pi，是别的程序。'), zhText);
+
+  // Plain failed state with raw detail also shows Can't run + raw detail.
+  store.hostRichAgentsByHost = { h1: [parsedFailed] }; store.hostAdminRevision++;
+  const failedZh = textOn(page);
+  assert.ok(failedZh.includes('无法运行'), failedZh);
+  assert.ok(failedZh.includes('Binary crashed during probe'), failedZh);
 });

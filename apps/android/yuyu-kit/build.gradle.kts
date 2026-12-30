@@ -29,6 +29,8 @@ tasks.processTestResources {
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/session-contract.json"))
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-delivery-waits.json"))
     from(rootProject.file("../../src/shared/yuyu/tool-name-samples.json"))
+    from(rootProject.file("../../src/shared/yuyu/bot-empty-modes.json"))
+    from(rootProject.file("../../src/shared/yuyu/workflow-pending-samples.json"))
     for (name in listOf("suite1.json", "scan.json")) {
         from(rootProject.file("../../src/shared/team-crypto/testdata/$name")) { into("team-crypto") }
     }

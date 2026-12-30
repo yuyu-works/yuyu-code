@@ -8,6 +8,7 @@ import type { AgentManager } from '../agents'
 import { ArtifactStore } from '../artifacts/store'
 import type { AgentConnection, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { runSessionQueueRpc } from '../host/session-send-rpcs'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import type { CommentDelivery } from '../sends'
@@ -349,6 +350,35 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
     },
   )
 
+  it('records the original comment once when a queue RPC retries a lost receipt', async () => {
+    const { sessions, sessionId, store, artifactId, meta, scopes } = await setup()
+    const send = () =>
+      runSessionQueueRpc(
+        {
+          sessions,
+          shareSurfaces: () => {},
+          runUserSend: (_id, deliver) => deliver(),
+          fromDevice: () => undefined,
+          commentBatches: store.commentBatchesTracker,
+          noteAgentUsed: () => {},
+        },
+        {
+          sessionId,
+          content: [{ type: 'text', text: 'Fix heading' }],
+          requestId: 'queue-retry',
+          commentBatch: meta,
+          commentScopes: scopes,
+          unarchive: true,
+        },
+        { portId: 'client', device: null },
+      )
+    const receipt = await send()
+    expect(await send()).toEqual(receipt)
+    expect((await sessions.open(sessionId)).session.queue).toHaveLength(1)
+    expect(await store.commentBatches(artifactId)).toMatchObject([{ id: meta.batchId }])
+    expect((await store.threads(artifactId))[0]?.comments[0]?.sentAt).toBeTypeOf('number')
+  })
+
   it('refuses a deleted artifact before queuing a comment batch', async () => {
     const h = await setup()
     await h.store.delete(h.artifactId)
@@ -398,7 +428,8 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
           },
         ),
       ).rejects.toMatchObject({ code: 'unavailable' })
-      expect(sessions.sends.receipt(sessionId, 'send')?.pendingBatch?.batchId).toBe(meta.batchId)
+      const receipt = sessions.sends.storedReceipt(sessionId, 'send')
+      expect(receipt?.pendingBatch?.batchId).toBe(meta.batchId)
       h.releaseTurn1()
       await vi.waitFor(() => expect(h.promptsSent).toHaveLength(2))
       await vi.waitFor(() => expect(sessions.runningTurn(sessionId)).toBeNull())
@@ -417,7 +448,7 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
           },
         )
       }
-      expect(sessions.sends.receipt(sessionId, 'send')?.pendingBatch).toBeUndefined()
+      expect(sessions.sends.storedReceipt(sessionId, 'send')?.pendingBatch).toBeUndefined()
       await h.deliver()
       expect(await store.commentBatches(artifactId)).toMatchObject([
         { id: meta.batchId, status: 'completed' },

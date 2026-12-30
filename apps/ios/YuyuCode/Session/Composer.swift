@@ -29,6 +29,8 @@ struct ComposerArea: View {
   @State private var attachDialogOpen = false
   /// The drawer of agents and models.
   @State private var modelSheetOpen = false
+  /// Whether the current model drawer presentation was opened specifically to switch agents.
+  @State private var modelSheetStartsOnOthers = false
   @State private var queueOpen = false
   /// Stable global top Y of `ComposerTray` so expanding/collapsing the queue above it never
   /// feeds back into its own height calculation.
@@ -82,13 +84,15 @@ struct ComposerArea: View {
     return model.host.bot(botId)
   }
 
+  private var activeSessionAgentId: String { model.activeSessionAgentId ?? session.agentId }
+
   /// The agent the next message goes to: the one picked to take over, or the session's own.
-  private var agentId: String { model.switchingTo ?? session.agentId }
+  private var agentId: String { model.switchingTo ?? activeSessionAgentId }
   private var agentName: String { model.host.agentName(agentId) }
   /// The message that hands the session over is on its way.
   private var handingOver: Bool { model.handover?.isSending == true }
   private var switchingOtherAgent: Bool {
-    model.switchingTo != nil && model.switchingTo != session.agentId
+    model.switchingTo != nil && model.switchingTo != activeSessionAgentId
   }
   /// Active custom provider shown in the composer model chip and model sheet.
   private var activeProvider: SessionProviderView? { model.effectiveProvider }
@@ -100,12 +104,17 @@ struct ComposerArea: View {
 
   /// The options the controls show: the picked agent's as they will start, or the session's.
   private var options: [ConfigOption] {
-    guard let picked = model.switchingTo, picked != session.agentId else { return model.config }
-    return model.host.startOptions(of: picked, picks: model.switchOptions, provider: activeProvider)
+    if let picked = model.switchingTo, picked != activeSessionAgentId {
+      return model.host.startOptions(of: picked, picks: model.switchOptions, provider: activeProvider)
+    }
+    if activeSessionAgentId != session.agentId {
+      return model.host.startOptions(of: activeSessionAgentId, picks: [:], provider: activeProvider)
+    }
+    return model.config
   }
 
   private func setOption(_ id: String, _ value: ConfigValue) {
-    if let picked = model.switchingTo, picked != session.agentId {
+    if let picked = model.switchingTo, picked != activeSessionAgentId {
       model.switchOptions[id] = value
     } else {
       model.setOption(id, value)
@@ -244,14 +253,22 @@ struct ComposerArea: View {
     .animation(.easeOut(duration: 0.22), value: model.replyQuote == nil)
     .attachmentPickers(model.attachments, photos: $choosingPhotos, camera: $takingPhoto, files: $choosingFiles)
     .onChange(of: model.choosingAgent) { _, asked in
-      if asked { openModelMenu() }
+      guard asked else { return }
+      model.choosingAgent = false
+      openModelMenu(startsOnOthers: true)
+    }
+    .onChange(of: modelSheetOpen) { _, open in
+      if !open {
+        modelSheetStartsOnOthers = false
+        model.choosingAgent = false
+      }
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuAddFiles)) { _ in
-      guard isActiveScreen, connected, model.attachments.canAttach else { return }
+      guard isActiveScreen, app.isActiveNavigationWindow, connected, model.attachments.canAttach else { return }
       choosingFiles = true
     }
     .onReceive(NotificationCenter.default.publisher(for: .kettuOpenAttachMenu)) { _ in
-      guard isActiveScreen, connected else { return }
+      guard isActiveScreen, app.isActiveNavigationWindow, connected else { return }
       attachDialogOpen = true
     }
     .confirmationDialog("Attach", isPresented: $attachDialogOpen, titleVisibility: .hidden) {
@@ -436,7 +453,7 @@ struct ComposerArea: View {
         VoiceErrorBanner(
           issue: issue,
           onFallbackToSystem: {
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            startVoice(engine: .system)
           },
           onOpenVoiceSettings: {
             voice.dismissError()
@@ -449,24 +466,20 @@ struct ComposerArea: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
       }
       ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || voice.phase.isActive) {
-        if voice.phase.isActive {
+        if voice.phase.isActive, let recording = voice.recording {
           let hasAnyText =
             !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: voice,
             canSendDirectly: waiting == nil && (connected || reconnecting) && hasAnyText,
-            onCancel: { voice.cancel() },
+            onCancel: { voice.cancel(recording) },
             onDoneToDraft: {
-              Task { @MainActor in
-                let text = await voice.finish()
-                guard !text.isEmpty else { return }
+              voice.finishDraft(recording) { text in
                 insertVoiceTranscript(text, focusEditor: true)
               }
             },
             onDirectSend: {
-              Task { @MainActor in
-                let text = await voice.finish()
-                guard !text.isEmpty else { return }
+              voice.finishDraft(recording) { text in
                 insertVoiceTranscript(text, focusEditor: false)
                 if waiting == nil && (connected || reconnecting) && model.canSend {
                   sendCurrentDraft()
@@ -513,6 +526,8 @@ struct ComposerArea: View {
       queueOpen = false
       slashPopover = SlashPopoverState()
       completedSlash = nil
+      modelSheetStartsOnOthers = false
+      model.choosingAgent = false
     }
     .animation(.easeOut(duration: 0.22), value: model.switchingTo)
     .animation(.easeOut(duration: 0.22), value: pendingModeSwitch?.pending)
@@ -563,6 +578,7 @@ struct ComposerArea: View {
     .keyboardAway(while: modelSheetOpen, focused: $focused)
     .onChange(of: focused, initial: true) { model.composing = focused }
     .voiceInput(voice, keyboard: keyboard)
+    .onChange(of: ObjectIdentifier(model)) { voice.leavePage() }
     .coversVoiceInput(
       modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles
     )
@@ -575,9 +591,33 @@ struct ComposerArea: View {
     .onDisappear {
       model.composing = false
       model.historyOpen = false
+      modelSheetStartsOnOthers = false
+      model.choosingAgent = false
       voice.onAutoFinish = nil
-      voice.cancel()
+      voice.leavePage()
     }
+  }
+
+  private func startVoice(engine: VoiceInputEngine? = nil) {
+    let session = model
+    let host = session.host
+    let target = VoiceDraftRecording.Target.session(hostId: host.id, sessionId: session.id)
+    let recording = VoiceDraftRecording(
+      target: target,
+      current: {
+        guard model === session, app.host(host.id) === host, !host.wasRemoved else { return nil }
+        return .session(hostId: model.host.id, sessionId: model.id)
+      },
+      keep: { words in
+        guard app.host(host.id) === host, !host.wasRemoved else { return }
+        let inserted = VoiceTranscriptInsertion.insert(words, into: session.draft, caretUTF16Offset: caret)
+        session.draft = inserted.text
+        if model === session {
+          caret = inserted.caretUTF16Offset
+          moveCaret = inserted.caretUTF16Offset
+        }
+      })
+    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
   }
 
   private func insertVoiceTranscript(_ text: String, focusEditor: Bool) {
@@ -705,24 +745,29 @@ struct ComposerArea: View {
         host: model.host, agentId: agentId, options: options, provider: activeProvider, online: connected,
         hideOfficialModel: hideOfficialModel)
       Button {
-        openModelMenu()
+        openModelMenu(startsOnOthers: false)
       } label: {
         chip
       }
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .drawer(isPresented: $modelSheetOpen) {
         AgentPanel(
-          host: model.host, agentId: agentId, options: options, running: running, activeProvider: activeProvider,
+          host: model.host, agentId: agentId, options: options, running: running,
+          loading: !switchingOtherAgent && (model.session == nil || model.session?.status == .starting),
+          usesAgentOptions: switchingOtherAgent,
+          activeProvider: activeProvider,
           baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
           hasTurns: switchingOtherAgent ? false : model.hasTurns, set: setOption,
           pickProvider: { model.selectProvider($0) },
           choose: { agent, values, selection in
-            model.switchTo(agent, options: values)
-            if let selection { model.selectProvider(selection) }
+            model.chooseAgent(agent, options: values, selection: selection)
           },
-          takeoverNote: Text("Takes over from your next message"), startsOnOthers: model.choosingAgent
+          takeoverNote: Text("Takes over from your next message"), startsOnOthers: modelSheetStartsOnOthers
         )
-        .onDisappear { model.choosingAgent = false }
+        .onDisappear {
+          modelSheetStartsOnOthers = false
+          model.choosingAgent = false
+        }
       }
       .layoutPriority(2)
       .offline(!connected || model.handover != nil)
@@ -794,7 +839,7 @@ struct ComposerArea: View {
         compactHitArea: true
       ) {
         focused = false
-        voice.start(appLanguage: app.language, isSample: app.isSample)
+        startVoice()
       }
       if state.showsSeparateStop {
         Button(action: model.stop) {
@@ -1077,7 +1122,9 @@ struct ComposerArea: View {
 
   // MARK: Menus
 
-  private func openModelMenu() {
+  private func openModelMenu(startsOnOthers: Bool) {
+    model.choosingAgent = false
+    modelSheetStartsOnOthers = startsOnOthers
     model.refreshModels()
     modelSheetOpen = true
   }
@@ -1092,10 +1139,11 @@ struct ComposerArea: View {
         ? (String(localized: "Settings › Triggers"), context.onOpenEntries)
         : (String(localized: "Settings › Access"), context.onOpenProjects)
     }
+    let hostVersion = model.host.admin.details?.version ?? model.host.info.version
     return ModeMenu.items(
       mode, agentId: agentId, running: running,
       isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
+        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: hostVersion) },
       limits: limits
     ) { setOption(mode.id, .string($0)) }
   }
@@ -1176,8 +1224,11 @@ struct ComposerArea: View {
   }
 
   private func pickMention(_ row: MentionRow, at query: MentionQuery, in folder: String) {
-    let (text, at) = query.replaced(in: model.draft, with: row.name)
-    model.attachments.attachMention(projectPath: folder, path: row.path, folder: row.folder, token: "@" + row.name)
+    let peers = row.folder ? files.folders : (files.paths ?? [])
+    let used = row.folder ? [] : MentionFiles.used(in: model.entries, folder: folder)
+    let inserted = model.attachments.attachMention(
+      projectPath: folder, path: row.path, folder: row.folder, peerPaths: peers + used)
+    let (text, at) = query.replaced(in: model.draft, with: inserted)
     model.draft = text
     moveCaret = at
   }

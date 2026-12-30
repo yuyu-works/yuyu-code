@@ -3,6 +3,7 @@ import {
   buildWindowsScreenLockScript,
   isWindowsScreenLocked,
   parseWindowsScreenLockOutput,
+  pollHostScreenLocked,
   resolveHostScreenLocked,
   type WindowsScreenLockExecFile,
 } from './host-system'
@@ -87,12 +88,16 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
     vi.useFakeTimers()
     const probe = vi.fn(async () => true)
     const options = { platform: 'win32' as const, isWindowsScreenLocked: probe }
-    expect(await resolveHostScreenLocked({ ...options, getSystemIdleState: () => 'active' })).toBe(
+    expect(await pollHostScreenLocked({ ...options, getSystemIdleState: () => 'active' })).toBe(
       false,
     )
     expect(probe).not.toHaveBeenCalled()
-    const check = () => resolveHostScreenLocked({ ...options, getSystemIdleState: () => 'locked' })
+    const check = () => pollHostScreenLocked({ ...options, getSystemIdleState: () => 'locked' })
     expect(await Promise.all([check(), check()])).toEqual([true, true])
+    // A cached lock must not outlive an active desktop.
+    expect(await pollHostScreenLocked({ ...options, getSystemIdleState: () => 'active' })).toBe(
+      false,
+    )
     await vi.advanceTimersByTimeAsync(14_999)
     expect(await check()).toBe(true)
     expect(probe).toHaveBeenCalledTimes(1)
@@ -113,9 +118,9 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
       }),
     ).resolves.toBe(false)
     expect(directUnlocked).toHaveBeenCalledTimes(1)
-    expect(getSystemIdleState).toHaveBeenCalledWith(1)
+    expect(getSystemIdleState).not.toHaveBeenCalled()
 
-    // A failed probe leaves the reported lock in effect.
+    // Falls back to powerMonitor.getSystemIdleState only when the direct probe returns null.
     await expect(
       resolveHostScreenLocked({
         platform: 'win32',
@@ -149,6 +154,54 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
     ).resolves.toBe(false)
   })
 
+  it('checks idle state first when polling and trusts the direct Windows probe over stale powerMonitor.getSystemIdleState after Modern Standby wake', async () => {
+    const getSystemIdleState = vi.fn(() => 'locked' as const)
+    const directUnlocked = vi.fn(async () => false)
+
+    await expect(
+      pollHostScreenLocked({
+        platform: 'win32',
+        isWindowsScreenLocked: directUnlocked,
+        getSystemIdleState,
+      }),
+    ).resolves.toBe(false)
+    expect(directUnlocked).toHaveBeenCalledTimes(1)
+    expect(getSystemIdleState).toHaveBeenCalledWith(1)
+
+    // A failed probe leaves the reported lock in effect.
+    await expect(
+      pollHostScreenLocked({
+        platform: 'win32',
+        isWindowsScreenLocked: async () => null,
+        getSystemIdleState,
+      }),
+    ).resolves.toBe(true)
+    expect(getSystemIdleState).toHaveBeenCalledWith(1)
+
+    await expect(
+      pollHostScreenLocked({
+        platform: 'win32',
+        isWindowsScreenLocked: async () => null,
+        getSystemIdleState: () => 'unknown',
+      }),
+    ).resolves.toBeNull()
+
+    // macOS and Linux paths remain unchanged.
+    await expect(
+      pollHostScreenLocked({
+        platform: 'darwin',
+        isMacScreenLocked: async () => true,
+        getSystemIdleState,
+      }),
+    ).resolves.toBe(true)
+    await expect(
+      pollHostScreenLocked({
+        platform: 'linux',
+        getSystemIdleState: () => 'active',
+      }),
+    ).resolves.toBe(false)
+  })
+
   it('lets ScreenLockNotices.recheck() clear a stale screen_locked banner after Modern Standby wake', async () => {
     vi.useFakeTimers()
     let directLocked = true
@@ -157,7 +210,7 @@ describe('Windows direct desktop/session screen lock probe (#11632)', () => {
 
     const notices = new ScreenLockNotices<ScreenLockViewer>({
       isScreenLocked: () =>
-        resolveHostScreenLocked({
+        pollHostScreenLocked({
           platform: 'win32',
           isWindowsScreenLocked: async () => directLocked,
           // Simulates Chromium's cached SessionLockedObserver remaining stuck at `'locked'`.

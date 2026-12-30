@@ -10,7 +10,7 @@ import { lstat, mkdir, open, readdir, realpath, rm, writeFile } from 'node:fs/pr
 import { basename, dirname, join, posix, sep } from 'node:path'
 import type { Readable } from 'node:stream'
 import { crc32 } from 'node:zlib'
-import JSZip from 'jszip'
+import type JSZip from 'jszip'
 import {
   HANDLE,
   LISTING_ID,
@@ -112,6 +112,7 @@ import {
 } from '../agent-host/replace-folder'
 import { TEMPORARY_NAME } from './atomic-write'
 import { readJsonFile, writeFileAtomic } from './json-file'
+import { measureThemePackageBudget, ThemeBudgetCache } from './theme-budget'
 import { createLogger, describeError } from './log'
 import { isUnread } from './unread-files'
 import { noteUnreadThemeSources } from './theme-sources-unread'
@@ -216,6 +217,7 @@ export interface SyncThemeTweakApplyItem {
 export interface LoadedThemeTweak {
   tweak: ThemeTweak
   cssText: string | null
+  cssHash?: string
   assets: Map<string, ThemeAssetKind>
   totalBytes: number
   fileCount: number
@@ -227,6 +229,7 @@ export type ThemeTweaksFolder = Map<string, LoadedThemeTweak>
 
 /** Bundles validated theme package files into a portable `.zip` archive buffer. */
 export async function zipThemePackageFiles(files: readonly ThemePackageFile[]): Promise<Buffer> {
+  const { default: JSZip } = await import('jszip')
   const zip = new JSZip()
   for (const file of files) {
     zip.file(file.path, file.data)
@@ -491,6 +494,7 @@ export async function checkThemeZipBytes(
   }
   let zip: JSZip
   try {
+    const { default: JSZip } = await import('jszip')
     zip = await JSZip.loadAsync(data, { checkCRC32: false })
   } catch {
     return { ok: false, error: { code: 'not-package', file: 'theme.json', line: 1 } }
@@ -1197,12 +1201,7 @@ const snapshot = (tweaks: ThemeTweaksFolder, ...folders: ThemeFolder[]) =>
     folders.map((folder) => [folder.installed, [...folder.failed], folder.failedPlugins ?? []]),
     [...tweaks.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([id, entry]) => [
-        id,
-        entry.tweak,
-        entry.cssText !== null,
-        [...entry.assets.keys()].sort(),
-      ]),
+      .map(([id, entry]) => [id, entry.tweak, entry.cssHash, [...entry.assets.keys()].sort()]),
   ])
 
 function safeTweakAssetFileName(rawName: string): string {
@@ -1413,6 +1412,7 @@ async function readThemeTweakEntry(
     return {
       tweak: validatedWithCss.tweak,
       cssText: cleanCss,
+      ...(cleanCss ? { cssHash: createHash('sha256').update(cleanCss).digest('hex') } : {}),
       assets,
       totalBytes,
       fileCount,
@@ -1894,6 +1894,7 @@ export class ThemeStore {
   private readonly tweaksDir: string
   // Base-theme fingerprint that each cached tweak bundle was validated against.
   private readonly tweakBaseFingerprints = new Map<string, string>()
+  private readonly baseBudgetCache = new ThemeBudgetCache()
   // Single-flight active refresh scan, so concurrent passive reads never overlap on disk.
   private refreshInFlight: { promise: Promise<ThemesState>; force: boolean } | null = null
   // Coalesced follow-up refresh queued when `force` or `rescan` arrives mid-scan.
@@ -1924,7 +1925,7 @@ export class ThemeStore {
       const assets = [...entry.assets.keys()].sort()
       out[id] = {
         tweak: entry.tweak,
-        ...(entry.cssText !== null ? { hasCss: true } : {}),
+        ...(entry.cssText !== null ? { hasCss: true, cssHash: entry.cssHash } : {}),
         ...(assets.length > 0 ? { assets } : {}),
       }
     }
@@ -2888,10 +2889,11 @@ export class ThemeStore {
       const manifestBytes = UTF8_ENCODER.encode(serializeThemeManifest(installed.theme)).byteLength
       return { bytes: manifestBytes, files: 1 }
     }
-    const read = await readThemePackageFolder(root)
-    if (!read.ok || read.payload.kind !== 'package') return { bytes: 0, files: 0 }
-    const bytes = read.payload.files.reduce((sum, item) => sum + item.data.byteLength, 0)
-    return { bytes, files: read.payload.files.length }
+    const usage = await this.baseBudgetCache.get(id, this.baseFingerprintOf(id), () =>
+      measureThemePackageBudget(root),
+    )
+    // yuyu: Keep the fallback for this save only. Retry an unreadable package on the next save.
+    return usage ?? { bytes: 0, files: 0 }
   }
 
   /**

@@ -29,4 +29,35 @@ import YuyuKit
     let toggle = try #require(bot.range(of: "Toggle(isOn:"))
     #expect(bot[..<toggle.lowerBound].suffix(60).contains("if !spent"))
   }
+
+  @Test func standalonePresetDisplaysNamesRedWarningAndClearsOnSameLevel() throws {
+    let sheet = try source("RoutineLevelSheet.swift")
+    #expect(sheet.contains("case preset(String)"))
+    #expect(sheet.contains("case .preset:"))
+    #expect(sheet.contains("current.standalonePermissionMode != nil"))
+    #expect(sheet.contains("choice == .preset(\"full-access\")"))
+    #expect(sheet.contains("RoutineScopeNote(bot: false, fullAccess: true)"))
+
+    let settings = try source("RoutineCardSettings.swift")
+    #expect(settings.contains("routine.standalonePermissionMode"))
+    #expect(settings.contains("routine.hasStandaloneFullAccess"))
+
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let format = try String(contentsOf: root.appending(path: "YuyuCode/Routines/RoutineFormat.swift"), encoding: .utf8)
+    #expect(format.contains("\"Ask each time\""))
+    #expect(format.contains("\"Accept edits\""))
+    #expect(format.contains("\"Auto\""))
+    #expect(format.contains("\"Full access\""))
+
+    let changeCards = try String(
+      contentsOf: root.appending(path: "YuyuCode/Routines/RoutineChangeCards.swift"), encoding: .utf8)
+    #expect(changeCards.contains("case .ask?: return String(localized: \"Ask each time\")"))
+
+    let routinesView = try String(
+      contentsOf: root.appending(path: "YuyuCode/Routines/RoutinesView.swift"), encoding: .utf8)
+    #expect(routinesView.contains("var standalonePermissionMode: String?"))
+    #expect(routinesView.contains("RoutineFormat.permissionModeName(mode)"))
+  }
 }

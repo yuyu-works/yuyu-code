@@ -209,7 +209,7 @@ internal fun HostPageTopBar(
     titlePlatform: String? = null,
     subtitlePlatform: String? = null,
     subtitleOnClick: (() -> Unit)? = null,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = Palette.colors
@@ -226,7 +226,7 @@ internal fun HostPageTopBar(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
+            if (onBack != null) Box(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
@@ -663,7 +663,7 @@ private fun vibrateConfirm(context: Context) {
 @Composable
 fun HostsListScreen(
     app: AppModel,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onNavigate: (AppRoute) -> Unit,
 ) {
     val langVersion = LocalLanguageVersion.current
@@ -799,6 +799,13 @@ fun HostsListScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    if (onBack == null) {
+                        HostTopBarIconButton(
+                            icon = YuyuIcon.Usage,
+                            contentDescription = YuyuStrings.t("Usage"),
+                            onClick = { onNavigate(AppRoute.Usage()) },
+                        )
+                    }
                     if (onlineHosts.isNotEmpty()) {
                         if (fleetState.checkingAll) {
                             Box(

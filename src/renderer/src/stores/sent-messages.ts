@@ -1,116 +1,78 @@
-// Follows a message this window sent until its session has it. Over a poor connection the answer
-// comes late or never, so the thread is what says whether the message arrived.
+// The thread can replace an optimistic row, but only the request's reply or receipt can clear a draft.
 
-import { create } from 'zustand'
+import { mayHaveArrived } from '@shared/pending-send'
 import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
-import { isAnswerLost } from '@renderer/lib/host'
-import {
-  hasSent,
-  loadGap,
-  sendPoint,
-  showSending,
-  suppressSuggestion,
-  useThreadsStore,
-} from './threads'
+import { fileSendPayload, sendSessionMessage } from '@renderer/features/session/send-with-switch'
+import { errorMessage, sessionHost } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
+import { sendOnceKey } from '@renderer/lib/send-once'
+import { showSending, suppressSuggestion } from './threads'
 
-interface SentMessagesStore {
-  /**
-   * By session id, for each message put back in the draft without an answer, which may still show
-   * up: what stops looking for it.
-   */
-  unanswered: Record<string, readonly (() => void)[]>
+export function fileMessageError(reason: unknown): string {
+  return mayHaveArrived(reason) ? i18n.t('errors.sendUnsure') : errorMessage(reason)
 }
 
-export const useSentMessagesStore = create<SentMessagesStore>(() => ({ unanswered: {} }))
-
-function setUnanswered(sessionId: string, stops: readonly (() => void)[]): void {
-  useSentMessagesStore.setState((s) => {
-    const unanswered = { ...s.unanswered }
-    if (stops.length > 0) unanswered[sessionId] = stops
-    else delete unanswered[sessionId]
-    return { unanswered }
-  })
-}
-
-const unansweredIn = (sessionId: string) =>
-  useSentMessagesStore.getState().unanswered[sessionId] ?? []
-
-/**
- * Follows a message from right before its request goes. With `shown`, the session is free, so the
- * message shows at the end of its thread at once. `arrived` is for one from the session's draft: it
- * runs once the session has the message, told by the answer or by the thread, whichever is first,
- * with `returned` when the message had been put back in the draft by then.
- */
-export function followMessage(
+/** Key for checking whether the matching `sendMessage` request is already in flight. */
+export function sentMessageKey(
+  place: 'preview-chat' | 'file-note',
   sessionId: string,
   content: UserContent[],
-  { shown, arrived }: { shown: boolean; arrived?: (returned: boolean) => void },
-): {
-  /** The host took the message; `queued` when it waits in the session's queue. */
-  answered: (queued: boolean) => void
-  /** Whether the message is to be put back: false when only the answer to it was lost. */
-  failed: (error: unknown) => boolean
-} {
-  emitAppEvent({ kind: 'message-sent', sessionId, content })
-  // The draft goes whole, with what was put back in it.
-  const earlier = arrived ? unansweredIn(sessionId) : []
-  if (earlier.length > 0) {
-    for (const stop of earlier) stop()
-    setUnanswered(sessionId, [])
-  }
-  const point = sendPoint(sessionId)
-  const unshow = shown ? showSending(sessionId, content) : null
-  const release = shown ? null : suppressSuggestion(sessionId)
-  let state: 'sent' | 'returned' | 'done' = 'sent'
-  let lookedInGap = false
-  const arrive = (): void => {
-    if (state === 'done') return
-    const returned = state === 'returned'
-    state = 'done'
-    stop()
-    if (returned) {
-      setUnanswered(
-        sessionId,
-        unansweredIn(sessionId).filter((other) => other !== stop),
-      )
-    }
-    arrived?.(returned)
-  }
-  const stop = useThreadsStore.subscribe(({ replicas }, { replicas: before }) => {
-    const now = replicas[sessionId]?.state
-    const last = before[sessionId]?.state
-    if (now?.order === last?.order && now?.session.queue === last?.session.queue) return
-    if (hasSent(sessionId, point, content)) return arrive()
-    // The thread went on for more than a page since: the message is where the gap starts.
-    if (lookedInGap || !replicas[sessionId]?.gap) return
-    lookedInGap = true
-    queueMicrotask(() => {
-      void Promise.resolve(loadGap(sessionId, 'after', true)).then((ok) => (lookedInGap = !!ok))
+  revision?: string | number,
+  method: 'queue-current' | 'queue-file' = 'queue-file',
+): string {
+  const { payload } = fileSendPayload(place, sessionId, [content, revision], method)
+  return sendOnceKey(place, sessionHost(sessionId), sessionId, payload)
+}
+
+/** File drafts stay in their editor until this call succeeds or its own late receipt arrives. */
+export async function sendMessage({
+  method = 'queue-file',
+  place,
+  sessionId,
+  content,
+  optimistic,
+  revision,
+  onRequest,
+  onArrived,
+}: {
+  method?: 'queue-current' | 'queue-file'
+  place: 'preview-chat' | 'file-note'
+  sessionId: string
+  content: UserContent[]
+  optimistic: boolean
+  /** Distinguishes an edit back to the same words from retrying the original request. */
+  revision?: string | number
+  onRequest?: (sessionId: string, requestId: string) => void
+  onArrived?: () => void
+}): Promise<{ itemId: string | null }> {
+  const pending: {
+    placeholder?: ReturnType<typeof showSending>
+    release?: ReturnType<typeof suppressSuggestion>
+  } = {}
+  try {
+    const { itemId } = await sendSessionMessage({
+      method,
+      place,
+      sessionId,
+      content,
+      sent: [content, revision],
+      onArrived,
+      beforeSend: ({ requestId, again, switching }) => {
+        onRequest?.(sessionId, requestId)
+        emitAppEvent({ kind: 'message-sent', sessionId, content })
+        // A retry may already be in the thread. A staged switch changes the receiving agent.
+        if (optimistic && !again && !switching)
+          pending.placeholder = showSending(sessionId, content)
+        else pending.release = suppressSuggestion(sessionId)
+      },
     })
-  })
-  return {
-    answered: (queued) => {
-      release?.(false)
-      if (queued) unshow?.()
-      arrive()
-    },
-    failed: (error) => {
-      const lost = isAnswerLost(error)
-      if (lost && state === 'done') {
-        release?.(false)
-        return false
-      }
-      unshow?.({ restoreSuggestion: true })
-      release?.(true)
-      if (lost && arrived) {
-        state = 'returned'
-        setUnanswered(sessionId, [...unansweredIn(sessionId), stop])
-      } else {
-        state = 'done'
-        stop()
-      }
-      return true
-    },
+    pending.release?.(false)
+    pending.placeholder?.answered(itemId)
+    return { itemId }
+  } catch (error) {
+    pending.placeholder?.cancel(true)
+    pending.release?.(true)
+    throw error
   }
 }

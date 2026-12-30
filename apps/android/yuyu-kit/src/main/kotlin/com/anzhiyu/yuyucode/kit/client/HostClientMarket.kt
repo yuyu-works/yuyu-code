@@ -120,16 +120,21 @@ suspend fun HostClient.skillRepository(id: String, refresh: Boolean = false): Ma
         if (refresh) put("refresh", true)
     })
 
-suspend fun HostClient.marketplace(): MarketSettings {
-    val settings = channel.request("settings.get") as? JsonObject
+private fun marketSettings(settings: JsonObject?, method: String): MarketSettings {
     val el = settings?.get("marketplace")
         ?: throw HostRpcException(
             "internal",
-            "Host settings.get response is missing marketplace",
+            "Host $method response is missing marketplace",
             reason = HostRpcException.REASON_MALFORMED_RESPONSE,
         )
-    return ModelJson.decodeFromJsonElement(el)
+    val versions = settings["mcpKeyTargetVersions"]?.takeUnless { it is JsonNull }?.let {
+        ModelJson.decodeFromJsonElement<Map<String, String>>(it)
+    }.orEmpty()
+    return ModelJson.decodeFromJsonElement<MarketSettings>(el).copy(mcpKeyTargetVersions = versions)
 }
+
+suspend fun HostClient.marketplace(): MarketSettings =
+    marketSettings(channel.request("settings.get") as? JsonObject, "settings.get")
 
 private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSettings {
     val answer = channel.request(
@@ -138,13 +143,7 @@ private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSet
             put("patch", buildJsonObject { put("marketplace", section) })
         },
     ) as? JsonObject
-    val el = answer?.get("marketplace")
-        ?: throw HostRpcException(
-            "internal",
-            "Host settings.update response is missing marketplace",
-            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
-        )
-    return ModelJson.decodeFromJsonElement(el)
+    return marketSettings(answer, "settings.update")
 }
 
 suspend fun HostClient.editMarketServers(
@@ -156,7 +155,8 @@ suspend fun HostClient.editMarketServers(
 suspend fun HostClient.editMarketSkills(
     put: List<MarketSkill> = emptyList(),
     remove: List<String> = emptyList(),
-): MarketSettings = editMarketplace("skills", ModelJson.encodeToJsonElement(put).jsonArray, remove) { true }
+    isCurrent: () -> Boolean = { true },
+): MarketSettings = editMarketplace("skills", ModelJson.encodeToJsonElement(put).jsonArray, remove, isCurrent)
 
 private suspend fun HostClient.editMarketplace(
     section: String,
@@ -181,6 +181,8 @@ private suspend fun HostClient.editMarketplace(
             error.hostMessage == "Unknown key marketplace.$field"
         if (error.code != "invalid_params" || !unsupported) throw error
 
+        currentCoroutineContext().ensureActive()
+        if (!isCurrent()) throw CancellationException()
         // Read the legacy list at write time and retain unknown fields on every untouched entry.
         val settings = channel.request("settings.get") as? JsonObject
         val market = settings?.get("marketplace") as? JsonObject ?: throw error
@@ -200,8 +202,13 @@ private suspend fun HostClient.editMarketplace(
 suspend fun HostClient.setBuiltInSkillsOff(names: List<String>): MarketSettings =
     updateMarketplace(buildJsonObject { put("disabledBuiltinSkills", JsonArray(names.map { JsonPrimitive(it) })) })
 
-suspend fun HostClient.setMarketKeys(serverId: String, values: Map<String, String?>): Map<String, List<String>> =
+suspend fun HostClient.setMarketKeys(
+    serverId: String,
+    values: Map<String, String?>,
+    expectedTargetVersion: String? = null,
+): Map<String, List<String>> =
     call("marketplace.setKeys", buildJsonObject {
+        if (expectedTargetVersion != null) put("expectedTargetVersion", expectedTargetVersion)
         put("patch", buildJsonObject {
             put("serverId", serverId)
             put("values", JsonObject(values.mapValues { it.value?.let { v -> JsonPrimitive(v) } ?: JsonNull }))
@@ -237,6 +244,46 @@ suspend fun HostClient.disconnectServer(serverId: String) {
 
 suspend fun HostClient.addSkill(source: SkillSource): MarketSkill =
     call("market.addSkill", buildJsonObject { put("source", source.toJson()) })
+
+/** One install form. A local folder gets a new id on every download, even on retry. */
+class MarketSkillInstall(private val client: HostClient) {
+    private var local: Pair<SkillSource.Local, MarketSkill>? = null
+
+    suspend fun install(
+        source: SkillSource,
+        isCurrent: () -> Boolean,
+    ): Pair<MarketSettings, MarketSkill> {
+        suspend fun checkCurrent() {
+            currentCoroutineContext().ensureActive()
+            if (!isCurrent()) throw CancellationException()
+        }
+        checkCurrent()
+        val added = local?.takeIf { it.first == source }?.second ?: client.addSkill(source).also {
+            if (source is SkillSource.Local) local = source to it
+        }
+        checkCurrent()
+        val updated = try {
+            // On reinstall the host has already saved the skill with its current restrictions.
+            val latest = client.marketplace()
+            checkCurrent()
+            if (latest.skills.any { it.id == added.id }) {
+                latest
+            } else {
+                val skill = added.copy(agents = MarketAgents.All, on = true)
+                client.editMarketSkills(put = listOf(skill), isCurrent = isCurrent)
+            }
+        } catch (error: Exception) {
+            checkCurrent()
+            throw SkillSaveFailed(error)
+        }
+        checkCurrent()
+        val saved = updated.skills.firstOrNull { it.id == added.id } ?: throw SkillSaveFailed()
+        if (source is SkillSource.Local) local = null
+        return updated to saved
+    }
+}
+
+class SkillSaveFailed(cause: Exception? = null) : Exception("Could not save settings", cause)
 
 /** Reads SKILL.md and file list for an installed, built-in, or local skill. */
 suspend fun HostClient.skillFiles(

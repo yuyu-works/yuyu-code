@@ -32,6 +32,14 @@ class VolcengineAsrClient internal constructor(
     private var failure: VolcengineAsrException? = null
     private var owner: YuyuAccount.Session? = null
 
+    /**
+     * Last words received by this recording, even if the UI queue is already gone.
+     * Only [finish] can return a successful recognition for sending.
+     */
+    @Volatile
+    var latestTranscript: String? = null
+        private set
+
     suspend fun start(
         onPartial: (String) -> Unit,
         onError: (VolcengineErrorKind) -> Unit = {},
@@ -140,12 +148,14 @@ class VolcengineAsrClient internal constructor(
             synchronized(this@VolcengineAsrClient) {
                 if (result.isCompleted) return
                 if (owner?.allowsCloudVoice == false) return cancel()
+                val words = reply.text?.takeIf { it.isNotBlank() }
+                if (words != null) latestTranscript = words
                 if (reply.final) {
                     webSocket.close(1000, null)
                     socket = null
                     result.complete(reply.text.orEmpty())
-                } else if (!reply.text.isNullOrEmpty()) {
-                    onPartial(reply.text)
+                } else if (words != null) {
+                    onPartial(words)
                 }
             }
         }

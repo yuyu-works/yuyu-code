@@ -85,6 +85,7 @@ export class Pages {
     this.load('pages/TeamPage.ets');
     this.load('theme/ProjectStrings.ets', 'projectStrings');
     this.load('theme/HomeNewSessionStrings.ets', 'homeNewSessionStrings');
+    this.load('theme/Strings.ets', 'stringsFor');
     this.load('theme/SystemTabletStrings.ets', 'systemTabletStrings');
     this.load('components/ComputerPicker.ets');
     this.load('components/TabTopBar.ets');

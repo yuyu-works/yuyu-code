@@ -5,6 +5,7 @@ import {
   encodeRoutineUpdateChanges,
   executeRoutineFullAccessGrant,
   hasRoutineFullAccess,
+  matchesRoutineScopeContext,
   parseRoutine,
   parseRoutineChangeEntry,
   shouldShowRoutineFullAccess,
@@ -16,8 +17,12 @@ import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts'
 import { appStoreFallbackError } from '../../../entry/src/main/ets/state/LanguagePreferenceSync.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
-import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
+  buildDuplicateRoutineDraft,
+  duplicateRoutineName,
+  resolveNewRoutineSubmitDraft,
+  ROUTINE_NAME_CHARS,
   isRoutineAgentAllowed,
   isRunActive,
   isRunFailed,
@@ -431,6 +436,7 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
   };
   const parts = {
     ...kit,
+    routinePermissionModeLabel,
     yuyuRoutineText,
     MONO_FONT_FAMILY: 'monospace',
     scaledFont: (s) => s,
@@ -548,4 +554,180 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
   assert.equal(authPrompts.length, 4);
   assert.equal(answers.length, 2);
   assert.deepEqual(dockDecisions, ['decline', 'confirm', 'confirm']);
+});
+
+
+test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji names, narrow write holds, and isolate cross-host copies', () => {
+  const emojiName = duplicateRoutineName('\uD83D\uDE80'.repeat(65), '副本');
+  assert.ok(emojiName.length <= ROUTINE_NAME_CHARS);
+  assert.equal(emojiName.endsWith(' 副本'), true);
+  assert.equal(emojiName.isWellFormed(), true);
+  const emojiPrefix = emojiName.slice(0, -' 副本'.length);
+  assert.ok(emojiPrefix.length > 0);
+  const prefixLast = emojiPrefix.charCodeAt(emojiPrefix.length - 1);
+  assert.ok(prefixLast < 0xd800 || prefixLast > 0xdbff);
+
+  const writeHeld = parseRoutine({
+    id: 'r-w', name: 'WriteHold', prompt: 'Run', agentId: 'claude-code',
+    botId: 'bot-1', inheritBotAgent: true, readRoots: ['/docs'],
+    permissionMode: 'auto', allowSubsessions: true, reportPolicy: 'never',
+    keepAllRunSessions: true, keptRunSessions: 200,
+    hold: { outside: false, level: 'write' },
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [2], time: '08:00', timeZone: 'UTC' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  const copy = buildDuplicateRoutineDraft(writeHeld, 'copy');
+  assert.deepEqual(copy.scope, { level: 'edit', web: true });
+  assert.equal(copy.permissionMode, 'accept-edits');
+  assert.equal(copy.allowSubsessions, undefined);
+  assert.equal(copy.keepAllRunSessions, true);
+  assert.equal(copy.keptRunSessions, 200);
+  assert.equal(copy.enabled, false);
+
+  const sameHost = resolveNewRoutineSubmitDraft(
+    copy, 'h1', 'h1', copy.name, copy.prompt, copy.agentId, copy.projectPath,
+    copy.options, { kind: 'weekly', days: [2], time: '10:00' }, copy.scope,
+    copy.timeLimitMinutes, false, false,
+  );
+  assert.equal(sameHost.botId, 'bot-1');
+  assert.equal(sameHost.inheritBotAgent, true);
+  assert.equal(sameHost.reportPolicy, 'never');
+  assert.deepEqual(sameHost.readRoots, ['/docs']);
+  assert.equal(sameHost.schedule.timeZone, 'UTC');
+  assert.equal('enabled' in sameHost, false);
+
+  const switchedHost = resolveNewRoutineSubmitDraft(
+    copy, 'h1', 'h2', copy.name, copy.prompt, copy.agentId, null,
+    [], { kind: 'every', minutes: 30, from: 0 }, { level: 'read', web: false },
+    copy.timeLimitMinutes, false, true,
+  );
+  assert.equal(switchedHost.botId, undefined);
+  assert.equal(switchedHost.inheritBotAgent, undefined);
+  assert.equal(switchedHost.reportPolicy, undefined);
+  assert.equal(switchedHost.readRoots, undefined);
+  assert.equal(switchedHost.permissionMode, 'ask');
+  assert.equal('timeZone' in switchedHost.schedule, false);
+
+  // Unknown/future preset fails closed to ask instead of falling back to a wider scope.
+  const unknownPreset = parseRoutine({
+    id: 'r-future', name: 'Future', prompt: 'Run', agentId: 'claude-code',
+    permissionMode: 'future-preset',
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  assert.equal(buildDuplicateRoutineDraft(unknownPreset, 'copy').permissionMode, 'ask');
+});
+
+test('NewRoutinePage creates a form copy once without enabled, follow-up disable, or warning toast', async () => {
+  const { NewRoutinePage } = load('pages/NewRoutinePage.ets', {
+    ...kit,
+    friendlyErrorWords: (e) => String(e),
+    routineCopy: () => ({}),
+    RoutineScopeRows: () => {},
+    RoutineTimeLimitRow: () => {},
+    RoutineWhereRows: () => {},
+    ScheduleEditor: () => {},
+    TurnDots: () => {},
+  });
+  const source = parseRoutine({
+    id: 'r-orig', name: 'Daily', prompt: 'Check', agentId: 'claude-code',
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    enabled: true,
+  }, 'h1');
+  const createdDrafts = [];
+  const updateCalls = [];
+  const toasts = [];
+  const createdReceipts = [];
+  const page = open(NewRoutinePage, {
+    store: {
+      hosts: [{ id: 'h1', signal: 'connected' }],
+      selectedHostId: 'h1',
+      hostAgentsByHost: { h1: [{ id: 'claude-code' }] },
+      isHostConnected: () => true,
+      createRoutine: async (_hostId, draft) => {
+        createdDrafts.push(draft);
+        return { ...source, id: 'r-copy', name: draft.name, enabled: true };
+      },
+      updateRoutine: async (...args) => {
+        updateCalls.push(args);
+        throw new Error('must not call updateRoutine');
+      },
+      showToast: (message, _a, _b, icon) => toasts.push({ message, icon }),
+    },
+    duplicateFrom: source,
+    palette: {},
+    lang: 'zh-CN',
+    onCreated: (r) => createdReceipts.push(r),
+  });
+  page.aboutToAppear();
+  await page.submit();
+  assert.equal(createdDrafts.length, 1);
+  assert.equal('enabled' in createdDrafts[0], false);
+  assert.equal(updateCalls.length, 0);
+  assert.equal(toasts.length, 0);
+  assert.equal(createdReceipts.length, 1);
+  assert.equal(createdReceipts[0].id, 'r-copy');
+  assert.equal(createdReceipts[0].enabled, true);
+});
+
+test('routinePermissionModeLabel and RoutineChangeCards show every preset name in EN/ZH and encodeRoutineUpdateChanges clears preset only when requested', () => {
+  const scope = { level: 'commands', web: true };
+  assert.equal(routinePermissionModeLabel('ask', 'en'), 'Ask each time');
+  assert.equal(routinePermissionModeLabel('ask', 'zh-CN'), '每次询问');
+  assert.equal(routinePermissionModeLabel('accept-edits', 'en'), 'Accept edits');
+  assert.equal(routinePermissionModeLabel('accept-edits', 'zh-CN'), '接受编辑');
+  assert.equal(routinePermissionModeLabel('auto', 'en'), 'Auto');
+  assert.equal(routinePermissionModeLabel('auto', 'zh-CN'), '自动');
+  assert.equal(routinePermissionModeLabel('full-access', 'en'), 'Full access');
+  assert.equal(routinePermissionModeLabel('full-access', 'zh-CN'), '完全访问');
+  assert.equal(routinePermissionModeLabel('future-preset', 'en'), 'future-preset');
+  assert.equal(routinePermissionModeLabel(undefined, 'en'), undefined);
+  assert.equal(routinePermissionModeLabel('', 'en'), undefined);
+
+  // RoutineChangeCards before/after rows distinguish preset changes instead of repeating scope.
+  const cardParts = {
+    ...kit,
+    MONO_FONT_FAMILY: 'mono',
+    routinePermissionModeLabel,
+    yuyuRoutineText,
+    PendingActionTracker: class { isGroupPending() { return false; } isShowingSpinner() { return false; } dispose() {} async run(_k, fn) { await fn(); } },
+    pendingErrorMessage: () => 'failed',
+    showAppToast: () => {},
+    TurnDots: () => {},
+    securityLock: { confirmRoutineFullAccess: async () => true },
+  };
+  for (const path of ['theme/RequestStrings.ets', 'theme/RoutineStrings.ets', 'components/RequestCardParts.ets', 'components/PermissionTargetBox.ets', 'components/RoutineChangeCards.ets']) {
+    Object.assign(cardParts, load(path, cardParts));
+  }
+  const updateEntry = parseRoutineChangeEntry({
+    kind: 'routine_change', id: 'rc-preset', action: 'update', routineId: 'r1', expiresAt: 0,
+    before: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope, permissionMode: 'ask', timeLimitMinutes: 60, enabled: true },
+    routine: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope, permissionMode: 'auto', timeLimitMinutes: 60, enabled: true },
+  });
+  const cardEn = open(cardParts.RoutineChangeCard, {
+    store: { requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false, agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '', answerRoutineChange: async () => {} },
+    sessionId: 's1', hostId: 'h1', entry: updateEntry, palette: {}, lang: 'en', answersInDock: false,
+  });
+  assert.match(textOn(cardEn), /Ask each time/);
+  assert.match(textOn(cardEn), /Auto/);
+  const cardZh = open(cardParts.RoutineChangeCard, {
+    store: { requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false, agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '', answerRoutineChange: async () => {} },
+    sessionId: 's1', hostId: 'h1', entry: updateEntry, palette: {}, lang: 'zh-CN', answersInDock: false,
+  });
+  assert.match(textOn(cardZh), /每次询问/);
+  assert.match(textOn(cardZh), /自动/);
+
+  const cleared = encodeRoutineUpdateChanges({ scope: { level: 'commands', web: false }, clearPermissionMode: true });
+  assert.deepEqual(cleared, { scope: { level: 'commands', web: false }, permissionMode: null });
+  const unchanged = encodeRoutineUpdateChanges({ scope: { level: 'commands', web: true } });
+  assert.deepEqual(unchanged, { scope: { level: 'commands', web: true } });
+  assert.equal('permissionMode' in unchanged, false);
+
+  const a = parseRoutine({ id: 'r1', name: 'A', prompt: 'P', permissionMode: 'full-access', scope }, 'h1');
+  const b = parseRoutine({ id: 'r1', name: 'A', prompt: 'P', permissionMode: 'auto', scope }, 'h1');
+  const c = parseRoutine({ id: 'r1', name: 'A', prompt: 'P', scope }, 'h1');
+  assert.equal(matchesRoutineScopeContext(a, a), true);
+  assert.equal(matchesRoutineScopeContext(a, b), false);
+  assert.equal(matchesRoutineScopeContext(a, c), false);
 });

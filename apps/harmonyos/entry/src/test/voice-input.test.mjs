@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '@yuyu/kit';
+import { openApp } from './app-store.mjs';
+import { firstMessageDraftId } from '../main/ets/state/ComposerDrafts.ts';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { prioritizeBotChats } from '../main/ets/state/BotHelpers.ts';
@@ -33,6 +35,7 @@ function setup(t, options = {}) {
       return engine;
     }),
     canCapture: options.canCapture ?? (() => true),
+    interrupted: options.interrupted,
     draft: () => ({ ...draft }),
     insert: (text, caret) => changes.push([draft.target, text, caret]),
     changed: () => {},
@@ -128,7 +131,7 @@ test('cancel stops the engine immediately and old callbacks cannot finish a new 
   assert.deepEqual(changes, []);
 });
 
-test('leaving, backgrounding or locking during finalization discards the result', async t => {
+test('explicitly cancelling during finalization discards the result', async t => {
   const { controller, engines, changes, calls } = setup(t);
   await controller.start();
   controller.finish();
@@ -343,7 +346,9 @@ function recordingBar(t, options = {}) {
   bar.aboutToAppear();
   return {
     bar, calls, changes,
+    clause: result => callbacks.onResult(session, { result, isFinal: true }),
     preview: result => callbacks.onResult(session, { result, isFinal: false }),
+    completeEmpty: () => callbacks.onComplete(session),
     fail: () => callbacks.onError(session),
     lock: () => screenChanged?.(null, { event: 'lock' }),
     complete: () => {
@@ -613,7 +618,7 @@ for (const [name, file, overlay] of [
       } else {
         const { BotChatSwitcherSheet } = load('components/BotAVComponents.ets', {
           Scrim, prioritizeBotChats, scaledFont: size => size,
-          allBotChats: () => [], defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
+          allBotChats: () => [], archivedChatCount: () => 0, defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
         });
         all(open(BotChatSwitcherSheet, { bot: {}, palette: {}, store: { isHostConnected: () => true } }), 'Stack');
       }
@@ -856,7 +861,7 @@ test('docked Bot details allow starting and continuing dictation', async t => {
   await settled();
   assert.equal(second.bar.phase, 'recording');
   const { BotSpaceView } = load('components/BotSpaceView.ets', {
-    ...parts, emptyBotSpaceList: () => ({}), byteSizeText: () => '',
+    ...parts, botV2Strings: () => ({}), emptyBotSpaceList: () => ({}), byteSizeText: () => '',
   });
   const files = new BotSpaceView.struct();
   Object.assign(files, { build: files.PreviewOverlay, store: {}, palette: {}, previewEntry: { name: 'notes.md' } });
@@ -903,3 +908,222 @@ test('recording shows elapsed time and the active engine in both languages', asy
   bar.seconds = 9;
   assert.equal(bar.status(), 'Volcengine · 0:09');
 });
+
+for (const event of ['background', 'inactive', 'locked', 'disappear', 'disconnect', 'failure', 'empty', 'cancel']) {
+  test('dictation retains recognized words in the session draft on ' + event, async t => {
+    const { store, disk } = openApp();
+    const id = 'h1/s';
+    store.activeSessionId = id;
+    store.drafts.open(id);
+    store.setDraft(id, 'ab');
+    const draft = () => ({ id, target: id, text: store.activeDraft.text, caret: 1 });
+    const sent = [];
+    const { bar, changes, preview, clause, complete, completeEmpty, lock, fail } = recordingBar(t, { props: {
+      original: draft(), draft, keepVoice: store.keepVoice, connected: true,
+      guardSend: () => () => true, canSendDirectly: true, onDirectSend: text => sent.push(text),
+    } });
+    await settled();
+    preview('中');
+    if (event !== 'empty') clause('中文');
+    preview('草');
+    preview('草稿');
+    preview('');
+    bar.finishAndSend();
+    if (event === 'locked') lock();
+    if (event === 'background') { bar.foreground = false; bar.visibilityChanged(); }
+    if (event === 'inactive') { bar.inactive = true; bar.visibilityChanged(); }
+    if (event === 'failure') fail();
+    if (event === 'empty') { clause(''); completeEmpty(); }
+    if (event === 'disconnect') { bar.connected = false; bar.connectionChanged(); }
+    if (event === 'cancel') controls(bar).find(button => button.label === 'Cancel').press();
+    if (event === 'disconnect') assert.equal(bar.phase, 'idle');
+    bar.aboutToDisappear();
+    complete();
+    await settled();
+    const expected = event === 'cancel' ? 'ab' : event === 'empty' ? 'a草稿b' : 'a中文草稿b';
+    assert.equal(store.activeDraft.text, expected);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(changes, []);
+    if (event !== 'cancel') assert.equal(openApp(disk).store.draftText(id), expected);
+    store.flushDraft(id);
+  });
+}
+
+for (const kind of ['session', 'bot', 'new']) {
+  test(kind + ' composer keeps interrupted speech in its original draft before redraw', async t => {
+    const { store, disk } = openApp();
+    const bot = kind === 'bot';
+    const creating = kind === 'new';
+    const component = bot ? 'BotChatPage' : creating ? 'NewSessionComposer' : 'ComposerBar';
+    const prototype = load((bot ? 'pages/' : 'components/') + component + '.ets')[component].struct.prototype;
+    let target = bot ? 'h1/bot/a' : creating ? 'h1' : 'h1/a';
+    const id = bot ? store.firstDraftKey(firstMessageDraftId('h1', 'bot', 'a')) :
+      creating ? store.newSessionDraftId : target;
+    const other = bot ? store.firstDraftKey(firstMessageDraftId('h1', 'bot', 'b')) : creating ? id : 'h1/b';
+    if (creating) store.selectNewDraftHost('h1', true, true);
+    if (kind === 'session') store.drafts.open(id);
+    store.setDraft(id, 'ab');
+    const input = {
+      currentSession: () => target, currentHost: () => target, currentPrompt: () => 'ab',
+      draftOwner: id, caret: 1, chatInView: () => target,
+      firstDraftId: id, firstCaret: 1, firstDraft: 'ab',
+    };
+    const draft = () => prototype.voiceDraft.call(input);
+    const { bar, changes, preview, complete } = recordingBar(t, {
+      props: { original: draft(), draft, keepVoice: store.keepVoice },
+    });
+    await settled();
+    preview('hello');
+    store.drafts.close();
+    if (creating) store.selectNewDraftHost('h2', true, false);
+    if (kind === 'session') store.drafts.open(other);
+    store.setDraft(other, 'second');
+    input.draftOwner = input.firstDraftId = other;
+    target = creating ? 'h2' : other;
+    complete();
+    bar.aboutToDisappear();
+    assert.deepEqual(changes, []);
+    assert.equal(store.draftText(other), 'second');
+    await settled();
+    const cold = openApp(disk).store;
+    if (creating) cold.selectNewDraftHost('h1', true, false);
+    assert.equal(cold.draftText(id), 'ahellob');
+    store.flushDraft(other);
+    cold.flushDraft(id);
+  });
+}
+
+test('recognizer revisions replace one another and an interruption consumes only the current recording', async t => {
+  const saved = [];
+  const { controller, engines, changes } = setup(t, {
+    interrupted: (original, text) => saved.push([original.target, text]),
+  });
+  await controller.start();
+  engines[0].result('hel', true);
+  engines[0].result('hello', true);
+  controller.interrupt('background');
+  await controller.start();
+  engines[0].complete();
+  engines[1].preview('new');
+  engines[1].result('final');
+  engines[1].complete();
+  engines[1].complete();
+  assert.deepEqual(saved, [['mac/session', 'ahellob']]);
+  assert.deepEqual(changes, [['mac/session', 'afinalb', 6]]);
+});
+
+test('closing the recording after an edit or removal cannot replace or revive the draft', async t => {
+  for (const action of ['edit', 'forget']) {
+    const { store } = openApp();
+    const id = 'h1/s';
+    store.drafts.open(id);
+    store.setDraft(id, 'ab');
+    const draft = () => ({ id, target: id, text: 'ab', caret: 1 });
+    const { bar, preview } = recordingBar(t, { props: { original: draft(), draft, keepVoice: store.keepVoice } });
+    await settled();
+    preview('spoken');
+    if (action === 'edit') store.setDraft(id, 'later edit');
+    else await store.drafts.discardPrefix('h1/');
+    bar.aboutToDisappear();
+    assert.equal(store.draftText(id), action === 'edit' ? 'later edit' : '');
+    store.flushDraft(id);
+  }
+});
+
+test('a host switch after an empty new-session draft keeps speech even when no edit timer is pending', async t => {
+  const { store, disk } = openApp();
+  const id = store.newSessionDraftId;
+  store.selectNewDraftHost('h1', true, true);
+  const draft = () => ({ id, target: 'h1', text: '', caret: 0 });
+  const { bar, preview } = recordingBar(t, { props: { original: draft(), draft, keepVoice: store.keepVoice } });
+  await settled();
+  preview('first words');
+  store.selectNewDraftHost('h2', true, false);
+  bar.aboutToDisappear();
+  await settled();
+  assert.equal(store.draftText(id), '');
+  const cold = openApp(disk).store;
+  cold.selectNewDraftHost('h1', true, false);
+  assert.equal(cold.draftText(id), 'first words');
+});
+
+test('a trial keeps interrupted speech only in its own temporary draft', async t => {
+  const { NewSessionPage } = load('pages/NewSessionPage.ets');
+  const trial = { id: 3, text: 'ab', closed: false };
+  const page = Object.assign(Object.create(NewSessionPage.struct.prototype), {
+    roleDraft: { trial }, hostId: 'h1', prompt: 'ab', visible: false,
+    store: { keepVoice: () => assert.fail('trial must stay out of the ordinary draft') },
+  });
+  const draft = () => ({ id: page.draftId(), target: 'h1', text: 'ab', caret: 1 });
+  const { bar, preview } = recordingBar(t, {
+    props: { original: draft(), draft, keepVoice: (original, text) => page.keepInterruptedVoice(original, text) },
+  });
+  await settled();
+  preview('hi');
+  bar.aboutToDisappear();
+  assert.equal(trial.text, 'ahib');
+});
+
+test('a removed conversation cannot be recreated by an interrupted recording that began empty', async t => {
+  const { store, disk } = openApp();
+  const id = 'h1/s';
+  const draft = () => ({ id, target: id, text: store.draftText(id), caret: 0 });
+  const { bar, preview } = recordingBar(t, { props: { original: draft(), draft, keepVoice: store.keepVoice } });
+  await settled();
+  preview('spoken');
+  store.discardSessionDraft(id);
+  await settled();
+  bar.aboutToDisappear();
+  await settled();
+  assert.equal(disk.has(id), false);
+});
+
+test('a recalled message stays editable after dictation is interrupted', async t => {
+  const { store, disk } = openApp();
+  const id = 'h1/s';
+  store.activeSessionId = id;
+  store.activeThread = { sessionId: id };
+  store.drafts.open(id);
+  store.setDraft(id, 'prior');
+  const { ComposerBar } = load('components/ComposerBar.ets');
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets');
+  const page = Object.assign(Object.create(SessionDetailPage.struct.prototype), {
+    store, sessionId: id, recalledSession: id, recalled: { id: 'm', text: 'again' },
+  });
+  const composer = Object.assign(Object.create(ComposerBar.struct.prototype), {
+    currentSession: () => id, currentPrompt: () => page.composerText(), draftOwner: id,
+    recalledText: 'again', draft: store.activeDraft, caret: 5,
+  });
+  const draft = () => composer.voiceDraft();
+  const { preview, lock } = recordingBar(t, { props: { original: draft(), draft,
+    keepVoice: (original, text) => page.keepInterruptedVoice(original, text) } });
+  await settled();
+  preview('!');
+  lock();
+  await settled();
+  assert.equal(page.composerText(), 'again!');
+  assert.equal(openApp(disk).store.draftText(id), 'again!');
+});
+
+for (const first of ['hidden', 'disappear', 'cancel', 'owner']) {
+  test('the recording bar leaves once with ' + first + ' first', async t => {
+    const kept = [];
+    let leave;
+    const { bar, preview, complete } = recordingBar(t, {
+      props: { keepVoice: (_, text) => kept.push(text), onLeaveReady: stop => { leave = stop; } },
+    });
+    await settled();
+    preview('speech');
+    const visibility = all(bar, 'Row').find(row => row.onVisibleAreaChange).onVisibleAreaChange[1];
+    visibility(true);
+    assert.deepEqual(kept, []);
+    if (first === 'cancel') controls(bar).find(button => button.label === 'Cancel').press();
+    if (first === 'disappear') bar.aboutToDisappear();
+    if (first === 'owner') { leave(); assert.deepEqual(kept, ['aspeechb']); }
+    visibility(false);
+    assert.deepEqual(kept, first === 'cancel' ? [] : ['aspeechb']);
+    bar.aboutToDisappear();
+    complete();
+    assert.equal(kept.length, first === 'cancel' ? 0 : 1);
+  });
+}

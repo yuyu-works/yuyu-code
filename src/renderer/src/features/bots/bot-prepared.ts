@@ -7,7 +7,9 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { BotChatStart, BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
+import { supportsBotChatSpeed } from '@renderer/stores/bot-chat-speed'
 import {
+  clearBotPreparedCommandsRef,
   loadBotCommands,
   loadBotPreparedCommands,
   receiveBotPreparedCommands,
@@ -23,6 +25,7 @@ export interface BotPrepareTarget {
   agentId: AgentId
   model: string | null
   effort: string | null
+  serviceTier?: string | null
   mode: string | null
   /** Effective chat grant level so level changes re-prepare cleanly. */
   level: BotGrantLevel
@@ -72,7 +75,17 @@ const botScopeOf = (hostId: string | null, botId: string): string =>
   `${hostKeyOf(hostId)}\0${botId}`
 
 const keyOf = (t: BotPrepareTarget): string =>
-  JSON.stringify([t.hostId, t.botId, t.chatId, t.agentId, t.model, t.effort, t.mode, t.level])
+  JSON.stringify([
+    t.hostId,
+    t.botId,
+    t.chatId,
+    t.agentId,
+    t.model,
+    t.effort,
+    t.serviceTier && supportsBotChatSpeed(t.hostId) ? t.serviceTier : null,
+    t.mode,
+    t.level,
+  ])
 
 const scopeKeyOf = (t: Pick<BotPrepareTarget, 'hostId' | 'botId' | 'agentId'>): string =>
   JSON.stringify([t.hostId, t.botId, t.agentId])
@@ -102,6 +115,7 @@ function startPayloadOf(t: BotPrepareTarget): BotChatStart {
     agentId: t.agentId,
     model: t.model,
     effort: t.effort,
+    ...(t.serviceTier && supportsBotChatSpeed(t.hostId) ? { serviceTier: t.serviceTier } : {}),
     ...(t.mode !== null ? { mode: t.mode } : {}),
   }
 }
@@ -131,6 +145,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
   const current = useBotPreparedStore.getState().prepared
   if (!replace && current?.key === key && (current.opening || current.preparedId !== null)) return
   if (unsupportedHosts.has(hostKeyOf(t.hostId))) {
+    clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
     void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)
     return
   }
@@ -169,6 +184,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     if (preparedId === null) {
       const now = useBotPreparedStore.getState().prepared
       if (token === prepareToken && now?.key === key) {
+        clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
         setPrepared(null)
       }
       return
@@ -193,6 +209,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     } else if (commandsHash && preparedId !== null) {
       void loadBotPreparedCommands(t.hostId, t.botId, t.agentId, preparedId, commandsHash)
     } else {
+      clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
       void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)
     }
   } catch (error) {
@@ -205,6 +222,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     }
     const now = useBotPreparedStore.getState().prepared
     if (token !== prepareToken || now?.key !== key) return
+    clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
     setPrepared({ ...now, opening: false, error: errorMessage(error) })
     if (code !== 'host_offline' && code !== 'host_restarted') {
       void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)

@@ -201,7 +201,7 @@ export struct PermissionTargetBox {
           Text(missingTargetText(this.target(), this.isZh()))
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.dangerStrong)
+            .fontColor(this.palette.danger)
             .width('100%');
         } else {
           ExpandableCode({
@@ -218,7 +218,7 @@ export struct PermissionTargetBox {
           this.Label('input');
           Text(missingTargetText(this.target(), this.isZh()))
             .fontSize(scaledFont(13.5, this.textSizeIndex))
-            .fontColor(this.palette.dangerStrong)
+            .fontColor(this.palette.danger)
             .width('100%');
         } else if (this.inputText().length > 0) {
           this.Label('input');
@@ -248,7 +248,7 @@ export struct PermissionTargetBox {
       if (this.blockedText().length > 0) {
         Text(this.blockedText())
           .fontSize(scaledFont(13, this.textSizeIndex))
-          .fontColor(this.palette.dangerStrong)
+          .fontColor(this.palette.danger)
           .width('100%');
       }
 

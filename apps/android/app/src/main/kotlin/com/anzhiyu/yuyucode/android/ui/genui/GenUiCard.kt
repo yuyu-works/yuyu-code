@@ -43,8 +43,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
@@ -62,19 +60,20 @@ import com.anzhiyu.yuyucode.android.ui.common.remember30FpsTimeMsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.kit.client.genUiDismiss
 import com.anzhiyu.yuyucode.kit.client.genUiPromote
-import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.client.genUiSubmit
+import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
 import com.anzhiyu.yuyucode.kit.model.GenUiEntry
 import com.anzhiyu.yuyucode.kit.model.GenUiMode
 import com.anzhiyu.yuyucode.kit.model.GenUiNode
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
 import com.anzhiyu.yuyucode.kit.model.GenUiState
 import com.anzhiyu.yuyucode.kit.model.GenUiStatus
 import com.anzhiyu.yuyucode.kit.model.GenUiValue
+import com.anzhiyu.yuyucode.kit.model.canonicalGenUiStateJson
+import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.model.encodeGenUiState
 import com.anzhiyu.yuyucode.kit.model.evalGenUiExpr
 import com.anzhiyu.yuyucode.kit.model.interpolateGenUiText
-
-private const val GENUI_SAVE_DEBOUNCE_MS = 400L
 
 @OptIn(ExperimentalSerializationApi::class)
 private val CopyPrettyJson = Json {
@@ -106,82 +105,99 @@ fun GenUiTimelineCard(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    var draftState by remember(entry.id) { mutableStateOf(entry.state) }
-    var busy by remember(entry.id) { mutableStateOf(false) }
-    var promoting by remember(entry.id) { mutableStateOf(false) }
-    var errorMessage by remember(entry.id) { mutableStateOf<String?>(null) }
-    var settledExpanded by rememberSaveable(entry.id) { mutableStateOf(false) }
-    var localArtifactId by rememberSaveable(entry.id) { mutableStateOf(entry.artifactId) }
-    var saveJob by remember(entry.id) { mutableStateOf<Job?>(null) }
+    val cardKey = remember(host.id, sessionId, entry.id) {
+        GenUiCardKey(hostId = host.id, sessionId = sessionId, entryId = entry.id)
+    }
+    val draftStore = host.genUiDrafts
+    val draftSession = remember(draftStore, cardKey) {
+        draftStore.open(
+            key = cardKey,
+            initialState = entry.state,
+            status = entry.status,
+        )
+    }
 
-    val remoteStateJson = remember(entry.state) { encodeGenUiState(entry.state).toString() }
-    var lastRemoteJson by remember(entry.id) { mutableStateOf(remoteStateJson) }
+    var draftState by remember(draftSession) { mutableStateOf(draftSession.currentDraft()) }
+    var locallySettled by remember(draftSession) { mutableStateOf(draftSession.isSettled()) }
+    var busy by remember(cardKey) { mutableStateOf(false) }
+    var promoting by remember(cardKey) { mutableStateOf(false) }
+    var errorMessage by remember(cardKey) { mutableStateOf<String?>(null) }
+    var settledExpanded by rememberSaveable(host.id, sessionId, entry.id) { mutableStateOf(false) }
+    val entryArtifactId = entry.artifactId
+    var localArtifactId by rememberSaveable(host.id, sessionId, entry.id) { mutableStateOf(entryArtifactId) }
 
-    // Synchronize local draft when the host updates the entry state in place.
-    LaunchedEffect(remoteStateJson) {
-        if (remoteStateJson != lastRemoteJson) {
-            lastRemoteJson = remoteStateJson
-            draftState = entry.state
+    val remoteStateJson = remember(entry.state) { canonicalGenUiStateJson(entry.state) }
+
+    DisposableEffect(draftSession) {
+        draftSession.attach { snapshot ->
+            draftState = snapshot.draftState
+            locallySettled = snapshot.settled
+        }
+        draftState = draftSession.currentDraft()
+        locallySettled = draftSession.isSettled()
+        onDispose {
+            draftSession.dispose()
         }
     }
 
-    LaunchedEffect(entry.artifactId) {
-        if (!entry.artifactId.isNullOrBlank()) {
-            localArtifactId = entry.artifactId
+    // Reconcile remote state and status updates without clobbering active local edits or reopening settled cards.
+    LaunchedEffect(draftSession, remoteStateJson, entry.status) {
+        draftSession.syncRemote(entry.state, entry.status)
+    }
+
+    LaunchedEffect(draftSession, isOnline) {
+        if (isOnline) {
+            draftSession.flushIfOwed()
         }
     }
 
-    DisposableEffect(entry.id) {
-        onDispose { saveJob?.cancel() }
-    }
-
-    val readOnly = entry.status.isSettled
-    val effectiveArtifactId = entry.artifactId?.takeIf { it.isNotBlank() } ?: localArtifactId
-
-    fun scheduleSave(nextState: GenUiState) {
-        if (!isOnline || readOnly) return
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(GENUI_SAVE_DEBOUNCE_MS)
-            runCatching {
-                host.client.genUiSaveState(sessionId = sessionId, entryId = entry.id, state = nextState)
-            }
+    LaunchedEffect(entryArtifactId) {
+        if (!entryArtifactId.isNullOrBlank()) {
+            localArtifactId = entryArtifactId
         }
     }
+
+    val readOnly = entry.status.isSettled || locallySettled
+    val effectiveArtifactId = entryArtifactId?.takeIf { it.isNotBlank() } ?: localArtifactId
 
     fun handleFieldChange(key: String, value: GenUiValue) {
+        if (readOnly || busy) return
         errorMessage = null
-        val next = LinkedHashMap(draftState).apply { put(key, value) }
-        draftState = next
-        scheduleSave(next)
+        draftSession.editField(key, value)?.let { draftState = it }
     }
 
     fun handleHtmlSaveState(nextState: GenUiState) {
+        if (readOnly || busy) return
         errorMessage = null
-        draftState = nextState
-        scheduleSave(nextState)
+        draftSession.replaceState(nextState)?.let { draftState = it }
     }
 
     fun handleReset() {
+        if (readOnly || busy) return
         val base = entry.initialState ?: entry.state
-        draftState = base
         errorMessage = null
-        scheduleSave(base)
+        draftSession.resetState(base)?.let { draftState = it }
     }
 
     fun handleDismiss() {
-        if (busy || !isOnline) return
-        saveJob?.cancel()
+        if (busy || readOnly || !isOnline) return
+        draftSession.beginTerminalAction()
         busy = true
         errorMessage = null
         scope.launch {
+            var settled = false
             try {
                 host.client.genUiDismiss(sessionId = sessionId, entryId = entry.id)
+                settled = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (classifyGenUiSaveFailure(e) == GenUiSaveResult.TERMINAL_REJECTED) {
+                    settled = true
+                }
                 errorMessage = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Action failed")
             } finally {
+                draftSession.endTerminalAction(succeeded = settled)
                 busy = false
             }
         }
@@ -194,15 +210,17 @@ fun GenUiTimelineCard(
         state: GenUiState,
         payload: GenUiState? = null,
     ) {
-        if (busy) return
+        if (busy || readOnly) return
         if (!isOnline) {
             errorMessage = YuyuStrings.t("Host is offline")
             return
         }
-        saveJob?.cancel()
+        draftSession.syncSubmittedDraft(state)
+        draftSession.beginTerminalAction()
         busy = true
         errorMessage = null
         scope.launch {
+            var settled = false
             try {
                 host.client.genUiSubmit(
                     sessionId = sessionId,
@@ -213,11 +231,16 @@ fun GenUiTimelineCard(
                     summary = summary,
                     payload = payload,
                 )
+                settled = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (classifyGenUiSaveFailure(e) == GenUiSaveResult.TERMINAL_REJECTED) {
+                    settled = true
+                }
                 errorMessage = e.message?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Action failed")
             } finally {
+                draftSession.endTerminalAction(succeeded = settled)
                 busy = false
             }
         }
@@ -262,6 +285,7 @@ fun GenUiTimelineCard(
         errorMessage = null
         scope.launch {
             try {
+                draftSession.flushAndAwait()
                 val result = host.client.genUiPromote(sessionId = sessionId, entryId = entry.id)
                 localArtifactId = result.artifactId
                 onToast(YuyuStrings.t("Saved as Artifact"))
@@ -276,7 +300,7 @@ fun GenUiTimelineCard(
         }
     }
 
-    val renderCtx = remember(draftState, readOnly, busy, isOnline) {
+    val renderCtx = remember(entry, draftState, readOnly, busy, isOnline, draftSession) {
         GenUiRenderContext(
             state = draftState,
             readOnly = readOnly,
@@ -401,8 +425,9 @@ fun GenUiTimelineCard(
         ?.let { interpolateGenUiText(it, draftState).trim() }
         ?.takeIf { it.isNotEmpty() }
     val showFooter = footerActions.isNotEmpty() || footerSummary != null || isWaiting
-    val canReset = entry.initialState != null &&
-        encodeGenUiState(draftState) != encodeGenUiState(entry.initialState!!)
+    val initialState = entry.initialState
+    val canReset = !readOnly && initialState != null &&
+        canonicalGenUiStateJson(draftState) != canonicalGenUiStateJson(initialState)
     val showPromote = entry.mode == GenUiMode.HTML || !effectiveArtifactId.isNullOrBlank()
 
     // Style A: pure neutral card surface, 0.5dp hairline neutral border, zero left orange stripe.
@@ -465,7 +490,7 @@ fun GenUiTimelineCard(
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(7.dp))
-                            .clickable(enabled = !busy) { handleReset() },
+                            .clickable(enabled = !busy && !readOnly) { handleReset() },
                         contentAlignment = Alignment.Center,
                     ) {
                         YuyuIconView(icon = YuyuIcon.Undo, size = 15.dp, tint = colors.iconInk)
@@ -584,7 +609,7 @@ fun GenUiTimelineCard(
                                 text = YuyuStrings.t("Dismiss"),
                                 style = YuyuButtonStyle.Ghost,
                                 compact = true,
-                                enabled = !busy && isOnline,
+                                enabled = !busy && !readOnly && isOnline,
                                 onClick = ::handleDismiss,
                             )
                         }

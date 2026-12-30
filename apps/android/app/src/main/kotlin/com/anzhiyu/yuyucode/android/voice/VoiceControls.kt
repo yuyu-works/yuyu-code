@@ -55,6 +55,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YouSubPage
@@ -105,6 +106,7 @@ internal class VoiceInput(
     private val sample: Boolean,
     private val scope: CoroutineScope,
     val controller: VoiceInputController,
+    private val onStart: () -> Unit,
 ) {
     var requestPermission by mutableStateOf(false)
     var waitingForGrant = false
@@ -120,6 +122,7 @@ internal class VoiceInput(
     fun start(systemOnce: Boolean = false) {
         if (active) return
         cancel()
+        onStart()
         val language = app?.state?.value?.language ?: YuyuStrings.currentLocale
         if (systemOnce || sample || app == null || !app.voiceInputUsesVolcengine()) {
             controller.start(language, false)
@@ -179,11 +182,14 @@ internal class VoiceInput(
     }
 }
 
+/** [draftHostOnline] is null for remote control, which has only a temporary preview. */
 @Composable
 internal fun rememberVoiceInput(
     app: AppModel?,
     isSample: Boolean,
     draft: VoiceDraft? = null,
+    draftHostOnline: Boolean? = null,
+    draftHost: HostModel? = draft?.host,
     onResult: (String, Boolean) -> Unit,
 ): VoiceInput {
     val context = LocalContext.current
@@ -192,7 +198,8 @@ internal fun rememberVoiceInput(
     val current by rememberUpdatedState(onResult)
     val account = app?.account
     val session = key(account) { account?.voiceSessions?.collectAsState()?.value }
-    val voice = remember(app, isSample, session, draft?.host, draft?.save) {
+    val voice = remember(app, isSample, session, draftHost, draft?.save) {
+        var startedOn: Any? = null
         // Keep the original server and writer. The updated editor can already belong to somebody else.
         val hosts = app?.knownHostStore
         val server = app?.state?.value?.activeInstance?.key
@@ -201,7 +208,9 @@ internal fun rememberVoiceInput(
         }
         val controller = VoiceInputController(context, scope, session) { text, send ->
             if (session?.isCurrent != false && app?.account?.voiceSessions?.value === session) {
-                current(text, send)
+                // Only a recording started offline can explicitly queue across an outage.
+                val canSend = startedOn == null || startedOn === draftHost?.voiceConnection
+                current(text, send && canSend)
             } else {
                 val binding = if (owner != null && draft != null && hosts != null &&
                     !hosts.readout.value.bindingPending && app?.serverBeingRemoved?.value != server
@@ -214,13 +223,16 @@ internal fun rememberVoiceInput(
                 }
             }
         }
-        VoiceInput(app, isSample, scope, controller)
+        VoiceInput(app, isSample, scope, controller) { startedOn = draftHost?.voiceConnection }
     }
     val controller = voice.controller
-    fun stop() {
-        // Disposal can beat a queued account-change callback and cancel its coroutine scope.
-        if (session?.isCurrent == false) voice.interrupt()
-        voice.cancel()
+    // Disposal runs inside the outgoing composer's key. Deliver the partial synchronously while
+    // its draft is still bound, even if the screen's coroutine scope has already been cancelled.
+    fun leave() {
+        if (session?.isCurrent == false || (draftHostOnline != null && voice.active)) voice.interrupt() else voice.cancel()
+    }
+    LaunchedEffect(voice, draftHostOnline) {
+        if (draftHostOnline == false && voice.active) voice.interrupt()
     }
     fun beginIfGranted() {
         if (voice.waitingForGrant && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -248,7 +260,7 @@ internal fun rememberVoiceInput(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> beginIfGranted()
                 Lifecycle.Event.ON_PAUSE -> voice.interrupt()
-                Lifecycle.Event.ON_STOP -> stop()
+                Lifecycle.Event.ON_STOP -> leave()
                 else -> Unit
             }
         }
@@ -256,10 +268,10 @@ internal fun rememberVoiceInput(
         onDispose {
             view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             lifecycle.removeObserver(observer)
-            stop()
+            leave()
         }
     }
-    if (LocalAppLocked.current) LaunchedEffect(voice) { stop() }
+    if (LocalAppLocked.current) LaunchedEffect(voice) { leave() }
     val consent = controller.phase == VoicePhase.CONSENT
     val fallback = controller.canFallback || voice.storageError
     val denied = controller.issue == VoiceIssue.PERMISSION

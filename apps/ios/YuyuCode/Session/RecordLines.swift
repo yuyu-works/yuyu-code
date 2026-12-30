@@ -155,7 +155,7 @@ struct SurfaceAccessLine: View {
             do {
               try await model.host.client.revokeTerminalAccess(model.id, terminalId: entry.targetId)
             } catch {
-              model.fail(error)
+              model.fail(String(localized: "Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal."))
             }
             revoking = false
           }

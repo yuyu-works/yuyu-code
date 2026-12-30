@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { HostEvent } from '@shared/agent-host'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, toPortRequestError } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/yuyu/brand'
 import {
   botRoutineRunSessionPath,
   botRoutineWorkspaces,
@@ -62,7 +63,9 @@ import {
 } from './host'
 import { onHost } from './host-paths'
 import { launchTarget } from '@renderer/app/restore'
-import { applyLanguage, currentLocale } from './i18n'
+import { applyLanguage, currentLocale, i18n } from './i18n'
+import { tooOldForTask } from './older-host'
+import { refused as refusedWebHost } from '@renderer/web/refused-hosts'
 import {
   agentName,
   agentsOn,
@@ -1532,6 +1535,10 @@ describe('remote Agent inbox routing and qualification', () => {
     expect(agentInboxHost('ibx-remote000002')).toBeNull()
 
     forgetHostSessions(HOST_A)
+    expect(agentInboxHost(remoteItem.id)).toBeNull()
+
+    // A late action receipt has no authority to put a disconnected computer back.
+    fromHost(HOST_A, 'agentInbox.answer', { item: structuredClone(remoteItem) })
     expect(agentInboxHost(remoteItem.id)).toBeNull()
   })
 })
@@ -4537,6 +4544,20 @@ describe('errorMessage empty Error and structured port errors (#11642)', () => {
     )
     expect(errorMessage({})).toBe('Unknown error')
   })
+
+  it('translates raw unknown_method wire errors to a localized upgrade message while keeping custom messages (#13486)', () => {
+    const rawUnknown = new PortRequestError({
+      code: 'unknown_method',
+      message: 'Unknown method "sessions.planContinue"',
+    })
+    expect(errorMessage(rawUnknown)).toContain(`older version of ${PRODUCT_NAME}`)
+    expect(errorMessage(rawUnknown)).not.toContain('Unknown method')
+
+    const custom = Object.assign(new Error('Update Win-PC to 0.1.112'), {
+      code: 'unknown_method',
+    })
+    expect(errorMessage(custom)).toBe('Update Win-PC to 0.1.112')
+  })
 })
 
 describe('strict session host resolution and no silent local fallback (#11158)', () => {
@@ -5302,6 +5323,7 @@ describe('strict session host resolution and no silent local fallback (#11158)',
             ],
           },
           { id: 'check', agentId: 'codex', sessionId: 'elsewhere', hostId: HOST_B },
+          { id: 'pending', agentId: 'codex', sessionId: null },
           { id: 'decide', agentId: null, sessionId: null },
         ],
         needs: [
@@ -5327,7 +5349,8 @@ describe('strict session host resolution and no silent local fallback (#11158)',
             ],
           },
           { sessionId: `kettu-host:${HOST_B}:elsewhere` },
-          { sessionId: null },
+          { id: 'pending', sessionId: null },
+          { id: 'decide', sessionId: null },
         ],
         needs: [
           { sessionId: `kettu-host:${HOST_A}:second` },
@@ -5480,6 +5503,18 @@ describe('strict session host resolution and no silent local fallback (#11158)',
           pluginUiEvt.request.kind === 'session' &&
           pluginUiEvt.request.sessionId,
       ).toBe(`kettu-host:${HOST_A}:sess-1`)
+
+      const pluginComposeEvt = fromHostEvent(HOST_A, {
+        type: 'plugins.ui',
+        pluginId: 'p1',
+        title: 'P1',
+        request: { kind: 'compose', projectPath: '/srv/app', text: 'Hi', focus: true },
+      } as unknown as HostEvent)
+      expect(
+        pluginComposeEvt.type === 'plugins.ui' &&
+          pluginComposeEvt.request.kind === 'compose' &&
+          pluginComposeEvt.request.projectPath,
+      ).toBe(`kettu-host:${HOST_A}:/srv/app`)
 
       // Remote sessions.open qualifies computer_app/computer_setup workSessionId, Swarm members, and pendingInterSession.
       const opened = fromHost(HOST_A, 'sessions.open', {
@@ -6083,6 +6118,28 @@ describe('Personal Agent remote-host qualification and deliverables decoding (#4
       expect(reassigned.handoff.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
       expect(reassigned.handoff.reassignedFrom?.botId).toBe(botKey(HOST_A, 'bot-zhuli001'))
 
+      for (const method of ['bots.archiveRequests', 'bots.unarchiveRequests'] as const) {
+        const res = fromHost(HOST_A, method, {
+          requests: [],
+          handoffs: [
+            {
+              id: 'ho-dismiss-1',
+              fromBotId: 'bot-zhuli001',
+              toBotId: 'bot-ops00001',
+              fromSessionId: 's-main',
+              title: 'Export report',
+              chain: ['bot-zhuli001', 'bot-ops00001'],
+              status: 'failed',
+              createdAt: 300,
+              endedAt: 400,
+              dismissedAt: method === 'bots.archiveRequests' ? 500 : undefined,
+            },
+          ],
+        }) as { handoffs: Array<{ fromBotId: string; toBotId: string }> }
+        expect(res.handoffs[0]?.fromBotId).toBe(botKey(HOST_A, 'bot-zhuli001'))
+        expect(res.handoffs[0]?.toBotId).toBe(botKey(HOST_A, 'bot-ops00001'))
+      }
+
       // Shared BotDeliverable normalization filters traversal paths, respects explicit empty arrays
       // (clearing deleted artifacts), and deduplicates legacy files.
       const items = readDeliverables(
@@ -6207,4 +6264,68 @@ describe('Personal Agent remote-host qualification and deliverables decoding (#4
       forgetHostSessions(HOST_B)
     }
   })
+
+  it('qualifies bare sessionId on sessions.requests suggestions idempotently', () => {
+    const bare = 'remote-suggest-s1'
+    const scoped = sessionKeyForHost(bare, HOST_A)!
+    const payload = fromHost(HOST_A, 'sessions.requests', {
+      entries: [],
+      askedAt: {},
+      suggestions: [
+        { id: 'wfs-abcdefgh2345', sessionId: bare, purpose: 'start' },
+        { id: 'wfs-abcdefgh2346', sessionId: scoped, purpose: 'start' },
+      ],
+    }) as { suggestions: { id: string; sessionId: string }[] }
+
+    expect(payload.suggestions.map((item) => item.sessionId)).toEqual([scoped, scoped])
+  })
+})
+
+describe('errorMessage for unknown_method', () => {
+  it.each(['en', 'zh-CN'] as const)(
+    'translates unknown_method without leaking the method name while keeping raw logs (%s)',
+    async (locale) => {
+      const prev = currentLocale()
+      await applyLanguage(locale)
+      try {
+        const raw = 'Unknown method "git.cherryPick"'
+        const rpcError = new PortRequestError({ code: 'unknown_method', message: raw })
+        const expected = i18n.t('common:errors.hostTooOldGeneric')
+
+        expect(errorMessage(rpcError)).toBe(expected)
+        expect(errorMessage(rpcError)).not.toContain('git.cherryPick')
+        expect(errorMessage(rpcError)).not.toContain('Unknown method')
+
+        // Plain structured RPC error objects translate identically.
+        expect(
+          errorMessage({
+            code: 'unknown_method',
+            message: 'Unknown method "artifacts.writeDiagram"',
+          }),
+        ).toBe(expected)
+
+        // Logs preserve the original method name and error code for diagnostics.
+        const logText = errorLogSummary(rpcError)
+        expect(logText).toContain('unknown_method')
+        expect(logText).toContain(raw)
+
+        // Task-specific localized errors keep their own wording.
+        expect(errorMessage(tooOldForTask(rpcError))).toBe(i18n.t('tasks:hostTooOld'))
+
+        // Non-unknown_method errors keep their original message.
+        expect(
+          errorMessage(new PortRequestError({ code: 'agent_error', message: 'Disk full' })),
+        ).toBe('Disk full')
+
+        // Web-only host refusal keeps its own localized message instead of hostTooOldGeneric.
+        const webRefusal = await refusedWebHost('connect to other hosts').catch((e: unknown) => e)
+        expect(errorMessage(webRefusal)).toBe('The web client cannot connect to other hosts')
+        expect(errorMessage(toPortRequestError(webRefusal))).toBe(
+          'The web client cannot connect to other hosts',
+        )
+      } finally {
+        await applyLanguage(prev)
+      }
+    },
+  )
 })

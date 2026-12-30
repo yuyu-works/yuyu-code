@@ -448,7 +448,7 @@ extension AppModel {
       info: HostInfo,
       lists: (
         projects: [Project], sessions: [ShareChoices.Session], agents: [ShareChoices.Agent],
-        bots: [ShareChoices.Bot]?, projectAgents: [String: String]
+        bots: [ShareChoices.Bot]?, projectAgents: [String: String], noProject: NoProject?
       )?,
       offline: Bool
     )]
@@ -485,7 +485,9 @@ extension AppModel {
       let agents = host.agents.filter { host.hostSettings?.disabledAgents.contains($0.id) != true }
       let offered = ShareChoices.Agent.offered(agents, defaultAgent: host.hostSettings?.sessionDefault(in: agents))
       return (
-        host.info, (host.projects, sessions, offered, shareBots, ShareChoices.projectAgents(from: visible)), offline
+        host.info,
+        (host.projects, sessions, offered, shareBots, ShareChoices.projectAgents(from: visible), host.noProject),
+        offline
       )
     }
   }
@@ -635,10 +637,18 @@ extension SessionsSnapshot.Row {
     case .session(let summary):
       self.init(running: summary, on: node.host, faceKey: faceKey)
     case .task(let task):
-      let step = task.steps.first { $0.state == .running }
+      let waits = node.needsYou
+      let step =
+        waits
+        ? task.steps.first { $0.state == .needsYou }
+        : task.steps.first { $0.state == .running }
+      let line =
+        waits
+        ? step.map { String(localized: "\($0.name) is waiting for you") }
+        : step?.name
       self.init(
         hostId: node.host.id, itemId: task.id, isTask: true, title: task.title, steps: task.steps.map(\.state),
-        waits: false, line: step?.name, since: node.host.clock.local(step?.startedAt ?? task.updatedAt),
+        waits: waits, line: line, since: node.host.clock.local(step?.startedAt ?? task.updatedAt),
         hostName: node.host.displayName, platform: node.host.info.system)
       projectPath = task.projectPath
       projectName = node.host.projectName(task.projectPath)

@@ -13,6 +13,7 @@ export function usePreparedCommands(
 ): {
   commands: SlashCommand[] | undefined
   loading: boolean
+  failed: boolean
   retry: () => void
 } {
   const preparedSummary = useAgentOptionsStore((s) =>
@@ -92,6 +93,11 @@ export function usePreparedCommands(
     commandsHash !== undefined &&
     !commandsAvailable &&
     (commandRef.loading || commandRef.error === null)
+  const failed =
+    commandsHash !== undefined &&
+    !commandsAvailable &&
+    !commandRef.loading &&
+    commandRef.error !== null
 
-  return { commands, loading, retry }
+  return { commands, loading, failed, retry }
 }

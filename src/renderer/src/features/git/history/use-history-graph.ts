@@ -20,6 +20,7 @@ import {
 } from '@shared/git-history-graph'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useGitStore } from '@renderer/stores/git'
+import { useHostSupportsGit } from '../sync'
 import { branchGraphFilterKey } from './history-filter-model'
 
 const LOAD_MORE_LIMIT = 160
@@ -241,9 +242,11 @@ export function useHistoryGraph({
   stats = false,
   filter = null,
 }: UseHistoryGraphOptions): HistoryGraphData {
+  const supportsQuery = useHostSupportsGit(projectPath)
+  const effectiveRef = supportsQuery ? ref : null
   // Keep `maxColumns` out of the fetch key so maximizing/restoring recomputes lanes in place
   // without re-fetching commits or dropping loaded pages and scroll state.
-  const effectiveScope: HistoryScope = ref !== null ? 'all' : scope
+  const effectiveScope: HistoryScope = !supportsQuery || effectiveRef !== null ? 'all' : scope
   const normalizedMaxColumns =
     effectiveScope === 'branch'
       ? 1
@@ -251,10 +254,10 @@ export function useHistoryGraph({
         ? null
         : Math.max(1, Math.trunc(maxColumns))
 
-  const isFiltered = hasBranchGraphFilter(filter)
+  const isFiltered = supportsQuery && hasBranchGraphFilter(filter)
   const hasPickaxe = Boolean(isFiltered && filter?.text)
   const filterKey = branchGraphFilterKey(isFiltered ? filter : null)
-  const key = `${projectPath}\0${effectiveScope}\0${ref ?? ''}\0${filterKey}`
+  const key = `${projectPath}\0${effectiveScope}\0${effectiveRef ?? ''}\0${filterKey}`
 
   const hasChanges = status ? changedFileCount(status.changes) > 0 : false
   const hasChangesRef = useRef(hasChanges)
@@ -318,8 +321,12 @@ export function useHistoryGraph({
       projectPath,
       limit: GIT_GRAPH_DEFAULT_LIMIT,
       skip: 0,
-      ...(ref !== null ? { ref } : { head: effectiveScope === 'branch' }),
-      ...(stats ? { stats: true } : {}),
+      ...(supportsQuery
+        ? effectiveRef !== null
+          ? { ref: effectiveRef }
+          : { head: effectiveScope === 'branch' }
+        : {}),
+      ...(stats && supportsQuery ? { stats: true } : {}),
       ...(activeFilter ? { filter: activeFilter } : {}),
       ...(requestId ? { requestId } : {}),
     }).then(
@@ -392,8 +399,9 @@ export function useHistoryGraph({
     isFiltered,
     key,
     projectPath,
-    ref,
+    effectiveRef,
     reloadTick,
+    supportsQuery,
     stats,
   ])
 
@@ -535,8 +543,12 @@ export function useHistoryGraph({
       projectPath,
       limit: LOAD_MORE_LIMIT,
       skip,
-      ...(ref !== null ? { ref } : { head: effectiveScope === 'branch' }),
-      ...(stats ? { stats: true } : {}),
+      ...(supportsQuery
+        ? effectiveRef !== null
+          ? { ref: effectiveRef }
+          : { head: effectiveScope === 'branch' }
+        : {}),
+      ...(stats && supportsQuery ? { stats: true } : {}),
       ...(activeFilter ? { filter: activeFilter } : {}),
       ...(requestId ? { requestId } : {}),
     }).then(
@@ -576,8 +588,9 @@ export function useHistoryGraph({
     isFiltered,
     key,
     projectPath,
-    ref,
+    effectiveRef,
     stats,
+    supportsQuery,
   ])
 
   return {

@@ -35,10 +35,10 @@ struct RoutineCardSettings: View {
       note(Text("A routine lives on its computer, so the computer can’t be changed."))
       heading(Text("May do"))
       permissions
-      if full == true {
+      if full == true || routine.hasStandaloneFullAccess {
         note(Text(verbatim: RoutineScopeRows.fullWarning).foregroundColor(Palette.dangerStrong))
       }
-      note(RoutineScopeNote(bot: full != nil))
+      note(RoutineScopeNote(bot: full != nil, fullAccess: routine.hasStandaloneFullAccess))
       heading(Text("Prompt"))
       Button {
         editingPrompt = true
@@ -124,7 +124,9 @@ struct RoutineCardSettings: View {
         Button {
           level = routine
         } label: {
-          let name = full == true ? String(localized: "Full access") : RoutineFormat.levelName(routine.scope.level)
+          let name =
+            routine.standalonePermissionMode.map(RoutineFormat.permissionModeName)
+            ?? (full == true ? String(localized: "Full access") : RoutineFormat.levelName(routine.scope.level))
           row(Text("Permissions"), value: name, icon: .shield)
         }
       }

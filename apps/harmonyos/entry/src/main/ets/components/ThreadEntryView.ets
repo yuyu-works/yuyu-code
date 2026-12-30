@@ -25,6 +25,7 @@ import type {
   ArtifactSummary,
   AttachmentRecord,
   BotJob,
+  CompactionStatus,
   ComputerAppChoice,
   ControlAskAnswer,
   ConversationRow,
@@ -34,6 +35,7 @@ import type {
   ExtensionChangeDecision,
   ExtensionChangeRpcOutcome,
   FromHandoff,
+  GenUiEntry,
   GenUiStateMap,
   HostModelProvider,
   ImageBlobRef,
@@ -61,11 +63,12 @@ import type { RevisionTarget } from '../state/ArtifactRevision';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
 import type { TranscriptHit } from './TranscriptSearch';
+import type { ReplyGalleryLoader } from '../state/ReplyGalleryCache';
 import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
-import { sessionStrings } from '../theme/SessionStrings';
+import { compactionLabel, sessionStrings } from '../theme/SessionStrings';
 import { scaledFont } from '../theme/Typography';
 import type { NewBotPrefill } from '../theme/BotV2Strings';
 import type { AnswerOutcome } from '../state/RequestAnswerFeedback';
@@ -178,6 +181,8 @@ export struct ThreadEntryView {
   onEnsureBlob: (hash: string) => void = () => {};
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
+  onOpenGalleryImage?: (path: string) => void;
+  galleryLoader?: ReplyGalleryLoader;
   threadRefs?: ThreadRefDirectory;
   onOpenMedia?: (item: MediaItem) => void;
   onOpenSession?: (fullSessionId: string) => void;
@@ -186,6 +191,7 @@ export struct ThreadEntryView {
   onSwitchAgentNotice: (failure?: RetryTarget) => void = () => {};
   onRetryNoticeWithBackup: (failure?: RetryTarget) => void = () => {};
   onViewUsageNotice: () => void = () => {};
+  onOpenMcpServer?: (hostId: string, serverId: string) => void;
   @State expanded: boolean = false;
   @State canExpand: boolean = false;
   @State private userBubbleAvailableWidthVp: number = 0;
@@ -329,8 +335,11 @@ export struct ThreadEntryView {
             language: this.strings.language,
             textSizeIndex: this.textSizeIndex,
             isDark: this.isDark,
+            galleryOnline: this.online,
             onOpenLocalLink: this.onOpenLocalLink,
             onOpenArtifactLink: this.onOpenArtifactLink,
+            onOpenGalleryImage: this.onOpenGalleryImage,
+            galleryLoader: this.galleryLoader,
           });
           this.Images();
         }.alignItems(HorizontalAlign.Start).onAreaChange((_old: Area, next: Area): void => {
@@ -350,6 +359,14 @@ export struct ThreadEntryView {
     if (this.row.entries[0].steered === true) {
       Text(sessionStrings(this.strings.language).steered).fontSize(scaledFont(12, this.textSizeIndex)).fontColor(this.palette.threadMuted);
     }
+  }
+
+  private compactionText(): string {
+    const entry = this.row.entries[0];
+    const status: CompactionStatus = entry.compaction !== undefined
+      ? entry.compaction.status
+      : (entry.streaming === true ? 'in_progress' : 'completed');
+    return compactionLabel(status, entry.compaction?.trigger, this.strings.language);
   }
 
   private stopLabel(): string {
@@ -419,9 +436,12 @@ export struct ThreadEntryView {
           language: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
+          galleryOnline: this.online,
           onOpenSession: this.onOpenSession,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          onOpenGalleryImage: this.onOpenGalleryImage,
+          galleryLoader: this.galleryLoader,
           threadRefs: this.threadRefs,
         });
       } else if (this.row.entries[0].kind === 'user') {
@@ -445,8 +465,11 @@ export struct ThreadEntryView {
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
           streaming: this.row.entries[0].streaming === true,
+          galleryOnline: this.online,
           onOpenLocalLink: this.onOpenLocalLink,
           onOpenArtifactLink: this.onOpenArtifactLink,
+          onOpenGalleryImage: this.onOpenGalleryImage,
+          galleryLoader: this.galleryLoader,
           threadRefs: this.threadRefs,
         });
         if (this.row.id === this.row.entries[0].id) this.Images();
@@ -509,7 +532,7 @@ export struct ThreadEntryView {
           onFork: (entryId: string): void => this.onForkFromEntry(entryId),
         });
       } else if (this.row.entries[0].kind === 'compaction') {
-        Text(sessionStrings(this.strings.language).compacted).fontColor(this.palette.threadMuted)
+        Text(this.compactionText()).fontColor(this.palette.threadMuted)
           .fontSize(scaledFont(12, this.textSizeIndex)).padding({ left: 10, right: 10, top: 5, bottom: 5 })
           .borderRadius(12).backgroundColor(this.palette.subtle);
       } else if (this.row.entries[0].questionResults !== undefined) {
@@ -538,6 +561,11 @@ export struct ThreadEntryView {
           onSwitchAgent: (): void => this.onSwitchAgentNotice(this.noticeActions?.failure),
           onRetryWithBackup: (): void => this.onRetryNoticeWithBackup(this.noticeActions?.failure),
           onViewUsage: (): void => this.onViewUsageNotice(),
+          onOpenMcpServer: this.onOpenMcpServer !== undefined && this.hostId.length > 0
+            ? (serverId: string): void => {
+              if (this.onOpenMcpServer !== undefined) this.onOpenMcpServer(this.hostId, serverId);
+            }
+            : undefined,
         });
       } else if (this.row.entries[0].kind === 'unsupported' && swarmReceiptOf(this.row.entries[0]) === undefined) {
         UnknownEntryCard({
@@ -989,7 +1017,13 @@ export struct StoreThreadEntryView {
         });
       } else if (this.row.entries[0].kind === 'genui' && this.row.entries[0].genUi !== undefined) {
         GenUiCard({
+          store: this.store,
+          hostId: this.hostId.length > 0 ? this.hostId : this.sessionId.split('/')[0],
+          sessionId: this.sessionId,
           entry: this.row.entries[0].genUi,
+          readLiveEntry: (sessionId: string, entryId: string): GenUiEntry | undefined =>
+            this.store.threads[sessionId]?.entries.find((e: ThreadEntry): boolean =>
+              e.kind === 'genui' && e.genUi?.id === entryId)?.genUi,
           onOpenArtifactLink: this.onOpenArtifactLink !== undefined && this.hostId.length > 0
             ? (url: string): void => this.onOpenArtifactLink?.(url, this.hostId) : undefined,
           online: this.online,
@@ -998,7 +1032,7 @@ export struct StoreThreadEntryView {
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
-          onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
+          onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
             this.store.genUiSaveState(this.sessionId, entryId, state),
           onSubmitAction: async (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string): Promise<void> => {
             this.checkOutcome(await this.store.genUiSubmit(this.sessionId, entryId, action, state, label, summary));

@@ -3,7 +3,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
-import type { BotRemoteCall } from '@shared/bots'
+import {
+  grantLevelOfScope,
+  grantLevelOfWorkflowPermission,
+  minGrantLevel,
+  remoteBotPermissionMode,
+  requestedModeGrantLevel,
+} from '@shared/bot-grants'
+import type { BotGrantLevel, BotRemoteCall } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
@@ -33,6 +40,7 @@ import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
+import { trustedBotWorkSource } from '../sessions/native-caller'
 import {
   returnedFile,
   routinesFile,
@@ -635,6 +643,30 @@ describe('Routine confirmation cards', () => {
   })
 })
 
+function expectRoutineDispatch(remote: readonly BotRemoteCall[], expected: BotGrantLevel): void {
+  const calls = remote.filter((item) => item.kind === 'dispatch_session')
+  expect(calls).toHaveLength(1)
+  const [call] = calls
+  const { scope, mode } = {
+    full: { scope: 'commands', mode: 'full-access' },
+    commands: { scope: 'commands', mode: 'auto' },
+    write: { scope: 'edit', mode: 'accept-edits' },
+    read: { scope: 'read', mode: undefined },
+  }[expected]
+  expect(call.bot.sourceKind).toBe('routine')
+  expect(call.permissionMode).toBe(mode)
+  expect(call.scope.level).toBe(scope)
+
+  // Check what the receiving host can actually run, including the scope-only read case.
+  const source = trustedBotWorkSource(call.bot.sourceKind, call.from)
+  expect(source).toBe('routine')
+  const requested = requestedModeGrantLevel(call.agentId, call.mode)
+  const tier = remoteBotPermissionMode(source, call.scope, call.permissionMode, requested)
+  expect(tier).toBe(mode ?? null)
+  const level = tier ? grantLevelOfWorkflowPermission(tier) : grantLevelOfScope(call.scope.level)
+  expect(minGrantLevel(level, requested)).toBe(expected)
+}
+
 describe('RoutinesManager', () => {
   describe.each(['schedule', 'manual'] as const)('Bot routine via %s', (trigger) => {
     it.each([
@@ -1028,9 +1060,7 @@ describe('RoutinesManager', () => {
             online = true
             const retried = await bots.retryPending(held.id)
             expect(retried).toMatchObject({ status: 'running', level: 'commands' })
-            const call = remote.find((item) => item.kind === 'dispatch_session')
-            expect(call).toBeDefined()
-            expect(call?.permissionMode).toBeUndefined()
+            expectRoutineDispatch(remote, 'commands')
             return
           }
           if (scenario === 'queued then downgraded' || scenario.startsWith('retry ')) {
@@ -1074,12 +1104,7 @@ describe('RoutinesManager', () => {
             }),
           )
           await bots.dispatch({ ...dispatch, targetHostId: 'remote', projectPath: '/srv/p' })
-          const call = remote.find((item) => item.kind === 'dispatch_session')
-          expect(call?.bot.sourceKind).toBe('routine')
-          expect(call?.permissionMode).toBe(expected === 'full' ? 'full-access' : undefined)
-          expect(call?.scope.level).toBe(
-            expected === 'full' ? 'commands' : expected === 'write' ? 'edit' : expected,
-          )
+          expectRoutineDispatch(remote, expected)
           if (scenario === 'lower grant') {
             await h.manager.update(routine.id, { botFullAccess: false })
             expect(stopSession).not.toHaveBeenCalled()
@@ -1277,6 +1302,90 @@ describe('RoutinesManager', () => {
     if ('allowSubsessions' in change) expect(updated.allowSubsessions).toBe(true)
     expect(updated.botFullAccess).toBeUndefined()
   })
+
+  it.each(['first turn', 'waiting', 'timeout', 'chat change'])(
+    'keeps the original Bot and skips a changed result chat during %s',
+    async (phase) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const chat = {
+          botId: 'bot-a',
+          channelKey: 'channel',
+          chatId: 'old',
+          channelTitle: 'Channel',
+          chatTitle: null,
+          direct: true,
+        }
+        const routine: Routine = {
+          ...ROUTINE,
+          botId: 'bot-a',
+          allowSubsessions: true,
+          ...(phase === 'timeout' ? {} : { deliverTo: chat }),
+        }
+        let open = phase === 'waiting'
+        const hasOpenChildWork = vi.fn((id: string) => open && id === 'bot-a')
+        const settledChildWorkOutcome = vi.fn(() => null)
+        const notifyRunEnded = vi.fn(async () => {})
+        const deliverResult = vi.fn<NonNullable<RoutineBotBridge['deliverResult']>>()
+        const h = setup({
+          initialRoutines: [routine],
+          timings: { minuteMs: 2 },
+          summaryOf: (id) => ({ id, status: 'ready' }) as SessionSummary,
+          bots: {
+            prepareRun: async (botId, source) => ({
+              ok: true,
+              scope: source.scope,
+              prompt: source.prompt,
+              bot: { botId, role: 'work', requestId: source.id, homeHostId: null },
+            }),
+            recordRun: async () => {},
+            hasOpenChildWork,
+            settledChildWorkOutcome,
+            notifyRunEnded,
+            deliverResult,
+          },
+        })
+        const session = await h.running()
+        const runId = h.shown.get(ID)!.activeRun!.id
+        if (open) h.manager.hooks.turnEnded(session, ENDED)
+        const botId = phase === 'chat change' ? 'bot-a' : 'bot-b'
+        await h.manager.update(ID, { botId })
+        if (phase !== 'timeout') {
+          await h.manager.setDelivery(ID, { ...chat, botId, chatId: 'new' })
+        }
+        if (open) {
+          h.manager.settleWaitingRun(session)
+          expect(notifyRunEnded).not.toHaveBeenCalled()
+          open = false
+          h.manager.settleWaitingRun(session)
+          expect(settledChildWorkOutcome).toHaveBeenCalledWith('bot-a', runId)
+        } else if (phase === 'timeout') {
+          await vi.advanceTimersByTimeAsync(120)
+        } else {
+          h.manager.hooks.turnEnded(session, ENDED)
+          expect(hasOpenChildWork).toHaveBeenCalledWith('bot-a', runId)
+        }
+        expect(notifyRunEnded).toHaveBeenCalledTimes(1)
+        expect(notifyRunEnded).toHaveBeenCalledWith(
+          'bot-a',
+          expect.objectContaining({ botId: 'bot-a' }),
+          expect.objectContaining({
+            id: runId,
+            status: phase === 'timeout' ? 'timed_out' : 'succeeded',
+          }),
+        )
+        expect(deliverResult).not.toHaveBeenCalled()
+        await h.manager.runNow(ID)
+        await settle()
+        h.manager.hooks.turnEnded('s-2', ENDED)
+        expect(notifyRunEnded).toHaveBeenLastCalledWith(botId, expect.anything(), expect.anything())
+        expect(deliverResult).toHaveBeenCalledTimes(phase === 'timeout' ? 0 : 1)
+      } finally {
+        vi.clearAllTimers()
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('reads a downgrade made while waiting for the same Bot start lock', async () => {
     const first: Routine = {

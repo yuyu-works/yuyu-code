@@ -1,0 +1,107 @@
+/* Both layers take part in sizing. The tag stays outside the wider of the
+   action group (including the menu) and the computer/time columns. */
+.k-ov-tail {
+  display: grid;
+  flex: none;
+  place-items: center end;
+  margin-inline-start: 6px;
+  white-space: nowrap;
+}
+
+/* Align the waiting tags in mixed lists. The action grid can grow beyond this
+   minimum (label plus its padding, gap and menu) for longer translations. */
+.k-ov-list:has(.k-ov-act[data-alternate]) .k-ov-tail {
+  min-width: calc(4em + 48px);
+}
+
+.k-ov-meta,
+.k-ov-acts {
+  display: flex;
+  grid-area: 1 / 1;
+  align-items: center;
+}
+
+.k-ov-acts {
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.k-ov-row:is(:hover, :focus-within, [data-menu]) .k-ov-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.k-ov-row:is(:hover, :focus-within, [data-menu]) .k-ov-tail:has(.k-ov-acts) .k-ov-meta {
+  visibility: hidden;
+}
+
+/* A routine can switch between Run now and Stop without moving its neighbours. */
+.k-ov-act[data-alternate] {
+  display: grid;
+  place-items: center;
+}
+
+.k-ov-act[data-alternate] > span,
+.k-ov-act[data-alternate]::after {
+  grid-area: 1 / 1;
+}
+
+.k-ov-act[data-alternate]::after {
+  content: attr(data-alternate);
+  visibility: hidden;
+}
+
+@container overview-list (width < 760px) {
+  .k-ov-n:empty,
+  .k-ov-tag:empty {
+    display: none;
+  }
+}
+
+@container overview-list (width < 640px) {
+  .k-ov-pc {
+    display: none;
+  }
+
+  .k-ov-gh small {
+    width: 112px;
+  }
+}
+
+@container overview-list (width < 490px) {
+  .k-ov-n {
+    display: none;
+  }
+
+  .k-ov-gh small {
+    width: 70px;
+  }
+
+  .k-ov-kind-badge > span,
+  .k-ov-by > span:last-child:not(:only-child) {
+    display: none;
+  }
+}
+
+/* The title, badges and translated actions can all vary independently. */
+@container overview-summary (width < 6em) {
+  .k-ov-now {
+    display: none;
+  }
+}
+
+/* Keep the close button and the full detail view when there is no room to
+   show a useful list alongside the 392px (workflow: 440px) detail pane. */
+@container overview-main (width < 780px) {
+  .k-ov-main[data-open] .k-ov-list {
+    display: none;
+  }
+
+  .k-ov-main[data-open] .k-ov-pane {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    border-left: 0;
+  }
+}

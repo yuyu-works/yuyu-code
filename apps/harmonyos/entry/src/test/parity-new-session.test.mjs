@@ -14,6 +14,7 @@ import * as roles from '../main/ets/state/SessionRoles.ts';
 import { yuyuAgentText } from '../main/ets/yuyu/YuyuAgentText.ts';
 import { roleText } from '../main/ets/yuyu/YuyuRoleText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
+import * as modelMenuText from '../main/ets/yuyu/YuyuModelMenuText.ts';
 import * as sessionText from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
@@ -25,8 +26,9 @@ const shared = {
     offset = { xOffset: 0, yOffset: 0 };
     currentOffset() { return this.offset; }
   },
-  ...kit, yuyuAgentText, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
+  ...kit, yuyuAgentText, ...modelMenuText, ...sessionText, ...roles, homeWords, libraryWords, YuyuNewSessionPosition, roleText, personalAgentCopy, attachmentsReady, newSessionCommands, ATTACHMENT_COUNT: 20,
   $r: id => id, LengthMetrics: { vp: n => n }, animateTo: (_, fn) => fn(), agentMarkMedia: () => null,
+  supportsVoiceInput: () => true, VOLCENGINE_SELECTED: 'cloud',
 };
 for (const name of ['Metrics', 'Typography', 'Strings', 'HomeNewSessionStrings', 'SessionStrings',
   'ProjectStrings', 'ProvidersThemesStrings', 'RoutineStrings', 'WorkflowStrings']) {
@@ -74,7 +76,7 @@ async function route({ parity = kit.IOS_PARITY_UI, workflows = [workflow], langu
       installMethods: [], account: { id: agent.id + '-login', signedIn: true } })) },
     availableAgents: async () => agents, listProjects: async () => projects,
     fetchGitBranches: async () => ({ branches: [], remoteBranches: [], remotes: [] }),
-    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
     shouldShowStarPrompt: () => false,
   });
   const props = {

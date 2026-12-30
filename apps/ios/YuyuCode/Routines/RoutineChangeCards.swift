@@ -380,7 +380,7 @@ struct RoutineChangeDock: View {
       return "\(level) · \(web)"
     case .permissionMode:
       switch routine.permissionMode {
-      case .ask?: return String(localized: "Ask")
+      case .ask?: return String(localized: "Ask each time")
       case .acceptEdits?: return String(localized: "Accept edits")
       case .auto?: return String(localized: "Auto")
       case .fullAccess?: return String(localized: "Full access")

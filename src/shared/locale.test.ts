@@ -248,16 +248,16 @@ describe('locale catalogs and zh-CN CLDR plural rules (#8318)', () => {
     },
   )
 
-  it('pluralizes live overview counts in English and Chinese', () => {
+  it('pluralizes Overview badges and the request bar in English and Chinese', () => {
     const tEn = createTranslator('en', ['overview'])
     const tZh = createTranslator('zh-CN', ['overview'])
     for (const [kind, singular, plural, label] of [
-      ['liveSession', 'session', 'sessions', '个会话'],
-      ['liveWorkflow', 'workflow', 'workflows', '个需求'],
-      ['liveBot', 'Bot', 'Bots', '个 Bot'],
-      ['liveRoutine', 'routine', 'routines', '个定时任务'],
+      ['badge.waiting', 'item waiting for you', 'items waiting for you', '件等你处理'],
+      ['badge.unread', 'unread item', 'unread items', '条未读'],
+      ['overview.row.subsessions', 'sub-session', 'sub-sessions', '个子会话'],
+      ['inbox.requests.needYou', 'needs you', 'need you', '件等你'],
     ]) {
-      const key = `overview:workbench.panorama.pulse.${kind}`
+      const key = `overview:${kind}`
       expect(tEn(key, { count: 1 })).toBe(`1 ${singular}`)
       expect(tEn(key, { count: 2 })).toBe(`2 ${plural}`)
       for (const count of [1, 2]) {

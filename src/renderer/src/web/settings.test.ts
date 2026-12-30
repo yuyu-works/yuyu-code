@@ -63,6 +63,17 @@ function createFakeSettingsLink(initialPart: HostSettingsPart) {
 }
 
 describe('WebSettings webRemoteAdmin delegation (#4426)', () => {
+  it('sends the edited account outside the full disabled list for older hosts', async () => {
+    const { link, request } = createFakeSettingsLink(hostSettingsPart(DEFAULT_SETTINGS))
+    const settings = new WebSettings(memoryStorage(), 10)
+    settings.attach(link)
+    await settings.update({ disabledAgents: ['claude-code'], disabledAgentIds: ['codex'] })
+    expect(request).toHaveBeenCalledWith('settings.update', {
+      patch: { disabledAgents: ['claude-code'] },
+      disabledAgentIds: ['codex'],
+    })
+  })
+
   it('blocks relay, ownRelayEnabled, and discoverable writes while webRemoteAdmin is off', async () => {
     const basePart = hostSettingsPart(DEFAULT_SETTINGS)
     const { link, request } = createFakeSettingsLink(basePart)

@@ -7,6 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { GitIconButton } from '../parts/button'
@@ -15,14 +16,49 @@ import { GIT_MENU_CLASS } from '../parts/menu'
 export interface HistoryScopePickerProps {
   scope: HistoryScope
   onScopeChange: (scope: HistoryScope) => void
+  disabled?: boolean
+  disabledReason?: string
   className?: string
 }
 
 /** Compact scope switcher placed right of the pane tabs: "This branch" or "All branches". */
-export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryScopePickerProps) {
+export function HistoryScopePicker({
+  scope,
+  onScopeChange,
+  disabled = false,
+  disabledReason,
+  className,
+}: HistoryScopePickerProps) {
   const { t } = useTranslation('git')
+  const shownScope: HistoryScope = disabled ? 'all' : scope
   const currentLabel =
-    scope === 'branch' ? t('pane.history.thisBranch') : t('pane.history.allBranches')
+    shownScope === 'branch' ? t('pane.history.thisBranch') : t('pane.history.allBranches')
+
+  if (disabled) {
+    const button = (
+      <button
+        type="button"
+        disabled
+        data-history-scope="all"
+        aria-label={t('pane.history.scopeLabel')}
+        title={disabledReason}
+        className={cn(
+          'inline-flex h-(--control-height-sm) shrink-0 items-center gap-1 rounded-(--git-button-radius) pr-1.25 pl-2 text-small whitespace-nowrap text-tertiary opacity-55 outline-none',
+          className,
+        )}
+      >
+        <span>{currentLabel}</span>
+        <Glyph icon={UnfoldMoreIcon} size={12} className="shrink-0 text-tertiary" />
+      </button>
+    )
+    if (!disabledReason) return button
+    return (
+      <Tooltip>
+        <TooltipTrigger render={<span className="inline-flex shrink-0" />}>{button}</TooltipTrigger>
+        <TooltipContent>{disabledReason}</TooltipContent>
+      </Tooltip>
+    )
+  }
 
   return (
     <DropdownMenu>
@@ -30,7 +66,7 @@ export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryS
         render={
           <button
             type="button"
-            data-history-scope={scope}
+            data-history-scope={shownScope}
             aria-label={t('pane.history.scopeLabel')}
             className={cn(
               'inline-flex h-(--control-height-sm) shrink-0 items-center gap-1 rounded-(--git-button-radius) pr-1.25 pl-2 text-small whitespace-nowrap text-secondary outline-none transition-colors hover:bg-hover hover:text-primary aria-expanded:bg-hover aria-expanded:text-primary focus-visible:focus-ring',
@@ -45,13 +81,13 @@ export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryS
       <DropdownMenuContent align="end" className={cn(GIT_MENU_CLASS, 'w-44')}>
         <DropdownMenuItem onClick={() => onScopeChange('branch')}>
           <span className="flex-1">{t('pane.history.thisBranch')}</span>
-          {scope === 'branch' && (
+          {shownScope === 'branch' && (
             <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-(--control-on)" />
           )}
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => onScopeChange('all')}>
           <span className="flex-1">{t('pane.history.allBranches')}</span>
-          {scope === 'all' && (
+          {shownScope === 'all' && (
             <Glyph icon={Tick02Icon} size={14} className="shrink-0 text-(--control-on)" />
           )}
         </DropdownMenuItem>
@@ -61,18 +97,27 @@ export function HistoryScopePicker({ scope, onScopeChange, className }: HistoryS
 }
 
 export interface HistorySearchButtonProps {
-  onClick: () => void
+  onClick?: () => void
+  disabled?: boolean
+  disabledReason?: string
   className?: string
 }
 
 /** Compact icon trigger that turns the tabs row into the History search field. */
-export function HistorySearchButton({ onClick, className }: HistorySearchButtonProps) {
+export function HistorySearchButton({
+  onClick,
+  disabled = false,
+  disabledReason,
+  className,
+}: HistorySearchButtonProps) {
   const { t } = useTranslation('git')
   return (
     <GitIconButton
       inRow
       icon={Search01Icon}
       label={t('pane.history.searchCommits')}
+      disabled={disabled}
+      reason={disabledReason}
       data-history-search-open=""
       onClick={onClick}
       className={className}

@@ -26,11 +26,29 @@ import { isChatModelId, orderByPopularity } from '@shared/yuyu/model-order'
 import { hostFetch } from '../network'
 import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
-import { listedModelId, realModelId } from './disguised-ids'
+import { isValidModelId } from './backup'
+import {
+  realModelId,
+  resolveDisguisedListedModels,
+  withoutRedundantDisguisedIds,
+} from './disguised-ids'
 import { INSUFFICIENT_BALANCE_BODY_RE, isRegionRefusal, classifyHttpError } from './probe-errors'
 import { providerErrorRedactor } from './headers'
-import { completeSharedList, readModelPages, type SharedListHistory } from './model-list-pages'
+import {
+  completeSharedList,
+  readModelPages,
+  readPlainModelPages,
+  type SharedListHistory,
+} from './model-list-pages'
 import { createProviderProbeFetch, isProviderRedirectError } from './probe-fetch'
+import {
+  clearerRefusal,
+  listedState,
+  recordModelsUrlState,
+  resolveProbeFailureResult,
+  type ModelsUrlProbeState,
+  type SingleProbeOutcome as ProbeOutcome,
+} from './probe-outcome'
 
 const PROBE_TIMEOUT_MS = 15_000
 /** A request without its content is refused at once; a remote route that has not by then is stuck. */
@@ -284,8 +302,11 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] | nul
     ) {
       continue
     }
-    const id = rawId.trim().replace(/^models\//, '')
-    if (id.length === 0 || id.length > 256 || /\s|\0/.test(id) || seen.has(id)) continue
+    const id = rawId
+      .trim()
+      .replace(/^models\//, '')
+      .trim()
+    if (!isValidModelId(id) || seen.has(id)) continue
     seen.add(id)
     const contextWindow =
       parsePositiveInt(item.context_window) ??
@@ -823,51 +844,12 @@ async function runMinimalProbe(
   }
 }
 
-/** Of two refusals the one to report: the region explains more than a bare 403. */
-function clearerRefusal(
-  first: ProviderProtocolTestResult | null,
-  next: ProviderProtocolTestResult,
-): ProviderProtocolTestResult {
-  return first && (first.errorKind === 'region_blocked' || next.errorKind !== 'region_blocked')
-    ? first
-    : next
-}
-
-interface SingleProbeOutcome {
-  result: ProviderProtocolTestResult
-  models: ProviderDiscoveredModel[]
+interface SingleProbeOutcome extends ProbeOutcome {
   /** Only the URL shared with Anthropic can supply aliases after the other lists arrive. */
   completeList?: (
     models: ProviderDiscoveredModel[],
     states: Map<string, ModelsUrlProbeState>,
-  ) => Promise<ProviderDiscoveredModel[]>
-  /** The parsed answer of a model list. */
-  body?: unknown
-  /** The service may have models that are not in `models`. */
-  modelsPartial?: boolean
-  networkFailed?: boolean
-  redirectBlocked?: boolean
-  noModelsEndpoint?: boolean
-  modelRejected?: boolean
-}
-
-type ModelsUrlProbeState = 'ok' | 'partial' | 'no_models_endpoint' | 'failed' | 'skipped'
-
-const listedState = (probe: SingleProbeOutcome): ModelsUrlProbeState =>
-  probe.modelsPartial ? 'partial' : 'ok'
-
-function recordModelsUrlState(
-  states: Map<string, ModelsUrlProbeState>,
-  url: string,
-  next: ModelsUrlProbeState,
-): void {
-  const prev = states.get(url)
-  if (prev === 'ok') return
-  if (next === 'ok' || next === 'partial' || next === 'failed') {
-    states.set(url, next)
-    return
-  }
-  if (!prev) states.set(url, next)
+  ) => Promise<SingleProbeOutcome>
 }
 
 function isModelsCatalogComplete(
@@ -883,6 +865,23 @@ function isModelsCatalogComplete(
     }
   }
   return anyOk
+}
+
+function blockedListing(
+  probe: SingleProbeOutcome,
+  isLocal: boolean,
+  protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>>,
+): ProviderTestResult {
+  return {
+    outcome: 'unreachable',
+    errorKind: probe.result.errorKind ?? 'invalid_address',
+    isLocal,
+    latencyMs: probe.result.latencyMs,
+    models: [],
+    httpStatus: null,
+    message: probe.result.error ?? null,
+    ...(Object.keys(protocols).length > 0 ? { protocols } : {}),
+  }
 }
 
 function networkFailureOutcome(
@@ -1133,26 +1132,40 @@ async function requestModelsRoute(
   baseUrl: string,
   options: ProbeProviderOptions,
   isLocal: boolean,
+  initial?: SingleProbeOutcome,
 ): Promise<SingleProbeOutcome> {
   const signal = AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS)
   const listUrl = modelsEndpointUrl(baseUrl, protocol)
-  const readAs = (asked: ProviderProtocol) =>
-    readModelPages(listUrl, asked, (url) =>
-      probeModelsPage(asked, baseUrl, url, options, isLocal, signal),
-    )
-  const list = await readAs(protocol)
-  if (protocol === 'anthropic' && list.models.some((model) => realModelId(model.id) !== null)) {
+  const first =
+    initial ??
+    (await readModelPages(listUrl, protocol, (url) =>
+      probeModelsPage(protocol, baseUrl, url, options, isLocal, signal),
+    ))
+  const resolveList = async (list: SingleProbeOutcome, plainStart?: SingleProbeOutcome) => {
+    if (list.result.status !== 'ok') return list
+    const deduped = withoutRedundantDisguisedIds(list.models)
+    if (!deduped.some((model) => realModelId(model.id) !== null)) {
+      return { ...list, models: deduped }
+    }
     // The gateway says itself which ids it made up: it lists the real ones to other clients.
-    const plainProbe = await readAs('chat')
+    const plainProbe = await readPlainModelPages(
+      listUrl,
+      (url) => probeModelsPage('chat', baseUrl, url, options, isLocal, signal),
+      plainStart,
+    )
     if (plainProbe.redirectBlocked) return plainProbe
-    const plain = new Set(plainProbe.models.map((model) => model.id))
-    const models = list.models.map((model) => ({
-      ...model,
-      id: listedModelId(model.id, (id) => plain.has(id)),
-    }))
-    return { ...list, models }
+    const plainOk = plainProbe.result.status === 'ok'
+    const { models, unresolved } = resolveDisguisedListedModels(deduped, {
+      complete: plainOk && !plainProbe.modelsPartial,
+      ids: plainOk ? new Set(plainProbe.models.map((model) => model.id)) : null,
+    })
+    return {
+      ...list,
+      models,
+      ...(list.modelsPartial || unresolved ? { modelsPartial: true } : {}),
+    }
   }
-  const first = list
+  if (protocol === 'anthropic') return resolveList(first)
   const endpoints = options.endpoints ?? {}
   const anthropic = endpoints.anthropic
   if (
@@ -1165,10 +1178,12 @@ async function requestModelsRoute(
   }
   const saved = hasHeader(options.headers ?? {}, 'anthropic-version') ? [] : options.preferredModels
   const history = options.sharedList ?? {}
-  const readAnthropic = () =>
-    readModelPages(listUrl, 'anthropic', (url) =>
+  const readAnthropic = async () => {
+    const list = await readModelPages(listUrl, 'anthropic', (url) =>
       probeModelsPage('anthropic', anthropic, url, options, isLocal, signal),
     )
+    return resolveList(list, first)
+  }
   // A single list is already the full catalog and can guide the inference probes immediately.
   if (configuredModelLists(endpoints).size === 1) {
     return completeSharedList(first, saved ?? [], history, readAnthropic)
@@ -1181,7 +1196,7 @@ async function requestModelsRoute(
         othersComplete: isModelsCatalogComplete(states, listUrl),
       })
       states.set(listUrl, listedState(completed))
-      return completed.models
+      return completed
     },
   }
 }
@@ -1483,7 +1498,7 @@ function withCatalogDetails(
   catalog: ReadonlyMap<string, ProviderDiscoveredModel> | null,
   isLocal: boolean,
 ): ProviderDiscoveredModel[] {
-  return models.map((model) => {
+  return withoutRedundantDisguisedIds(models).map((model) => {
     const filled = fillDiscoveredModel(model, catalog?.get(model.id))
     return {
       ...filled,
@@ -1637,6 +1652,22 @@ async function probeSingleBaseUrl(requested: ProbeProviderOptions): Promise<Prov
   )
 
   if (okProtocols.length > 0) {
+    if (modelsOk && modelsPartial && detectedEndpoints.anthropic) {
+      const followUp = await requestModelsRoute(
+        'chat',
+        derived.chat,
+        { ...options, endpoints: { chat: derived.chat, anthropic: derived.anthropic } },
+        isLocal,
+        modelsProbe,
+      )
+      if (followUp.redirectBlocked) {
+        return { ...blockedListing(followUp, isLocal, protocols), detectedEndpoints }
+      }
+      if (followUp.result.status === 'ok') {
+        models = followUp.models
+        modelsPartial = followUp.modelsPartial === true
+      }
+    }
     const inferenceLatency = okProtocols.reduce<number | null>((acc, r) => {
       if (r.latencyMs === null) return acc
       return acc === null ? r.latencyMs : Math.min(acc, r.latencyMs)
@@ -1657,61 +1688,23 @@ async function probeSingleBaseUrl(requested: ProbeProviderOptions): Promise<Prov
     }
   }
 
-  const authFailure = abortive ?? firstAuthInvalid
-  if (authFailure) {
-    return {
-      outcome: authFailure.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
-      errorKind: authFailure.errorKind ?? 'auth_invalid',
-      isLocal,
-      latencyMs: authFailure.latencyMs,
-      models: modelsOk ? models : [],
-      httpStatus: authFailure.httpStatus ?? null,
-      message: authFailure.error ?? null,
-      protocols,
-      detectedEndpoints,
-    }
-  }
-
-  if (refusal) {
-    return {
-      outcome: refusal.errorKind === 'region_blocked' ? 'error' : 'auth_error',
-      errorKind: refusal.errorKind ?? 'auth_forbidden',
-      isLocal,
-      latencyMs: refusal.latencyMs,
-      models: modelsOk ? models : [],
-      httpStatus: refusal.httpStatus ?? 403,
-      message: refusal.error ?? null,
-      protocols,
-      detectedEndpoints,
-    }
-  }
-
-  if (anyNetworkFailed) {
-    return {
-      outcome: 'unreachable',
-      errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
-      isLocal,
-      latencyMs: firstError?.latencyMs ?? null,
-      models: modelsOk ? models : [],
-      httpStatus: null,
-      message: firstError?.error ?? null,
-      protocols,
-      detectedEndpoints,
-    }
-  }
-
   const primary = firstError ?? protocols.chat ?? protocols.anthropic ?? null
-  return {
-    outcome: primary?.errorKind === 'invalid_address' && !modelsOk ? 'no_models_endpoint' : 'error',
-    errorKind: primary?.errorKind ?? 'invalid_address',
+  return resolveProbeFailureResult({
     isLocal,
-    latencyMs: primary?.latencyMs ?? null,
-    models: modelsOk ? models : [],
-    httpStatus: primary?.httpStatus ?? 404,
-    message: primary?.error ?? 'No supported protocol endpoint was detected at this address.',
+    models: modelsOk ? withoutRedundantDisguisedIds(models) : [],
+    abortive,
+    firstAuthInvalid,
+    refusal,
+    anyNetworkFailed,
+    firstNetworkError: firstError,
+    primary,
+    noModelsOutcome: primary?.errorKind === 'invalid_address' && !modelsOk,
+    defaultErrorKind: 'invalid_address',
+    defaultHttpStatus: 404,
+    defaultMessage: 'No supported protocol endpoint was detected at this address.',
     protocols,
     detectedEndpoints,
-  }
+  })
 }
 
 export async function testProviderConnection(
@@ -1790,6 +1783,9 @@ export async function testProviderConnection(
         const primaryProto = sharingProtos[0]!
         const primaryUrl = endpoints[primaryProto]!.trim()
         modelsProbe = await probeModelsRoute(primaryProto, primaryUrl, options, isLocal)
+        if (modelsProbe.result.errorKind === 'region_blocked') {
+          refusal = clearerRefusal(refusal, modelsProbe.result)
+        }
         if (
           modelsProbe.result.status !== 'ok' &&
           !modelsProbe.networkFailed &&
@@ -1814,10 +1810,12 @@ export async function testProviderConnection(
             )
             if (areHeadersEqual(primaryHeaders, altHeaders)) continue
             const retry = await probeModelsRoute(altProto, altUrl, options, isLocal)
+            if (retry.result.errorKind === 'region_blocked') {
+              refusal = clearerRefusal(refusal, retry.result)
+            }
             if (
               retry.result.status === 'ok' ||
               retry.result.errorKind === 'insufficient_balance' ||
-              retry.result.errorKind === 'region_blocked' ||
               retry.networkFailed
             ) {
               modelsProbe = retry
@@ -1826,7 +1824,6 @@ export async function testProviderConnection(
           }
         }
         sharedModelsProbes.set(modelsUrl, modelsProbe)
-        if (modelsProbe.result.errorKind === 'region_blocked') refusal = modelsProbe.result
         if (modelsProbe.result.status === 'ok') {
           anyModelsOk = true
           completeList ??= modelsProbe.completeList
@@ -1939,7 +1936,11 @@ export async function testProviderConnection(
     }
   }
 
-  if (completeList && !abortive) models = await completeList(models, modelsUrlStates)
+  if (completeList && !abortive) {
+    const completed = await completeList(models, modelsUrlStates)
+    if (completed.redirectBlocked) return blockedListing(completed, isLocal, protocols)
+    models = completed.models
+  }
   const okResults = PROVIDER_PROTOCOLS.map((p) => protocols[p]).filter(
     (r): r is ProviderProtocolTestResult => r?.status === 'ok',
   )
@@ -1963,60 +1964,23 @@ export async function testProviderConnection(
     }
   }
 
-  const authFailure = abortive ?? firstAuthInvalid
-  if (authFailure) {
-    return {
-      outcome: authFailure.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
-      errorKind: authFailure.errorKind ?? 'auth_invalid',
-      isLocal,
-      latencyMs: authFailure.latencyMs,
-      models: anyModelsOk ? models : [],
-      httpStatus: authFailure.httpStatus ?? null,
-      message: authFailure.error ?? null,
-      protocols,
-    }
-  }
-
-  if (refusal) {
-    return {
-      outcome: refusal.errorKind === 'region_blocked' ? 'error' : 'auth_error',
-      errorKind: refusal.errorKind ?? 'auth_forbidden',
-      isLocal,
-      latencyMs: refusal.latencyMs,
-      models: anyModelsOk ? models : [],
-      httpStatus: refusal.httpStatus ?? 403,
-      message: refusal.error ?? null,
-      protocols,
-    }
-  }
-
-  if (anyNetworkFailed) {
-    const netError = firstNetworkError ?? firstError
-    return {
-      outcome: 'unreachable',
-      errorKind: netError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
-      isLocal,
-      latencyMs: netError?.latencyMs ?? null,
-      models: anyModelsOk ? models : [],
-      httpStatus: null,
-      message: netError?.error ?? null,
-      protocols,
-    }
-  }
-
-  const primary = firstError ?? firstUnsupported
-  return {
-    outcome: anyNoModelsOnly && !anyModelsOk ? 'no_models_endpoint' : 'error',
-    errorKind: primary?.errorKind ?? 'error',
+  return resolveProbeFailureResult({
     isLocal,
-    latencyMs: primary?.latencyMs ?? null,
-    models: anyModelsOk ? models : [],
-    httpStatus: primary?.httpStatus ?? null,
-    message:
-      primary?.error ??
-      (anyModelsOk ? 'No supported protocol endpoint was detected at this address.' : null),
+    models: anyModelsOk ? withoutRedundantDisguisedIds(models) : [],
+    abortive,
+    firstAuthInvalid,
+    refusal,
+    anyNetworkFailed,
+    firstNetworkError,
+    primary: firstError ?? firstUnsupported,
+    noModelsOutcome: anyNoModelsOnly && !anyModelsOk,
+    defaultErrorKind: 'error',
+    defaultHttpStatus: null,
+    defaultMessage: anyModelsOk
+      ? 'No supported protocol endpoint was detected at this address.'
+      : null,
     protocols,
-  }
+  })
 }
 
 /**
@@ -2062,6 +2026,9 @@ export async function fetchProviderModels(
 
   const protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
   let models: ProviderDiscoveredModel[] = []
+  let abortive: ProviderProtocolTestResult | null = null
+  let firstAuthInvalid: ProviderProtocolTestResult | null = null
+  let firstNetworkError: ProviderProtocolTestResult | null = null
   let refusal: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
@@ -2097,6 +2064,7 @@ export async function fetchProviderModels(
     if (!isSharedModelsUrl || probe.result.status !== 'ok') {
       protocols[proto] = probe.result
     }
+    if (probe.redirectBlocked) return blockedListing(probe, isLocal, protocols)
     if (probe.result.status === 'ok') {
       succeededUrls.add(modelsUrl)
       completeList ??= probe.completeList
@@ -2113,19 +2081,22 @@ export async function fetchProviderModels(
       unreachableUrls.add(modelsUrl)
       recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
       anyNetworkFailed = true
+      if (!firstNetworkError) firstNetworkError = probe.result
+      if (!firstError) firstError = probe.result
+    } else if (probe.result.errorKind === 'insufficient_balance') {
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
+      if (!abortive) abortive = probe.result
+      if (!firstError) firstError = probe.result
+    } else if (probe.result.errorKind === 'auth_invalid') {
+      recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
+      if (!firstAuthInvalid) firstAuthInvalid = probe.result
       if (!firstError) firstError = probe.result
     } else if (
-      probe.result.errorKind === 'auth_invalid' ||
-      probe.result.errorKind === 'region_blocked' ||
-      probe.result.errorKind === 'auth_forbidden'
+      probe.result.errorKind === 'auth_forbidden' ||
+      probe.result.errorKind === 'region_blocked'
     ) {
       recordModelsUrlState(modelsUrlStates, modelsUrl, 'failed')
-      if (
-        !refusal ||
-        (refusal.errorKind === 'auth_forbidden' && probe.result.errorKind === 'region_blocked')
-      ) {
-        refusal = probe.result
-      }
+      refusal = clearerRefusal(refusal, probe.result)
       if (!firstError) firstError = probe.result
     } else {
       if (probe.noModelsEndpoint) {
@@ -2140,7 +2111,11 @@ export async function fetchProviderModels(
 
   const protocolsField = Object.keys(protocols).length > 0 ? { protocols } : {}
   if (succeededUrls.size > 0) {
-    if (completeList) models = await completeList(models, modelsUrlStates)
+    if (completeList) {
+      const completed = await completeList(models, modelsUrlStates)
+      if (completed.redirectBlocked) return blockedListing(completed, isLocal, protocols)
+      models = completed.models
+    }
     const catalog = await catalogRead
     return {
       outcome: 'ok',
@@ -2156,40 +2131,19 @@ export async function fetchProviderModels(
     }
   }
 
-  if (refusal) {
-    return {
-      outcome: refusal.errorKind === 'region_blocked' ? 'error' : 'auth_error',
-      errorKind: refusal.errorKind,
-      isLocal,
-      latencyMs: refusal.latencyMs,
-      models: [],
-      httpStatus: refusal.httpStatus ?? null,
-      message: refusal.error ?? null,
-      ...protocolsField,
-    }
-  }
-
-  if (anyNetworkFailed) {
-    return {
-      outcome: 'unreachable',
-      errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
-      isLocal,
-      latencyMs: firstError?.latencyMs ?? null,
-      models: [],
-      httpStatus: null,
-      message: firstError?.error ?? null,
-      ...protocolsField,
-    }
-  }
-
-  return {
-    outcome: anyNoModelsOnly ? 'no_models_endpoint' : 'error',
-    errorKind: firstError?.errorKind ?? 'error',
+  return resolveProbeFailureResult({
     isLocal,
-    latencyMs: firstError?.latencyMs ?? null,
     models: [],
-    httpStatus: firstError?.httpStatus ?? null,
-    message: firstError?.error ?? null,
+    abortive,
+    firstAuthInvalid,
+    refusal,
+    anyNetworkFailed,
+    firstNetworkError,
+    primary: firstError,
+    noModelsOutcome: anyNoModelsOnly,
+    defaultErrorKind: 'error',
+    defaultHttpStatus: null,
+    defaultMessage: null,
     ...protocolsField,
-  }
+  })
 }

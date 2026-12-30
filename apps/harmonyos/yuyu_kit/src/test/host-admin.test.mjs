@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  antigravityAutoCompactThreshold,
   appendLiveLoad,
+  compactionLabelKey,
   compareSemver,
   computerUseShortcutDisplayText,
   computerUseShortcutKeys,
@@ -24,6 +26,7 @@ import {
   hostFolderParent,
   hostFolderShortcuts,
   hostMemoryLevel,
+  hostSupportsAgyAutoCompact,
   hostVerboseHoursLeft,
   isCloudflareToken,
   isHostVerboseActive,
@@ -437,4 +440,58 @@ test('expiry follows plan limits even when turned off, but is absent on older co
     assert.equal(isNotificationKindEnabled(copy, 'subscriptionExpiry'), value);
     assert.equal(isNotificationKindEnabled(copy, 'planLimits'), true);
   }
+});
+
+test('Antigravity auto-compact threshold defaults, version gate, and compaction label key', () => {
+  assert.equal(antigravityAutoCompactThreshold(undefined), 85);
+  assert.equal(antigravityAutoCompactThreshold({}), 85);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: {} } }), 85);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: false } } }), null);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: 70 } } }), 70);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: 10 } } }), 10);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: 100 } } }), 100);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: 9 } } }), 85);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: 101 } } }), 85);
+  assert.equal(antigravityAutoCompactThreshold({ agents: { antigravity: { autoCompactThreshold: 75.5 } } }), 85);
+
+  // Version gate for 0.1.109+, 0.0.0 dev builds, unknown/non-semver, older versions, and field-present override.
+  assert.equal(hostSupportsAgyAutoCompact('0.1.109'), true);
+  assert.equal(hostSupportsAgyAutoCompact('v0.1.109'), true);
+  assert.equal(hostSupportsAgyAutoCompact('0.1.110'), true);
+  assert.equal(hostSupportsAgyAutoCompact('0.2.0'), true);
+  assert.equal(hostSupportsAgyAutoCompact('1.0.0'), true);
+  assert.equal(hostSupportsAgyAutoCompact('0.0.0'), true);
+  assert.equal(hostSupportsAgyAutoCompact('0.0.0-dev'), true);
+  assert.equal(hostSupportsAgyAutoCompact(undefined), true);
+  assert.equal(hostSupportsAgyAutoCompact(''), true);
+  assert.equal(hostSupportsAgyAutoCompact('0.1.108'), false);
+  assert.equal(hostSupportsAgyAutoCompact('v0.1.108'), false);
+  assert.equal(hostSupportsAgyAutoCompact('0.1.109-rc.1'), false);
+  assert.equal(hostSupportsAgyAutoCompact('0.1.24'), false);
+  assert.equal(hostSupportsAgyAutoCompact('0.0.99'), false);
+  assert.equal(
+    hostSupportsAgyAutoCompact('0.1.108', { agents: { antigravity: { autoCompactThreshold: false } } }),
+    true,
+  );
+  assert.equal(
+    hostSupportsAgyAutoCompact('0.1.108', { agents: { antigravity: { autoCompactThreshold: 80 } } }),
+    true,
+  );
+
+  // Compaction label key selection across triggers and statuses.
+  assert.equal(compactionLabelKey('in_progress', 'idle'), 'inProgressIdle');
+  assert.equal(compactionLabelKey('completed', 'idle'), 'completedIdle');
+  assert.equal(compactionLabelKey('failed', 'idle'), 'failedIdle');
+  assert.equal(compactionLabelKey('cancelled', 'idle'), 'cancelledIdle');
+  assert.equal(compactionLabelKey('in_progress', 'threshold'), 'inProgressThreshold');
+  assert.equal(compactionLabelKey('completed', 'threshold'), 'completedThreshold');
+  assert.equal(compactionLabelKey('failed', 'threshold'), 'failedThreshold');
+  assert.equal(compactionLabelKey('cancelled', 'threshold'), 'cancelledThreshold');
+  assert.equal(compactionLabelKey('completed', 'user'), 'completedByUser');
+  assert.equal(compactionLabelKey('in_progress', 'user'), 'inProgress');
+  assert.equal(compactionLabelKey('failed', 'user'), 'failed');
+  assert.equal(compactionLabelKey('cancelled', 'user'), 'cancelled');
+  assert.equal(compactionLabelKey('completed', undefined), 'completed');
+  assert.equal(compactionLabelKey('completed', 'future_trigger'), 'completed');
+  assert.equal(compactionLabelKey('in_progress', 'future_trigger'), 'inProgress');
 });

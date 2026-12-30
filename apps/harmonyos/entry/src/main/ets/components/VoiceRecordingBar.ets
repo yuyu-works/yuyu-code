@@ -3,7 +3,7 @@ import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/E
 import { backSteps } from '../state/BackSteps';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, SecurityLockSnapshot } from '../state/SecurityLockStore';
 import { createVoiceEngine, requestMicrophone, supportsVoiceInput } from '../state/SystemVoiceInput';
-import { VoiceDraft, VoiceInputController, VoiceIssue, VoicePhase } from '../state/VoiceInputController';
+import { KeepVoice, VoiceDraft, VoiceInputController, VoiceIssue, VoicePhase } from '../state/VoiceInputController';
 import type { ThemePalette } from '../theme/Palette';
 import { VOLCENGINE_SELECTED, voiceVault } from '../state/VoiceVault';
 import { VolcengineVoiceInput } from '../state/VolcengineVoiceInput';
@@ -68,11 +68,14 @@ export struct VoiceErrorBanner {
 export struct VoiceRecordingBar {
   @Prop palette: ThemePalette;
   @Prop language: string;
-  @Prop @Watch('cancel') target: string;
+  @Prop @Watch('leave') target: string;
+  @Prop @Watch('connectionChanged') connected: boolean = true;
+  keepVoice?: KeepVoice;
   @Prop original: VoiceDraft;
   @Prop canSendDirectly: boolean = false;
   guardSend?: () => () => boolean;
   onDirectSend?: (text: string) => void;
+  onLeaveReady?: (leave: () => void) => void;
   onReady: (cancel: () => void) => void = () => {};
   onCloudFailure?: (message: string) => void;
   onFailure?: (issue: VoiceIssue) => void;
@@ -105,6 +108,9 @@ export struct VoiceRecordingBar {
       AppStorage.get<boolean>(APP_INACTIVE_PRIVACY_KEY) === false &&
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
     draft: (): VoiceDraft => this.draft(),
+    interrupted: (original: VoiceDraft, text: string): void => {
+      this.keepVoice?.(original, text);
+    },
     insert: (text: string, caret: number): void => {
       this.insert(text, caret);
       const target = this.original.target;
@@ -187,9 +193,10 @@ export struct VoiceRecordingBar {
       this.onClose();
       return;
     }
-    this.unwatchCover = backSteps.watchCover((): void => this.cancel());
-    this.backStep = backSteps.open((): void => this.cancel(), false, false);
+    this.unwatchCover = backSteps.watchCover((): void => this.leave());
+    this.backStep = backSteps.open((): void => this.leave(), false, false);
     this.onReady((): void => this.cancel());
+    this.onLeaveReady?.((): void => this.leave());
     void this.controller.start(this.original);
   }
 
@@ -213,13 +220,21 @@ export struct VoiceRecordingBar {
     else if (this.inactive) this.controller.interrupt('inactive');
   }
 
+  connectionChanged(): void {
+    if (!this.connected) this.leave();
+  }
+
+  leave(): void {
+    this.controller.interrupt('leave');
+  }
+
   cancel(): void {
     this.controller.cancel();
   }
 
   aboutToDisappear(): void {
     this.stopWatching();
-    this.cancel();
+    this.leave();
   }
 
   private canFinishAndSend(): boolean {
@@ -280,7 +295,7 @@ export struct VoiceRecordingBar {
     .width('100%')
     .padding({ left: 8, right: 8, bottom: 8 })
     .onVisibleAreaChange([0], (visible: boolean): void => {
-      if (!visible) this.cancel();
+      if (!visible) this.leave();
     });
   }
 }

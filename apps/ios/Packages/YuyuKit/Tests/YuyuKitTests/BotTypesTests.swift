@@ -1061,6 +1061,18 @@ import Testing
     #expect(fileContent.size == 4300)
   }
 
+  @Test func grantEditIncludesItsSnapshotOutsideTheChanges() async throws {
+    let base: [BotGrant] = [.ssh(serverId: "a", name: nil, level: .exec)]
+    let expected = try JSONValue(encoding: base)
+    let channel = RecordingChannel { method, params in
+      #expect(method == "bots.update")
+      #expect(params["baseGrants"] == expected)
+      #expect(params["changes"] == .object(["grants": .array([])]))
+      return try JSONValue(encoding: BotView(id: "bot", name: "QA", handle: "qa"))
+    }
+    _ = try await HostClient(channel: channel).updateBot("bot", changes: BotChanges(grants: []), baseGrants: base)
+  }
+
   @Test func crudTargetsAndWorkspaceRpcsEncodeContractAndDegradeGracefully() async throws {
     let createdBot = BotView(id: "bot-new", name: "QA Bot", handle: "qa")
     let updatedBot = BotView(id: "bot-new", name: "QA Lead", handle: "qa", paused: true)
@@ -1082,6 +1094,7 @@ import Testing
         return try JSONValue(encoding: createdBot)
       case "bots.update":
         #expect(params["botId"]?.stringValue == "bot-new")
+        #expect(params["baseGrants"] == nil)
         #expect(params["changes"]?["name"]?.stringValue == "QA Lead")
         #expect(params["changes"]?["paused"]?.boolValue == true)
         return try JSONValue(encoding: updatedBot)

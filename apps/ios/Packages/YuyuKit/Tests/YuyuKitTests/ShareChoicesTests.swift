@@ -286,4 +286,154 @@ import Testing
     let removedProject = ShareChoices(hosts: [(mac, ([], [], agents, [:]), false)], previous: previous)
     #expect(removedProject.host(mac.id)?.projectAgents == [:])
   }
+
+  @Test func excludesArchivedShareProjectsAndPreservesLegacyPinOrder() throws {
+    var first = try project("/first", name: "First")
+    first.pinnedAt = 2
+    var second = try project("/second", name: "Second")
+    second.pinnedAt = 1
+    var archived = try project("/archived", name: "Archived")
+    archived.pinnedAt = 0
+    archived.archivedAt = 10
+    let host = ShareChoices.Host(
+      info: mac, projects: [archived, second, first],
+      noProject: NoProject(pinnedProjectOrder: [first.path, archived.path, second.path]))
+    #expect(host.projects.map(\.path) == [first.path, second.path])
+
+    // Older writers could keep archived projects in the extension's snapshot.
+    var legacy = ShareChoices(hosts: [host], sessions: [])
+    legacy.hosts[0].projects = [first, archived, second]
+    let data = try JSONEncoder().encode(legacy)
+    let decoded = try JSONDecoder().decode(ShareChoices.self, from: data)
+    #expect(decoded.online.orderedProjects().map(\.project.path) == [first.path, second.path])
+  }
+
+  @Test func ordersPinnedProjectsBeforeRecentAndDropsMissingFolders() throws {
+    func makeProject(
+      _ path: String, name: String, openedAt: Double, pinnedAt: Double? = nil, missing: Bool = false
+    ) throws -> Project {
+      var json: JSONObject = [
+        "path": .string(path),
+        "name": .string(name),
+        "missing": .bool(missing),
+        "lastOpenedAt": .double(openedAt),
+      ]
+      if let pinnedAt { json["pinnedAt"] = .double(pinnedAt) }
+      return try JSONValue.object(json).decode(as: Project.self)
+    }
+
+    let pinnedSecond = try makeProject("/work/pinned-b", name: "Pinned B", openedAt: 10, pinnedAt: 2)
+    let pinnedFirst = try makeProject("/work/pinned-a", name: "Pinned A", openedAt: 20, pinnedAt: 1)
+    let recent = try makeProject("/work/recent", name: "Recent", openedAt: 500)
+    let older = try makeProject("/work/older", name: "Older", openedAt: 100)
+    let missingPinned = try makeProject("/work/gone", name: "Gone", openedAt: 999, pinnedAt: 0, missing: true)
+
+    let defaultOrder = ShareChoices.Host(
+      info: mac, projects: [older, pinnedSecond, recent, missingPinned, pinnedFirst])
+    #expect(
+      defaultOrder.projects.map(\.path) == [pinnedFirst.path, pinnedSecond.path, recent.path, older.path])
+
+    let customOrder = ShareChoices(
+      hosts: [
+        (
+          mac,
+          (
+            [older, pinnedFirst, recent, missingPinned, pinnedSecond],
+            [],
+            agents,
+            nil,
+            [:],
+            NoProject(pinnedProjectOrder: [pinnedSecond.path, pinnedFirst.path])
+          ),
+          false
+        )
+      ],
+      previous: nil,
+      accountId: nil)
+    #expect(
+      customOrder.host(mac.id)?.projects.map(\.path)
+        == [pinnedSecond.path, pinnedFirst.path, recent.path, older.path])
+  }
+
+  @Test func orderedProjectsPutsOlderPinnedProjectFirstOnSingleHost() throws {
+    func makeProject(_ path: String, name: String, openedAt: Double, pinnedAt: Double? = nil) throws -> Project {
+      var json: JSONObject = [
+        "path": .string(path),
+        "name": .string(name),
+        "missing": false,
+        "lastOpenedAt": .double(openedAt),
+      ]
+      if let pinnedAt { json["pinnedAt"] = .double(pinnedAt) }
+      return try JSONValue.object(json).decode(as: Project.self)
+    }
+
+    let pinnedOld = try makeProject("/work/pinned", name: "Pinned", openedAt: 100, pinnedAt: 1)
+    let recent1 = try makeProject("/work/recent-1", name: "Recent 1", openedAt: 500)
+    let recent2 = try makeProject("/work/recent-2", name: "Recent 2", openedAt: 400)
+    let recent3 = try makeProject("/work/recent-3", name: "Recent 3", openedAt: 300)
+
+    let choices = ShareChoices(
+      hosts: [(mac, ([recent2, pinnedOld, recent3, recent1], [], agents, nil, [:], nil), false)],
+      previous: nil,
+      accountId: nil)
+    let ordered = choices.online.orderedProjects()
+    #expect(ordered.map(\.project.path) == [pinnedOld.path, recent1.path, recent2.path, recent3.path])
+    #expect(ordered.first?.project.path == pinnedOld.path)
+  }
+
+  @Test func orderedProjectsKeepsHostPinOrderBeforeCrossHostRecents() throws {
+    func makeProject(_ path: String, name: String, openedAt: Double, pinnedAt: Double? = nil) throws -> Project {
+      var json: JSONObject = [
+        "path": .string(path),
+        "name": .string(name),
+        "missing": false,
+        "lastOpenedAt": .double(openedAt),
+      ]
+      if let pinnedAt { json["pinnedAt"] = .double(pinnedAt) }
+      return try JSONValue.object(json).decode(as: Project.self)
+    }
+
+    let macPinA = try makeProject("/mac/pin-a", name: "Mac Pin A", openedAt: 20, pinnedAt: 1)
+    let macPinB = try makeProject("/mac/pin-b", name: "Mac Pin B", openedAt: 10, pinnedAt: 2)
+    let macMid = try makeProject("/mac/recent-mid", name: "Mac Mid", openedAt: 400)
+    let macOld = try makeProject("/mac/recent-old", name: "Mac Old", openedAt: 150)
+
+    let boxPin = try makeProject("/box/pin", name: "Box Pin", openedAt: 5, pinnedAt: 1)
+    let boxTop = try makeProject("/box/recent-top", name: "Box Top", openedAt: 900)
+    let boxLow = try makeProject("/box/recent-low", name: "Box Low", openedAt: 250)
+
+    let choices = ShareChoices(
+      hosts: [
+        (
+          mac,
+          (
+            [macOld, macPinA, macMid, macPinB],
+            [],
+            agents,
+            nil,
+            [:],
+            NoProject(pinnedProjectOrder: [macPinB.path, macPinA.path])
+          ),
+          false
+        ),
+        (
+          box,
+          ([boxLow, boxPin, boxTop], [], agents, nil, [:], nil),
+          false
+        ),
+      ],
+      previous: nil,
+      accountId: nil)
+    let ordered = choices.online.orderedProjects()
+    #expect(
+      ordered.map { "\($0.host.id):\($0.project.path)" } == [
+        "mac:/mac/pin-b",
+        "mac:/mac/pin-a",
+        "box:/box/pin",
+        "box:/box/recent-top",
+        "mac:/mac/recent-mid",
+        "box:/box/recent-low",
+        "mac:/mac/recent-old",
+      ])
+  }
 }

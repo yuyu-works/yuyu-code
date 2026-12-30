@@ -952,4 +952,70 @@ class HostRemoteFilesTest {
             ModelJson.decodeFromString<HostFsWriteResult>("""{"version":"abc123"}""")
         }
     }
+
+    // ------------------------------------------------------------------------
+    // Issue #2435: file.archive sends archiveName, handles not_found, prefers archiveName
+    // ------------------------------------------------------------------------
+
+    @Test
+    fun `archiveFiles sends archiveName and prefers archiveName in granted responses`() = runTest {
+        val zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00)
+        val channel = RecordingHostChannel { method, _ ->
+            assertEquals("file.archive", method)
+            buildJsonObject {
+                put("kind", "granted")
+                put("archiveName", "sanitized-folder.zip")
+                put("filename", "legacy-ignored.zip")
+                put("entryCount", 3)
+                put("bytes", encodedBytesObject(zipBytes))
+            }
+        }
+        val client = HostClient(channel)
+
+        val result = client.archiveFiles(
+            paths = listOf("src/my folder"),
+            projectPath = "/workspace/repo",
+            filename = "  my folder.zip  ",
+        )
+
+        assertEquals(1, channel.requests.size)
+        val (_, params) = channel.requests.single()
+        assertEquals("my folder.zip", params.str("archiveName"))
+        assertFalse("filename" in params, "request must send archiveName, not filename")
+        assertEquals("/workspace/repo", params.str("projectPath"))
+        assertEquals("sanitized-folder.zip", result.filename)
+        assertArrayEquals(zipBytes, result.bytes)
+
+        // Blank filename is omitted from request; fallback falls back cleanly when archiveName absent.
+        val blankChannel = RecordingHostChannel { _, _ ->
+            buildJsonObject {
+                put("kind", "granted")
+                put("bytes", encodedBytesObject(zipBytes))
+            }
+        }
+        val fallback = HostClient(blankChannel).archiveFiles(paths = listOf("/tmp/dir"), filename = "   ")
+        assertFalse("archiveName" in blankChannel.requests.single().second)
+        assertEquals("archive.zip", fallback.filename)
+    }
+
+    @Test
+    fun `archiveFiles maps kind not_found and forbidden instead of malformed response`() = runTest {
+        val emptyDirClient = HostClient(
+            RecordingHostChannel { _, _ -> buildJsonObject { put("kind", "not_found") } },
+        )
+        val notFound = runCatching {
+            emptyDirClient.archiveFiles(paths = listOf("empty-dir"), projectPath = "/repo", filename = "empty-dir.zip")
+        }.exceptionOrNull() as? HostRpcException
+        assertEquals("not_found", notFound?.code)
+        assertEquals(HostRpcException.REASON_FILE_NOT_FOUND, notFound?.reason)
+
+        val forbiddenClient = HostClient(
+            RecordingHostChannel { _, _ -> buildJsonObject { put("kind", "forbidden") } },
+        )
+        val forbidden = runCatching {
+            forbiddenClient.archiveFiles(paths = listOf("/root/secret"))
+        }.exceptionOrNull() as? HostRpcException
+        assertEquals("forbidden", forbidden?.code)
+        assertEquals(HostRpcException.REASON_FILE_ACCESS_DENIED, forbidden?.reason)
+    }
 }

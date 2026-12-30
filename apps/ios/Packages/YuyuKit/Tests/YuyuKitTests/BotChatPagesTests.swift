@@ -184,4 +184,93 @@ import Testing
     cache.apply(.botChanged(bot))
     #expect(cache.bots["b"]?.chatCursor(archived: false) == fresh)
   }
+
+  @MainActor private final class LoaderState {
+    var cache = HostCache()
+    var calls = 0
+  }
+
+  @MainActor @Test func retriesWhenBotChangesDuringAPageLoadAndCapsAtTenRequests() async throws {
+    let state = LoaderState()
+    let initial = try window()
+    state.cache.apply(.botChanged(initial))
+    var shifted = initial
+    shifted.chats = (3...52).map { chat("o", $0) } + (2...21).map { chat("a", $0) }
+    shifted.defaultChatId = "o52"
+    shifted.updatedAt = 200
+    shifted.chatPage?.open.total = 52
+    shifted.chatPage?.open.before = BotChatPage.Cursor(at: 3, id: "o3")
+
+    try await BotChatPageLoader.load(
+      archived: false,
+      liveBot: { state.cache.bots["b"] },
+      taken: { state.cache.botChatsTaken },
+      fetch: { _, before in
+        state.calls += 1
+        if state.calls == 1 {
+          // Host pushes a newer Bot state while page 1 is in flight.
+          state.cache.apply(.botChanged(shifted))
+          return BotChatsResult(chats: [chat("o", 1)], before: nil)
+        }
+        // The rows already loaded reach o2, so the new window keeps it and asks from there.
+        #expect(before == BotChatPage.Cursor(at: 2, id: "o2"))
+        return BotChatsResult(chats: [chat("o", 1)], before: nil)
+      },
+      append: { result, botId, before, askedAt in
+        state.cache.appendBotChats(result, to: botId, archived: false, before: before, askedAt: askedAt)
+      }
+    )
+
+    #expect(state.calls == 2)
+    let loaded = try #require(state.cache.bots["b"])
+    #expect(loaded.openChatCount == 52)
+    #expect(loaded.chatCursor(archived: false) == nil)
+    #expect(loaded.chat(id: "o1") != nil)
+    #expect(loaded.chat(id: "o2") != nil)
+
+    // A continuously changing Bot stops at the 10-request cap without throwing.
+    let moving = LoaderState()
+    moving.cache.apply(.botChanged(initial))
+    try await BotChatPageLoader.load(
+      archived: false,
+      liveBot: { moving.cache.bots["b"] },
+      taken: { moving.cache.botChatsTaken },
+      fetch: { _, _ in
+        moving.calls += 1
+        var next = initial
+        next.updatedAt = Double(100 + moving.calls)
+        moving.cache.apply(.botChanged(next))
+        return BotChatsResult(chats: [chat("o", 1)], before: nil)
+      },
+      append: { result, botId, before, askedAt in
+        moving.cache.appendBotChats(result, to: botId, archived: false, before: before, askedAt: askedAt)
+      }
+    )
+    #expect(moving.calls == BotChatPageLoader.maxPages)
+  }
+
+  @MainActor @Test func throwsWhenAPageIsRejectedWithoutAnyBotChange() async throws {
+    let state = LoaderState()
+    let initial = try window()
+    state.cache.apply(.botChanged(initial))
+
+    do {
+      try await BotChatPageLoader.load(
+        archived: false,
+        liveBot: { state.cache.bots["b"] },
+        taken: { state.cache.botChatsTaken },
+        fetch: { _, _ in
+          state.calls += 1
+          return BotChatsResult(chats: [], before: nil)
+        },
+        append: { result, botId, before, askedAt in
+          state.cache.appendBotChats(result, to: botId, archived: false, before: before, askedAt: askedAt)
+        }
+      )
+      Issue.record("Expected corrupt page error when botChatsTaken did not change")
+    } catch let error as CocoaError {
+      #expect(error.code == .coderReadCorrupt)
+    }
+    #expect(state.calls == 1)
+  }
 }

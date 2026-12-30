@@ -25,7 +25,7 @@ extension PendingShare {
 public struct ShareChoices: Codable, Hashable, Sendable {
   public struct Host: Codable, Hashable, Sendable, Identifiable {
     public var info: HostInfo
-    /// The latest opened first, without the folders that are gone.
+    /// Active projects in pin and recency order.
     public var projects: [Project]
     /// The agents New session offers on it, in its order; absent in a file written before them.
     public var agents: [Agent]?
@@ -40,10 +40,11 @@ public struct ShareChoices: Codable, Hashable, Sendable {
 
     public init(
       info: HostInfo, projects: [Project], agents: [Agent]? = nil, offline: Bool = false,
-      projectAgents: [String: String]? = nil
+      projectAgents: [String: String]? = nil, noProject: NoProject? = nil
     ) {
       self.info = info
-      self.projects = projects.filter { !$0.missing }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+      self.projects = HomeProjectGrouping.newSessionProjects(
+        projects.filter(\.isShareDestination), noProject: noProject)
       self.agents = agents
       self.offline = offline
       self.projectAgents = projectAgents
@@ -269,7 +270,30 @@ public struct ShareChoices: Codable, Hashable, Sendable {
   public init(
     hosts: [(
       info: HostInfo,
-      lists: (projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?, projectAgents: [String: String])?,
+      lists: (
+        projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?, projectAgents: [String: String]
+      )?,
+      offline: Bool
+    )],
+    previous: ShareChoices?, accountId: String?
+  ) {
+    self.init(
+      hosts: hosts.map { host in
+        (
+          host.info,
+          host.lists.map { ($0.projects, $0.sessions, $0.agents, $0.bots, $0.projectAgents, nil) },
+          host.offline
+        )
+      }, previous: previous, accountId: accountId)
+  }
+
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (
+        projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?,
+        projectAgents: [String: String], noProject: NoProject?
+      )?,
       offline: Bool
     )],
     previous: ShareChoices?, accountId: String?
@@ -286,7 +310,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
         listed.append(
           Host(
             info: info, projects: lists.projects, agents: lists.agents, offline: offline,
-            projectAgents: projectAgents))
+            projectAgents: projectAgents, noProject: lists.noProject))
         sessions += lists.sessions
         if let hostBots = lists.bots {
           bots += hostBots.map { bot in
@@ -365,6 +389,25 @@ public struct ShareChoices: Codable, Hashable, Sendable {
 
   public func host(_ id: String) -> Host? { hosts.first { $0.id == id } }
 
+  /// Projects across all hosts with pinned projects first (keeping each host's pin order and
+  /// `hosts` order across computers), followed by unpinned projects sorted by `lastOpenedAt` descending.
+  public func orderedProjects() -> [(host: Host, project: Project)] {
+    var pinned: [(host: Host, project: Project)] = []
+    var unpinned: [(host: Host, project: Project)] = []
+    for host in hosts {
+      // Decoded snapshots from older writers bypass Host.init.
+      for project in host.projects where project.isShareDestination {
+        if project.pinnedAt != nil {
+          pinned.append((host: host, project: project))
+        } else {
+          unpinned.append((host: host, project: project))
+        }
+      }
+    }
+    unpinned.sort { $0.project.lastOpenedAt > $1.project.lastOpenedAt }
+    return pinned + unpinned
+  }
+
   /// Bots ordered with the Personal Agent first, preserving relative order of the rest.
   public var orderedBots: [Bot] {
     Self.sortBots(bots ?? [])
@@ -401,4 +444,8 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     let others = bots.filter { !$0.isPersonal }
     return personal + others
   }
+}
+
+private extension Project {
+  var isShareDestination: Bool { !missing && archivedAt == nil }
 }

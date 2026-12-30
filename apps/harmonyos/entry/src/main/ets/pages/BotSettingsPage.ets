@@ -9,20 +9,22 @@
 
 import { accountSession } from '../state/AccountState';
 import { showAppAlert } from '../state/AppAlert';
+import { HostCallError } from '../state/HostSessions';
 import { securityLock } from '../state/SecurityLockStore';
 import {
+  chatLevelFollowAgentText,
   fullAccessVerifyPrompt,
   reconfirmFullChatLevelMessage,
   sshExecutionAction,
   sshExecutionMessage,
   sshExecutionTarget,
+  botHandleCannotBeClearedText,
   sshServerChangedText,
 } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   allBotChats,
-  BOT_DEFAULT_CHAT_LEVEL,
   BOT_GRANT_LEVELS,
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTING_MAX_SPECIALTIES,
@@ -209,6 +211,10 @@ export struct BotSettingsPage {
   @State handleDraft: string = '';
   @State descDraft: string = '';
   @State savingIdentity: boolean = false;
+  private identityBaseName?: string;
+  private identityBaseHandle?: string;
+  private identityBaseDesc?: string;
+  private identitySaveGen: number = 0;
 
   @State roleEditorOpen: boolean = false;
   @State roleEditMode: boolean = false;
@@ -274,9 +280,19 @@ export struct BotSettingsPage {
   // A native alert can disappear with its page without delivering a button event.
   private cancelSshConfirmation?: () => void;
 
+  private clearIdentityBase(): void {
+    this.identityBaseName = undefined;
+    this.identityBaseHandle = undefined;
+    this.identityBaseDesc = undefined;
+  }
+
   private cancelPendingConfirmation(): void {
     this.cancelSshConfirmation?.();
     this.cancelSshConfirmation = undefined;
+    this.identitySaveGen++;
+    this.identitySheetOpen = false;
+    this.savingIdentity = false;
+    this.clearIdentityBase();
   }
 
   aboutToDisappear(): void {
@@ -445,9 +461,59 @@ export struct BotSettingsPage {
   }
 
   private syncIdentityDrafts(b: BotView): void {
-    this.nameDraft = b.name;
-    this.handleDraft = b.handle;
-    this.descDraft = b.description;
+    const name = b.name ?? '';
+    const handle = b.handle ?? '';
+    const desc = b.description ?? '';
+    this.nameDraft = name;
+    this.handleDraft = handle;
+    this.descDraft = desc;
+    this.identityBaseName = name.trim();
+    this.identityBaseHandle = sanitizeBotHandleInput(handle);
+    this.identityBaseDesc = desc.trim();
+  }
+
+  private buildIdentityChanges(b: BotView): BotChanges | undefined {
+    const trimmedName = (this.nameDraft ?? '').trim();
+    if (trimmedName.length === 0) return undefined;
+    const changes: BotChanges = {};
+    let changed = false;
+    const currentName = (b.name ?? '').trim();
+    const baseName = this.identityBaseName ?? currentName;
+    if (trimmedName !== baseName && trimmedName !== currentName) {
+      changes.name = trimmedName;
+      changed = true;
+    }
+    const cleanHandle = sanitizeBotHandleInput(this.handleDraft ?? '');
+    const currentHandle = sanitizeBotHandleInput(b.handle ?? '');
+    const baseHandle = this.identityBaseHandle ?? currentHandle;
+    if (cleanHandle.length > 0 && cleanHandle !== baseHandle && cleanHandle !== currentHandle) {
+      changes.handle = cleanHandle;
+      changed = true;
+    }
+    const trimmedDesc = (this.descDraft ?? '').trim();
+    const currentDesc = (b.description ?? '').trim();
+    const baseDesc = this.identityBaseDesc ?? currentDesc;
+    if (trimmedDesc !== baseDesc && trimmedDesc !== currentDesc) {
+      changes.description = trimmedDesc;
+      changed = true;
+    }
+    return changed ? changes : undefined;
+  }
+
+  private handleCleared(b?: BotView): boolean {
+    const live = b ?? this.bot();
+    if (live === undefined) return false;
+    const currentHandle = sanitizeBotHandleInput(live.handle ?? '');
+    const baseHandle = this.identityBaseHandle ?? currentHandle;
+    const cleanHandle = sanitizeBotHandleInput(this.handleDraft ?? '');
+    return (baseHandle.length > 0 || currentHandle.length > 0) && cleanHandle.length === 0;
+  }
+
+  private canSaveIdentity(): boolean {
+    if (this.nameDraft.trim().length === 0 || this.savingIdentity || !this.online()) return false;
+    const b = this.bot();
+    if (b !== undefined && this.handleCleared(b) && this.buildIdentityChanges(b) === undefined) return false;
+    return true;
   }
 
   private personalCopy(): YuyuPersonalAgentCopy {
@@ -575,6 +641,7 @@ export struct BotSettingsPage {
         if (changes.grants !== undefined || changes.chatLevel !== undefined) {
           // Earlier actions may have replaced the grants while this edit waited its turn.
           const grants = effectiveBotGrants(latest);
+          if (changes.grants !== undefined) changes.baseGrants = grants;
           const before = JSON.stringify(grants);
           const name = latest.name;
           const home = this.hostName();
@@ -646,6 +713,12 @@ export struct BotSettingsPage {
         if (editsGrants) this.savingGrants = true;
         try {
           await store.updateBot(hostId, botId, changes, canSend);
+        } catch (error) {
+          if (editsGrants && error instanceof HostCallError && error.code === 'conflict') {
+            throw new Error(lang === 'zh-CN' ? 'Bot 授权已更改，请刷新后重试。' :
+              'Bot access changed. Refresh and try again.');
+          }
+          throw error as Error;
         } finally {
           if (editsGrants) this.savingGrants = false;
         }
@@ -656,21 +729,33 @@ export struct BotSettingsPage {
   private async saveIdentity(): Promise<void> {
     const b = this.bot();
     if (b === undefined || !this.online() || this.savingIdentity) return;
-    const trimmedName = this.nameDraft.trim();
-    if (trimmedName.length === 0) return;
+    if (this.nameDraft.trim().length === 0) return;
+    const changes = this.buildIdentityChanges(b);
+    if (changes === undefined) {
+      if (this.handleCleared(b)) return;
+      this.identitySheetOpen = false;
+      this.clearIdentityBase();
+      return;
+    }
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const saveGen = ++this.identitySaveGen;
     this.savingIdentity = true;
     try {
-      await this.store.updateBot(this.hostId, this.botId, {
-        name: trimmedName,
-        handle: sanitizeBotHandleInput(this.handleDraft),
-        description: this.descDraft.trim(),
-      });
-      this.identitySheetOpen = false;
-      this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+      await this.store.updateBot(hostId, botId, changes);
+      if (!this.closed && saveGen === this.identitySaveGen && this.hostId === hostId && this.botId === botId) {
+        this.identitySheetOpen = false;
+        this.clearIdentityBase();
+        this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
+      }
     } catch (error) {
-      this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
+      if (!this.closed && saveGen === this.identitySaveGen) {
+        this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
+      }
     } finally {
-      this.savingIdentity = false;
+      if (saveGen === this.identitySaveGen) {
+        this.savingIdentity = false;
+      }
     }
   }
 
@@ -754,8 +839,8 @@ export struct BotSettingsPage {
     return this.bot()?.effort ?? '';
   }
 
-  private currentChatLevel(): BotGrantLevel {
-    return this.bot()?.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL;
+  private currentChatLevel(): BotGrantLevel | '' {
+    return this.bot()?.chatLevel ?? '';
   }
 
   private currentBotName(): string {
@@ -1610,6 +1695,9 @@ export struct BotSettingsPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.savingIdentity) this.identitySheetOpen = false; });
           }
           .width('100%')
@@ -1635,14 +1723,22 @@ export struct BotSettingsPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
-                .height(38)
-                .padding(0)
+                .constraintSize({ minHeight: 38 })
+                .padding({ top: 6, bottom: 6 })
                 .onChange((v: string): void => { this.handleDraft = sanitizeBotHandleInput(v); });
             }
             .width('100%')
             .padding({ left: 12, right: 12 })
             .backgroundColor(this.palette.subtle)
             .borderRadius(11);
+
+            if (this.handleCleared()) {
+              Text(botHandleCannotBeClearedText(this.lang()))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .width('100%')
+                .padding({ left: 4, right: 4 });
+            }
 
             TextInput({ text: this.descDraft, placeholder: botStrings(this.lang()).oneLineRolePlaceholder })
               .placeholderColor(this.palette.faint)
@@ -1679,7 +1775,8 @@ export struct BotSettingsPage {
               .height(42)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(12)
-              .enabled(this.nameDraft.trim().length > 0 && !this.savingIdentity && this.online())
+              .opacity(this.canSaveIdentity() ? 1 : 0.45)
+              .enabled(this.canSaveIdentity())
               .onClick((): void => { void this.saveIdentity(); });
             }
             .width('100%')
@@ -1713,6 +1810,9 @@ export struct BotSettingsPage {
           .borderRadius(18)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang()).close)
           .onClick((): void => { this.roleEditorOpen = false; });
 
           Text('ROLE.md')
@@ -1815,7 +1915,7 @@ export struct BotSettingsPage {
                 HostMarkdownText({
                   store: this.store,
                   hostId: this.hostId,
-                  blocks: parseMarkdown(this.currentRolePreviewMarkdown()),
+                  blocks: parseMarkdown(this.currentRolePreviewMarkdown(), { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.lang(),
                   textSizeIndex: this.store.textSizeIndex,
@@ -1865,6 +1965,9 @@ export struct BotSettingsPage {
             .height(30)
             .borderRadius(15)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -9, y: -9, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(botV2Strings(this.lang()).close)
             .onClick((): void => { if (!this.savingMemory) this.addMemoryOpen = false; });
           }
           .width('100%')
@@ -2377,11 +2480,22 @@ export struct BotSettingsPage {
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
         Column({ space: 8 }) {
-          Text(botV2Strings(this.lang()).defaultChatLevel)
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .width('100%');
+          Row({ space: 8 }) {
+            Text(botV2Strings(this.lang()).defaultChatLevel)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .layoutWeight(1);
+            if (this.currentChatLevel() === '') {
+              Text(chatLevelFollowAgentText(this.lang()))
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
           BotGrantLevelPicker({
             selected: this.currentChatLevel(),
             palette: this.palette,
@@ -3467,7 +3581,7 @@ export struct BotSettingsPage {
           isDark: this.isDark,
           onDismiss: (): void => { this.avatarPickerOpen = false; },
           onPickAvatar: (avatar: BotAvatar): void => {
-            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
+            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.crop?.x ?? ''}:${avatar.crop?.y ?? ''}:${avatar.crop?.scale ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
             void this.queueBotPatch(`avatar:${avatarKey}`, (): BotChanges => ({ avatar }));
           },
           onPhotoUploaded: (): void => {},

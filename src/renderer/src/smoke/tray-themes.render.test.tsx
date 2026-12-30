@@ -8,6 +8,7 @@ import type { ThemeComponentSource } from '@shared/theme-components/files'
 import type { InstalledTheme, ThemesState } from '@shared/themes'
 import type { TrayPanelApi, TrayWidgetItem } from '@shared/tray'
 import { showLanguage } from '@renderer/features/tray/i18n'
+import { Mark } from '@renderer/features/tray/mark'
 import { useTrayStore, type TrayController } from '@renderer/features/tray/store'
 import { followThemeParts, useThemeParts } from '@renderer/features/tray/theme-parts'
 import { TrayRoot } from '@renderer/features/tray/tray-panel'
@@ -75,6 +76,20 @@ afterEach(() => {
   open.mockReset()
   toggle.mockReset()
   readComponents.mockReset()
+})
+
+it('loads the selected account mark and the shared mark for a regional harness', async () => {
+  const { container, rerender } = render(<Mark agent="codex" size={18} dot={null} />)
+  await waitFor(() => expect(container.querySelector('svg path')).toBeTruthy())
+  const first = container.querySelector('svg')?.getAttribute('viewBox')
+  rerender(<Mark agent="qoder-cn" size={18} dot={null} />)
+  await waitFor(() => {
+    expect(container.querySelector('svg path')).toBeTruthy()
+    expect(container.querySelector('svg')?.getAttribute('viewBox')).not.toBe(first)
+  })
+  const shared = container.querySelector('svg')?.getAttribute('viewBox')
+  rerender(<Mark agent="qoder" size={18} dot={null} />)
+  expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe(shared)
 })
 
 it('takes no element a template may not hold, and keeps its own widget then', async () => {

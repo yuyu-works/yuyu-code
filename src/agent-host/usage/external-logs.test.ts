@@ -1,14 +1,34 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import { realpath as fsRealpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { UsageDb } from './db'
+import type { RealpathFn } from './locations'
 import { UsageManager } from './manager'
-import { estimateRowCost, type FileCursor, type ScanContext, type UsageRow } from './model'
-import { antigravityReader } from './readers/antigravity'
+import {
+  estimateRowCost,
+  QUARTER_MS,
+  type FileCursor,
+  type ScanContext,
+  type UsageRow,
+} from './model'
+import { AGY_EXTRA_HOMES_ENV, antigravityReader } from './readers/antigravity'
 import { claudeReader } from './readers/claude'
 import { grokReader } from './readers/grok'
 import { opencodeReader } from './readers/opencode'
@@ -258,6 +278,117 @@ describe('ZCode SQLite reader (#6414)', () => {
     expect(extraScan.rows).toHaveLength(1)
     expect(extraScan.rows[0]?.agentId).toBe('zcode')
   })
+
+  it('checks single-file custom sqlite paths on reimport before clearing zcode logs', async () => {
+    const root = tempDir('kettu-zcode-reimport-')
+    const home = path.join(root, 'home')
+    const defaultDb = path.join(home, '.zcode', 'cli', 'db', 'db.sqlite')
+    const extraDb = path.join(root, 'external', 'backup.sqlite')
+    const offlineDb = path.join(root, 'external', 'backup.sqlite.offline')
+    const at = Date.UTC(2026, 11, 18, 14, 0, 0)
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+
+    createZcodeDb(defaultDb, [
+      {
+        id: '01-default',
+        sessionId: 'sess-default',
+        modelId: 'gpt-5.4',
+        status: 'completed',
+        input: 1000,
+        output: 100,
+        providerTotal: 1100,
+        startedAt: at,
+        completedAt: at + 500,
+      },
+    ])
+    createZcodeDb(extraDb, [
+      {
+        id: '01-extra',
+        sessionId: 'sess-extra',
+        modelId: 'gpt-5.4',
+        status: 'completed',
+        input: 2000,
+        output: 200,
+        providerTotal: 2200,
+        startedAt: at,
+        completedAt: at + 500,
+      },
+    ])
+
+    const readers = [zcodeReader]
+    const store = new UsageStore({
+      file: path.join(root, 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      customLogPaths: { zcode: [extraDb] },
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    const zcodeInput = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'zcode')?.input ?? 0
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await zcodeInput()).toBe(3000)
+
+      // Custom sqlite file goes offline while default db gains a new record.
+      renameSync(extraDb, offlineDb)
+      createZcodeDb(defaultDb, [
+        {
+          id: '02-default',
+          sessionId: 'sess-default-2',
+          modelId: 'gpt-5.4',
+          status: 'completed',
+          input: 500,
+          output: 50,
+          providerTotal: 550,
+          startedAt: at + 1000,
+          completedAt: at + 1500,
+        },
+      ])
+      await manager.reimport('zcode')
+      expect(await zcodeInput()).toBe(3500)
+
+      // Reconnect custom sqlite file and drop the first default row to confirm clear + reimport.
+      renameSync(offlineDb, extraDb)
+      rmSync(defaultDb)
+      createZcodeDb(defaultDb, [
+        {
+          id: '02-default',
+          sessionId: 'sess-default-2',
+          modelId: 'gpt-5.4',
+          status: 'completed',
+          input: 500,
+          output: 50,
+          providerTotal: 550,
+          startedAt: at + 1000,
+          completedAt: at + 1500,
+        },
+      ])
+      await manager.reimport('zcode')
+      expect(await zcodeInput()).toBe(2500)
+    } finally {
+      await manager.close()
+    }
+  })
 })
 
 describe('multi-instance forAgent readers (opencode, pi, grok)', () => {
@@ -381,6 +512,781 @@ describe('multi-instance forAgent readers (opencode, pi, grok)', () => {
 })
 
 describe('Antigravity fallback & custom/third-party paths', () => {
+  function antigravityAccounts() {
+    const home = tempDir()
+    const work = { agentId: 'antigravity~work', home: path.join(home, 'work') } as const
+    const old = { agentId: 'antigravity~old', home: path.join(home, 'old') } as const
+    let added = [work, old]
+    const at = '2026-12-18T11:00:00.000Z'
+    const write = (dir: string, index: number, input: number, created = at) => {
+      const sid = `11111111-2222-3333-4444-55555555555${index}`
+      const brain = path.join(dir, '.gemini', 'antigravity-cli', 'brain')
+      const logs = path.join(brain, sid, '.system_generated', 'logs')
+      mkdirSync(logs, { recursive: true })
+      const file = path.join(logs, 'transcript.jsonl')
+      const step = {
+        created_at: created,
+        model: 'gemini-3-pro',
+        input_tokens: input,
+        output_tokens: 0,
+      }
+      writeFileSync(file, JSON.stringify(step) + '\n')
+      // An incremental scan would skip the same-size replacement.
+      utimesSync(file, new Date(at), new Date(at))
+    }
+    const readers = [antigravityReader]
+    const store = new UsageStore({
+      file: path.join(home, 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      addedAgents: added.map((a) => a.agentId),
+      platform: process.platform,
+      home,
+      env: async () => ({ [AGY_EXTRA_HOMES_ENV]: JSON.stringify(added) }),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    const inputs = async () => {
+      const totals = await store.totals(0, Date.parse(at) + 86_400_000, manager.sources('computer'))
+      return Object.fromEntries(totals.map((row) => [row.agentId, row.input]))
+    }
+    const removeOld = async () => {
+      added = [work]
+      await manager.syncAddedAgents([work.agentId], ['antigravity'])
+    }
+    return { home, work, old, at: Date.parse(at), write, store, manager, inputs, removeOld }
+  }
+
+  it('reimports current Antigravity accounts and keeps a removed account intact', async () => {
+    const { home, work, old, write, store, manager, inputs, removeOld } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(old.home, 3, 300)
+    try {
+      await store.ready
+      await manager.sync()
+      await removeOld()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200, [old.agentId]: 300 })
+      write(home, 1, 110)
+      write(work.home, 2, 220)
+      write(old.home, 3, 330)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 220, [old.agentId]: 300 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.each([0, 100])(
+    'counts removed Antigravity logs alongside %i tokens recorded for the default account',
+    async (input) => {
+      const { home, old, at, write, store, manager, inputs, removeOld } = antigravityAccounts()
+      write(old.home, 3, 300)
+      try {
+        await store.ready
+        if (input) {
+          mkdirSync(path.join(home, '.gemini', 'antigravity-cli', 'brain'), { recursive: true })
+          await store.write([
+            {
+              key: 'ob:main:turn-1:gemini-3-pro',
+              source: 'kettu',
+              agentId: 'antigravity',
+              sessionId: 'main',
+              project: null,
+              model: 'gemini-3-pro',
+              at,
+              input,
+              output: 0,
+              reasoning: null,
+              cacheRead: 0,
+              cacheWrite: 0,
+              cacheWrite1h: 0,
+              turn: 1,
+            },
+          ])
+        }
+        await manager.sync()
+        await removeOld()
+        await manager.reimport('antigravity')
+        expect(await inputs()).toEqual({
+          ...(input ? { antigravity: input } : {}),
+          [old.agentId]: 300,
+        })
+        const end = at + QUARTER_MS
+        expect((await manager.total(at, end)).total).toBe(300 + input)
+        const summary = await manager.summary([at, end], at, end, 'computer')
+        expect(summary.agents).toContain(old.agentId)
+      } finally {
+        await manager.close()
+      }
+    },
+  )
+
+  it('reports added Antigravity logs in the shared reader status', async () => {
+    const { work, old, at, write, store, manager, removeOld } = antigravityAccounts()
+    write(work.home, 2, 200)
+    const first = at - QUARTER_MS
+    const last = at + QUARTER_MS
+    write(old.home, 3, 300, new Date(first).toISOString())
+    try {
+      await store.ready
+      await manager.sync()
+      expect(manager.status().logs).toMatchObject([{ rows: 2, first, last }])
+      await removeOld()
+      await manager.reimport('antigravity')
+      expect(manager.status().logs).toMatchObject([{ rows: 1, first: at, last }])
+    } finally {
+      await manager.close()
+    }
+  })
+
+  const checkPermissions = process.platform !== 'win32' && process.getuid?.() !== 0
+  it.each(['missing', 'file', ...(checkPermissions ? ['unreadable'] : [])])(
+    'keeps both Antigravity logs when the external directory is %s',
+    async (condition) => {
+      const { home, work, write, store, manager, inputs } = antigravityAccounts()
+      const disk = path.join(home, 'disk')
+      const brain = path.join(disk, '.gemini', 'antigravity-cli', 'brain')
+      const offline = path.join(home, 'offline')
+      write(home, 1, 100)
+      write(disk, 2, 300)
+      write(work.home, 3, 200)
+      const check = async (workInput: number) => {
+        expect(await inputs()).toEqual({ antigravity: 400, [work.agentId]: workInput })
+        const stats = await store.stats()
+        expect(stats.find((row) => row.agentId === 'antigravity')).toMatchObject({ rows: 2 })
+      }
+      try {
+        await store.ready
+        await manager.setLogOptions([], { antigravity: [brain] })
+        await manager.sync()
+        await check(200)
+        if (condition === 'unreadable') {
+          chmodSync(brain, 0o000)
+        } else {
+          renameSync(brain, offline)
+          if (condition === 'file') writeFileSync(brain, 'offline')
+        }
+        write(work.home, 3, 220)
+        await manager.reimport('antigravity')
+        await check(220)
+        if (condition === 'unreadable') {
+          chmodSync(brain, 0o700)
+        } else {
+          if (condition === 'file') rmSync(brain)
+          renameSync(offline, brain)
+        }
+        await manager.sync()
+        await check(220)
+      } finally {
+        if (condition === 'unreadable') chmodSync(brain, 0o700)
+        await manager.close()
+      }
+    },
+  )
+
+  it('keeps offline Antigravity accounts while refreshing readable directories', async () => {
+    const { home, work, old, write, store, manager, inputs } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(old.home, 3, 300)
+    try {
+      await store.ready
+      await manager.sync()
+      renameSync(work.home, path.join(home, 'offline'))
+      write(home, 1, 110)
+      write(old.home, 3, 330)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 200, [old.agentId]: 330 })
+
+      renameSync(path.join(home, '.gemini'), path.join(home, 'default-offline'))
+      renameSync(path.join(home, 'offline'), work.home)
+      write(work.home, 2, 220)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 220, [old.agentId]: 330 })
+
+      renameSync(work.home, path.join(home, 'offline'))
+      renameSync(old.home, path.join(home, 'another-offline'))
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 220, [old.agentId]: 330 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  // What Kettu recorded of a session `write` gives the conversation of, by the same index.
+  const recorded = (agentId: AgentId, index: number, input: number, more = {}): UsageRow => ({
+    key: `ob:app-${index}:turn:gemini-3-pro`,
+    source: 'kettu',
+    agentId,
+    sessionId: `11111111-2222-3333-4444-55555555555${index}`,
+    project: null,
+    model: 'gemini-3-pro',
+    at: Date.parse('2026-12-18T11:05:00.000Z'),
+    input,
+    output: 0,
+    reasoning: null,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    turn: 1,
+    ...more,
+  })
+  const forget = (dir: string, index: number) =>
+    rmSync(
+      path.join(
+        dir,
+        '.gemini/antigravity-cli/brain',
+        `11111111-2222-3333-4444-55555555555${index}`,
+      ),
+      { recursive: true },
+    )
+
+  it("counts Kettu's record of an Antigravity session while its conversation is gone", async () => {
+    const { home, work, write, store, manager, inputs } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(work.home, 3, 300)
+    try {
+      await store.ready
+      await store.write([recorded(work.agentId, 2, 190), recorded(work.agentId, 3, 290)])
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 500 })
+
+      forget(work.home, 3)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200 + 290 })
+      await store.write([recorded(work.agentId, 3, 40, { key: 'ob:app-3:next:gemini-3-pro' })])
+      await manager.sync()
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200 + 290 + 40 })
+
+      write(work.home, 3, 300)
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 500 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('counts Antigravity accounts and subagents no conversation is left of', async () => {
+    const { home, work, old, write, store, manager, inputs, removeOld } = antigravityAccounts()
+    write(home, 1, 100)
+    write(old.home, 3, 300)
+    const child = { key: `ob-sub:${work.agentId}:11111111-2222-3333-4444-555555555555:0`, turn: 0 }
+    try {
+      await store.ready
+      await store.write([
+        recorded(work.agentId, 2, 190),
+        recorded(work.agentId, 5, 7, { ...child, model: '' }),
+        recorded(old.agentId, 3, 290),
+        recorded(old.agentId, 4, 390),
+      ])
+      await manager.sync()
+      const all = { antigravity: 100, [work.agentId]: 197, [old.agentId]: 300 + 390 }
+      expect(await inputs()).toEqual(all)
+      await removeOld()
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual(all)
+      // A subagent's step is read again: its model may only be known then, and it may have grown.
+      const day = Date.parse('2026-12-18T00:00:00.000Z')
+      for (const input of [7, 12]) {
+        const model = 'gemini-3-flash'
+        await store.write([recorded(work.agentId, 5, input, { ...child, model })])
+        await manager.sync()
+        expect(await inputs()).toEqual({ ...all, [work.agentId]: 190 + input })
+        const { models } = await manager.summary([], day, day + 86_400_000, 'computer')
+        expect(models.find((row) => row.model === model)).toMatchObject({ input })
+      }
+
+      await manager.clearRecord()
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [old.agentId]: 300 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('counts an Antigravity session once when another account has its conversation', async () => {
+    const { work, old, store, manager, inputs, removeOld } = antigravityAccounts()
+    const id = 'aaaaaaaa-2222-3333-4444-555555555555'
+    const logs = path.join(work.home, '.gemini/antigravity-cli/brain', id, '.system_generated/logs')
+    mkdirSync(logs, { recursive: true })
+    const step = {
+      created_at: '2026-12-18T11:00:00.000Z',
+      model: 'gemini-3-pro',
+      input_tokens: 200,
+    }
+    writeFileSync(path.join(logs, 'transcript.jsonl'), JSON.stringify(step) + '\n')
+    try {
+      await store.ready
+      const inLog = { sessionId: id.toUpperCase() }
+      await store.write([
+        recorded(old.agentId, 2, 190, inLog),
+        // Antigravity logs what Kettu asks for itself as well.
+        recorded(old.agentId, 2, 5, { ...inLog, key: 'ob:kettu:task-1:gemini-3-pro', turn: 0 }),
+      ])
+      await manager.sync()
+      expect(await inputs()).toEqual({ [work.agentId]: 200 })
+      await removeOld()
+      await manager.sync()
+      expect(await inputs()).toEqual({ [work.agentId]: 200 })
+      expect(manager.sources('computer')).toMatchObject({ [old.agentId]: 'kettu' })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it("goes back to Kettu's record when no Antigravity conversation is left", async () => {
+    const { home, work, write, store, manager, inputs } = antigravityAccounts()
+    mkdirSync(path.join(home, '.gemini/antigravity-cli/brain'), { recursive: true })
+    write(work.home, 2, 200)
+    try {
+      await store.ready
+      await store.write([recorded('antigravity', 1, 90), recorded(work.agentId, 2, 190)])
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 90, [work.agentId]: 200 })
+      expect(manager.sources('computer')).toMatchObject({ [work.agentId]: 'log' })
+
+      // The default account's folder is offline, so importing again leaves its rows alone.
+      renameSync(path.join(home, '.gemini'), path.join(home, 'offline'))
+      forget(work.home, 2)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 90, [work.agentId]: 190 })
+      expect(manager.sources('computer')).toMatchObject({ [work.agentId]: 'kettu' })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'preserves Antigravity history when an account directory denies access',
+    async () => {
+      const { home, work, write, store, manager, inputs } = antigravityAccounts()
+      write(home, 1, 100)
+      write(work.home, 2, 200)
+      const brain = path.join(work.home, '.gemini', 'antigravity-cli', 'brain')
+      try {
+        await store.ready
+        await manager.sync()
+        chmodSync(brain, 0o000)
+        write(home, 1, 110)
+        await manager.reimport('antigravity')
+        expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 200 })
+      } finally {
+        chmodSync(brain, 0o700)
+        await manager.close()
+      }
+    },
+  )
+
+  it('keeps external Antigravity history visible when normal sync runs with all directories offline', async () => {
+    const { home, work, old, at, write, store, manager, inputs } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(old.home, 3, 300)
+    const defaultGemini = path.join(home, '.gemini')
+    const defaultOffline = path.join(home, 'default-offline')
+    const workOffline = path.join(home, 'work-offline')
+    const oldOffline = path.join(home, 'old-offline')
+    try {
+      await store.ready
+      // Add a Kettu-recorded row so falling back from 'log' to 'kettu' would visibly change totals.
+      await store.write([
+        {
+          key: 'ob:main:turn-1:gemini-3-pro',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: '11111111-2222-3333-4444-555555555551',
+          project: null,
+          model: 'gemini-3-pro',
+          at,
+          input: 50,
+          output: 0,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200, [old.agentId]: 300 })
+      expect(manager.status().logs[0]).toMatchObject({ found: true, rows: 3, error: null })
+
+      renameSync(defaultGemini, defaultOffline)
+      renameSync(work.home, workOffline)
+      renameSync(old.home, oldOffline)
+
+      await manager.reimport('antigravity')
+      await manager.sync()
+
+      expect(manager.status().logs[0]).toMatchObject({ found: null, rows: 3, error: null })
+      expect(manager.sources('computer')).toMatchObject({
+        antigravity: 'log',
+        [work.agentId]: 'log',
+        [old.agentId]: 'log',
+      })
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200, [old.agentId]: 300 })
+      expect((await manager.total(at, at + QUARTER_MS)).total).toBe(600)
+
+      renameSync(defaultOffline, defaultGemini)
+      renameSync(workOffline, work.home)
+      renameSync(oldOffline, old.home)
+      await manager.sync()
+      expect(manager.status().logs[0]).toMatchObject({ found: true, rows: 3, error: null })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  function openAntigravityHost(options: {
+    dbFile: string
+    home: string
+    platform: Platform
+    realpath?: RealpathFn
+  }) {
+    const readers = [antigravityReader]
+    const store = new UsageStore({
+      file: options.dbFile,
+      createWorker: (file) => inUsageWorker(file, readers, options.realpath),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      platform: options.platform,
+      home: options.home,
+      ...(options.realpath ? { realpath: options.realpath } : {}),
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    const inputs = async (atMs: number) => {
+      const totals = await store.totals(0, atMs + 86_400_000, manager.sources('computer'))
+      return Object.fromEntries(totals.map((row) => [row.agentId, row.input]))
+    }
+    return { store, manager, inputs }
+  }
+
+  function writeFixedTranscript(dir: string, index: number, input: number, atIso: string): string {
+    const sid = `11111111-2222-3333-4444-55555555555${index}`
+    const logs = path.join(
+      dir,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sid,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logs, { recursive: true })
+    const file = path.join(logs, 'transcript.jsonl')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        created_at: atIso,
+        model: 'gemini-3-pro',
+        input_tokens: input,
+        output_tokens: 0,
+      }) + '\n',
+    )
+    utimesSync(file, new Date(atIso), new Date(atIso))
+    return file
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'reimports Antigravity accounts when stored cursors use a symlink alias',
+    async () => {
+      const root = tempDir()
+      const realHome = path.join(root, 'real-home')
+      const aliasHome = path.join(root, 'alias-home')
+      const dbFile = path.join(root, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+      mkdirSync(realHome, { recursive: true })
+      symlinkSync(realHome, aliasHome, 'dir')
+      writeFixedTranscript(realHome, 1, 100, atIso)
+
+      const first = openAntigravityHost({ dbFile, home: aliasHome, platform: process.platform })
+      try {
+        await first.store.ready
+        await first.manager.sync()
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 100 })
+      } finally {
+        await first.manager.close()
+      }
+
+      // Import a second session under the canonical path; then update it in-place with the same
+      // size and mtime so only a full account clear during reimport will pick up the change.
+      writeFixedTranscript(realHome, 2, 200, atIso)
+      const second = openAntigravityHost({ dbFile, home: realHome, platform: process.platform })
+      try {
+        await second.store.ready
+        await second.manager.sync()
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 300 })
+
+        writeFixedTranscript(realHome, 1, 110, atIso)
+        writeFixedTranscript(realHome, 2, 220, atIso)
+        await second.manager.reimport('antigravity')
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 330 })
+      } finally {
+        await second.manager.close()
+      }
+
+      const raw = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (raw.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids.some((id) => id.startsWith(aliasHome))).toBe(false)
+      } finally {
+        raw.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'reimports Antigravity accounts on macOS when realpath resolves case variants to the same file',
+    async () => {
+      const home = realpathSync(tempDir())
+      const dbFile = path.join(home, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+      const file1 = writeFixedTranscript(home, 1, 100, atIso)
+      writeFixedTranscript(home, 2, 200, atIso)
+
+      const lowerBrain = path.join(home, '.gemini', 'antigravity-cli', 'brain')
+      const casedBrain = path.join(home, '.Gemini', 'Antigravity-CLI', 'Brain')
+      // Simulate a case-insensitive volume where both spellings resolve to the same on-disk path.
+      const caseInsensitiveRealpath: RealpathFn = async (value) => {
+        if (value === casedBrain || value.startsWith(`${casedBrain}/`)) {
+          return fsRealpath(`${lowerBrain}${value.slice(casedBrain.length)}`)
+        }
+        return fsRealpath(value)
+      }
+
+      const first = openAntigravityHost({
+        dbFile,
+        home,
+        platform: 'darwin',
+        realpath: caseInsensitiveRealpath,
+      })
+      try {
+        await first.store.ready
+        await first.manager.sync()
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 300 })
+      } finally {
+        await first.manager.close()
+      }
+
+      const cased = `${casedBrain}${file1.slice(lowerBrain.length)}`
+      expect(cased).not.toBe(file1)
+      const raw = new DatabaseSync(dbFile)
+      try {
+        const updated = raw.prepare('UPDATE cursors SET id = ? WHERE id = ?').run(cased, file1)
+        expect(updated.changes).toBe(1)
+      } finally {
+        raw.close()
+      }
+
+      // Lowering session 2 with the same size and mtime requires the account to be cleared.
+      writeFixedTranscript(home, 1, 110, atIso)
+      writeFixedTranscript(home, 2, 150, atIso)
+
+      const second = openAntigravityHost({
+        dbFile,
+        home,
+        platform: 'darwin',
+        realpath: caseInsensitiveRealpath,
+      })
+      try {
+        await second.store.ready
+        await second.manager.reimport('antigravity')
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 260 })
+      } finally {
+        await second.manager.close()
+      }
+
+      const rawAfter = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (rawAfter.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids).not.toContain(cased)
+      } finally {
+        rawAfter.close()
+      }
+
+      // A cursor outside the readable directory (even with a matching prefix) must still block clearing.
+      const outside = file1.replace(
+        '.gemini/antigravity-cli/brain',
+        '.gemini/antigravity-cli/brain-other',
+      )
+      const rawCheck = new DatabaseSync(dbFile)
+      try {
+        const inserted = rawCheck
+          .prepare(
+            'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) SELECT ?, agent_id, size, mtime_ns, offset, tail, state, seen_at FROM cursors WHERE id = ?',
+          )
+          .run(outside, file1)
+        expect(inserted.changes).toBe(1)
+      } finally {
+        rawCheck.close()
+      }
+
+      writeFixedTranscript(home, 1, 105, atIso)
+      writeFixedTranscript(home, 2, 140, atIso)
+
+      const third = openAntigravityHost({
+        dbFile,
+        home,
+        platform: 'darwin',
+        realpath: caseInsensitiveRealpath,
+      })
+      try {
+        await third.store.ready
+        await third.manager.reimport('antigravity')
+        expect(await third.inputs(atMs)).toEqual({ antigravity: 260 })
+      } finally {
+        await third.manager.close()
+      }
+
+      const rawOutside = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (rawOutside.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids).toContain(outside)
+      } finally {
+        rawOutside.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps Antigravity history on macOS when a distinct case-only sibling directory is offline',
+    async () => {
+      const root = realpathSync(tempDir())
+      const upper = path.join(root, 'Work')
+      const lower = path.join(root, 'work')
+      const offline = path.join(root, 'Work-offline')
+      const dbFile = path.join(root, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+
+      // Import from the uppercase root first, then move it offline so the test works regardless of
+      // whether the host filesystem is case-sensitive.
+      const upperFile = writeFixedTranscript(upper, 2, 300, atIso)
+      const first = openAntigravityHost({ dbFile, home: upper, platform: 'darwin' })
+      try {
+        await first.store.ready
+        await first.manager.sync()
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 300 })
+      } finally {
+        await first.manager.close()
+      }
+
+      renameSync(upper, offline)
+      writeFixedTranscript(lower, 1, 200, atIso)
+
+      // Simulate a case-sensitive macOS volume where offline `Work` does not resolve to `work`.
+      const caseSensitiveRealpath: RealpathFn = async (value) => {
+        if (value === upper || value.startsWith(`${upper}/`)) {
+          const error = new Error(`ENOENT: ${value}`) as NodeJS.ErrnoException
+          error.code = 'ENOENT'
+          throw error
+        }
+        return fsRealpath(value)
+      }
+
+      const second = openAntigravityHost({
+        dbFile,
+        home: lower,
+        platform: 'darwin',
+        realpath: caseSensitiveRealpath,
+      })
+      try {
+        await second.store.ready
+        await second.manager.sync()
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 500 })
+
+        // Lower session 1 with the same size and mtime; clearing would lose `Work` and drop to 150.
+        writeFixedTranscript(lower, 1, 150, atIso)
+        await second.manager.reimport('antigravity')
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 500 })
+      } finally {
+        await second.manager.close()
+      }
+
+      const raw = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (raw.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids).toContain(upperFile)
+      } finally {
+        raw.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Antigravity history when one transcript file denies read access and clears once deleted',
+    async () => {
+      const home = realpathSync(tempDir())
+      const dbFile = path.join(home, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+      writeFixedTranscript(home, 1, 100, atIso)
+      const blockedFile = writeFixedTranscript(home, 2, 200, atIso)
+
+      const host = openAntigravityHost({ dbFile, home, platform: process.platform })
+      try {
+        await host.store.ready
+        await host.manager.sync()
+        expect(await host.inputs(atMs)).toEqual({ antigravity: 300 })
+
+        chmodSync(blockedFile, 0o000)
+        // Same-size, same-mtime growth on session 1 proves a cursor-ignoring rescan ran.
+        writeFixedTranscript(home, 1, 150, atIso)
+        await host.manager.reimport('antigravity')
+        expect(await host.inputs(atMs)).toEqual({ antigravity: 350 })
+
+        chmodSync(blockedFile, 0o600)
+        rmSync(blockedFile)
+        writeFixedTranscript(home, 1, 120, atIso)
+        await host.manager.reimport('antigravity')
+        expect(await host.inputs(atMs)).toEqual({ antigravity: 120 })
+      } finally {
+        try {
+          chmodSync(blockedFile, 0o600)
+        } catch {
+          // Already removed in the deletion phase.
+        }
+        await host.manager.close()
+      }
+    },
+  )
+
   it('falls back to transcript.jsonl when session .db exists with zero usage rows and scans T3 Code paths', async () => {
     const root = tempDir('kettu-agy-fallback-')
     const sid = '11111111-2222-3333-4444-555555555555'

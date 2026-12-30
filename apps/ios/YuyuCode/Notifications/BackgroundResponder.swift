@@ -18,19 +18,34 @@ enum BackgroundResponder {
 
   typealias CheckHost = @MainActor @Sendable () throws -> Void
 
+  /// Cold notification actions, shortcuts and silent withdrawals share the active server's pairings.
+  @MainActor
+  struct StandaloneContext {
+    let services: CloudServices
+    let servers: InstanceStore
+    let server: ServerInstance
+    let store: KnownHostStore
+
+    init() {
+      services = CloudServices.current
+      servers = InstanceStore(officialOrigin: services.account.absoluteString)
+      server =
+        YuyuBrand.TEAM_INSTANCES
+        ? servers.activeInstance : ServerInstance.official(origin: services.account.absoluteString)
+      store = KnownHostStore(file: server.storageScope.knownHostsFile())
+    }
+  }
+
   @MainActor
   private static func standaloneHost(_ signingHostId: String) throws -> (KnownHost, KnownHostStore, AccountModel) {
-    let services = CloudServices.current
-    let servers = InstanceStore(officialOrigin: services.account.absoluteString)
-    let server =
-      YuyuBrand.TEAM_INSTANCES
-      ? servers.activeInstance : ServerInstance.official(origin: services.account.absoluteString)
-    let store = KnownHostStore(file: server.storageScope.knownHostsFile())
+    let context = StandaloneContext()
+    let store = context.store
+    let (server, servers) = (context.server, context.servers)
     guard let known = store.hosts.first(where: { $0.signingId == signingHostId }) else {
       throw ConnectionError.unknownHost
     }
     let account = AccountModel(
-      services: services, instance: server, policy: AppModel.policy(of: server, in: servers),
+      services: context.services, instance: server, policy: AppModel.policy(of: server, in: servers),
       managedLockedSHA256: YuyuBrand.TEAM_INSTANCES ? servers.managedConfig?.lockedCertificateSHA256 : nil,
       standalone: true)
     return (known, store, account)
@@ -188,14 +203,17 @@ enum BackgroundResponder {
     operation: @escaping @Sendable (HostClient, _ requestId: String) async throws -> T
   ) async throws -> T {
     let requestId = UUID().uuidString.lowercased()
-    let went = WentOut()
+    let went = SendFlag()
     do {
       return try await withHostClient(
         signingHostId: signingHostId, app: app, timeout: timeout, captureStandaloneOwner: captureStandaloneOwner
       ) {
         client, _, checkHost in
-        // Any answer, a refusal too, says the host is reached.
-        _ = try? await client.checkSend(requestId, to: scope)
+        do {
+          _ = try await client.checkSend(requestId, to: scope)
+        } catch where BackgroundSendProbe.indicatesHostReached(error) {
+          // A host-level refusal (such as `unknown_method` on older hosts) still proves the host answered.
+        }
         try await checkHost()
         try await AppLock.checkExternal()
         try Task.checkCancellation()
@@ -204,10 +222,15 @@ enum BackgroundResponder {
       }
     } catch is TimedOut where went.isMarked {
       throw HostRequestError(code: "timeout", message: "")
+    } catch {
+      if !went.isMarked {
+        throw BackgroundSendProbe.preSendFailure(error)
+      }
+      throw error
     }
   }
 
-  private nonisolated final class WentOut: Sendable {
+  nonisolated final class SendFlag: Sendable {
     private let value = Mutex(false)
     var isMarked: Bool { value.withLock { $0 } }
     func mark() { value.withLock { $0 = true } }

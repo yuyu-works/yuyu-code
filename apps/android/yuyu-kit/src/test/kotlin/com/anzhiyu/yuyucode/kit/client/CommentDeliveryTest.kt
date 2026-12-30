@@ -12,6 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
@@ -103,6 +105,32 @@ class CommentDeliveryTest {
         assertEquals(2, marks.size)
         val scope = marks.last().getValue("sentComments").jsonArray.single().jsonObject
         assertEquals(buildJsonObject { put("n", 8); put("createdAt", 14) }, scope.getValue("comments").jsonArray.single())
+    }
+
+    @Test
+    fun `an indexed mark does not delay a new reply on the other sheet`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val marking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        channel.handle("artifacts.markSent") {
+            marking.complete(Unit)
+            release.await()
+            JsonNull
+        }
+        channel.handle("artifacts.reply") { ModelJson.encodeToJsonElement(thread(first, later)) }
+        val sending = async { once.post() }
+        marking.await()
+        val reply = async { once.comments.reply("doc", "t", "later") }
+        testScheduler.runCurrent()
+        try {
+            assertTrue(reply.isCompleted)
+            assertEquals(1, channel.recorded.count { it.method == "artifacts.reply" })
+        } finally {
+            release.complete(Unit)
+        }
+        sending.await()
+        reply.await()
+        assertTrue(marks.single().containsKey("sentComments"))
     }
 
     @Test
@@ -267,6 +295,48 @@ class CommentDeliveryTest {
         assertTrue(marks.isEmpty())
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["missing", "negative", "fractional"])
+    fun `an invalid indexed draft cannot block other threads`(problem: String) = runTest {
+        val draft = thread(later).comments.single()
+        val invalid = when (problem) {
+            "missing" -> draft.copy(n = null)
+            "negative" -> draft.copy(n = -1)
+            else -> draft.copy(createdAt = 3.5)
+        }
+        val other = thread(old).copy(id = "u", comments = thread(old).comments + invalid)
+        channel.handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live, other)) }
+        val once = SendOnce(client, backgroundScope)
+        assertTrue(once.comments.send("doc", "Page", 1, listOf(live, other), "s"))
+        assertFalse(queues.single().text().contains("later"))
+        assertEquals(JsonPrimitive("t"), marks.single().getValue("threadIds").jsonArray.single())
+    }
+
+    @Test
+    fun `an unreadable neighbor cannot block an intact thread or erase its own receipt`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val other = thread(later).copy(id = "u")
+        var damaged = false
+        channel.handle("artifacts.comments") {
+            buildJsonArray {
+                add(ModelJson.encodeToJsonElement(live))
+                if (damaged) add(buildJsonObject { put("id", "u"); put("anchor", JsonNull) })
+                else add(ModelJson.encodeToJsonElement(other))
+                add(JsonNull)
+            }
+        }
+        channel.handle("sessions.queue") {
+            damaged = true
+            JsonNull
+        }
+        assertTrue(once.comments.send("doc", "Page", 1, listOf(live, other), "s"))
+        assertEquals(JsonPrimitive("t"), marks.single().getValue("threadIds").jsonArray.single())
+        damaged = false
+        assertTrue(once.post(other))
+        assertEquals(1, queues.size)
+        assertEquals(JsonPrimitive("u"), marks.last().getValue("threadIds").jsonArray.single())
+    }
+
     @Test
     fun `unknown receipts retain the request identity and malformed reads never mark`() = runTest {
         val once = SendOnce(client, backgroundScope)
@@ -379,6 +449,56 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `a computer that signs in after pairing stores new receipts under its live account`() = runTest {
+        var account: String? = null
+        val store = CommentDeliveryStore(folder, "computer", null, currentAccount = { account }) { "phone" }
+        val once = SendOnce(client, backgroundScope, store)
+        channel.handle("artifacts.reply") { ModelJson.encodeToJsonElement(live) }
+        once.comments.reply("doc", "t", "reply before sign-in")
+        account = "account"
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { once.post() }.isFailure)
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
+    }
+
+    @Test
+    fun `changing accounts between receipt checks stops the foreground retry`() = runTest {
+        var account: String? = "one"
+        val store = CommentDeliveryStore(folder, "computer", account, currentAccount = { account }) { "phone" }
+        val once = SendOnce(client, CoroutineScope(Job().apply { cancel() }), store)
+        val other = thread(later).copy(id = "u")
+        channel.handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live, other)) }
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { once.post() }.isFailure)
+        assertTrue(runCatching { once.post(other) }.isFailure)
+        assertEquals(2, queues.size)
+        channel.handle("sessions.checkSend") {
+            account = "two"
+            buildJsonObject { put("sent", false) }
+        }
+        assertTrue(runCatching { once.comments.send("doc", "Page", 1, listOf(live, other), "s") }.isFailure)
+        assertEquals(1, channel.recorded.count { it.method == "sessions.checkSend" })
+        assertEquals(2, channel.recorded.count { it.method == "artifacts.comments" })
+    }
+
+    @Test
+    fun `a late receipt check does not run under another computer account`() = runTest {
+        var account: String? = "one"
+        val store = CommentDeliveryStore(folder, "computer", account, currentAccount = { account }) { "phone" }
+        val once = SendOnce(client, backgroundScope, store)
+        channel.fail("sessions.queue", "timeout")
+        channel.respondJson("sessions.checkSend", """{"sent":true}""")
+        assertTrue(runCatching { once.post() }.isFailure)
+        account = "two"
+        testScheduler.runCurrent()
+        assertTrue(channel.recorded.none { it.method == "sessions.checkSend" })
+        assertTrue(marks.isEmpty())
+    }
+
+    @Test
     fun `other devices accounts and hosts never claim an earlier receipt`() = runTest {
         channel.fail("artifacts.markSent", "host_offline")
         assertTrue(runCatching { open().post() }.isFailure)
@@ -414,6 +534,40 @@ class CommentDeliveryTest {
         channel.respondOk("artifacts.markSent")
         assertTrue(open().post())
         assertEquals(2, queues.size)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `a damaged thread in one saved batch preserves the other delivered threads`() = runTest {
+        val other = thread(later).copy(id = "u")
+        channel.handle("artifacts.comments") { ModelJson.encodeToJsonElement(listOf(live, other)) }
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().comments.send("doc", "Page", 1, listOf(live, other), "s") }.isFailure)
+        val file = folder.walkTopDown().single { it.extension == "comments" }
+        val batch = ModelJson.parseToJsonElement(file.readText()).jsonArray.single().jsonObject
+        val threads = batch.getValue("threads").jsonArray
+        assertEquals(2, threads.size)
+        val damaged = buildJsonArray {
+            add(threads.first())
+            add(buildJsonObject { put("id", "u") })
+        }
+        file.writeText(buildJsonArray { add(JsonObject(batch + ("threads" to damaged))) }.toString())
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(1, queues.size)
+        assertEquals(JsonPrimitive("t"), marks.last().getValue("threadIds").jsonArray.single())
+    }
+
+    @Test
+    fun `a damaged reservation cannot discard a neighboring confirmed delivery`() = runTest {
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().post() }.isFailure)
+        val file = folder.walkTopDown().single { it.extension == "comments" }
+        file.writeText(file.readText().dropLast(1) + """,{"broken":true}]""")
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(1, queues.size)
+        assertEquals(2, marks.size)
         assertFalse(file.exists())
     }
 

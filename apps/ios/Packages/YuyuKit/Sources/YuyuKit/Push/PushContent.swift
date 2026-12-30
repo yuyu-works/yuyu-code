@@ -360,6 +360,8 @@ public struct ActivityFacts: Hashable, Sendable {
   public var deliverableCount: Int?
   /// Primary deliverable summary for quick deep-linking from a completion notification.
   public var primaryDeliverable: PushDeliverable?
+  /// Inbox summary item opened when tapping an auto-archive completion notification.
+  public var inboxItemId: String?
 
   public init() {}
 
@@ -417,6 +419,7 @@ public struct ActivityFacts: Hashable, Sendable {
       .flatMap { $0.isEmpty ? nil : $0 }
     deliverableCount = json["deliverableCount"]?.intValue.flatMap { $0 >= 0 ? $0 : nil }
     primaryDeliverable = PushDeliverable(json: json["primaryDeliverable"])
+    inboxItemId = json["inboxItemId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
   }
 
   private static func date(_ json: JSONValue?) -> Date? {

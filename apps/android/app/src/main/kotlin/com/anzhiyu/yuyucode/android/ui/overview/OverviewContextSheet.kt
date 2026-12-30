@@ -696,23 +696,18 @@ private fun ContextThreadTabBody(
     val goal = taskView?.text?.trim()?.takeIf { it.isNotEmpty() }
         ?: sessionOutputs?.reply?.visibleReplyMarkdown()?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
 
-    val steps: List<Triple<String, Boolean, Boolean>> = remember(taskSummary, sessionOutputs) {
+    val steps = remember(taskSummary, sessionOutputs) {
         when {
             taskSummary != null -> taskSummary.steps.map { step ->
-                Triple(
-                    step.name.ifBlank { step.id },
-                    step.state == StepState.DONE,
-                    step.state == StepState.RUNNING || step.state == StepState.NEEDS_YOU,
-                )
+                step.name.ifBlank { step.id } to step.state
             }
-            !sessionOutputs?.plan.isNullOrEmpty() -> sessionOutputs!!.plan!!.map { p ->
-                Triple(
-                    p.content,
-                    p.status == PlanItem.Status.COMPLETED,
-                    p.status == PlanItem.Status.IN_PROGRESS,
-                )
+            else -> sessionOutputs?.plan.orEmpty().map { step ->
+                step.content to when (step.status) {
+                    PlanItem.Status.COMPLETED -> StepState.DONE
+                    PlanItem.Status.IN_PROGRESS -> StepState.RUNNING
+                    PlanItem.Status.PENDING -> StepState.NOT_REACHED
+                }
             }
-            else -> emptyList()
         }
     }
 
@@ -778,40 +773,32 @@ private fun ContextThreadTabBody(
                         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.ink3,
                     )
-                    steps.forEach { (label, done, active) ->
+                    steps.forEach { (label, state) ->
+                        val done = state == StepState.DONE
+                        val style = when (state) {
+                            StepState.RUNNING, StepState.NEEDS_YOU -> colors.overviewStepStyle(state)
+                            else -> null
+                        }
+                        val shape = RoundedCornerShape(7.dp)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(14.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            done -> colors.successTint
-                                            active -> colors.attTint
-                                            else -> colors.subtle
-                                        },
-                                    )
-                                    .border(
-                                        0.5.dp,
-                                        when {
-                                            done -> colors.success
-                                            active -> colors.attDot
-                                            else -> colors.line
-                                        },
-                                        CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (done) {
+                            if (done) {
+                                Box(
+                                    Modifier.size(14.dp).background(colors.successTint, CircleShape)
+                                        .border(0.5.dp, colors.success, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     YuyuIconView(icon = YuyuIcon.Check, size = 9.dp, tint = colors.success)
                                 }
                             }
                             Text(
                                 text = label,
-                                style = YuyuType.facts,
+                                modifier = if (style == null) Modifier else Modifier.background(style.fill, shape)
+                                    .border(0.7.dp, style.border, shape)
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                style = if (style == null) YuyuType.facts else YuyuType.facts.copy(fontWeight = style.weight),
                                 color = if (done) colors.ink3 else colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

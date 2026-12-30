@@ -291,6 +291,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var drafts: DraftStore?
   /// The editor's unsaved files, which outlive the pages that edit them.
   @ObservationIgnored private let fileDrafts = FileDrafts()
+  /// Fallback GenUI draft store used only when a host runs outside an `AppModel`.
+  @ObservationIgnored private let localGenUiDrafts = GenUiDraftStore()
+  /// Shared in-memory GenUI draft coordinator for this host's sessions.
+  var genUiDrafts: GenUiDraftStore { app?.genUiDrafts ?? localGenUiDrafts }
   /// Notes written for tasks' waiting steps, and the steps whose answer is on its way.
   var taskDrafts: [String: String] = [:]
   /// What was typed in the Commit and Create pull request sheets, until the write it was for goes through.
@@ -632,9 +636,7 @@ final class HostModel: Identifiable {
 
   /// The harness an agent runs, as the host names it: Claude Code for `claude-code~work` too.
   func harnessName(_ agentId: String?) -> String {
-    guard let agentId else { return agentName(nil) }
-    let harness = AgentMark.harness(agentId)
-    return agents.contains { $0.id == harness } ? agentName(harness) : agentName(agentId)
+    AgentHarnessNaming.resolve(agentId: agentId, agents: agents, fallbackAgentName: agentName)
   }
 
   /// "Lin's Mac mini" for a teammate's host.
@@ -750,6 +752,7 @@ final class HostModel: Identifiable {
     botOrderUnsent = false
     fileDrafts.removeAll()
     gitDrafts.removeAll()
+    genUiDrafts.removeHost(id)
     client.artifactCache.clearAll()
     client.pictures.clearAll()
   }
@@ -759,13 +762,16 @@ final class HostModel: Identifiable {
     ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
   ) {
     let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+    genUiDrafts.removeSessions(missingFromList, hostId: id)
     client.pictures.forget(sessions: missingFromList)
     client.pictures.forget(sessions: explicitlyRemoved)
   }
 
   /// Removes a deleted session's unsent pictures before its saved draft is discarded.
   private func discardDrafts(of sessionIds: Set<String>) {
+    genUiDrafts.removeSessions(sessionIds, hostId: id)
     for sessionId in sessionIds {
+      discardWorkflowNote("overview/session/\(sessionId)")
       if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
       drafts?.remove(sessionId, on: id)
     }
@@ -1152,6 +1158,9 @@ final class HostModel: Identifiable {
   }
 
   func stop() {
+    if app?.allHosts.contains(where: { $0 === self }) == true {
+      app?.agentInbox.clearPendingReads(hostId: id)
+    }
     task?.cancel()
     task = nil
     readAhead?.stop()
@@ -1192,7 +1201,7 @@ final class HostModel: Identifiable {
       _ = await app.attachDaemonAccount(
         on: remote, owner: owner, snapshot: snapshot, mode: .existing,
         isAuthorized: { [weak self] in
-          self?.app === app && self?.remote === remote && self?.state == .connected
+          app.sharesCore(with: self?.app) && self?.remote === remote && self?.state == .connected
             && self?.lastDaemonAttempt?.owner === owner && self?.lastDaemonAttempt?.snapshot == snapshot
         })
     }
@@ -1362,6 +1371,11 @@ final class HostModel: Identifiable {
     let note = WorkflowNote(to: taskId, on: id) { [weak self] in self?.drafts }
     workflowNotes[taskId] = note
     return note
+  }
+
+  private func discardWorkflowNote(_ key: String) {
+    workflowNotes[key] = nil
+    drafts?.remove(WorkflowNote.key(key), on: id)
   }
 
   /// Stops a workflow; false when it was asked to already and has not answered.
@@ -1547,6 +1561,12 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Updates local task cache immediately after a task mutation RPC (`tasks.cancel` / `tasks.update`).
+  func applyTaskSummary(_ summary: TaskSummary) {
+    cache.apply(.taskChanged(summary))
+    HomeBoard.refreshNow()
+  }
+
   /// Archives a workflow task optimistically (clearing any pin) and rolls back on failure.
   func archiveTask(_ id: String, failed: @escaping () -> Void = {}) {
     let at = Date.now.timeIntervalSince1970 * 1000
@@ -1639,8 +1659,12 @@ final class HostModel: Identifiable {
     cache.deleteTaskNow(id, at: token)
   }
 
-  func settleDeleteTask(_ id: String, at token: Double, deleted: Bool) {
-    cache.deleteTaskSettled(id, at: token, deleted: deleted)
+  func settleDeleteTask(_ taskId: String, at token: Double, deleted: Bool) {
+    let deletedStepIds = genUiDrafts.settleDeleteTask(
+      taskId, at: token, deleted: deleted, in: &cache, hostId: self.id)
+    if deleted {
+      client.pictures.forget(sessions: deletedStepIds)
+    }
   }
 
   /// Archived itself or below a parent that is, as the host decides: a sub-session leaves with its tree.
@@ -1652,6 +1676,24 @@ final class HostModel: Identifiable {
       current = summary.parentId.flatMap { self.summary($0) }
     }
     return false
+  }
+
+  /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
+  /// active project. Sessions in an archived project stay read-only until the project is restored.
+  func archivedProject(for summary: SessionSummary?) -> Project? {
+    guard let summary, !summary.scratch, !summary.projectPath.isEmpty else { return nil }
+    return projects.first { $0.path == summary.projectPath && $0.archivedAt != nil }
+  }
+
+  /// Restores an archived project on its host (`projects.unarchive`).
+  func unarchiveProject(_ path: String) {
+    Task {
+      do {
+        _ = try await self.client.unarchiveProject(path)
+      } catch {
+        self.actionError = self.words(for: error)
+      }
+    }
   }
 
   /// Archived sessions, latest first: top-level user sessions and archived `bot_work` sessions
@@ -1728,10 +1770,12 @@ final class HostModel: Identifiable {
   }
 
   /// Refreshes cached start options for every agent on this host.
-  func refreshAgentOptions() async {
-    guard state.isConnected, let options = try? await client.agentOptions() else { return }
+  @discardableResult
+  func refreshAgentOptions() async -> Bool {
+    guard state.isConnected, let options = try? await client.agentOptions() else { return false }
     for item in options { cache.apply(.agentOptions(item)) }
     saveLists()
+    return true
   }
 
   /// 主动拉取主机最新智能体列表并写入缓存，作为重命名等管理操作后事件广播的兜底同步。
@@ -1950,17 +1994,17 @@ final class HostModel: Identifiable {
 
   /// Limit a single opening to a bounded run of pages, even with a moving or broken host.
   func loadBotChats(_ context: BotChatContext, archived: Bool) async throws {
-    for _ in 0..<10 {
-      try Task.checkCancellation()
-      guard context.item.host === self, let bot = context.live else { throw CancellationError() }
-      guard let before = bot.chatCursor(archived: archived) else { return }
-      let askedAt = cache.botChatsTaken
-      let result = try await client.botChats(bot.id, archived: archived, before: before)
-      try Task.checkCancellation()
-      guard context.live != nil else { throw CancellationError() }
-      guard cache.appendBotChats(result, to: bot.id, archived: archived, before: before, askedAt: askedAt)
-      else { throw CocoaError(.coderReadCorrupt) }
-    }
+    try await BotChatPageLoader.load(
+      archived: archived,
+      liveBot: { context.item.host === self ? context.live : nil },
+      taken: { self.cache.botChatsTaken },
+      fetch: { botId, before in
+        try await self.client.botChats(botId, archived: archived, before: before)
+      },
+      append: { result, botId, before, askedAt in
+        self.cache.appendBotChats(result, to: botId, archived: archived, before: before, askedAt: askedAt)
+      }
+    )
   }
 
   /// 在主对话之外开启一条并行对话（或复用已有的空对话）。
@@ -2207,8 +2251,8 @@ final class HostModel: Identifiable {
   }
 
   /// 增量更新 Bot 配置、受管项目、权限上限或 ROLE.md，并刷新本地状态。
-  func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
-    let updated = try await client.updateBot(botId, changes: changes)
+  func updateBot(_ botId: String, changes: BotChanges, baseGrants: [BotGrant]? = nil) async throws -> BotView {
+    let updated = try await client.updateBot(botId, changes: changes, baseGrants: baseGrants)
     cache.applyBotAnswer(updated)
     saveLists()
     return updated
@@ -2569,6 +2613,7 @@ final class HostModel: Identifiable {
     case .state(let state):
       if self.state == .connected && state != .connected {
         dropped()
+        if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
         app?.pairingRequests.dropped(id)
         clearMarketAccount()
       }
@@ -2596,6 +2641,7 @@ final class HostModel: Identifiable {
       self.state = connectionRecovery.displayedState
       arrival.stateChanged(state)
       createdAdmin?.connectionChanged(connected: state == .connected)
+      genUiDrafts.setHostOnline(id, online: state == .connected)
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
       remoteDesktopFeeds.values.forEach { $0.yield(.state(state)) }
@@ -2650,6 +2696,7 @@ final class HostModel: Identifiable {
         } else {
           refreshSidebarPins()
           readResumedSettings()
+          app?.agentInbox.refreshDeferredReads(on: self)
           scheduleSessionsRefresh(forceFull: false)
           if !botsLoadedLive { Task { [weak self] in await self?.refreshBots() } }
           if botOrderUnsent { settleBotOrder() }
@@ -2683,11 +2730,15 @@ final class HostModel: Identifiable {
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
       welcomeGeneration += 1
+      if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
       connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
         refreshSidebarPins()
-        if !connectionRecovery.needsReload { readResumedSettings() }
+        if !connectionRecovery.needsReload {
+          readResumedSettings()
+          app?.agentInbox.refreshDeferredReads(on: self)
+        }
         screens.resumed()
         scheduleSessionsRefresh(forceFull: false)
       }
@@ -2697,6 +2748,7 @@ final class HostModel: Identifiable {
     case .terminalsRestarted(let ids):
       terminalFeed?.yield(.terminalsRestarted(ids))
     case .answered(let mark):
+      if app?.host(id) === self { app?.agentInbox.markAllReadAnswered(hostId: id, mark: mark) }
       terminalFeed?.yield(.answered(mark))
     case .closing(let reason):
       closing = reason
@@ -2758,7 +2810,10 @@ final class HostModel: Identifiable {
       switch event {
       case .sessionPatches(let batch): receive([batch])
       case .sshLeases(let leases): applySshLeases(leases)
-      case .agentInboxChanged(let change): app?.agentInbox.applyEvent(hostId: id, event: change)
+      case .agentInboxChanged(let change):
+        if app?.host(id) === self {
+          app?.agentInbox.applyEvent(hostId: id, event: change)
+        }
       case .providersChanged:
         Task { await self.refreshProviders() }
         listeners.values.forEach { $0.yield(json) }
@@ -2811,14 +2866,18 @@ final class HostModel: Identifiable {
         } else {
           normalizedEvent = event
         }
+        let beforeEvent = cache.summaries
         cache.apply(normalizedEvent)
         saveLists()
         // A task's page reads its whole view from the event, of which the list keeps the summary.
         switch event {
         case .taskChanged: listeners.values.forEach { $0.yield(json) }
         case .taskRemoved(let taskId):
-          workflowNotes[taskId] = nil
-          drafts?.remove(WorkflowNote.key(taskId), on: id)
+          let deletedByTask = genUiDrafts.removeTaskStepSessionsDeleted(
+            in: cache, since: beforeEvent, hostId: id)
+          client.pictures.forget(sessions: deletedByTask)
+          discardWorkflowNote(taskId)
+          discardWorkflowNote("overview/task/\(taskId)")
           listeners.values.forEach { $0.yield(json) }
         case .sessionSummary(let summary, _):
           if summary.archivedAt != nil { readAhead?.tidy() }
@@ -2935,6 +2994,7 @@ final class HostModel: Identifiable {
     let latest = try await client.hostSettings()
     guard current(), revision == settingsRevision, change.accepts(confirmed, in: agents) else { throw failed }
     acceptSettings(latest)
+    var expectedLoginId: String?
     switch change {
     case .use(let id):
       if let id, !agents.contains(where: { $0.id == id && canUseForSessions($0) }) { throw failed }
@@ -2944,6 +3004,10 @@ final class HostModel: Identifiable {
       guard !ids.isEmpty, ids.allSatisfy(registered.contains) else { throw failed }
     case .disabled(let id, _), .remove(let id):
       guard confirmed.count == 1, confirmed.first?.id == id else { throw failed }
+      if case .remove = change {
+        expectedLoginId = confirmed.first?.sessionLoginID
+        guard expectedLoginId != nil else { throw failed }
+      }
     }
     let asked = settingsRevision
     let reply: HostSettings
@@ -2952,13 +3016,26 @@ final class HostModel: Identifiable {
         change,
         stillCurrent: { [self] in
           current() && asked == settingsRevision && change.accepts(confirmed, in: agents)
-        }, from: latest
+        }, from: latest, expectedLoginId: expectedLoginId
       ) { [self] removed in
         cache.invalidateRegistration(removed)
         saveLists()
       }
+    } catch let error as HostRequestError where expectedLoginId != nil && error.code == "stale" {
+      // A resumed connection has a new generation. Refresh the account before another confirmation.
+      if !wasRemoved, app?.host(id) === self { await refreshAgents() }
+      throw error
     } catch {
-      if current(), let read = try? await client.hostSettings(), current() {
+      if case .disabled(_, false) = change, (error as? HostRequestError)?.code == "stale",
+        state.isConnected, !wasRemoved, app?.host(id) === self
+      {
+        let connection = welcomeGeneration
+        let revision = settingsRevision
+        if let read = try? await client.hostSettings(), connection == welcomeGeneration {
+          acceptSettings(read, askedAt: revision)
+        }
+        await refreshAgents()
+      } else if current(), let read = try? await client.hostSettings(), current() {
         acceptSettings(read, askedAt: asked)
         let accountsAt = cache.accountRevision
         if let fresh = try? await client.agents(), current(), cache.loadAgents(fresh, askedAt: accountsAt) {
@@ -3387,12 +3464,12 @@ final class HostModel: Identifiable {
     async let hostSettings = client.sessionSettingsRead()
     let pinRevision = connectionRecovery.pinRevision
     async let noProjectRead = try? client.noProject()
-    async let inboxList = try? client.agentInboxList(status: .all)
+    async let inboxList: Void = refreshOverviewMessages()
     async let providersList = try? client.listProviders()
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()
     async let rdStatusTask: Void = refreshRemoteDesktopStatus()
-    let (batch, targets, settings, noProject, inbox, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
+    let (batch, targets, settings, noProject, _, loadedProviders, loadedAgentProviders, remoteStatus, _) = await (
       workRead, targetsList, hostSettings, noProjectRead, inboxList, providersList, agentProvidersMap, remoteStatusRead,
       rdStatusTask
     )
@@ -3402,7 +3479,8 @@ final class HostModel: Identifiable {
       tasksAnswered = true
       let beforeTasks = cache.summaries
       cache.load(tasks: tasks)
-      let deletedByTasks = cache.deletedSessions(since: beforeTasks)
+      let deletedByTasks = genUiDrafts.removeTaskStepSessionsDeleted(
+        in: cache, since: beforeTasks, hostId: id)
       client.pictures.forget(sessions: deletedByTasks)
       deletedSessions.formUnion(deletedByTasks)
     }
@@ -3428,7 +3506,6 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
-    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox) }
     if let loadedProviders { providers = loadedProviders }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
@@ -3523,5 +3600,11 @@ extension ClosingReason {
     case .otherAccount:
       String(localized: "This computer belongs to another Kettu account. Sign in with that account to use it.")
     }
+  }
+}
+
+extension HostModel {
+  func refreshOverviewMessages() async {
+    await app?.agentInbox.refresh(hosts: [self])
   }
 }

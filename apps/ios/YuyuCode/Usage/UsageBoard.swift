@@ -256,7 +256,7 @@ struct UsageBoard {
     }
     self.rows = rows
 
-    activity = Self.activity(days, page: page, ask: ask, now: now)
+    activity = Self.activity(days, page: page, ask: ask)
     let clock: [Double] =
       if hourly, let fine {
         fine.totals.reduce(into: [Double](repeating: 0, count: 24)) { sums, hour in
@@ -344,7 +344,7 @@ struct UsageBoard {
       .sorted { $0.value == $1.value ? $0.id < $1.id : $0.value > $1.value }
   }
 
-  private static func activity(_ days: [DayTotal], page: UsagePage, ask: UsageAsk, now: Double) -> Activity {
+  private static func activity(_ days: [DayTotal], page: UsagePage, ask: UsageAsk) -> Activity {
     let calendar = page.calendar
     let heat = calendar.heatmapRange(today: page.today)
     let shown = days.filter { $0.day >= heat.from && $0.day < heat.to }

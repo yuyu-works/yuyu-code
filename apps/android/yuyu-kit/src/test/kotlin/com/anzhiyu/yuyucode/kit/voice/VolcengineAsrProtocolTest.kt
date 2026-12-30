@@ -378,6 +378,32 @@ class VolcengineAsrProtocolTest {
     }
 
     @Test
+    fun interruptionCanReadTheLatestWordsBeforeTheUiHandlesItsCallbacks() = runTest {
+        val server = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        val queued = mutableListOf<() -> Unit>()
+        var displayed = ""
+        client.start(onPartial = { words -> queued.add { displayed = words } })
+        client.append(ByteArray(12_800))
+        queued.first().invoke()
+        assertEquals("hello", displayed)
+        server.listener.onFailure(server, IOException("offline"), null)
+        assertEquals("hello world", client.latestTranscript)
+        assertTrue(runCatching { client.finish() }.isFailure)
+        assertEquals("hello world", client.latestTranscript)
+    }
+
+    @Test
+    fun blankFinalDoesNotEraseSpeechOrTurnItIntoASendableResult() = runTest {
+        val server = FakeServer(finalReply = """{"result":{"text":"  "}}""")
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        client.start(onPartial = {})
+        client.append(ByteArray(6400))
+        assertTrue(client.finish().isBlank())
+        assertEquals("hello", client.latestTranscript)
+    }
+
+    @Test
     fun aTimeoutNeverTurnsPartialTextIntoASuccessfulFinalResult() = runTest {
         val server = FakeServer(omitFinal = true)
         val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
@@ -385,6 +411,7 @@ class VolcengineAsrProtocolTest {
         client.append(ByteArray(6400))
         val failure = runCatching { client.finish() }.exceptionOrNull() as VolcengineAsrException
         assertEquals(VolcengineErrorKind.NETWORK, failure.kind)
+        assertEquals("hello", client.latestTranscript)
         assertTrue(server.cancelled)
     }
 
@@ -414,6 +441,7 @@ class VolcengineAsrProtocolTest {
         client.start(onPartial = {})
         client.append(ByteArray(6400))
         assertEquals("Final text", client.finish())
+        assertEquals("Final text", client.latestTranscript)
     }
 
     @Test

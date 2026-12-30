@@ -24,6 +24,8 @@ import {
   workflowCopy,
 } from '../theme/WorkflowStrings';
 import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
+import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -45,6 +47,8 @@ export struct TaskDock {
   @Prop isDark: boolean = false;
   /** How these needs came to stand here; read once, when the dock comes up. */
   arrival: DockEntry = 'asked';
+  readDraft?: (need: string) => string;
+  onDraftChange?: (need: string, text: string) => void;
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   onRetryStep?: (stepId: string, note?: string) => void;
@@ -112,7 +116,7 @@ export struct TaskDock {
     const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
     if (owner === this.noteNeed) return;
     this.noteNeed = owner;
-    this.editNote('');
+    this.editNote(this.readDraft?.(key) ?? '');
   }
 
   private askedNow(): AskedRequest | undefined {
@@ -308,14 +312,22 @@ export struct TaskDock {
           .layoutWeight(1);
 
         if (this.items().length > 1) {
-          Row({ space: 6 }) {
+          Row({ space: 0 }) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(24)
-            .height(24)
-            .borderRadius(12)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuUiCopy(this.lang).previousItem)
             .onClick((): void => {
               this.stepByHand(-1);
             });
@@ -326,12 +338,20 @@ export struct TaskDock {
               .fontColor(this.approvalPalette().ink3);
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(24)
-            .height(24)
-            .borderRadius(12)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(requestStrings(this.lang).next)
             .onClick((): void => {
               this.stepByHand(1);
             });
@@ -413,7 +433,11 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.editNote(val); });
+          .onChange((val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+            this.onDraftChange?.(this.shownNeed, val);
+          });
 
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
@@ -478,7 +502,11 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.editNote(val); });
+          .onChange((val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+            this.onDraftChange?.(this.shownNeed, val);
+          });
 
         if (this.outcomesForStep(item.stepId).length > 0) {
           Flex({ wrap: FlexWrap.Wrap }) {

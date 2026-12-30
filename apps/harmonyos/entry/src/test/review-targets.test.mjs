@@ -22,6 +22,32 @@ function component(file, names, deps = {}) {
   return new Function(...Object.keys(deps), code + '\nreturn new Page();')(...Object.values(deps));
 }
 
+test('the swarm lane keeps the requested second approval open until it goes away', () => {
+  const panel = component('pages/SwarmPanelPage',
+    ['derivedLanes', 'swarmKey', 'resolveRequestedApprovalTaskId', 'effectiveOpenedTaskId'], kit);
+  const snapshot = {
+    swarmId: 's', posts: [], createdAt: '2026-12-26T00:00:00.000Z',
+    members: [{ name: 'worker', role: 'worker', state: 'waiting', sessionId: 'b', model: null }],
+  };
+  const target = { swarmId: 's', sessionId: 'h/b', entryId: 'two' };
+  panel.store = { pendingSwarmApprovalOpen: target, swarmMemberTurnStartedAtFor: () => ({}) };
+  panel.clockMs = Date.now();
+  panel.openedTaskId = null;
+  const first = { ...target, entryId: 'one', title: 'First', memberName: 'worker', requestedAt: 1 };
+  const second = { ...first, entryId: 'two', title: 'Second', requestedAt: 2 };
+  const opened = pending => {
+    const lanes = panel.derivedLanes(snapshot, pending);
+    const id = panel.effectiveOpenedTaskId(snapshot, lanes);
+    return lanes.tasks.find(task => task.id === id);
+  };
+  const selected = opened([first, second]);
+  assert.equal(selected?.approval.entryId, 'two');
+  panel.openedTaskId = selected.id;
+  panel.store.pendingSwarmApprovalOpen = null;
+  assert.equal(opened([first, second])?.approval.entryId, 'two');
+  assert.equal(opened([first]), undefined);
+});
+
 test('swarm approval targets use both session and entry, including session-only notices', () => {
   const panel = component('pages/SwarmPanelPage', ['resolveRequestedApprovalTaskId']);
   const target = { swarmId: 's', sessionId: 'h/b', entryId: 'two' };
@@ -99,7 +125,7 @@ for (const change of ['same frame', 'settled', 'unmounted', 'left', 'background'
 }
 
 // HostSessions coalesces entry patches for one frame. A receipt in the same frame flushes them first.
-function linkSession(t, two = false) {
+function linkSession(t, two = false, three = false) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const sessionId = 'h1/s';
   const url = 'https://example.org/';
@@ -127,6 +153,7 @@ function linkSession(t, two = false) {
   });
   const first = entry('one', 'p', url);
   const entries = two ? [first, entry('two', 'q', url + 'two')] : [first];
+  if (three) entries.push(entry('three', 'r', url + 'three'));
   const session = { id: 's', agentId: 'codex', status: 'awaiting_permission', updatedAt: 1 };
   const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
     result: { session, entries, seq: 1 } });
@@ -155,11 +182,11 @@ const { RequestDock } = load('components/RequestDock.ets', {
   ...kit, ownAnswers, PendingActionTracker, evaluateAnswerOutcome, showAppToast() {},
 });
 
-for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 'manual page', 'left',
+for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 'manual page', 'page after update', 'left',
   'gone', 'failed', 'background', 'url', 'timeout']) {
   test('dock receives a link approval after the host update: ' + change, async t => {
-    const two = change === 'next request' || change === 'manual page';
-    const { store, sessionId, url, opened, sent, patch, reply, context } = linkSession(t, two);
+    const two = ['next request', 'manual page', 'page after update'].includes(change);
+    const { store, sessionId, url, opened, sent, patch, reply, context } = linkSession(t, two, change === 'page after update');
     const requests = () => kit.waitingOpenRequests(store.activeThread.entries);
     let visible = true;
     const dock = open(RequestDock, {
@@ -181,6 +208,11 @@ for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 
         dock.requests = remaining;
         dock.onRequestsChanged();
         assert.equal(dock.current().id, two ? 'two' : 'one');
+        if (change === 'page after update') {
+          t.mock.timers.tick(650);
+          dock.stepPage(1);
+          assert.equal(dock.current().id, 'three');
+        }
       } else {
         assert.equal(remaining.length, 0);
         dock.aboutToDisappear();
@@ -236,7 +268,7 @@ for (const change of ['auto', 'closed', 'reopened', 'left']) {
 test('inbox notes follow their message across decline, failure and late receipts', async () => {
   const { store } = openApp();
   const msg = { id: 'm', kind: 'hand_off', renderKind: 'approval' };
-  const page = component('pages/OverviewDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
+  const page = component('yuyu/parity/YuyuInboxDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
     agentInboxRecommendedOption: () => undefined, reviewItemFullSessionId: () => undefined,
     resolveHomeMessageSentFeedback: () => '', overviewStrings: () => ({}),
     AnswerNotShown: Error,
@@ -279,40 +311,81 @@ test('inbox notes follow their message across decline, failure and late receipts
   assert.equal(show('h2'), 'another');
 });
 
+const inboxActions = {
+  answer: store => store.answerAgentInbox('h1', 'm', 'decline'),
+  read: store => store.markAgentInboxRead('h1', 'm'),
+  later: store => store.laterAgentInbox('h1', 'm'),
+  reopen: store => store.reopenAgentInbox('h1', 'm'),
+  archive: store => store.archiveAgentInbox('h1', 'm'),
+};
 for (const success of [true, false]) {
   for (const change of ['removed', 'account', 'connection', 'pairing', 'newer item', 'same']) {
-    test('inbox answer stays with its original temporary item: ' + change + ', success=' + success, async () => {
-      const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
-      let pairing = 1;
-      const { store } = openApp(new Map(), { accountSession, LiveHost: { pairingKey: () => String(pairing) } });
-      const original = { id: 'm', status: 'open', title: 'First', kind: 'hand_off', createdAt: 1 };
-      const put = item => { store.agentInboxState = applyAgentInboxEvent(store.agentInboxState, 'h1', { item }); };
-      const current = () => store.agentInboxState.byKey['h1/m']?.item;
-      const done = Promise.withResolvers();
-      store.clients.get('h1').call = () => done.promise;
-      put(original);
-      const sending = store.answerAgentInbox('h1', 'm', 'decline');
-      assert.notEqual(current(), original);
-      if (change === 'removed') {
-        store.agentInboxState = removeAgentInboxHost(store.agentInboxState, 'h1');
-        store.clients.delete('h1');
-      }
-      if (change === 'account') accountSession.sessionGeneration++;
-      if (change === 'connection') store.connections.get('h1').connectionGeneration = 2;
-      if (change === 'pairing') pairing++;
-      if (change === 'newer item') put({ ...original, title: 'Updated' });
-      const before = current();
-      const final = { ...original, status: 'answered', title: 'Receipt' };
-      if (success) {
-        done.resolve({ agentInboxItem: final });
-        await sending;
-      } else {
-        done.reject(new Error('offline'));
-        await assert.rejects(sending, /offline/);
-      }
-      assert.equal(current(), change === 'same' ? success ? final : original : before);
-    });
+    for (const [action, send] of Object.entries(inboxActions)) {
+      test(`inbox ${action} stays with its original temporary item: ${change}, success=${success}`, async () => {
+        const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
+        let pairing = 1;
+        const { store } = openApp(new Map(), { accountSession, LiveHost: { pairingKey: () => String(pairing) } });
+        const original = { id: 'm', status: action === 'reopen' ? 'done' : 'open',
+          title: 'First', kind: 'hand_off', unread: true, createdAt: 1 };
+        const put = item => { store.agentInboxState = applyAgentInboxEvent(store.agentInboxState, 'h1', { item }); };
+        const current = () => store.agentInboxState.byKey['h1/m']?.item;
+        const done = Promise.withResolvers();
+        store.clients.get('h1').call = () => done.promise;
+        put(original);
+        const sending = send(store);
+        assert.notEqual(current(), original);
+        const final = { ...current(), title: 'Receipt' };
+        if (change === 'removed') {
+          store.agentInboxState = removeAgentInboxHost(store.agentInboxState, 'h1');
+          store.clients.delete('h1');
+        }
+        if (change === 'account') accountSession.sessionGeneration++;
+        if (change === 'connection') store.connections.get('h1').connectionGeneration = 2;
+        if (change === 'pairing') pairing++;
+        if (change === 'newer item') put({ ...original, status: 'done', title: 'Answered elsewhere' });
+        const before = current();
+        if (success) {
+          done.resolve({ agentInboxItem: final });
+          await sending;
+        } else {
+          done.reject(new Error('offline'));
+          if (action === 'read') await sending;
+          else await assert.rejects(sending, /offline/);
+        }
+        assert.equal(current(), change === 'same' ? success ? final : original : before);
+      });
+    }
   }
+}
+
+for (const action of ['read', 'later', 'reopen']) {
+  test('a guarded inbox ' + action + ' keeps the displayed item until its own pairing confirms', async () => {
+    for (const replaced of [true, false]) {
+      let pairing = 'p1';
+      const { store } = openApp(new Map(), { LiveHost: { pairingKey: () => pairing } });
+      const original = { id: 'm', sessionId: 's', kind: 'hand_off', title: 'Message', createdAt: 1,
+        status: action === 'reopen' ? 'done' : 'open', unread: true };
+      store.agentInboxState = applyAgentInboxEvent(store.agentInboxState, 'h1', { item: original });
+      const current = () => store.agentInboxState.byKey['h1/m'].item;
+      const check = () => assert.equal(current(), original);
+      let canSend;
+      const done = Promise.withResolvers();
+      store.clients.get('h1').call = (_request, _timeout, valid) => { canSend = valid; return done.promise; };
+      const sending = action === 'read' ? store.markAgentInboxRead('h1', 'm', false, original)
+        : action === 'later' ? store.laterAgentInbox('h1', 'm', 99, check)
+          : store.reopenAgentInbox('h1', 'm', check);
+      check();
+      assert.equal(canSend(), true);
+      if (replaced) pairing = 'p2';
+      assert.equal(canSend(), !replaced);
+      const receipt = { ...original, status: 'open', unread: false, laterAt: action === 'later' ? 99 : undefined };
+      done.resolve({ agentInboxItem: receipt });
+      await sending;
+      if (replaced) assert.equal(current(), original);
+      else if (action === 'read') assert.equal(current().unread, false);
+      else assert.equal(current(), receipt);
+    }
+  });
 }
 
 test('an uncertain link answer rechecks the computer on the next tap without sending again', async t => {

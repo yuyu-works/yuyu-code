@@ -61,7 +61,9 @@ export interface SessionCommandRun {
   seq: number
 }
 
-const EXIT_CODE_IN_SUMMARY = /\bexit(?:ed with)? code (-?\d+)\b/i
+// A quoted command may mention another exit code. Only the final report counts.
+const EXIT_CODE_IN_SUMMARY =
+  /(?:\(exit code (-?\d+)\)|(?:^|\s)(?:exit code|exited with code) (-?\d+))\.?\s*$/
 const ERROR_LINE_RE =
   /(?:^|[\s:])(?:error:|fatal:|exception:|traceback\b|panic:|failed:|✗|✖|×\s+error\b|xctassert\w+\s+failed|command exited with code [1-9]\d*|err_)/i
 const WARN_LINE_RE =
@@ -100,13 +102,19 @@ function toolStatusToRunStatus(status: ToolEntry['status']): CommandRunStatus {
   return 'completed'
 }
 
-/** 从后台任务摘要文本解析退出码。 */
-function exitCodeFromSummary(summary: string | null): number | null {
+export function exitCodeFromSummary(summary: string | null): number | null {
   if (!summary) return null
   const match = EXIT_CODE_IN_SUMMARY.exec(summary)
-  if (!match?.[1]) return null
-  const code = Number(match[1])
-  return Number.isFinite(code) ? code : null
+  if (!match) return null
+  const code = Number(match[1] ?? match[2])
+  return Number.isSafeInteger(code) ? code : null
+}
+
+export function hostFailureReason(
+  task: Pick<BackgroundTaskView, 'status' | 'summary'>,
+): string | null {
+  if (task.status !== 'failed' || !task.summary?.trim()) return null
+  return exitCodeFromSummary(task.summary) === null ? task.summary : null
 }
 
 /** 从一条 `ToolEntry` 中提取命令字符串（非 shell 命令返回 null）。 */

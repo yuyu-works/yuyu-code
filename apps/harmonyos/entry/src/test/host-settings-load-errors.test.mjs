@@ -1,4 +1,4 @@
-import { runSheetSubmit } from '../main/ets/state/ActionFeedback.ts';
+import { formatAppActionFailure, runSheetSubmit } from '../main/ets/state/ActionFeedback.ts';
 import { friendlyServiceErrorWords, friendlyToastErrorWords } from '../main/ets/state/ErrorWords.ts';
 // Computer settings pages distinguish a load failure, an older computer that does not know the
 // method (by protocol error code), and a genuinely empty list, keep previously loaded data on
@@ -37,7 +37,7 @@ afterEach(async () => {
 });
 
 const parts = {
-  runSheetSubmit, friendlyServiceErrorWords, friendlyToastErrorWords,
+  formatAppActionFailure, runSheetSubmit, friendlyServiceErrorWords, friendlyToastErrorWords,
   tabComputers,
   SUBSCRIPTION_DATES: false, subscriptionExpiryTitle,
   HostRequestNotStarted, isUnsentHostRequest,
@@ -1673,6 +1673,44 @@ test('HostSharingSettingsPage keeps explicit host message on code unavailable in
 });
 
 
+for (const held of [true, undefined]) {
+  test(`an updated provider offers key re-entry without device confirmation (held=${held})`, async () => {
+    const provider = { ...PROVIDER, key: { set: true }, endpoints: { anthropic: 'https://old.example' } };
+    let keyParams;
+    const mac = paired({
+      'providers.list': [provider], 'providers.presets': [], 'providers.discover': [], 'providers.bindings': [],
+      'providers.update': ({ patch }) => {
+        provider.endpoints = patch.endpoints;
+        provider.key = { set: false, held, unconfirmed: true };
+        return provider;
+      },
+      'providers.confirmKey': rpcError('forbidden', 'Confirm on the computer'),
+      'providers.setKey': params => {
+        keyParams = params;
+        provider.key = { set: true };
+        return provider;
+      },
+    });
+    const page = await openPage(ModelProvidersPage, mac);
+    mac.store.showToast = () => {};
+    page.openDetail(page.providers[0]);
+    page.endpointAnthropic = 'https://new.example';
+    await page.saveEndpoints(page.detail());
+    assert.equal(provider.endpoints.anthropic, 'https://new.example');
+    const words = parts.providersThemesStrings('en');
+    assert.equal(page.detail().keyUnconfirmed, true);
+    assert.ok(!controls(page).some(c => c.label === words.providersKeyUseSaved));
+    assert.match(textOn(page), /enter.*key again.*computer/i);
+    page.apiKeyDraft = 'replacement';
+    await press(page, words.providersReplaceKey);
+    assert.deepEqual(keyParams, { providerId: provider.id, apiKey: 'replacement' });
+    assert.equal(page.detail().keyUnconfirmed, false);
+    assert.equal(page.apiKeyDraft, '');
+    assert.equal(mac.asked.includes('providers.confirmKey'), false);
+    assert.equal(mac.asked.filter(m => m === 'providers.setKey').length, 1);
+  });
+}
+
 test('ModelProvidersPage keeps unsaved detail and wizard drafts across reconnect reload', async () => {
   const initial = {
     id: 'prov-1',
@@ -2129,4 +2167,87 @@ test('a panel link opens just its settings, survives retry and reports a removed
     assert.ok(textOn(page).includes(missing));
     assert.doesNotMatch(textOn(page), /Linear|Show summary/);
   }
+});
+
+
+test('#2334: ModelProvidersPage returns to list and closes sheets when selected provider disappears on reconnect', async () => {
+  const mac = paired({
+    'providers.list': [PROVIDER],
+    'providers.presets': [],
+    'providers.discover': [],
+    'providers.bindings': [],
+  });
+  const page = await openPage(ModelProvidersPage, mac, 'en');
+  page.openDetail(page.providers[0]);
+  page.syncSheetOpen = true;
+  page.addModelSheetOpen = true;
+  page.contextSheetOpen = true;
+  page.removeConfirmOpen = true;
+
+  mac.handlers['providers.list'] = [];
+  mac.setOnline(false);
+  mac.setOnline(true);
+  await settled();
+
+  assert.equal(page.viewMode, 'list');
+  assert.equal(page.selectedId, '');
+  assert.equal(page.syncSheetOpen, false);
+  assert.equal(page.addModelSheetOpen, false);
+  assert.equal(page.contextSheetOpen, false);
+  assert.equal(page.removeConfirmOpen, false);
+  const pt = parts.providersThemesStrings('en');
+  assert.ok(textOn(page).includes(pt.providersEmptyTitle));
+});
+
+test('#2334: HostPluginsSettingsPage clears stale loadFailure after Check for updates succeeds', async () => {
+  const mac = paired({
+    'plugins.list': rpcError('internal', REASON),
+    'plugins.checkUpdates': rpcError('internal', 'Check failed'),
+  });
+  const page = await openPage(HostPluginsSettingsPage, mac, 'en');
+  const admin = parts.hostAdminStrings('en');
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes(REASON));
+
+  // A failed update check keeps the existing loadFailure intact.
+  await press(page, admin.pluginsCheckUpdates);
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes(REASON));
+
+  // Once Check for updates succeeds, the stale load failure banner clears.
+  mac.handlers['plugins.checkUpdates'] = [PLUGIN];
+  await press(page, admin.pluginsCheckUpdates);
+  assert.equal(page.loadFailure, null);
+  assert.ok(textOn(page).includes('Linear'));
+  assert.ok(!textOn(page).includes(REASON));
+});
+
+test('#2334: HostSharingSettingsPage clears stale loadFailure after card Refresh succeeds', async () => {
+  const mac = paired({
+    'sharing.status': SHARING_STATE,
+    'sharing.refresh': rpcError('internal', 'Refresh failed'),
+  });
+  await mac.store.loadHostSharingStatus('h1');
+  mac.handlers['sharing.status'] = rpcError('internal', REASON);
+  const page = await openPage(HostSharingSettingsPage, mac, 'en');
+  const admin = parts.hostAdminStrings('en');
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes('a@example.com'));
+  assert.ok(textOn(page).includes(REASON));
+
+  // Failed Refresh preserves the loadFailure banner.
+  await press(page, admin.refresh);
+  assert.notEqual(page.loadFailure, null);
+  assert.ok(textOn(page).includes(REASON));
+
+  // Successful Refresh updates the card and clears the stale loadFailure banner.
+  mac.handlers['sharing.refresh'] = {
+    kettu: { account: { email: 'fresh@example.com' } },
+    cloudflare: null,
+    published: [],
+  };
+  await press(page, admin.refresh);
+  assert.equal(page.loadFailure, null);
+  assert.ok(textOn(page).includes('fresh@example.com'));
+  assert.ok(!textOn(page).includes(REASON));
 });

@@ -10,6 +10,7 @@ import { corruptName, notifyStorageWrite, renameWithRetry, type LogFn } from '..
 type Entries = Record<string, unknown>
 
 export const STORAGE_FILE = 'storage.json'
+export const BACKGROUND_FILE = 'background.json'
 
 function isRecord(value: unknown): value is Entries {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -65,10 +66,7 @@ export class PluginStorage {
   /** Only a caller that can rebuild its own state may opt into this recovery. */
   async moveAside(pluginId: string): Promise<void> {
     this.forget(pluginId)
-    const file = this.file(pluginId)
-    const aside = corruptName(file, Date.now())
-    await renameWithRetry(file, aside)
-    this.log('warn', `Damaged ${this.name} of ${pluginId} kept as ${path.basename(aside)}`)
+    await this.retireScheduleFile(pluginId)
   }
 
   private file(pluginId: string): string {
@@ -104,13 +102,24 @@ export class PluginStorage {
       parsed = JSON.parse(text)
     } catch (error) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not valid JSON`)
+      if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
       throw new CorruptPluginStorage(damaged, { cause: error })
     }
     if (!isRecord(parsed)) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
+      if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
       throw new CorruptPluginStorage(damaged)
     }
     return parsed
+  }
+
+  /** Only the scheduler can rebuild its list from declarations and new requests. */
+  private async retireScheduleFile(pluginId: string): Promise<Entries> {
+    const file = this.file(pluginId)
+    const aside = corruptName(file, Date.now())
+    await renameWithRetry(file, aside)
+    this.log('warn', `Damaged ${this.name} of ${pluginId} kept as ${path.basename(aside)}`)
+    return {}
   }
 
   /** Changes run one at a time per plugin, so none is lost to another. */

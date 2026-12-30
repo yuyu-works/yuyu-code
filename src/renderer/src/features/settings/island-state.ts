@@ -9,13 +9,22 @@ import { DYNAMIC_ISLAND_PLUGIN_ID, type NativePluginRecord } from '@shared/nativ
 export function useIslandState(): IslandState {
   const [state, setState] = useState<IslandState>({ state: 'off' })
   useEffect(() => {
-    let live = true
-    const stop = window.kettu.island.onChanged(setState)
-    void window.kettu.island.status().then((next) => {
-      if (live) setState(next)
+    const api = window.kettu?.island
+    if (typeof api?.status !== 'function' || typeof api.onChanged !== 'function') return
+    // A restart can announce a different helper before the initial status arrives.
+    let acceptInitial = true
+    const stop = api.onChanged((next) => {
+      acceptInitial = false
+      setState(next)
     })
+    void api
+      .status()
+      .then((next) => {
+        if (acceptInitial) setState(next)
+      })
+      .catch(() => {})
     return () => {
-      live = false
+      acceptInitial = false
       stop()
     }
   }, [])

@@ -1,4 +1,5 @@
 import { useMemo, useRef, type ReactNode } from 'react'
+import { useTranslation } from 'react-i18next'
 import { botChats, type BotView } from '@shared/bots'
 import { resolveBotEmptyComposerTarget } from '@shared/sidebar-drafts'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -31,6 +32,7 @@ export function BotSpaceAsks({
   flow?: boolean
   children: ReactNode
 }) {
+  const { t } = useTranslation(['bots', 'files', 'common'])
   const box = useRef<HTMLDivElement>(null)
   const shownId = useBotsStore((s) => s.chatShown?.[bot.id] ?? null)
   const hostId = useBotsStore((s) => s.homes?.[bot.id] ?? null)
@@ -40,8 +42,18 @@ export function BotSpaceAsks({
   const sessionId = chat?.sessionId ?? null
   const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : undefined))
   const comment = usePassageComment(sessionId, path)
+  const offline = !!(home && isAway(home.connection))
   // The chat's composer is locked then.
-  const locked = !chat || bot.paused || !!(home && isAway(home.connection))
+  const locked = !chat || bot.paused || offline
+  const commentDisabledReason = offline
+    ? home?.name
+      ? t('bots:state.offlineComposer', { host: home.name })
+      : t('common:errors.hostOffline')
+    : bot.paused
+      ? t('bots:state.pausedComposer', { name: bot.name })
+      : !chat
+        ? t('files:note.disabled.noSession')
+        : comment.disabledReason
   const shownAgent = agentId ?? bot.agentId
   const agent = useMemo(
     () =>
@@ -74,11 +86,15 @@ export function BotSpaceAsks({
     const from = before.toString().length
     return textPassage(code, from, from + range.toString().length)
   }
+  const scopeKey = `${bot.id}\0${path}`
   return (
     <SelectionActions
+      key={scopeKey}
+      draftKey={scopeKey}
       path={path}
       agent={agent}
       canComment={comment.canComment && !locked}
+      commentDisabledReason={commentDisabledReason}
       queued={comment.queued}
       onComment={comment.onComment}
       onAsk={ask}

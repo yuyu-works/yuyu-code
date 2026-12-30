@@ -17,7 +17,12 @@ const NO_SKILLS: ProjectOwnSkill[] = []
 
 /** Whether the host is from before the request. */
 function isUnsupported(error: unknown): boolean {
-  return errorCode(error) === 'not_implemented' || UNKNOWN_METHOD.test(errorMessage(error))
+  const code = errorCode(error)
+  return (
+    code === 'unknown_method' ||
+    code === 'not_implemented' ||
+    UNKNOWN_METHOD.test(errorMessage(error))
+  )
 }
 
 /** Tells the items of plugins that are turned off, which no switch here can turn on. */

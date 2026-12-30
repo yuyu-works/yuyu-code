@@ -13,13 +13,13 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { download } from './download.mjs'
 
-const VERSION = '1.1.5'
+const VERSION = '1.1.6'
 const RELEASE = `https://github.com/yuyu-works/native-plugins/releases/download/remote-desktop-v${encodeURIComponent(VERSION)}`
 
 // One universal program for both Mac architectures.
 const MAC = {
   asset: 'yuyu-remote-desktop-darwin-universal',
-  sha256: '7d04f087b0b701bee9793e6287893a01dccf45caffc6196b3e77a3b188237be7',
+  sha256: 'e559085ef9791e4a79b3abc202c5f7a30c159316480f267ed17bc553200576a8',
 }
 /** @type {Record<string, { asset: string, sha256: string }>} */
 const PROGRAMS = {
@@ -27,7 +27,7 @@ const PROGRAMS = {
   'darwin-x64': MAC,
   'win32-x64': {
     asset: 'yuyu-remote-desktop-win32-x64.exe',
-    sha256: 'ad6e65d68770077945e7c74ac1e1b552c8b05ddc21b7796d55ef463656581e01',
+    sha256: 'f7de37238559d0b86b3ba5b1625666e8321e15b1483ced87f14ef8c67c1640a3',
   },
 }
 

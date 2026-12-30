@@ -647,6 +647,14 @@ test('without a draft, the same message sent again runs once and one that arrive
   assert.equal(told, 1);
 });
 
+test('the comment prompt marks page data with the app name', () => {
+  const hex = '0123456789abcdef';
+  const prompt = kit.buildArtifactCommentsPrompt('a1', 'Page', 2, [], hex);
+  const mark = `yuyu-data-${hex}`;
+  assert.deepEqual(prompt.split('\n').filter((line) => line.startsWith('yuyu-data-')), [mark, mark]);
+  assert.doesNotMatch(prompt, /kettu/i);
+});
+
 test('the comment prompt reflects both the message and its boundary', () => {
   const threads = (body) => [{ id: 't1', anchor: { version: 2, path: 'index.html', page: null, offset: null, tag: null, text: 'Sign up', missing: false },
     comments: [{ body }] }];
