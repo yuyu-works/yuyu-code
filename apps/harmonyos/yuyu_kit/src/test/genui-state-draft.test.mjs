@@ -774,3 +774,32 @@ test('caps tracked cards at 64 and spares owed cards before evicting synced ones
   assert.deepEqual(reopen65.currentDraft(), { first: 'val-65' });
   reopen65.dispose(false);
 });
+
+test('disposing while the latest save is still in flight does not send a duplicate save', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const coordinator = createGenUiStateCoordinator();
+  const gate = deferred();
+  const saved = [];
+
+  const session = coordinator.open({
+    key: 's1:no-dup-dispose',
+    initialState: {},
+    status: 'waiting',
+    save: async (state) => {
+      saved.push(state);
+      await gate.promise;
+      return true;
+    },
+  });
+  session.attach();
+  session.editField('first', 'alpha');
+  t.mock.timers.tick(GENUI_STATE_SAVE_DEBOUNCE_MS);
+  assert.deepEqual(saved, [{ first: 'alpha' }]);
+
+  // Unmount before the in-flight RPC resolves: must NOT queue a second save of the same generation.
+  session.dispose(true);
+  gate.resolve();
+  await flushMicrotasks();
+  assert.deepEqual(saved, [{ first: 'alpha' }]);
+  assert.equal(coordinator.hasOwedSave('s1:no-dup-dispose'), false);
+});

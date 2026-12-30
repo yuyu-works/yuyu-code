@@ -223,6 +223,13 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     if (idx >= 0) record.unackedSaves.splice(idx, 1);
   }
 
+  function hasInFlightCoveringLatest(record: CardRecord): boolean {
+    for (let i = 0; i < record.inFlightSaves.length; i++) {
+      if (record.inFlightSaves[i].generation >= record.localGeneration) return true;
+    }
+    return false;
+  }
+
   function pickHandle(record: CardRecord, preferred?: SessionHandle): SessionHandle | undefined {
     if (preferred !== undefined && record.handles.has(preferred.id) && preferred.getSave() !== undefined) {
       return preferred;
@@ -267,7 +274,8 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     const handle = pickHandle(record, preferred);
     const handler = handle?.getSave();
     const hadPending = record.pendingSave !== null;
-    const shouldTry = hadPending || (allowOwedWithoutPending && record.owedSave);
+    const owedUncovered = allowOwedWithoutPending && record.owedSave && !hasInFlightCoveringLatest(record);
+    const shouldTry = hadPending || owedUncovered;
     if (!shouldTry) {
       return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve();
     }
@@ -285,7 +293,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       return Promise.resolve();
     }
     const stillNeeded = (hadPending && record.pendingSave !== null) ||
-      (allowOwedWithoutPending && record.owedSave);
+      (allowOwedWithoutPending && record.owedSave && !hasInFlightCoveringLatest(record));
     if (!stillNeeded) {
       return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve();
     }
