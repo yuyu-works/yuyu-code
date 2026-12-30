@@ -104,6 +104,7 @@ export interface TeamSyncOptions {
   random?: () => number;
   /** The team to ask about before all others, or ''. */
   first: () => string;
+  cleanupFailed?: () => void;
   /** Something that `teams` tells may be different now. */
   changed: () => void;
 }
@@ -252,6 +253,9 @@ export class TeamSync {
   private readonly entries = new Map<string, Entry>();
   /** Teams whose files cannot be read now, with their names if the server told. Nothing is written over them. */
   private readonly unreadable = new Map<string, string>();
+  /** Local cleanup is authorized. Never offer these as damaged teams needing review. */
+  private readonly cleanup = new Set<string>();
+  private readonly cleanupFailed?: () => void;
   /** The teams that are being opened. */
   private readonly opening = new Map<string, Promise<Entry | null>>();
   /** The end of what waits for its turn, by team, and as '' for what concerns all of them. */
@@ -296,6 +300,7 @@ export class TeamSync {
     this.random = options.random ?? Math.random;
     this.first = options.first;
     this.changed = options.changed;
+    this.cleanupFailed = options.cleanupFailed;
   }
 
   /** Every team there is something to say about, by name. */
@@ -309,6 +314,12 @@ export class TeamSync {
       .map((entry: Entry): TeamSnapshot => this.snapshot(entry)).concat(unread)
       .sort((a: TeamSnapshot, b: TeamSnapshot): number =>
         a.name.localeCompare(b.name) || a.teamId.localeCompare(b.teamId));
+  }
+
+  /** Keep a status for storage retries, but exclude it from navigation and automatic selection. */
+  selectableTeams(): TeamSnapshot[] {
+    return this.teams().filter(({ teamId }: TeamSnapshot): boolean =>
+      !this.cleanup.has(teamId) && !this.entries.get(teamId)?.pendingFarewell);
   }
 
   /** Whether the server has said which teams there are. Without teams that is all there is to know. */
@@ -925,6 +936,7 @@ export class TeamSync {
     this.entries.forEach(({ work }: Entry): void => wipeTeamKeys(work.saved.keys));
     this.entries.clear();
     this.unreadable.clear();
+    this.cleanup.clear();
   }
 
   /** Asks the server, and stops waiting for the answer when all of this ends. */
@@ -1467,6 +1479,11 @@ export class TeamSync {
   }
 
   private async refreshAll(isQuiet: boolean, timed: boolean, current: () => boolean): Promise<void> {
+    // A removed team may never be listed by the server again. Retry locally
+    // before the network, without waiting for a successful team list.
+    for (const teamId of [...this.cleanup]) {
+      await this.inTurn(teamId, (): Promise<Entry | null> => this.entry(teamId, ''));
+    }
     // A confirmed leave needs only the local files, including when the network is still down.
     for (const entry of this.entries.values()) {
       if (entry.pendingFarewell || entry.departure?.confirmed) {
@@ -1559,7 +1576,9 @@ export class TeamSync {
     const listing = listings.find(({ id }: TeamListing): boolean => id === teamId) ?? null;
     const entry = await this.entry(teamId, listing?.name ?? '');
     if (entry === null || entry.pendingFarewell) {
-      if (entry === null && !api.hasAskedEnough) await this.checkNotice(teamId, api, listing, deliver);
+      if (entry === null && !this.cleanup.has(teamId) && !api.hasAskedEnough) {
+        await this.checkNotice(teamId, api, listing, deliver);
+      }
       this.show();
       return null;
     }
@@ -1780,6 +1799,7 @@ export class TeamSync {
       const work = await this.load(teamId);
       const entry = this.newEntry(work, departure);
       this.unreadable.delete(teamId);
+      this.cleanup.delete(teamId);
       this.entries.set(teamId, entry);
       if (departure?.confirmed) {
         try {
@@ -1797,6 +1817,10 @@ export class TeamSync {
     } catch (error) {
       if (!(error instanceof TeamStoreError)) {
         throw error;
+      }
+      if (error.code === 'cleanup') {
+        this.cleanup.add(teamId);
+        this.cleanupFailed?.();
       }
       this.unreadable.set(teamId, name.length > 0 ? name : this.unreadable.get(teamId) ?? '');
       return null;

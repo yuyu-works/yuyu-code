@@ -159,7 +159,7 @@ export class TeamDesk {
     const servers: TeamServerTeams[] = [];
     for (const server of this.servers) {
       const held = this.shown(server.scope);
-      const teams = held?.sync.teams() ?? [];
+      const teams = held?.sync.selectableTeams() ?? [];
       if (held !== undefined && teams.length > 0) {
         const { accountId } = held;
         servers.push({ serverId: server.id, isInUse: server.scope === this.seat?.scope, accountId, teams });
@@ -568,6 +568,7 @@ export class TeamDesk {
         return restore;
       },
       first: (): string => this.chosen.get(scope) ?? '',
+      cleanupFailed: (): void => this.options.log('Teams: local cleanup is pending'),
       changed: (): void => this.tell(),
     });
     const held: Held = { accountId, sync, isOpen: false };
@@ -578,7 +579,7 @@ export class TeamDesk {
       held.isOpen = true;
     }
     const isSignedIn = this.seat?.scope === scope && this.seat.accountId.length > 0;
-    if (!isSignedIn && sync.teams().length === 0 && this.chosen.get(scope) !== '') {
+    if (!isSignedIn && sync.selectableTeams().length === 0 && this.chosen.get(scope) !== '') {
       // All that is known is which team was open, as on a phone that was set up from a backup.
       this.chosen.set(scope, '');
       await this.attempt('saving a choice', this.saveUse(scope, accountId));
@@ -727,7 +728,7 @@ export class TeamDesk {
     if (server === undefined || server.isHosted || held === undefined || !held.isOpen) {
       return;
     }
-    const teams = held.sync.teams();
+    const teams = held.sync.selectableTeams();
     const chosen = this.chosen.get(server.scope) ?? '';
     // A team that nothing was saved of yet is only there again once the server has told.
     const mayStillCome = chosen.length > 0 && held.sync.listAnswer() === 'waiting';

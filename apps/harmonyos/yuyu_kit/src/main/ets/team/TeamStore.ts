@@ -132,9 +132,9 @@ export interface TeamLastUse {
 
 /** A file is there and cannot be read now. Nothing may be written over it. */
 export class TeamStoreError extends Error {
-  readonly code: 'unreadable' | 'newer';
+  readonly code: 'unreadable' | 'newer' | 'cleanup';
 
-  constructor(code: 'unreadable' | 'newer') {
+  constructor(code: 'unreadable' | 'newer' | 'cleanup') {
     super('Team storage failed');
     this.code = code;
   }
@@ -338,7 +338,7 @@ export class TeamStore {
       try {
         await this.wipe(teamId);
       } catch {
-        throw new TeamStoreError('unreadable');
+        throw new TeamStoreError('cleanup');
       }
       return { rows: noRows(), keys: newTeamKeys(), marks, content: null, hasLostKeys: false, farewell };
     }
@@ -423,7 +423,7 @@ export class TeamStore {
       await this.safe.forget(await this.keyName(teamId));
       await this.removeIsolation(teamId);
     } catch {
-      throw new TeamStoreError('unreadable');
+      throw new TeamStoreError('cleanup');
     }
   }
 
