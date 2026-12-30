@@ -118,6 +118,8 @@ export struct WorkflowDetailPage {
     this.answersWait = waits;
   });
   private closed: boolean = false;
+  private loadSeq: number = 0;
+  private loadInFlight: boolean = false;
   private removeGuard?: () => boolean;
   private pendingBrokenTarget?: BrokenWorkflowTarget;
 
@@ -161,7 +163,22 @@ export struct WorkflowDetailPage {
     return this.store.isHostConnected(this.hostId);
   }
 
+  private canReviewVersion(file: WorkflowFile | undefined, errorText: string): boolean {
+    if (file === undefined || errorText.length > 0) return false;
+    const decision = evaluateWorkflowVersionReview(
+      this.expectedPendingHash,
+      file,
+      true,
+      false,
+      false,
+      '',
+    );
+    return decision.canApprove;
+  }
+
   private async loadFile(preserveNotice: boolean = false): Promise<void> {
+    const seq = ++this.loadSeq;
+    this.loadInFlight = true;
     this.loadingFile = true;
     this.errorText = '';
     if (!preserveNotice) {
@@ -169,17 +186,24 @@ export struct WorkflowDetailPage {
     }
     try {
       const file = await this.store.readWorkflowFile(this.hostId, this.workflowId);
-      if (this.closed) return;
+      if (this.closed || seq !== this.loadSeq) return;
       if (file !== undefined) {
         this.wfFile = file;
         if (this.showFileModal && this.modalMode === 'version') {
           const nextHash = file.pending?.hash ?? '';
-          if (nextHash.length > 0 && this.expectedPendingHash.length > 0 && nextHash !== this.expectedPendingHash) {
+          const hashChanged = nextHash.length > 0 &&
+            this.expectedPendingHash.length > 0 &&
+            nextHash !== this.expectedPendingHash;
+          if (hashChanged) {
             this.expectedPendingHash = nextHash;
             this.versionNotice = workflowVersionCopy(this.lang).conflictNotice;
-            this.pause.reveal();
+          } else if (nextHash.length > 0 && this.expectedPendingHash.length === 0) {
+            this.expectedPendingHash = nextHash;
           } else if (nextHash.length === 0) {
             this.expectedPendingHash = '';
+          }
+          if (hashChanged || this.canReviewVersion(file, '')) {
+            this.pause.reveal();
           }
         } else {
           // Changed workflows open directly on the unified diff against the approved snapshot.
@@ -187,11 +211,12 @@ export struct WorkflowDetailPage {
         }
       }
     } catch (e) {
-      if (!this.closed) {
+      if (!this.closed && seq === this.loadSeq) {
         this.errorText = friendlyErrorWords(e, this.lang);
       }
     } finally {
-      if (!this.closed) {
+      if (!this.closed && seq === this.loadSeq) {
+        this.loadInFlight = false;
         this.loadingFile = false;
       }
     }
@@ -337,9 +362,9 @@ export struct WorkflowDetailPage {
       this.wfFile.pending === undefined ||
       this.wfFile.pending.hash !== pending.hash ||
       this.wfFile.entry.pending?.hash !== pending.hash ||
-      this.errorText.length > 0
+      !this.canReviewVersion(this.wfFile, this.errorText)
     ) {
-      if (this.hostOnline()) {
+      if (this.hostOnline() && !this.loadInFlight) {
         void this.loadFile(true);
       }
     }
