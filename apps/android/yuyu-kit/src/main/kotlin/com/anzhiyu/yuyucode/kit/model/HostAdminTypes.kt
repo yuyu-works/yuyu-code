@@ -290,7 +290,12 @@ data class HostSettings(
     @Serializable(with = ProxySerializer::class)
     sealed class Proxy {
         data object Environment : Proxy()
-        data class Custom(val url: String, val noProxy: String = "") : Proxy()
+        data object Off : Proxy()
+        data class Custom(
+            val url: String,
+            val noProxy: String = "",
+            val applyToBrowser: Boolean = false,
+        ) : Proxy()
     }
 
     @Serializable
@@ -642,10 +647,12 @@ private object ProxySerializer : KSerializer<HostSettings.Proxy> {
         val jsonEncoder = encoder as? JsonEncoder ?: throw SerializationException("Proxy 仅支持 JSON 编码")
         val obj = when (value) {
             HostSettings.Proxy.Environment -> buildJsonObject { put("mode", "environment") }
+            HostSettings.Proxy.Off -> buildJsonObject { put("mode", "off") }
             is HostSettings.Proxy.Custom -> buildJsonObject {
                 put("mode", "custom")
                 put("url", value.url)
                 put("noProxy", value.noProxy)
+                if (value.applyToBrowser) put("applyToBrowser", true)
             }
         }
         jsonEncoder.encodeJsonElement(obj)
@@ -654,13 +661,16 @@ private object ProxySerializer : KSerializer<HostSettings.Proxy> {
     override fun deserialize(decoder: Decoder): HostSettings.Proxy {
         val jsonDecoder = decoder as? JsonDecoder ?: throw SerializationException("Proxy 仅支持 JSON 解码")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: throw SerializationException("Proxy 必须是 JSON 对象")
-        return if (obj.str("mode") == "custom") {
-            HostSettings.Proxy.Custom(
+        return when (obj.str("mode")) {
+            "off" -> HostSettings.Proxy.Off
+            "custom" -> HostSettings.Proxy.Custom(
                 url = obj.str("url") ?: throw SerializationException("custom proxy 缺少 url"),
                 noProxy = obj.str("noProxy") ?: "",
+                applyToBrowser = (obj["applyToBrowser"] as? JsonPrimitive)
+                    ?.takeIf { !it.isString }
+                    ?.booleanOrNull == true,
             )
-        } else {
-            HostSettings.Proxy.Environment
+            else -> HostSettings.Proxy.Environment
         }
     }
 }
@@ -777,12 +787,14 @@ data class HostSettingsPatch(
 
     fun proxy(proxy: HostSettings.Proxy): HostSettingsPatch = when (proxy) {
         HostSettings.Proxy.Environment -> replacing("proxy", buildJsonObject { put("mode", "environment") })
+        HostSettings.Proxy.Off -> replacing("proxy", buildJsonObject { put("mode", "off") })
         is HostSettings.Proxy.Custom -> replacing(
             "proxy",
             buildJsonObject {
                 put("mode", "custom")
                 put("url", proxy.url)
                 put("noProxy", proxy.noProxy)
+                if (proxy.applyToBrowser) put("applyToBrowser", true)
             },
         )
     }

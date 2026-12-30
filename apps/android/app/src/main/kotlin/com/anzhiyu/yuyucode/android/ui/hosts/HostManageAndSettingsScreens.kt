@@ -10161,24 +10161,57 @@ private fun HostSettingsHostContent(
                     YuyuSectionHeader(title = YuyuStrings.t("Cloud, network & remote"))
                     Spacer(Modifier.height(4.dp))
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                        val proxyMode = when (cfg.proxy) {
+                            HostSettings.Proxy.Environment -> "environment"
+                            HostSettings.Proxy.Off -> "off"
+                            is HostSettings.Proxy.Custom -> "custom"
+                        }
                         val isCustomProxy = cfg.proxy is HostSettings.Proxy.Custom
                         Text(text = YuyuStrings.t("HTTP proxy"), style = YuyuType.facts, color = colors.ink2)
                         Spacer(Modifier.height(6.dp))
                         YuyuSegmentedControl(
-                            options = listOf(false to YuyuStrings.t("Environment"), true to YuyuStrings.t("Custom")),
-                            selected = isCustomProxy,
-                            onSelect = { custom ->
+                            options = listOf(
+                                "environment" to YuyuStrings.t("Environment"),
+                                "off" to YuyuStrings.t("No proxy"),
+                                "custom" to YuyuStrings.t("Custom"),
+                            ),
+                            selected = proxyMode,
+                            onSelect = { selectedMode ->
                                 if (!isOnline) return@YuyuSegmentedControl
-                                if (!custom) {
-                                    savePatch(
-                                        key = "proxy",
-                                        patch = HostSettingsPatch().proxy(HostSettings.Proxy.Environment),
-                                        optimistic = { cur -> cur.copy(proxy = HostSettings.Proxy.Environment) },
-                                    )
-                                } else {
-                                    settingsState = settingsState.begin("proxy") { cur ->
-                                        cur?.copy(proxy = HostSettings.Proxy.Custom(proxyUrlDraft, noProxyDraft))
-                                    }.first
+                                when (selectedMode) {
+                                    "environment" -> {
+                                        if (cfg.proxy !is HostSettings.Proxy.Environment) {
+                                            savePatch(
+                                                key = "proxy",
+                                                patch = HostSettingsPatch().proxy(HostSettings.Proxy.Environment),
+                                                optimistic = { cur -> cur.copy(proxy = HostSettings.Proxy.Environment) },
+                                            )
+                                        }
+                                    }
+                                    "off" -> {
+                                        if (cfg.proxy !is HostSettings.Proxy.Off) {
+                                            savePatch(
+                                                key = "proxy",
+                                                patch = HostSettingsPatch().proxy(HostSettings.Proxy.Off),
+                                                optimistic = { cur -> cur.copy(proxy = HostSettings.Proxy.Off) },
+                                            )
+                                        }
+                                    }
+                                    "custom" -> {
+                                        if (cfg.proxy !is HostSettings.Proxy.Custom) {
+                                            settingsState = settingsState.begin("proxy") { cur ->
+                                                val keepBrowser =
+                                                    (cur?.proxy as? HostSettings.Proxy.Custom)?.applyToBrowser == true
+                                                cur?.copy(
+                                                    proxy = HostSettings.Proxy.Custom(
+                                                        url = proxyUrlDraft,
+                                                        noProxy = noProxyDraft,
+                                                        applyToBrowser = keepBrowser,
+                                                    ),
+                                                )
+                                            }.first
+                                        }
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth().alpha(if (isOnline) 1f else 0.5f),
@@ -10206,7 +10239,12 @@ private fun HostSettingsHostContent(
                                 compact = true,
                                 enabled = isOnline && !savingProxy && proxyUrlDraft.trim().isNotEmpty(),
                                 onClick = {
-                                    val customProxy = HostSettings.Proxy.Custom(proxyUrlDraft.trim(), noProxyDraft.trim())
+                                    val keepBrowser = (cfg.proxy as? HostSettings.Proxy.Custom)?.applyToBrowser == true
+                                    val customProxy = HostSettings.Proxy.Custom(
+                                        url = proxyUrlDraft.trim(),
+                                        noProxy = noProxyDraft.trim(),
+                                        applyToBrowser = keepBrowser,
+                                    )
                                     savePatch(
                                         key = "proxy",
                                         patch = HostSettingsPatch().proxy(customProxy),
