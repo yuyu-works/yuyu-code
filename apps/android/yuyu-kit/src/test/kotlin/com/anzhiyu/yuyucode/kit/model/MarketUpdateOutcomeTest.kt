@@ -280,4 +280,30 @@ class MarketUpdateOutcomeTest {
         assertNull(MarketUpdateOutcome.batchSummary(listOf(MarketUpdateOutcome.NO_UPDATE)))
         assertNull(MarketUpdateOutcome.batchSummary(emptyList()))
     }
+
+    @Test
+    fun workflowSettledCommunityVersionPrefersNewerStagedPendingVersion() {
+        val plain = workflowEntry(version = "1.0.0", approval = WorkflowApproval.APPROVED)
+        val staged2 = workflowEntry(
+            version = "1.0.0",
+            approval = WorkflowApproval.APPROVED,
+            pending = WorkflowEntry.PendingVersion(hash = "h2", version = "2.0.0", at = 200.0),
+        )
+        val olderPending = workflowEntry(
+            version = "2.0.0",
+            approval = WorkflowApproval.APPROVED,
+            pending = WorkflowEntry.PendingVersion(hash = "h1", version = "1.5.0", at = 150.0),
+        )
+
+        assertEquals("1.0.0", plain.settledCommunityVersion)
+        assertEquals("2.0.0", staged2.settledCommunityVersion)
+        assertEquals("2.0.0", olderPending.settledCommunityVersion)
+
+        val standing2 = CommunityStanding.Listed(current = "2.0.0", versions = listOf("1.0.0", "2.0.0"))
+        assertNull(standing2.updateFrom(staged2.settledCommunityVersion))
+        assertEquals("2.0.0", standing2.updateFrom(plain.settledCommunityVersion))
+
+        val standing21 = CommunityStanding.Listed(current = "2.1.0", versions = listOf("1.0.0", "2.0.0", "2.1.0"))
+        assertEquals("2.1.0", standing21.updateFrom(staged2.settledCommunityVersion))
+    }
 }

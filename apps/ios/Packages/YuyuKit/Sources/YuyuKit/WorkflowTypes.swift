@@ -344,6 +344,16 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   /// Whether this workflow is currently enabled.
   public var isEnabled: Bool { enabled ?? true }
 
+  /// Newer of the installed community version and any staged `pending` version, or nil if not from the Marketplace.
+  public var settledCommunityVersion: String? {
+    guard case .community(_, let originVersion, _, _)? = origin else { return nil }
+    let staged = pending?.version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !staged.isEmpty, MarketVersion.compare(staged, originVersion) > 0 {
+      return staged
+    }
+    return originVersion
+  }
+
   /// Why this workflow cannot start a task when enabled, most pressing first; nil when readable,
   /// valid and approved.
   public var block: WorkflowBlock? {

@@ -829,6 +829,68 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(modelSrc.contains("MarketPendingUpdates.batchDecision("))
     #expect(modelSrc.contains("case .fail:"))
   }
+
+  @Test func stagedWorkflowVersionSuppressesSameVersionUpdateAndStillOffersNewerAcrossHosts() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func entry(version: String, pendingVersion: String?) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "wf-ship", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+        "problems": [], "approval": "approved", "hash": "h-\(version)",
+        "origin": [
+          "kind": "community", "listingId": "eeeeeeeeee", "version": .string(version), "handle": "pub", "slug": "ship",
+        ],
+        "pins": [:], "enabled": true,
+      ]
+      if let pendingVersion {
+        obj["pending"] = ["hash": "h-\(pendingVersion)", "version": .string(pendingVersion), "at": 200]
+      }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let hostAStaged2 = try entry(version: "1.0.0", pendingVersion: "2.0.0")
+    let hostBOn1 = try entry(version: "1.0.0", pendingVersion: nil)
+    let olderStaged = try entry(version: "2.0.0", pendingVersion: "1.5.0")
+
+    #expect(hostAStaged2.settledCommunityVersion == "2.0.0")
+    #expect(hostBOn1.settledCommunityVersion == "1.0.0")
+    #expect(olderStaged.settledCommunityVersion == "2.0.0")
+
+    let standing2 = CommunityStanding.listed(current: "2.0.0", versions: ["1.0.0", "2.0.0"], unlisted: false)
+    #expect(standing2.update(from: hostAStaged2.settledCommunityVersion) == nil)
+    #expect(standing2.update(from: hostBOn1.settledCommunityVersion) == "2.0.0")
+
+    // Two hosts: Host A already staged 2.0.0, Host B is still on 1.0.0 -> only Host B receives the update.
+    let hosts: [(id: String, workflow: WorkflowEntry)] = [("host-a", hostAStaged2), ("host-b", hostBOn1)]
+    let targets = hosts.filter { standing2.update(from: $0.workflow.settledCommunityVersion) != nil }.map(\.id)
+    #expect(targets == ["host-b"])
+
+    // When 2.1.0 is published later, even the host holding staged 2.0.0 is offered 2.1.0.
+    let standing21 = CommunityStanding.listed(
+      current: "2.1.0", versions: ["1.0.0", "2.0.0", "2.1.0"], unlisted: false)
+    #expect(standing21.update(from: hostAStaged2.settledCommunityVersion) == "2.1.0")
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let communityModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunityModel.swift"), encoding: .utf8)
+    #expect(communityModel.contains("listingWorkflow(listingId)?.settledCommunityVersion"))
+    let workflowPage = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/WorkflowPage.swift"), encoding: .utf8)
+    #expect(workflowPage.contains("settledCommunityVersion"))
+    let communityPage = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunity.swift"), encoding: .utf8)
+    #expect(communityPage.contains(#"model.communityUpdate(listing.id, kind: "workflow")"#))
+  }
 }
 
 @Suite struct PluginThreadShapes {

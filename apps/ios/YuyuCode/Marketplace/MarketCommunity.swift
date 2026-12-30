@@ -686,14 +686,16 @@ struct CommunityWorkflowBar: View {
     MarketBar {
       if let entry = model.listingWorkflow(listing.id) {
         let installed: String? = if case .community(_, let version, _, _)? = entry.origin { version } else { nil }
-        if let version = model.communityInstalled?.standings[listing.id]?.update(from: installed) {
+        if let version = model.communityUpdate(listing.id, kind: "workflow") {
           MarketBarAction(title: Text("Update to \(version)"), busy: busy) {
             Task { await model.addCommunityWorkflow(listing.id, name: listing.name, update: true) }
           }
         } else {
           MarketInstalledState(
             title: Text("Added"),
-            note: entry.usable ? Text("Version \(installed ?? listing.version)") : Text("Waits for your approval"))
+            note: entry.pending != nil
+              ? Text("Waits for your approval")
+              : (entry.usable ? Text("Version \(installed ?? listing.version)") : Text("Waits for your approval")))
           NavigationLink(value: AppRoute.workflow(hostId: model.host.id, workflowId: entry.id)) {
             Text("Open")
           }
