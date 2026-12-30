@@ -1,5 +1,5 @@
 import { replacePrefixBefore, type ThreadEntry, type ThreadState } from '@shared/thread'
-import type { Replica } from './threads'
+import type { Replica } from './thread-replica'
 
 export interface PageBoundary {
   entryId: string

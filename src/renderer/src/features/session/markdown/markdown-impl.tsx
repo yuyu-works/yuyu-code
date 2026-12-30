@@ -22,6 +22,7 @@ import { lazyPart } from '@renderer/components/lazy-part'
 import { PartBoundary } from '@renderer/components/part-boundary'
 import { useChunkWindow } from './chunk-window'
 import { createCodePlugin } from './code-plugin'
+import { onHistoryRelease } from './history-cache'
 import { Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -796,6 +797,16 @@ const settledBlocksCache = new BoundedTextLruCache<string[]>({
 const settledSpacedImagesCache = new BoundedTextLruCache<string>({
   maxEntries: MARKDOWN_BLOCKS_CACHE_ENTRIES,
   maxChars: MARKDOWN_BLOCKS_CACHE_CHARS,
+})
+
+// These transforms share full-text keys across replies and can be recomputed on demand.
+onHistoryRelease(() => {
+  settledPreprocessCache.clear()
+  settledChunksCache.clear()
+  settledSlicesHardCache.clear()
+  settledSlicesSoftCache.clear()
+  settledBlocksCache.clear()
+  settledSpacedImagesCache.clear()
 })
 
 const computeSettledChunks = (text: string): string[] => splitIntoChunks(text).chunks

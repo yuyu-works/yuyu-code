@@ -21,7 +21,6 @@ import {
   type PageWindow,
   type Patch,
   type PatchBatch,
-  type PlanEntry,
   type SessionSnapshot,
   type ThreadEntry,
   type ThreadState,
@@ -97,83 +96,18 @@ import {
   pickObservedDrops,
 } from './thread-watch'
 import { createThreadPrefetcher } from './thread-prefetch'
+import type { HistoryGap, HistoryGapDirection, JumpLoadResult, Replica } from './thread-replica'
+import { LIVE_HISTORY_LIMIT, trimLiveHistory } from './live-history'
 import { trimBackgroundReplica } from './thread-trim'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
 import { echoOf, isIdleStatus, hasSuggestionAfter, type SendPoint } from './thread-content'
 
+export type { HistoryGap, HistoryGapDirection, JumpLoadResult, Replica } from './thread-replica'
+
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
 // sequence order; a gap or a patch for an unknown entry refetches a snapshot.
-
-export type HistoryGapDirection = 'after' | 'before'
-
-/**
- * An unloaded span of history between a jumped-to earlier window and the live tail of a thread.
- * `beforeEntryId` is the first entry of the live tail right after the gap; entries loaded on
- * demand insert immediately before it until `from` reaches `before` and the gap closes.
- */
-export interface HistoryGap {
-  /** Inclusive cursor for the next unloaded entry after the jumped window. */
-  from: number
-  /** Exclusive cursor for the first entry of the live tail after the gap. */
-  before: number
-  /** Entry ID of the first entry in the live tail immediately after the gap. */
-  beforeEntryId: string
-  loading: boolean
-  failure: {
-    message: string
-    direction: HistoryGapDirection
-    count: number
-    retryAt: number
-  } | null
-}
-
-export interface JumpLoadResult {
-  ok: boolean
-  /** Present when loading failed with a host/network error; omitted when superseded or absent. */
-  error?: string
-}
-
-export interface Replica {
-  state: ThreadState | null // null until the first snapshot arrives
-  seq: number
-  /** The start of the host that counts `seq`; absent from older hosts. */
-  epoch?: string
-  status: 'loading' | 'ready' | 'error'
-  error: string | null
-  /** The cursor for the page before the loaded ones, or null once the thread's start is loaded. */
-  older: number | null
-  loadingOlder: boolean
-  /**
-   * The last older page's failure, until a page arrives: its error, how many failed in a row, and
-   * when scrolling may ask again (`performance.now()` time).
-   */
-  olderFailure: { message: string; count: number; retryAt: number } | null
-  /** Unloaded middle history between an earlier jumped window and the live tail, or null. */
-  gap: HistoryGap | null
-  /** The latest plan when it lies before the loaded pages. */
-  plan: PlanEntry | null
-  /**
-   * True when the active streaming reply has gone silent without new prose (>= 6 s) or was
-   * interleaved by a `plan` update, so the UI smoothly yields the turn mark to `TurnStatus`.
-   */
-  writingStalled: boolean
-  /** Milliseconds to add to the host's times to read them on this computer's clock. */
-  clockOffset?: number
-  /**
-   * The state is what this computer kept of the thread, shown until a snapshot takes its place: no
-   * patch follows on it and no page joins it.
-   */
-  kept?: true
-  /**
-   * Set after a reconnect or dropped-patch resync until a fresh snapshot replaces the state, so
-   * summary views do not re-inject pre-reconnect waiting cards.
-   */
-  stale?: true
-  /** Waiting ids kept from an earlier page until `sessions.entry` or a patch confirms them. */
-  unverifiedWaiting?: ReadonlySet<string>
-}
 
 const EMPTY: Omit<Replica, 'status'> = {
   state: null,
@@ -948,7 +882,20 @@ function flush(mode: ThreadFlushMode = 'all'): void {
     }
   }
 
-  if (next) useThreadsStore.setState({ replicas: next })
+  if (next) {
+    useThreadsStore.setState({ replicas: next })
+    if (!isWebClient()) {
+      for (const { sessionId } of batches) {
+        const length = next[sessionId]?.state?.order.length ?? 0
+        if (
+          length >= LIVE_HISTORY_LIMIT &&
+          length > (replicas[sessionId]?.state?.order.length ?? 0)
+        ) {
+          checkLiveHistory(sessionId)
+        }
+      }
+    }
+  }
   for (const [sessionId, thought] of finished) translateFinishedThought(sessionId, thought)
   scheduleWritingStallCheck(now)
   for (const sessionId of resynced) {
@@ -985,6 +932,34 @@ function flush(mode: ThreadFlushMode = 'all'): void {
 }
 
 registerThreadFrameFlush(flush)
+
+function checkLiveHistory(id: string): void {
+  const epoch = ensureWindowEpoch(id)
+  const current = () => {
+    if (
+      windowEpochs.get(id) !== epoch ||
+      jumpTokens.has(id) ||
+      hasPendingSend(id) ||
+      pagesInFlight.has(id) ||
+      gapInFlight.has(id) ||
+      currentSnapshotInFlight(id) ||
+      rereads.has(id) ||
+      awaitingTurn.has(id) ||
+      legacyPageWindowHosts.has(sessionHost(id) ?? '')
+    )
+      return
+    return useThreadsStore.getState().replicas[id]
+  }
+  void trimLiveHistory(id, current, fetchPageWindow, (replica, dropped) => {
+    bumpWindowEpoch(id)
+    const kept = pageBoundaries.get(id)?.filter((item) => !dropped.has(item.entryId))
+    if (kept?.length) pageBoundaries.set(id, kept)
+    else pageBoundaries.delete(id)
+    const recent = fresh.get(id)
+    if (recent) for (const key of dropped) recent.delete(key)
+    setReplica(id, replica)
+  })
+}
 
 /** Whether the agent is at work, so what its tools changed is checked once its turn ends. */
 function isTurnRunning({ status, waitingBackground }: ThreadState['session']): boolean {
@@ -1252,6 +1227,19 @@ export async function loadForJump(
   const gen = ensureReplicaGen(sessionId)
   const token = ++nextOpSeq
   jumpTokens.set(sessionId, token)
+  try {
+    return await jumpToEntry(sessionId, target, gen, token)
+  } finally {
+    if (jumpTokens.get(sessionId) === token) jumpTokens.delete(sessionId)
+  }
+}
+
+async function jumpToEntry(
+  sessionId: string,
+  target: { pos: number | null; entryId?: string },
+  gen: number,
+  token: number,
+): Promise<JumpLoadResult> {
   const isActive = (): boolean =>
     isCurrentReplicaGen(sessionId, gen) && jumpTokens.get(sessionId) === token
 

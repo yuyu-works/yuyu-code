@@ -11,7 +11,7 @@ import { classifyMissingKeptEntry, classifyRereadEntry } from '@shared/thread-sy
 import type { Item } from '@shared/thread-items'
 import { isEntryWaiting } from '@shared/thread-waiting'
 import { errorCode, host } from '@renderer/lib/host'
-import type { HistoryGap, Replica } from './threads'
+import type { HistoryGap, Replica } from './thread-replica'
 
 // Joins the latest page of a thread to what the window had loaded before it, so a refresh asks for
 // that page alone, however far back the reader went. The host makes this safe: it takes entries
@@ -232,7 +232,7 @@ const OPEN: ReadonlySet<unknown> = new Set([
 ])
 
 /** Whether more may come to the entry: it still streams, runs or waits, or can be asked anew. */
-function mayChange(entry: ThreadEntry): boolean {
+export function mayChange(entry: ThreadEntry): boolean {
   if (entry.kind === 'artifact') return entry.action !== 'delete'
   if (entry.kind === 'turn_end') return entry.usage === undefined
   if (

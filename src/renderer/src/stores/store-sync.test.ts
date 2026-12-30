@@ -8437,6 +8437,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const line = { bytesPerSecond, freeAt: 0 }
       /** Methods whose next request times out. */
       const failing = new Set<string>()
+      const unsupported = new Set<string>()
       /** The sessions watched on this connection, the only ones whose changes come over it. */
       const watching = new Set<string>()
       /** What is asked while there is no connection, and goes out in order once one opens. */
@@ -8460,6 +8461,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         return index < 0 ? rows.length : index
       }
       const read = (method: string, params: Record<string, unknown>): unknown => {
+        if (unsupported.has(method)) {
+          throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' })
+        }
         const id = params.sessionId as string
         const known = thread(id)
         const from = params.from as number | undefined
@@ -8482,8 +8486,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             return cut(known, Math.max(0, end - PAGE), end)
           }
           case 'sessions.pageWindow': {
-            const start = at(known, from ?? 0)
+            const start =
+              from === undefined
+                ? known.rows.findIndex(({ entry }) => entry.id === params.entryId)
+                : at(known, from)
             const bound = at(known, params.before as number)
+            if (start < 0 || start >= bound) return { entries: [], older: null, newer: null }
             const end = Math.min(bound, start + PAGE)
             return { ...cut(known, start, end), newer: end < bound ? known.rows[end]!.pos : null }
           }
@@ -8537,6 +8545,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         asked,
         line,
         failing,
+        unsupported,
         watching,
         most,
         /** The connection goes, and with it what was watched on it. */
@@ -8801,6 +8810,140 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ]
       return { setting, artifact, end, changed }
     }
+
+    describe('live thread retention', () => {
+      async function stream(host: ReturnType<typeof farHost>, protectedEntry?: ThreadEntry) {
+        host.session('S', { status: 'running', turnStartedAt: 1 })
+        const view = await shown('S', 1)
+        const entries = texts('e', 0, 2100)
+        for (let i = 0; i < entries.length; i += 20) {
+          entries[i] = { kind: 'user', id: `u${i}`, content: [{ type: 'text', text: 'go' }], at: i }
+          for (let j = 1; j <= 16; j++) entries[i + j] = tool(`t${i + j}`, 'completed')
+          if (i + 20 < entries.length) {
+            entries[i + 19] = {
+              kind: 'turn_end',
+              id: `end${i}`,
+              stopReason: 'end_turn',
+              durationMs: 10,
+            }
+          }
+        }
+        entries[2] = {
+          kind: 'plan',
+          id: 'plan',
+          items: [{ content: 'Build', status: 'in_progress', priority: 'high' }],
+        }
+        if (protectedEntry) entries[3] = protectedEntry
+        // A rewind left unused positions in the first page. Counting entries would lose history.
+        for (const batch of [
+          entries.slice(0, 300),
+          entries.slice(300, 1200),
+          entries.slice(1200),
+        ]) {
+          const from = host.seq('S') + 1
+          host.add('S', batch, batch[0] === entries[300] ? 31 : 0)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        return view
+      }
+
+      it('pages out complete turns and reads them back after switching, reconnecting and jumping', async () => {
+        const host = farHost()
+        const view = await stream(host)
+        const { threads, run } = view
+        const first = host.ids('S').indexOf(view.order()[0]!)
+        expect(first).toBeGreaterThanOrEqual(500)
+        expect(view.held()[0]?.kind).toBe('user')
+        expect(view.order()).toEqual(host.ids('S').slice(first))
+        expect(view.replica().state!.byId.u0).toBeUndefined()
+        expect(view.replica().older).toBe(first + 31)
+        expect(view.replica().plan?.id).toBe('plan')
+
+        threads.keepWatched(['other'])
+        await run(threads.focusSession('other'))
+        threads.keepWatched(['S'])
+        await run(threads.focusSession('S'))
+        host.disconnect()
+        host.add('S', texts('new', 0, 5))
+        host.connect()
+        await view.reconnect()
+        expect(view.order()).toEqual(host.ids('S').slice(first))
+        await run(threads.loadForJump('S', { pos: null, entryId: 'u40' }))
+        expect(view.order()).toContain('u40')
+        expect(view.order().at(-1)).toBe('new4')
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('keeps the live history on hosts without page windows', async () => {
+        const host = farHost()
+        host.unsupported.add('sessions.pageWindow')
+        const view = await stream(host)
+        expect(host.asked.some(({ method }) => method === 'sessions.pageWindow')).toBe(true)
+        expect(view.replica()).toMatchObject({ status: 'ready', older: null, error: null })
+        expect(view.order()).toEqual(host.ids('S'))
+      })
+
+      it('honors a saved reading position, an open viewer and a draft comment', async () => {
+        const { leaveThread } = await import('@renderer/features/session/reading-position')
+        const { writeDraftComments } = await import('@renderer/features/session/composer/drafts')
+        const { openViewer, closedViewer } = await import('./viewer')
+        const host = farHost()
+        leaveThread('S', { item: 'u0', entry: 'u0', from: 'u0', older: null, offset: 3 })
+        const view = await stream(host)
+        expect(view.order()).toEqual(host.ids('S'))
+        leaveThread('S', null)
+        const append = async (id: string) => {
+          const entries = texts(id, 0, 1)
+          host.add('S', entries)
+          view.receive(host.seq('S'), host.seq('S'), [{ op: 'entry.add', entry: entries[0]! }])
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+        openViewer({
+          sessionId: 'S',
+          from: null,
+          draft: null,
+          projectPath: null,
+          item: { key: 'p', name: null, alt: '', source: { kind: 'file', path: 'test.png' } },
+        })
+        await append('picture')
+        expect(view.order()).toEqual(host.ids('S'))
+        closedViewer()
+        writeDraftComments('S', [
+          { id: 'note', entryId: 'e17', passage: '17', start: 0, end: 2, comment: 'check' },
+        ])
+        await append('comment')
+        expect(view.order()).toEqual(host.ids('S'))
+        writeDraftComments('S', [])
+        await append('released')
+        expect(view.replica().older).not.toBeNull()
+        await view.readAll('before')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      const protectedEntries: ThreadEntry[] = [
+        tool('running', 'in_progress'),
+        {
+          ...tool('edit', 'completed'),
+          toolKind: 'edit',
+          content: [{ type: 'diff', path: 'file.ts', oldText: 'a', newText: 'b' }],
+        },
+        { ...mutableCards().setting, asked: true, outcome: null },
+        mutableCards().artifact,
+      ]
+      it.each(protectedEntries)('keeps an older page containing $id', async (entry) => {
+        const host = farHost()
+        const view = await stream(host, entry)
+        expect(view.replica().older).toBeNull()
+        expect(view.replica().state!.byId[entry.id]).toEqual(entry)
+        expect(view.order()).toEqual(host.ids('S'))
+      })
+    })
 
     it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
       const host = farHost()
