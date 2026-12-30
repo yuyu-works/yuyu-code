@@ -38,6 +38,7 @@ export function remember(state: PersistedSyncState, local: Vault) {
       !entry.pendingUpload &&
       entry.record.checksum === computeSyncChecksum(value)
     ) {
+      delete entry.missingAtApproval
       entry.mcpNames = Object.keys(fields)
       const cleared = clearedNames(local, entry, fields)
       if (cleared.length) entry.mcpClears = cleared
@@ -94,9 +95,56 @@ export function complete(here: unknown, remote: unknown): boolean {
   return !!fields && Object.keys(inputs(remote) ?? {}).every((name) => Object.hasOwn(fields, name))
 }
 
-export function subset(here: unknown, remote: unknown): boolean {
+// Approval can precede the first pull after an upgrade. Only the fields
+// already missing then may be restored on account of this pending command.
+export function noteApproval(
+  state: PersistedSyncState,
+  secrets: ExportedSyncItems['secrets'],
+  serverId: string,
+  value: unknown,
+) {
+  const id = prefix + serverId.slice('server:'.length)
+  const entry = state.items[itemKey('secrets', id)]
+  if (!entry || entry.record.deleted) return
+  const here = secrets[id]
+  if (here && computeSyncChecksum(here) === entry.record.checksum) return
+  entry.missingAtApproval = declared(value).filter(
+    (name) => !Object.hasOwn(inputs(here) ?? {}, name),
+  )
+}
+
+export function canRestore(
+  state: PersistedSyncState,
+  local: Vault,
+  entry: Entry,
+  remote: unknown,
+): boolean {
+  const id = entry.record.itemId
   const cloud = inputs(remote)
-  return !!cloud && Object.entries(inputs(here) ?? {}).every(([name, v]) => cloud[name] === v)
+  const here = inputs(local.exported.secrets[id]) ?? {}
+  if (!cloud || !Object.entries(here).every(([name, v]) => cloud[name] === v)) return false
+  const command = serverOf(id)
+  const server = state.items[itemKey('mcp', command)]
+  if (server?.pendingApply || server?.conflictHold || state.stagedExecutables['mcp:' + command])
+    return true
+  // An older client did not say why a declared field went away. Keep both
+  // versions for a decision, including after a downgrade that left names on disk.
+  return declared(local.exported.mcp[command]).every(
+    (name) =>
+      !Object.hasOwn(cloud, name) ||
+      Object.hasOwn(here, name) ||
+      entry.missingAtApproval?.includes(name),
+  )
+}
+
+// Choosing this computer's copy explicitly settles its missing fields. Persist
+// that choice with the upload so a restart cannot ask the same question twice.
+export function chooseLocal(entry: Entry, remote: unknown) {
+  if (!entry.record.itemId.startsWith(prefix)) return
+  const fields = inputs(entry.record.value) ?? {}
+  const removed = Object.keys(inputs(remote) ?? {}).filter((name) => !Object.hasOwn(fields, name))
+  if (removed.length) entry.mcpClears = removed
+  entry.mcpNames = Object.keys(fields)
 }
 
 // Receipts in the vault expire on delivery. A peer that skipped this revision
@@ -124,7 +172,7 @@ export function hold(
   if (!id.startsWith(prefix)) return false
   if (entry.reread) return true
   const clears = clearsFor(local, id)
-  if (deleted) return !clears.length
+  if (deleted) return !clears.length && !entry.mcpClears?.length
   const serverId = serverOf(id)
   const server = state.items[itemKey('mcp', serverId)]
   const names = Object.keys(inputs(value) ?? {})

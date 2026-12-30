@@ -10,7 +10,7 @@ import {
 import type { PersistedSyncState, SyncApplyBatch } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems, PortableMcpItem } from './provider'
-import { newInputs } from './mcp-inputs'
+import { newInputs, noteApproval } from './mcp-inputs'
 import { itemKey } from './rollback-keys'
 
 export interface StagedExecutableEntry {
@@ -157,7 +157,7 @@ export function prepareApprovals(
 export function recordApprovals(
   state: PersistedSyncState,
   applied: StagedExecutableEntry[],
-  { mcp }: ExportedSyncItems,
+  { mcp, secrets }: ExportedSyncItems,
   deviceId: string,
   updatedAt: number,
 ): void {
@@ -165,6 +165,7 @@ export function recordApprovals(
     const key = itemKey(domain, itemId)
     const prev = state.items[key]
     const current = domain === 'mcp' ? mcp[itemId] : undefined
+    if (domain === 'mcp') noteApproval(state, secrets, itemId, value)
     const baseChecksum = record.checksum
     const edited = domain === 'mcp' && !isDeepStrictEqual(record.value, value)
     state.items[key] = {

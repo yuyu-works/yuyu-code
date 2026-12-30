@@ -824,6 +824,37 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it.each(['local', 'remote'] as const)(
+    'asks once about a declared input missing after a legacy clear (%s)',
+    async (choice) => {
+      const { a, b, gateway, round, settle } = await computers()
+      put(a, command(['same'], [input('ALT', true)]))
+      await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, ALT: OTHER_KEY } })
+      await round()
+      if (choice === 'local') await legacy(b)
+      await b.keys.set({ serverId: ID, values: { ALT: null } })
+      await b.keys.flush()
+      // 0.2.17 did not record clears. A downgrade may have left newer sync metadata.
+      const file = marketKeysFile(b.device.dir)
+      const saved = JSON.parse(await readFile(file, 'utf8'))
+      delete saved.contents.mcpClears
+      await writeFile(file, JSON.stringify(saved))
+      const again = await restart(b, gateway)
+      const { conflicts } = await again.sync.sync()
+      expect(again.keys.values()[ID]).toEqual({ NOTES_KEY: KEY })
+      expect(conflicts).toMatchObject([{ domain: 'secrets' }])
+      expect(a.keys.values()[ID]?.ALT).toBe(OTHER_KEY)
+      await again.sync.resolveConflict(conflicts[0]!.id, choice)
+      const next = await restart(b, gateway)
+      await settle(next.sync, a.sync, next.sync, a.sync)
+      expect(await next.sync.listConflicts()).toEqual([])
+      for (const on of [a, next]) {
+        expect(on.keys.values()[ID]?.ALT).toBe(choice === 'remote' ? OTHER_KEY : undefined)
+        expect(on.keys.values()[ID]?.NOTES_KEY).toBe(KEY)
+      }
+    },
+  )
+
   it('does not turn a synced server removal into a local input clear', async () => {
     const { a } = await computers()
     put(a, at(ONE))

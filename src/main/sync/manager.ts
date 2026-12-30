@@ -633,20 +633,13 @@ export interface LocalSyncAdapter {
   ): Promise<SyncApplyResult | void>
 }
 
-interface SyncedCollectionItemPayload extends SentItem {
+interface SyncedCollectionItemPayload extends SentItem, BesideItem {
   kind: 'collection_item'
   itemId: string
   lamport: number
   updatedAt: number
   deviceId: string
   baseChecksum: string | null
-  /** yuyu: Of a provider or its key, see `BesideItem`. */
-  keyFollows?: boolean
-  keyOrigins?: string[]
-  editedModels?: string[]
-  presetOrigins?: string[]
-  keyTargets?: KeyTargets
-  mcpClears?: string[]
 }
 
 /**
@@ -666,6 +659,7 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   gated?: boolean
   mcpNames?: string[]
   mcpAdded?: string[]
+  missingAtApproval?: string[]
   /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
@@ -2513,6 +2507,7 @@ export class ConfigSyncManager {
               }),
             }
           }
+          if (choice === 'local') mcpInputs.chooseLocal(nextItemState, conflict.remoteValue)
           settled.set(key, nextItemState)
         }
       }
@@ -3919,7 +3914,7 @@ export class ConfigSyncManager {
         return 'merged'
       }
       if (existing?.reread) {
-        if (mcpInputs.subset(localValue, value)) side = null
+        if (mcpInputs.canRestore(state, local, existing, value)) side = null
         else if (
           existing.record.baseChecksum === remoteRecord.checksum &&
           mcpInputs.complete(localValue, value)
