@@ -1835,7 +1835,7 @@ export struct OverviewDetailPage {
         lang: this.lang,
         textSizeIndex: this.textStep(),
         isDark: this.isDark,
-        onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
+        onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
           this.store.genUiSaveState(need.sessionId!, entryId, state),
         onSubmitAction: (
           entryId: string,

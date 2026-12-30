@@ -804,7 +804,7 @@ export struct RequestSheet {
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
-          onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
+          onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
             this.store.genUiSaveState(item.sessionId!, entryId, state),
           onSubmitAction: (
             entryId: string,

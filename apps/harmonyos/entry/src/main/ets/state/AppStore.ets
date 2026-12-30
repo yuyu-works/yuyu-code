@@ -11792,12 +11792,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.workflowSuggestionFileText ?? '';
   }
 
-  async genUiSaveState(sessionId: string, entryId: string, state: GenUiStateMap): Promise<void> {
+  async genUiSaveState(sessionId: string, entryId: string, state: GenUiStateMap): Promise<boolean> {
     const target = this.target(sessionId);
-    if (target === undefined) return;
+    if (target === undefined) return false;
     try {
       await target.client.call(target.client.wire.genUiSaveState(target.id, entryId, state));
-    } catch { /* Best-effort local persistence. */ }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async genUiSubmit(

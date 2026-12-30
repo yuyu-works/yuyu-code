@@ -486,7 +486,7 @@ test('an embedded plan without a parent link handler opens on the child computer
 
 
 
-test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips remote overwrites, and flushes on leave', (t) => {
+test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips remote overwrites, and flushes on leave', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const twoFieldGenUi = (id = 'form', stateJson = '{}') => ({
     id,
@@ -565,10 +565,12 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
     const f = threadCardHost(twoFieldGenUi('thread-seq'));
     all(f.page, 'TextInput')[0].onChange[0]('one');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [['chat/bot', 'thread-seq', { first: 'one' }]]);
     f.pushHostUpdate({ first: 'one' });
     all(f.page, 'TextInput')[1].onChange[0]('two');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [
       ['chat/bot', 'thread-seq', { first: 'one' }],
       ['chat/bot', 'thread-seq', { first: 'one', second: 'two' }],
@@ -581,11 +583,13 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
     const f = threadCardHost(twoFieldGenUi('thread-echo'));
     all(f.page, 'TextInput')[0].onChange[0]('hello');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [['chat/bot', 'thread-echo', { first: 'hello' }]]);
     all(f.page, 'TextInput')[0].onChange[0]('hello world');
     f.pushHostUpdate({ first: 'hello' });
     assert.deepEqual(JSON.parse(f.card().stateJson), { first: 'hello world' });
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [
       ['chat/bot', 'thread-echo', { first: 'hello' }],
       ['chat/bot', 'thread-echo', { first: 'hello world' }],
@@ -622,11 +626,13 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
     f.store.threads['chat/bot'] = { entries: [{ id: 'entry', kind: 'genui', genUi: { ...g, stateJson: '{}' } }] };
     all(f.page, 'TextInput')[0].onChange[0]('one');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [['chat/bot', 'sheet-seq', { first: 'one' }]]);
     // Host entry.update updates store.threads while pendingAsksBySession still holds '{}'.
     f.store.threads['chat/bot'].entries[0].genUi = { ...g, stateJson: JSON.stringify({ first: 'one' }) };
     all(f.page, 'TextInput')[1].onChange[0]('two');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [
       ['chat/bot', 'sheet-seq', { first: 'one' }],
       ['chat/bot', 'sheet-seq', { first: 'one', second: 'two' }],
@@ -641,12 +647,14 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
     const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi: g });
     all(f.page, 'TextInput')[0].onChange[0]('hello');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [['chat/bot', 'sheet-echo', { first: 'hello' }]]);
     all(f.page, 'TextInput')[0].onChange[0]('hello world');
     f.refresh({ id: 'entry', kind: 'genui', genUi: { ...g, stateJson: JSON.stringify({ first: 'hello' }) } });
     textOn(f.page);
     assert.deepEqual(JSON.parse(mountedComponent(f.page, f.scope.GenUiCard).stateJson), { first: 'hello world' });
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(f.saves, [
       ['chat/bot', 'sheet-echo', { first: 'hello' }],
       ['chat/bot', 'sheet-echo', { first: 'hello world' }],
@@ -697,7 +705,7 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
 });
 
 
-test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote edits while away, and caps table at 64 cards', (t) => {
+test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote edits while away, and caps table at 64 cards', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const twoFieldGenUi = (id, stateJson = '{}') => ({
     id,
@@ -808,6 +816,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     const firstOpen = h.mount(twoFieldGenUi('reopen-thread'));
     all(firstOpen.page, 'TextInput')[0].onChange[0]('alpha');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(h.saves, [['chat/bot', 'reopen-thread', { first: 'alpha' }]]);
     firstOpen.unmount();
 
@@ -816,6 +825,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     assert.deepEqual(JSON.parse(secondOpen.card().stateJson), { first: 'alpha' });
     all(secondOpen.page, 'TextInput')[1].onChange[0]('beta');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(h.saves, [
       ['chat/bot', 'reopen-thread', { first: 'alpha' }],
       ['chat/bot', 'reopen-thread', { first: 'alpha', second: 'beta' }],
@@ -828,6 +838,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     const firstOpen = h.mount(twoFieldGenUi('reopen-sheet'));
     all(firstOpen.page, 'TextInput')[0].onChange[0]('alpha');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(h.saves, [['chat/bot', 'reopen-sheet', { first: 'alpha' }]]);
     firstOpen.unmount();
 
@@ -843,6 +854,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
 
     all(secondOpen.page, 'TextInput')[1].onChange[0]('beta');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     assert.deepEqual(h.saves, [
       ['chat/bot', 'reopen-sheet', { first: 'alpha' }],
       ['chat/bot', 'reopen-sheet', { first: 'alpha', second: 'beta' }],
@@ -857,6 +869,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     const firstOpen = h.mount(twoFieldGenUi('away-remote-thread'));
     all(firstOpen.page, 'TextInput')[0].onChange[0]('mine');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     firstOpen.unmount();
 
     const secondOpen = h.mount(twoFieldGenUi('away-remote-thread', JSON.stringify({ first: 'theirs' })));
@@ -873,6 +886,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     const firstOpen = h.mount(twoFieldGenUi('away-remote-sheet'));
     all(firstOpen.page, 'TextInput')[0].onChange[0]('mine');
     t.mock.timers.tick(350);
+    await Promise.resolve();
     firstOpen.unmount();
 
     const secondOpen = h.mount(twoFieldGenUi('away-remote-sheet', JSON.stringify({ first: 'theirs' })));
@@ -891,6 +905,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
       const m = h.mount(twoFieldGenUi(`cap-thread-${i}`));
       all(m.page, 'TextInput')[0].onChange[0](`val-${i}`);
       t.mock.timers.tick(350);
+      await Promise.resolve();
       m.unmount();
     }
     const oldest = h.mount(twoFieldGenUi('cap-thread-1', '{}'));
@@ -910,6 +925,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
       const m = h.mount(twoFieldGenUi(`cap-sheet-${i}`));
       all(m.page, 'TextInput')[0].onChange[0](`val-${i}`);
       t.mock.timers.tick(350);
+      await Promise.resolve();
       m.unmount();
     }
     const oldest = h.mount(twoFieldGenUi('cap-sheet-1', '{}'));
@@ -921,5 +937,231 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     const newest = h.mount(twoFieldGenUi('cap-sheet-65', '{}'));
     assert.deepEqual(JSON.parse(newest.card().stateJson), { first: 'val-65' });
     newest.unmount();
+  }
+});
+
+
+test('#2387: GenUiCard retries failed saves, keeps offline reset, syncs dual mounts, and preserves sub-350ms remounts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const twoFieldGenUi = (id, stateJson = '{}', extra = {}) => ({
+    id,
+    title: 'Choose',
+    status: 'waiting',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }, { type: 'input', bind: 'second' }],
+    ...extra,
+  });
+
+  function dualHarness() {
+    const GenUiCard = interactiveCard();
+    const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
+    const scope = { ...parts, ...requests, botAsksText, GenUiCard, ArtifactViewerPage: () => {}, showSwitchedTitle: () => {} };
+    for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
+      'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
+      'components/RequestSheet']) Object.assign(scope, load(file + '.ets', scope));
+    const saves = [];
+    let nextSaveOk = true;
+    let connected = true;
+    const item = {
+      id: 'need', title: 'Design', sessionId: 'chat/bot', hostId: 'chat', hostName: 'Chat',
+      hostOnline: true, projectName: 'Design', askedAt: 0,
+    };
+    const store = Object.assign(openApp(new Map(), requests).store, {
+      textSizeIndex: 2,
+      isHostConnected: () => connected,
+      refreshPendingAsks() {},
+      swarmCoordinatorIdFor: () => null,
+      scheduleNotificationSync() {},
+      overviewResolutionScope: id => id,
+      globalNeedItems: () => [item],
+      workflowOwner: () => 'owner',
+      genUiSaveState: async (sid, eid, state) => {
+        saves.push([sid, eid, state, nextSaveOk]);
+        return nextSaveOk;
+      },
+      openArtifactLink() {},
+      dropArtifactLink() {},
+    });
+    const mountThread = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
+      const row = { id: `row-${genUi.id}`, revision: 0, entries: [{ id: genUi.id, kind: 'genui', genUi }] };
+      store.threads[sessionId] = { entries: row.entries };
+      const page = open(StoreThreadEntryView, {
+        ...ui, store, hostId: 'chat', sessionId,
+        anchorId: `transcript:${encodeURIComponent(sessionId)}:${row.id}`,
+        online, row,
+      });
+      textOn(page);
+      return {
+        page,
+        card: () => mountedComponent(page, GenUiCard),
+        update: (nextGenUi, nextOnline = connected) => {
+          const nextRow = { id: `row-${nextGenUi.id}`, revision: row.revision + 1, entries: [{ id: nextGenUi.id, kind: 'genui', genUi: nextGenUi }] };
+          store.threads[sessionId] = { entries: nextRow.entries };
+          const prevCard = mountedComponent(page, GenUiCard);
+          const nextPage = open(StoreThreadEntryView, {
+            ...ui, store, hostId: 'chat', sessionId,
+            anchorId: `transcript:${encodeURIComponent(sessionId)}:${nextRow.id}`,
+            online: nextOnline, row: nextRow,
+          });
+          textOn(nextPage);
+          prevCard.aboutToDisappear();
+          return {
+            page: nextPage,
+            card: () => mountedComponent(nextPage, GenUiCard),
+            unmount: () => { mountedComponent(nextPage, GenUiCard).aboutToDisappear(); },
+          };
+        },
+        unmount: () => { mountedComponent(page, GenUiCard).aboutToDisappear(); },
+      };
+    };
+    const mountSheet = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
+      item.sessionId = sessionId;
+      item.hostOnline = online;
+      [item.request] = kit.waitingOpenRequests([{ id: genUi.id, kind: 'genui', genUi }]);
+      store.setPendingAskState(sessionId, {
+        resolutionScope: item.hostId,
+        requests: [item.request],
+        readKey: 'current',
+        answeredHere: false,
+        loading: false,
+      });
+      let visible = true;
+      const page = open(scope.RequestSheet, {
+        ...ui, store, getUIContext: () => ({}),
+        onDismiss: () => { visible = false; },
+        onOpenArtifactLink() {}, onOpenSession() {}, onRevise() {},
+        build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
+      });
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+      textOn(page);
+      return {
+        page,
+        card: () => mountedComponent(page, GenUiCard),
+        pushEntry: (nextGenUi, nextOnline = connected) => {
+          item.hostOnline = nextOnline;
+          [item.request] = kit.waitingOpenRequests([{ id: nextGenUi.id, kind: 'genui', genUi: nextGenUi }]);
+          store.setPendingAskState(sessionId, {
+            resolutionScope: item.hostId,
+            requests: [item.request],
+            readKey: 'current',
+            answeredHere: false,
+            loading: false,
+          });
+          textOn(page);
+        },
+        unmount: () => { page.onDismiss(); textOn(page); page.aboutToDisappear(); },
+      };
+    };
+    return {
+      store, saves, mountThread, mountSheet,
+      setConnected: (v) => { connected = v; },
+      setNextSaveOk: (v) => { nextSaveOk = v; },
+    };
+  }
+
+  // 1. Failed save on network drop stays owed and retries on reopen online.
+  {
+    const h = dualHarness();
+    h.setNextSaveOk(false);
+    const first = h.mountSheet(twoFieldGenUi('owed-reopen'));
+    all(first.page, 'TextInput')[0].onChange[0]('alpha');
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', 'owed-reopen', { first: 'alpha' }, false]]);
+    h.setConnected(false);
+    first.unmount();
+
+    // Network returns; reopening shows 'alpha' and retries saving it to the host.
+    h.setConnected(true);
+    h.setNextSaveOk(true);
+    const second = h.mountSheet(twoFieldGenUi('owed-reopen', '{}'));
+    await Promise.resolve();
+    assert.deepEqual(JSON.parse(second.card().stateJson), { first: 'alpha' });
+    assert.deepEqual(h.saves, [
+      ['chat/bot', 'owed-reopen', { first: 'alpha' }, false],
+      ['chat/bot', 'owed-reopen', { first: 'alpha' }, true],
+    ]);
+    second.unmount();
+  }
+
+  // 2. Offline reset stays reset across close/reopen and saves once back online.
+  {
+    const h = dualHarness();
+    h.setConnected(false);
+    const first = h.mountThread(twoFieldGenUi('offline-reset', JSON.stringify({ first: 'old' })), { online: false });
+    first.card().resetState();
+    assert.equal(first.card().stateJson, '{}');
+    assert.equal(h.saves.length, 0);
+    first.unmount();
+
+    // Reopen while still offline: must remain reset, not resurrect 'old'.
+    const second = h.mountThread(twoFieldGenUi('offline-reset', JSON.stringify({ first: 'old' })), { online: false });
+    assert.equal(second.card().stateJson, '{}');
+    assert.equal(h.saves.length, 0);
+
+    // Reconnect (reopen online in RequestSheet or thread): owed reset flushes to host.
+    second.unmount();
+    h.setConnected(true);
+    const third = h.mountSheet(twoFieldGenUi('offline-reset', JSON.stringify({ first: 'old' })), { online: true });
+    await Promise.resolve();
+    assert.equal(third.card().stateJson, '{}');
+    assert.deepEqual(h.saves, [['chat/bot', 'offline-reset', {}, true]]);
+    third.unmount();
+  }
+
+  // 3. Dual mount: editing in RequestSheet updates thread view; echo hitting thread first does not clobber sheet typing.
+  {
+    const h = dualHarness();
+    const g = twoFieldGenUi('dual-sync');
+    const threadView = h.mountThread(g);
+    const sheetView = h.mountSheet(g);
+
+    all(sheetView.page, 'TextInput')[0].onChange[0]('a');
+    assert.deepEqual(JSON.parse(threadView.card().stateJson), { first: 'a' });
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', 'dual-sync', { first: 'a' }, true]]);
+
+    // Keep typing 'ab' in RequestSheet before echo for 'a' arrives.
+    all(sheetView.page, 'TextInput')[0].onChange[0]('ab');
+    assert.deepEqual(JSON.parse(threadView.card().stateJson), { first: 'ab' });
+
+    // Host echo for 'a' hits thread view (remounting it) BEFORE RequestSheet receives the same echo.
+    const threadView2 = threadView.update(twoFieldGenUi('dual-sync', JSON.stringify({ first: 'a' })));
+    assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'ab' });
+    sheetView.pushEntry(twoFieldGenUi('dual-sync', JSON.stringify({ first: 'a' })));
+    assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'ab' });
+
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [
+      ['chat/bot', 'dual-sync', { first: 'a' }, true],
+      ['chat/bot', 'dual-sync', { first: 'ab' }, true],
+    ]);
+    sheetView.unmount();
+    threadView2.unmount();
+  }
+
+  // 4. Remount within 350ms debounce (no prior in-flight save) keeps typed text and saves only once.
+  {
+    const h = dualHarness();
+    const first = h.mountThread(twoFieldGenUi('sub-350-remount'));
+    all(first.page, 'TextInput')[0].onChange[0]('hello');
+    t.mock.timers.tick(100);
+    assert.equal(h.saves.length, 0);
+
+    // Non-state field (artifactId) triggers remount before 350ms fires.
+    const second = first.update(twoFieldGenUi('sub-350-remount', '{}', { artifactId: 'art_1' }));
+    assert.deepEqual(JSON.parse(second.card().stateJson), { first: 'hello' });
+    assert.equal(h.saves.length, 0);
+
+    t.mock.timers.tick(250);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', 'sub-350-remount', { first: 'hello' }, true]]);
+    t.mock.timers.tick(500);
+    assert.equal(h.saves.length, 1);
+    second.unmount();
   }
 });
