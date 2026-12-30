@@ -302,29 +302,6 @@ export function servedAs(
   return next
 }
 
-/**
- * Older mobile clients write the whole `marketplace.skills` list with only the fields they know.
- * Keep fields omitted from an incoming entry (such as `projects` and `displayName`) from the
- * existing entry of the same id, while taking every field the incoming entry sends. `copy` stays
- * under the skill service's own guard (`settledCopies`).
- */
-export function retainSkillFields(
-  current: readonly MarketSkill[],
-  incoming: readonly MarketSkill[],
-): MarketSkill[] {
-  const keptById = new Map(current.map((skill) => [skill.id, skill]))
-  return incoming.map((skill) => {
-    const kept = keptById.get(skill.id)
-    if (!kept) return skill
-    const defined = Object.fromEntries(
-      Object.entries(skill).filter(([, value]) => value !== undefined),
-    ) as Partial<MarketSkill>
-    const merged: MarketSkill = { ...structuredClone(kept), ...defined }
-    if (skill.copy === undefined) delete merged.copy
-    return merged
-  })
-}
-
 /** What `MarketSkill.copy` is: the start of the source's digest and a random end. */
 export const SKILL_COPY = /^[0-9a-f]{16}$/
 
