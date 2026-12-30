@@ -1,7 +1,7 @@
 // Asking about the artifact beside a session: it goes to the composer that shows for that session,
 // and to a box over the artifact when none does, so a press is never lost.
 import { useRef, useState } from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommentAnchor, CommentThread } from '@shared/artifact-comments'
@@ -408,9 +408,47 @@ describe('older-host comment spot and area fallback', () => {
     }
   }
 
+  function makeRemoteEntry(options: { version: string; name?: string; online?: boolean }) {
+    const name = options.name ?? 'Studio'
+    return {
+      id: OLD_HOST_ID,
+      publicKey: 'key-old',
+      name,
+      platform: 'linux' as const,
+      version: options.version,
+      addresses: [],
+      deviceName: name,
+      addedAt: 1,
+      lastOnlineAt: 1,
+      removed: false,
+      connection:
+        options.online === false
+          ? ({ state: 'connecting' } as const)
+          : ({ state: 'online', peer: true } as const),
+    }
+  }
+
+  function setRemoteHost(options: { version: string; name?: string; online?: boolean }) {
+    const hostStatus = useHostsStore.getState().status ?? {
+      hosts: [],
+      self: { deviceId: 'self', name: 'Mac', platform: 'darwin' as const, version: '0.2.18' },
+    }
+    useHostsStore.setState({
+      status: {
+        ...hostStatus,
+        hosts: [
+          ...(hostStatus.hosts ?? []).filter((h) => h.id !== OLD_HOST_ID),
+          makeRemoteEntry(options),
+        ],
+      } as never,
+    })
+  }
+
   function seedTarget(
     artId: string,
-    target: { kind: 'local' } | { kind: 'remote'; version: string; name?: string },
+    target:
+      | { kind: 'local' }
+      | { kind: 'remote'; version: string; name?: string; online?: boolean },
   ) {
     seedStores()
     useConnectionStore.setState({ agentHost: 'connected' })
@@ -419,28 +457,7 @@ describe('older-host comment spot and area fallback', () => {
       return
     }
     learnArtifactHost(artId, OLD_HOST_ID)
-    const hostStatus = useHostsStore.getState().status!
-    useHostsStore.setState({
-      status: {
-        ...hostStatus,
-        hosts: [
-          ...(hostStatus.hosts ?? []),
-          {
-            id: OLD_HOST_ID,
-            publicKey: 'key-old',
-            name: target.name ?? 'Studio',
-            platform: 'linux',
-            version: target.version,
-            addresses: [],
-            deviceName: target.name ?? 'Studio',
-            addedAt: 1,
-            lastOnlineAt: 1,
-            removed: false,
-            connection: { state: 'online', peer: true },
-          },
-        ],
-      },
-    })
+    setRemoteHost(target)
   }
 
   async function submitComment(body: string) {
@@ -461,7 +478,8 @@ describe('older-host comment spot and area fallback', () => {
 
   for (const scenario of [
     { label: '0.2.17 host', target: { kind: 'remote' as const, version: '0.2.17' }, old: true },
-    { label: 'unknown-version host', target: { kind: 'remote' as const, version: '' }, old: true },
+    { label: 'unknown-version host', target: { kind: 'remote' as const, version: '' }, old: false },
+    { label: 'dev 0.0.0 host', target: { kind: 'remote' as const, version: '0.0.0' }, old: false },
     { label: '0.2.18 host', target: { kind: 'remote' as const, version: '0.2.18' }, old: false },
     { label: 'local desktop', target: { kind: 'local' as const }, old: false },
   ]) {
@@ -707,14 +725,262 @@ describe('older-host comment spot and area fallback', () => {
         'Studio 的版本较旧，批注会落在整页上。更新那台电脑后才能记住位置。',
       )
 
-      // Unnamed / not-yet-listed remote host uses the generic wording without a host name.
-      useHostsStore.setState({
-        status: { ...useHostsStore.getState().status!, hosts: [] },
-        kept: [],
-      })
+      // Unnamed older host uses the generic wording without a host name.
+      act(() => setRemoteHost({ version: '0.2.17', name: '' }))
       await applyLanguage('en')
       await settle()
       expect(webDialog.textContent).toContain(i18n.t('artifacts:comments.olderHostSpotGeneric'))
+    } finally {
+      restore()
+    }
+  })
+
+  it('keeps spot anchors at startup when status is null and kept has 0.2.18, and degrades when kept has 0.2.17', async () => {
+    const sent: Array<{ host: string; anchor: CommentAnchor; body: string }> = []
+    const restore = installCommentRpc(sent)
+    try {
+      const artId = 'art_startup_kept'
+      seedStores()
+      learnArtifactHost(artId, OLD_HOST_ID)
+      useHostsStore.setState({
+        status: null,
+        kept: [
+          {
+            id: OLD_HOST_ID,
+            name: 'Studio',
+            platform: 'linux',
+            version: '0.2.18',
+            connection: { state: 'connecting' },
+            lastOnlineAt: 1,
+          },
+        ],
+      })
+      const areaDraft: CommentAnchor = {
+        version: 1,
+        path: 'frame-1.html',
+        page: { number: 1, name: 'Landing' },
+        offset: null,
+        tag: null,
+        text: '',
+        missing: false,
+        area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+      }
+      const { container } = render(
+        <TooltipProvider>
+          <CommentToolsHarness
+            id={artId}
+            shown={CANVAS_SHOWN}
+            editing={EDITING}
+            editor={null}
+            areaDraft={areaDraft}
+          />
+        </TooltipProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Trigger canvas area' }))
+      await settle()
+      const dialog = screen.getByRole('dialog', { name: i18n.t('artifacts:comments.new') })
+      const note = i18n.t('artifacts:comments.olderHostSpot', { host: 'Studio' })
+      expect(container.firstElementChild?.getAttribute('data-supports-extras')).toBe('true')
+      expect(container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe('true')
+      expect(dialog.querySelector('.k-vt-draft__on')?.textContent).toContain(
+        i18n.t('artifacts:anchor.area'),
+      )
+      expect(dialog.textContent).not.toContain(note)
+
+      // Known older host in `kept` while `status` is still null degrades on the first frame.
+      act(() => {
+        useHostsStore.setState({
+          status: null,
+          kept: [
+            {
+              id: OLD_HOST_ID,
+              name: 'Studio',
+              platform: 'linux',
+              version: '0.2.17',
+              connection: { state: 'connecting' },
+              lastOnlineAt: 1,
+            },
+          ],
+        })
+      })
+      await settle()
+      expect(container.firstElementChild?.getAttribute('data-supports-extras')).toBe('false')
+      expect(container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe('false')
+      expect(dialog.querySelector('.k-vt-draft__on')?.textContent).toBe('Landing')
+      expect(dialog.textContent).toContain(note)
+    } finally {
+      restore()
+    }
+  })
+
+  it('reacts to host version changes mid-draft and while offline saves wait for reconnect', async () => {
+    const sent: Array<{ host: string; anchor: CommentAnchor; body: string }> = []
+    const restore = installCommentRpc(sent)
+    const note = i18n.t('artifacts:comments.olderHostSpot', { host: 'Studio' })
+    const areaDraft: CommentAnchor = {
+      version: 1,
+      path: 'frame-1.html',
+      page: { number: 1, name: 'Landing' },
+      offset: null,
+      tag: null,
+      text: '',
+      missing: false,
+      area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
+    }
+    const slideAreaDraft: CommentAnchor = {
+      version: 1,
+      path: 'index.html',
+      page: { number: 2, name: 'Pricing' },
+      offset: null,
+      tag: null,
+      text: '',
+      missing: false,
+      area: { x: 0.25, y: 0.3, w: 0.4, h: 0.25 },
+    }
+    try {
+      // 1. Mid-draft upgrade/reconnect: starts 0.2.17 offline, reconnects as 0.2.18 before submit.
+      const artArea = 'art_mid_draft_upgrade'
+      seedTarget(artArea, { kind: 'remote', version: '0.2.17', online: false })
+      const view1 = render(
+        <TooltipProvider>
+          <CommentToolsHarness
+            id={artArea}
+            shown={CANVAS_SHOWN}
+            editing={EDITING}
+            editor={null}
+            areaDraft={areaDraft}
+          />
+        </TooltipProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Trigger canvas area' }))
+      await settle()
+      const dialog1 = screen.getByRole('dialog', { name: i18n.t('artifacts:comments.new') })
+      expect(view1.container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe('false')
+      expect(dialog1.querySelector('.k-vt-draft__on')?.textContent).toBe('Landing')
+      expect(dialog1.textContent).toContain(note)
+
+      act(() => setRemoteHost({ version: '0.2.18', online: true }))
+      await settle()
+      expect(view1.container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe('true')
+      expect(dialog1.querySelector('.k-vt-draft__on')?.textContent).toContain(
+        i18n.t('artifacts:anchor.area'),
+      )
+      expect(dialog1.textContent).not.toContain(note)
+      await submitComment('Keep area after reconnect')
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.anchor.area).toEqual({ x: 0.1, y: 0.2, w: 0.3, h: 0.4 })
+      view1.unmount()
+
+      // 2. Offline queued save on 0.2.17 for point (draftPick) and slide area (docDraft):
+      //    when the host comes back as 0.2.18, saveComment sends the raw point / area.
+      const artPoint = 'art_offline_point_reconnect'
+      seedTarget(artPoint, { kind: 'remote', version: '0.2.17', online: false })
+      const pointEditing: EditorState = {
+        ...EDITING,
+        mode: 'comment',
+        picked: {
+          page: 0,
+          selection: {
+            path: 'frame-1.html',
+            src: null,
+            tag: 'body',
+            text: '',
+            textOnly: false,
+            style: {
+              color: null,
+              background: null,
+              fontSize: null,
+              fontWeight: null,
+              textAlign: null,
+              padding: null,
+              radius: null,
+            },
+            point: { x: 0.42, y: 0.65 },
+          },
+          point: { x: 120, y: 140 },
+          box: null,
+        },
+      }
+      const view2 = render(
+        <TooltipProvider>
+          <CommentToolsHarness
+            id={artPoint}
+            shown={CANVAS_SHOWN}
+            editing={pointEditing}
+            editor={makeStubEditor(pointEditing)}
+          />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(
+        screen.getByRole('dialog', { name: i18n.t('artifacts:comments.new') }).textContent,
+      ).toContain(note)
+      await submitComment('Keep point once online')
+      expect(sent).toHaveLength(1)
+      act(() => setRemoteHost({ version: '0.2.18', online: true }))
+      await settle()
+      expect(sent).toHaveLength(2)
+      expect(sent[1]!.anchor.point).toEqual({ x: 0.42, y: 0.65 })
+      view2.unmount()
+
+      const artSlide = 'art_offline_slide_reconnect'
+      seedTarget(artSlide, { kind: 'remote', version: '0.2.17', online: false })
+      const view3 = render(
+        <TooltipProvider>
+          <CommentToolsHarness
+            id={artSlide}
+            shown={SHOWN}
+            editing={EDITING}
+            editor={null}
+            slideAreaDraft={slideAreaDraft}
+          />
+        </TooltipProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Trigger slide area' }))
+      await settle()
+      await submitComment('Keep slide area once online')
+      expect(sent).toHaveLength(2)
+      act(() => setRemoteHost({ version: '0.2.18', online: true }))
+      await settle()
+      expect(sent).toHaveLength(3)
+      expect(sent[2]!.anchor.area).toEqual({ x: 0.25, y: 0.3, w: 0.4, h: 0.25 })
+      view3.unmount()
+
+      // 3. Reverse direction: starts unknown (status null, empty kept), connects as 0.2.17 mid-draft.
+      const artDowngrade = 'art_mid_draft_older'
+      seedStores()
+      learnArtifactHost(artDowngrade, OLD_HOST_ID)
+      useHostsStore.setState({ status: null, kept: [] })
+      const view4 = render(
+        <TooltipProvider>
+          <CommentToolsHarness
+            id={artDowngrade}
+            shown={CANVAS_SHOWN}
+            editing={EDITING}
+            editor={null}
+            areaDraft={areaDraft}
+          />
+        </TooltipProvider>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Trigger canvas area' }))
+      await settle()
+      const dialog4 = screen.getByRole('dialog', { name: i18n.t('artifacts:comments.new') })
+      expect(view4.container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe('true')
+      expect(dialog4.querySelector('.k-vt-draft__on')?.textContent).toContain(
+        i18n.t('artifacts:anchor.area'),
+      )
+      expect(dialog4.textContent).not.toContain(note)
+
+      act(() => setRemoteHost({ version: '0.2.17', online: true }))
+      await settle()
+      expect(view4.container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe('false')
+      expect(dialog4.querySelector('.k-vt-draft__on')?.textContent).toBe('Landing')
+      expect(dialog4.textContent).toContain(note)
+      await submitComment('Strip area once 0.2.17 is known')
+      expect(sent).toHaveLength(4)
+      expect(sent[3]!.anchor.area).toBeUndefined()
+      expect(sent[3]!.anchor.point).toBeUndefined()
+      view4.unmount()
     } finally {
       restore()
     }
