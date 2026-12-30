@@ -1166,7 +1166,9 @@ function prepareAll(db: DatabaseSync) {
     deleteRow: sql('DELETE FROM usage WHERE key = ?'),
     deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
     deleteAgentCursor: sql('DELETE FROM cursors WHERE id = ? AND agent_id = ?'),
-    harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
+    harnessCursors: sql(
+      'SELECT id, agent_id, state FROM cursors WHERE agent_id = ? OR agent_id LIKE ?',
+    ),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
     // Codex rows move between owners, but codexCursorId prefixes each added account's
     // rollout name with "agentId:". A previous owner must reread that file even after a restart.
@@ -2103,12 +2105,14 @@ export class UsageDb {
   }
 
   /** The files a harness has read, its added instances' included. */
-  cursorsOf(harness: string): { id: string; agentId: AgentId }[] {
+  cursorsOf(harness: string): { id: string; agentId: AgentId; state: string | null }[] {
     return this.guard(
       (sql) =>
-        sql.harnessCursors
-          .all(harness, `${harness}~%`)
-          .map((row) => ({ id: String(row.id), agentId: String(row.agent_id) as AgentId })),
+        sql.harnessCursors.all(harness, `${harness}~%`).map((row) => ({
+          id: String(row.id),
+          agentId: String(row.agent_id) as AgentId,
+          state: row.state === null ? null : String(row.state),
+        })),
       [],
     )
   }

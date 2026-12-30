@@ -49,6 +49,7 @@ import {
   type BotReassignParams,
   type BotReassignRef,
   type BotReassignResult,
+  type BotHandoffView,
   type BotRequest,
   type BotRoutingMode,
   type BotStatus,
@@ -85,6 +86,7 @@ import {
 } from '@shared/prompt-stash'
 import { isPermissionScope } from '@shared/routines'
 import { scopeBotRequestForWindow } from '@renderer/lib/host-session-qualify'
+import { applyBotHandoffBatch, buildArchiveParams, scopeBotHandoff } from './bot-handoff-patch'
 import type { UserContent } from '@shared/thread'
 import {
   botHost,
@@ -498,12 +500,20 @@ interface BotsStore {
     keepThere?: boolean,
   ): Promise<boolean>
   archiveDone(botId: string): Promise<number>
-  /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
-  archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Dismisses finished or approval-timed-out requests and failed handoffs from Tasks. */
+  archiveRequests(
+    botId: string,
+    requestIds: readonly string[],
+    handoffIds?: readonly string[],
+  ): Promise<{ requests: BotRequest[]; handoffs: BotHandoffView[] }>
   /** 停止残余工作会话、清理未交付工作树并将任务彻底移出当前任务面板。 */
   cleanupRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
-  /** Restores previously dismissed requests back to the Tasks panel (e.g. via Undo). */
-  unarchiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Restores previously dismissed requests and failed handoffs back to Tasks (Undo). */
+  unarchiveRequests(
+    botId: string,
+    requestIds: readonly string[],
+    handoffIds?: readonly string[],
+  ): Promise<{ requests: BotRequest[]; handoffs: BotHandoffView[] }>
   /** Permanently deletes finished work records and their linked work sessions. */
   deleteRequests(
     botId: string,
@@ -690,6 +700,23 @@ function olderRequest(known: BotRequest | undefined, incoming: BotRequest): bool
   return known !== undefined && known.updatedAt > incoming.updatedAt
 }
 
+function applyArchiveResult(
+  home: string | null,
+  res: { requests: BotRequest[]; handoffs?: BotHandoffView[] },
+  set: (fn: (state: BotsStore) => Partial<BotsStore>) => void,
+): { requests: BotRequest[]; handoffs: BotHandoffView[] } {
+  const requests = res.requests.map((req) => scopeBotRequest(home, req))
+  const handoffs = (res.handoffs ?? []).map((h) => scopeBotHandoff(home, h))
+  if (requests.length > 0 || handoffs.length > 0) {
+    set((state) => {
+      const reqPatch = requests.length > 0 ? applyRequestBatch(state, home, requests) : {}
+      const byId = applyBotHandoffBatch(state.byId, state.homes, home, handoffs)
+      return byId ? { ...reqPatch, byId } : reqPatch
+    })
+  }
+  return { requests, handoffs }
+}
+
 function applyRequestBatch(state: BotsStore, home: string | null, requests: BotRequest[]) {
   const requestsById = { ...state.requestsById }
   for (const req of requests) {
@@ -727,30 +754,8 @@ function scopeBotView(hostId: string | null, bot: BotView): BotView {
   }
   let nextHandoffs = bot.handoffs
   if (Array.isArray(bot.handoffs)) {
-    let changed = false
-    const mapped = bot.handoffs.map((h) => {
-      const fromBotId = typeof h.fromBotId === 'string' ? botKey(hostId, h.fromBotId) : h.fromBotId
-      const toBotId = botKey(hostId, h.toBotId)
-      const reassignedTo = scopeReassignRef(hostId, h.reassignedTo)
-      const reassignedFrom = scopeReassignRef(hostId, h.reassignedFrom)
-      if (
-        fromBotId === h.fromBotId &&
-        toBotId === h.toBotId &&
-        reassignedTo === h.reassignedTo &&
-        reassignedFrom === h.reassignedFrom
-      ) {
-        return h
-      }
-      changed = true
-      return {
-        ...h,
-        fromBotId,
-        toBotId,
-        ...(reassignedTo ? { reassignedTo } : {}),
-        ...(reassignedFrom ? { reassignedFrom } : {}),
-      }
-    })
-    if (changed) nextHandoffs = mapped
+    const mapped = bot.handoffs.map((h) => scopeBotHandoff(hostId, h))
+    if (mapped.some((h, i) => h !== bot.handoffs![i])) nextHandoffs = mapped
   }
   if (scopedId === bot.id && nextCollab === bot.collab && nextHandoffs === bot.handoffs) {
     return bot
@@ -1823,13 +1828,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return res.archived
   },
 
-  async archiveRequests(botId, requestIds) {
-    if (requestIds.length === 0) return []
+  async archiveRequests(botId, requestIds, handoffIds = []) {
+    const params = buildArchiveParams(requestIds, handoffIds)
+    if (!params) return { requests: [], handoffs: [] }
     const home = get().homes[botId] ?? botHost(botId)
-    const res = await hostAt(home, 'bots.archiveRequests', { requestIds: [...requestIds] })
-    const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
-    return scoped
+    return applyArchiveResult(home, await hostAt(home, 'bots.archiveRequests', params), set)
   },
 
   async cleanupRequests(botId, requestIds) {
@@ -1841,13 +1844,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return scoped
   },
 
-  async unarchiveRequests(botId, requestIds) {
-    if (requestIds.length === 0) return []
+  async unarchiveRequests(botId, requestIds, handoffIds = []) {
+    const params = buildArchiveParams(requestIds, handoffIds)
+    if (!params) return { requests: [], handoffs: [] }
     const home = get().homes[botId] ?? botHost(botId)
-    const res = await hostAt(home, 'bots.unarchiveRequests', { requestIds: [...requestIds] })
-    const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
-    return scoped
+    return applyArchiveResult(home, await hostAt(home, 'bots.unarchiveRequests', params), set)
   },
 
   async deleteRequests(botId, requestIds) {

@@ -187,6 +187,7 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
     dualRelay: optBool(o.dualRelay),
     multiRelay: optBool(o.multiRelay),
     relayMeasure: optBool(o.relayMeasure),
+    remoteDownloadOnly: optBool(o.remoteDownloadOnly),
   };
 }
 

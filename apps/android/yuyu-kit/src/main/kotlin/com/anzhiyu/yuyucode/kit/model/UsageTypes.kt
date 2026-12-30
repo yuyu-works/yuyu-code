@@ -585,7 +585,9 @@ private val TRAILING_MODEL_VERSION_REGEX = Regex("""\s+\d+(?:\.\d+)*$""")
 private val WHOLE_PLAN_LENGTH_REGEX = Regex("""^\d+_(?:minute|hour|day)$""")
 private val LEADING_PERIOD_PREFIX_REGEX = Regex("""^(?:five_hour|seven_day)_""")
 private val LEADING_PERIOD_LABEL_REGEX = Regex("""^(?:Weekly|5-hour) (.+)$""")
-private val TRAILING_PERIOD_SUFFIX_REGEX = Regex("""_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$""")
+private val TRAILING_PERIOD_SUFFIX_REGEX =
+    Regex("""_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$""")
+private val TRAILING_NON_LENGTH_SUFFIXES: Set<String> = setOf("budget", "usage", "unlimited")
 private val WHOLE_PLAN_LENGTHS: Set<String> = setOf(
     "five_hour", "rolling", "seven_day", "weekly", "daily", "1_day", "monthly", "annual",
 )
@@ -644,8 +646,11 @@ internal val PlanLimit.matchingScope: String?
 
         if (named != null) {
             val ending = TRAILING_PERIOD_SUFFIX_REGEX.find(id)
-            if (ending != null && isWholePlanLength(ending.groupValues[1])) {
-                return named
+            if (ending != null) {
+                val suffix = ending.groupValues[1]
+                if (isWholePlanLength(suffix) || suffix in TRAILING_NON_LENGTH_SUFFIXES) {
+                    return named
+                }
             }
         }
 
@@ -914,6 +919,49 @@ fun List<PlanLimit>.tightest(now: Double): CardWindow? =
 /** 返回指定窗口时长下最紧张的窗口。 */
 fun List<PlanLimit>.tightest(now: Double, lengthMs: Double): CardWindow? =
     cardWindows(now)
+        .filter { it.limit.lengthMs == lengthMs }
+        .maxWithOrNull { a, b ->
+            if (a.reached != b.reached) {
+                if (a.reached) 1 else -1
+            } else {
+                a.percent.compareTo(b.percent)
+            }
+        }
+
+/** Paid use beyond the plan, with a cap of its own. */
+val PlanLimit.isExtraUsage: Boolean
+    get() = window.substringAfter(':') == "overage"
+
+/**
+ * Windows in the account's primary percentage-based group (the first non-extra-usage group
+ * from [cardGroups], keeping only whole-plan windows without a [matchingScope] when the primary
+ * group is whole-plan); falls back to the full group or all [cardWindows] when empty.
+ */
+fun List<PlanLimit>.leadCardWindows(now: Double): List<CardWindow> {
+    val primary = filterNot { it.isExtraUsage }.cardGroups(now).firstOrNull()
+    if (primary != null && primary.windows.isNotEmpty()) {
+        if (primary.scope == null) {
+            val wholePlan = primary.windows.filter { it.limit.matchingScope == null }
+            if (wholePlan.isNotEmpty()) return wholePlan
+        }
+        return primary.windows
+    }
+    return cardWindows(now)
+}
+
+/** 返回主组内最紧张的窗口（已耗尽者优先，否则百分比最高者）；无主组时退回全部窗口。 */
+fun List<PlanLimit>.leadTightest(now: Double): CardWindow? =
+    leadCardWindows(now).maxWithOrNull { a, b ->
+        if (a.reached != b.reached) {
+            if (a.reached) 1 else -1
+        } else {
+            a.percent.compareTo(b.percent)
+        }
+    }
+
+/** 返回主组内指定窗口时长下最紧张的窗口；无主组时退回全部窗口。 */
+fun List<PlanLimit>.leadTightest(now: Double, lengthMs: Double): CardWindow? =
+    leadCardWindows(now)
         .filter { it.limit.lengthMs == lengthMs }
         .maxWithOrNull { a, b ->
             if (a.reached != b.reached) {

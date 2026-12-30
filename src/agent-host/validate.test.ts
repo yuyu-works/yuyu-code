@@ -10426,4 +10426,27 @@ describe('static model provider requests', () => {
       }),
     )
   })
+
+  it('validates bots.archiveRequests and bots.unarchiveRequests with optional requestIds and handoffIds', () => {
+    for (const method of ['bots.archiveRequests', 'bots.unarchiveRequests'] as const) {
+      const check = posix[method] as (params: unknown) => unknown
+      expect(check({ requestIds: [' req-1 '] })).toEqual({ requestIds: ['req-1'], handoffIds: [] })
+      expect(check({ handoffIds: [' ho-1 '] })).toEqual({ requestIds: [], handoffIds: ['ho-1'] })
+      expect(check({ requestIds: [], handoffIds: ['ho-1'] })).toEqual({
+        requestIds: [],
+        handoffIds: ['ho-1'],
+      })
+      expect(check({ requestIds: ['req-1'], handoffIds: ['ho-1'] })).toEqual({
+        requestIds: ['req-1'],
+        handoffIds: ['ho-1'],
+      })
+      rejects(() => check({}))
+      rejects(() => check({ requestIds: [] }))
+      rejects(() => check({ requestIds: [], handoffIds: [] }))
+      rejects(() => check({ handoffIds: 'ho-1' }))
+      rejects(() => check({ handoffIds: ['   '] }))
+      rejects(() => check({ handoffIds: Array.from({ length: 201 }, (_, i) => `ho-${i}`) }))
+      rejects(() => check({ requestIds: Array.from({ length: 201 }, (_, i) => `req-${i}`) }))
+    }
+  })
 })

@@ -15,6 +15,8 @@ import {
 import type { MarketPublishOutcome } from '@shared/thread'
 import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import type { Caller } from '../artifacts/tools'
+import { MarketApi } from '../../main/market-api'
+import { WorkflowLibrary, workflowsFile } from '../workflow/library'
 import { PublishDrafts } from './publish-drafts'
 import {
   MARKET_CHECK,
@@ -999,6 +1001,135 @@ steps:
     } finally {
       await rm(parallelDir, { recursive: true, force: true })
       await rm(defaultDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('Standalone workflow publishing (#2437)', () => {
+  it('checks and packs only the chosen own workflow file from <userData>/workflows/<id>.yaml', async () => {
+    const userData = await mkdtemp(path.join(os.tmpdir(), 'kettu-own-wf-publish-'))
+    const wfDir = path.join(userData, 'workflows')
+    const makeYaml = (name: string, prompt: string) => `format: 1
+name: ${name}
+description: Runs ${name}.
+steps:
+  - id: run
+    name: Run
+    prompt: ${prompt}
+    outcomes:
+      - name: Done
+        end: done
+`
+    try {
+      const library = new WorkflowLibrary({
+        dir: wfDir,
+        file: workflowsFile(userData, () => {}),
+        knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+        log: () => {},
+      })
+      await library.load()
+      const selectedYaml = makeYaml('Ship Checklist', 'SELECTED_WORKFLOW_BODY_MARKER')
+      const selected = await library.add({
+        kind: 'file',
+        name: 'ship-checklist.yaml',
+        text: selectedYaml,
+      })
+      await library.approve(selected.id, selected.hash!)
+      await library.add({
+        kind: 'file',
+        name: 'other-alpha.yaml',
+        text: makeYaml('Other Alpha', 'OTHER_ALPHA_MARKER'),
+      })
+      await library.add({
+        kind: 'file',
+        name: 'other-beta.yaml',
+        text: makeYaml('Other Beta', 'OTHER_BETA_MARKER'),
+      })
+      // A sibling literally named workflow.yaml plus pending/ must never leak into the bundle.
+      await writeFile(
+        path.join(wfDir, 'workflow.yaml'),
+        makeYaml('Decoy Root Workflow', 'DECOY_WORKFLOW_YAML_MARKER'),
+      )
+      await mkdir(path.join(wfDir, 'pending'), { recursive: true })
+      await writeFile(
+        path.join(wfDir, 'pending', `${selected.id}.yaml`),
+        makeYaml('Pending Copy', 'PENDING_COPY_MARKER'),
+      )
+      await library.flush()
+
+      const targetFile = selected.file!
+      expect(path.dirname(targetFile)).toBe(wfDir)
+
+      const listing = makeListing({
+        id: 'wfpub23456',
+        slug: 'ship-checklist',
+        name: 'Ship Checklist',
+        kind: 'workflow',
+        description: 'Runs Ship Checklist.',
+      })
+      const drafts = new PublishDrafts(userData, () => {})
+      await drafts.ready
+      const harness = createHarness({
+        mine: {
+          publisher: { handle: 'ada', since: '2026-12-01' },
+          listings: [],
+          storage: { bytes: 0, limit: 10_000 },
+        },
+        publishResult: listing,
+        drafts,
+      })
+
+      const plan = await harness.tools.checkFolder(targetFile, null)
+      expect(plan.problems).toEqual([])
+      expect(plan.ask).toMatchObject({
+        manifest: 'workflow.yaml',
+        path: targetFile,
+        item: { kind: 'workflow', slug: 'ship-checklist', name: 'Ship Checklist' },
+        files: [{ path: 'workflow.yaml', size: Buffer.byteLength(selectedYaml) }],
+      })
+
+      await harness.tools.publishFolder(targetFile, {
+        draftId: null,
+        visibility: 'private',
+        notes: null,
+      })
+      const publishCall = harness.calls.find(
+        (call): call is Extract<MarketCall, { kind: 'publish' }> => call.kind === 'publish',
+      )
+      expect(publishCall).toBeDefined()
+      expect(publishCall!.files).toHaveLength(1)
+      expect(publishCall!.files[0]!.path).toBe('workflow.yaml')
+      const uploadedText = Buffer.from(publishCall!.files[0]!.data, 'base64').toString('utf8')
+      expect(uploadedText).toBe(selectedYaml)
+      expect(drafts.origins()[listing.id]?.path).toBe(targetFile)
+
+      // Verify the multipart FormData body MarketApi.publish sends contains only manifest + workflow.yaml.
+      let multipartBody = ''
+      const stubFetch: typeof fetch = async (_url, init) => {
+        multipartBody = Buffer.from(init?.body as Uint8Array).toString('utf8')
+        return new Response(JSON.stringify({ listing }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      const api = new MarketApi({ base: 'https://market.example', token: 't1', fetch: stubFetch })
+      await api.publish(
+        publishCall!.manifest,
+        publishCall!.files.map((file) => ({
+          path: file.path,
+          bytes: new Uint8Array(Buffer.from(file.data, 'base64')),
+        })),
+      )
+      expect(multipartBody).toContain('name="workflow.yaml"; filename="workflow.yaml"')
+      expect(multipartBody).toContain('SELECTED_WORKFLOW_BODY_MARKER')
+      expect(multipartBody).not.toContain('DECOY_WORKFLOW_YAML_MARKER')
+      expect(multipartBody).not.toContain('OTHER_ALPHA_MARKER')
+      expect(multipartBody).not.toContain('OTHER_BETA_MARKER')
+      expect(multipartBody).not.toContain('PENDING_COPY_MARKER')
+      expect(multipartBody).not.toContain('approved/')
+      expect(multipartBody).not.toContain('pending/')
+    } finally {
+      await rm(userData, { recursive: true, force: true })
     }
   })
 })

@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionResult
 import com.anzhiyu.yuyucode.kit.model.TaskNeed
@@ -361,5 +362,52 @@ class HostMessageTest {
         client.marketPublished()
         assertEquals("market.published", channel.lastRequest?.method)
         assertEquals(JsonObject(emptyMap()), channel.lastRequest?.params)
+    }
+
+    @Test
+    fun `decodes notice mcpServer leniently across known, unknown, missing, and bad shapes`() {
+        val known = listOf(
+            "held" to NoticeEntry.McpServer.Why.HELD,
+            "key" to NoticeEntry.McpServer.Why.KEY,
+            "sign-in" to NoticeEntry.McpServer.Why.SIGN_IN,
+            "failed" to NoticeEntry.McpServer.Why.FAILED,
+            "rate-limited" to NoticeEntry.McpServer.Why.OTHER,
+        )
+        for ((rawWhy, expectedWhy) in known) {
+            val raw = json(
+                """{"kind": "notice", "id": "n-$rawWhy", "severity": "warning", "title": "MCP notice", "mcpServer": {"id": "io.github.upstash/context7", "why": "$rawWhy"}}""",
+            )
+            val entry = (ThreadEntry.fromJson(raw) as ThreadEntry.Notice).entry
+            assertEquals(NoticeEntry.McpServer("io.github.upstash/context7", expectedWhy), entry.mcpServer)
+        }
+
+        // Missing or non-string `why` still keeps a valid `id` as OTHER.
+        for (extra in listOf(
+            """{"mcpServer": {"id": "srv-a"}}""",
+            """{"mcpServer": {"id": "srv-a", "why": 42}}""",
+            """{"mcpServer": {"id": "srv-a", "why": null}}""",
+        )) {
+            val raw = json("""{"kind": "notice", "id": "n-fb", "severity": "warning", "title": "Notice"}""") + extra
+            val entry = (ThreadEntry.fromJson(raw) as ThreadEntry.Notice).entry
+            assertEquals(NoticeEntry.McpServer("srv-a", NoticeEntry.McpServer.Why.OTHER), entry.mcpServer)
+        }
+
+        // Missing field, malformed shapes, and empty/non-string ids never break notice decoding.
+        val ignored = listOf(
+            """{}""",
+            """{"mcpServer": null}""",
+            """{"mcpServer": "bad"}""",
+            """{"mcpServer": 123}""",
+            """{"mcpServer": []}""",
+            """{"mcpServer": {"why": "held"}}""",
+            """{"mcpServer": {"id": "", "why": "held"}}""",
+            """{"mcpServer": {"id": "   ", "why": "key"}}""",
+            """{"mcpServer": {"id": 123, "why": "sign-in"}}""",
+        )
+        for (extra in ignored) {
+            val raw = json("""{"kind": "notice", "id": "n-none", "severity": "warning", "title": "Notice"}""") + extra
+            val entry = (ThreadEntry.fromJson(raw) as ThreadEntry.Notice).entry
+            assertNull(entry.mcpServer)
+        }
     }
 }

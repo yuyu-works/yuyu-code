@@ -696,10 +696,12 @@ export function computePersonalSidebarCounts(
   for (const handoff of bot.handoffs ?? []) {
     if (handoff.fromBotId !== bot.id || handoff.reassignedTo) continue
     const { tone, linkedRequest } = resolveHandoffEffectiveState({ handoff, requestsById })
+    const bucket = BUCKET_OF_TONE[tone]
+    if (bucket === 'failed' && handoff.dismissedAt !== undefined) continue
     const askedIn = linkedRequest?.escalatedSessionId
     if (tone === 'needs_you' && (!askedIn || !ownChats.has(askedIn))) needsCount++
     add(
-      BUCKET_OF_TONE[tone],
+      bucket,
       { botId: handoff.toBotId, title: handoff.title, asks: linkedRequest?.waitingTitle },
       handoff.endedAt ?? handoff.createdAt,
     )

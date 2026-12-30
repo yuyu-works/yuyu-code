@@ -219,8 +219,8 @@ public struct UsageSnapshot: Codable, Hashable, Sendable {
   }
 
   private static func tighter(_ a: Account, _ b: Account, now: Double) -> Bool {
-    let ta = a.allLimits.tightest(now: now)
-    let tb = b.allLimits.tightest(now: now)
+    let ta = a.allLimits.leadTightest(now: now)
+    let tb = b.allLimits.leadTightest(now: now)
     let reachedA = ta?.reached ?? false
     let reachedB = tb?.reached ?? false
     if reachedA != reachedB { return reachedA }

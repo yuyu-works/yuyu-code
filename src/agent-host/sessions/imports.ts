@@ -853,8 +853,9 @@ export class SessionImports {
         isIgnoredUpstreamTitle(targetAgentId, title) ||
         isIgnoredUpstreamTitle(sourceHarnessId, title)
       const listed = this.listed.get(`${targetAgentId}\n${lookupSessionId}`)
+      const supplied = sanitizedTitle(params.title ?? null)
       const listedImportTitle =
-        sanitizedTitle(params.title ?? null) ??
+        (supplied && !isIgnoredImportTitle(supplied) ? supplied : null) ??
         (listed?.title && !isIgnoredImportTitle(listed.title)
           ? listed.title
           : candidate?.session.title && !isIgnoredImportTitle(candidate.session.title)

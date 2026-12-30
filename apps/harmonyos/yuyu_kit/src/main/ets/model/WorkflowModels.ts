@@ -58,6 +58,14 @@ export interface WorkflowStep {
   hint?: string;
   reviewOf: string[];
   tools: WorkflowStepTools;
+  role?: string;
+  host?: string;
+  project?: string;
+  permission?: string;
+  allowedPaths?: string[];
+  interactive?: boolean;
+  mode?: string;
+  output?: string;
 }
 
 export interface WorkflowLocale {
@@ -85,6 +93,7 @@ export interface WorkflowDefinition {
   description: string;
   locales: Record<string, WorkflowLocale>;
   sendBackLimit: number;
+  parallel?: number;
   maxRounds?: number;
   maxDurationMinutes?: number;
   steps: WorkflowStep[];
@@ -123,8 +132,30 @@ export interface UnreadableWorkflow {
   name: string;
   source: WorkflowSource;
   id?: string;
+  filePath?: string;
+  hash?: string;
   fileProblems?: WorkflowProblem[];
   removable?: boolean;
+}
+
+export interface PendingWorkflowVersion {
+  hash: string;
+  version?: string;
+  at?: number;
+  edited?: boolean;
+  keepable?: boolean;
+}
+
+export interface PendingWorkflowRead {
+  hash: string;
+  version?: string;
+  at?: number;
+  edited?: boolean;
+  keepable?: boolean;
+  text: string;
+  workflow?: WorkflowDefinition;
+  problems: WorkflowProblem[];
+  unreadablePayload?: boolean;
 }
 
 export interface WorkflowEntry {
@@ -142,6 +173,9 @@ export interface WorkflowEntry {
   approvedAt?: number;
   changedAt?: number;
   enabled?: boolean;
+  edited?: boolean;
+  pending?: PendingWorkflowVersion;
+  replacedCopy?: string;
   pins: Record<string, StepPick>;
 }
 
@@ -157,6 +191,7 @@ export interface WorkflowFile {
   entry: WorkflowEntry;
   text?: string;
   approved?: ApprovedWorkflow;
+  pending?: PendingWorkflowRead;
 }
 
 export interface WorkflowRefresh {

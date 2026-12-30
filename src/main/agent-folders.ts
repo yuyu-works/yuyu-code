@@ -202,17 +202,24 @@ export class AgentFolders {
       if (ro === true) readOnlyExisting = true
     }
     const shown = agentName(name)
-    const current = this.settings.get()
-    const id = addedAgentId(
-      harness,
-      shown,
-      current.addedAgents.map((agent) => agent.id),
-    )
+    const taken = this.settings.get().addedAgents.map((agent) => agent.id)
+    let id = addedAgentId(harness, shown, taken)
     let configDir: string
     let created: boolean
     if (folder === null) {
-      configDir = join(this.root, id)
-      await mkdir(configDir, { recursive: true, mode: 0o700 })
+      await mkdir(this.root, { recursive: true, mode: 0o700 })
+      // Claim the leaf atomically. A retained folder or another window may own it.
+      for (;;) {
+        configDir = join(this.root, id)
+        try {
+          await mkdir(configDir, { mode: 0o700 })
+          break
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          taken.push(id)
+          id = addedAgentId(harness, shown, taken)
+        }
+      }
       created = true
     } else {
       if (typeof folder !== 'string' || !this.picked.has(folder)) {

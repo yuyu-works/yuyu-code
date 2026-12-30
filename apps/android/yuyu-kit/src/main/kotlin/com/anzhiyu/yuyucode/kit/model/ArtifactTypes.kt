@@ -838,17 +838,44 @@ object ArtifactComments {
             CommentPinPlace(number = idx + 1, source = source)
         }
 
+    // A stale mainSessionId must not reopen an archived chat or replace a live main session.
+    private fun openChats(bot: BotView): List<BotChat> {
+        val raw = bot.chats.orEmpty()
+        val hasMain = raw.any {
+            it.sessionId == bot.mainSessionId ||
+                (it.kind == BotChatKind.MAIN && !it.archived && !it.sessionId.isNullOrEmpty())
+        }
+        return (if (hasMain) raw else bot.allChats).filter { it.isDefaultCandidate }
+    }
+
+    fun targetTitle(session: SessionSummary, bots: List<BotView>, newChat: String): String? {
+        if (session.origin != SessionOrigin.BOT_MAIN) return session.title
+        for (bot in bots) {
+            val chat = openChats(bot).firstOrNull { it.sessionId == session.id } ?: continue
+            if (bot.isDefaultChat(chat) && chat.titleManuallySet != true) return bot.name
+            return chat.title.trim().ifEmpty { session.title?.trim().orEmpty().ifEmpty { newChat } }
+        }
+        return session.title
+    }
+
+    private val botFolder = Regex("""(?:^|/)bots/([^/]+)/workspace(?:/|$)""")
+    private val botId = Regex("""bot-[a-z0-9]{6,24}""")
+
     fun sendTargets(
         sessions: List<SessionSummary>,
         project: String,
         editing: List<String>,
         author: String,
+        bots: List<BotView> = emptyList(),
+        fallback: () -> List<SessionSummary> = { emptyList() },
     ): List<SessionSummary> {
+        // External channels have other readers. Only offer open, private Bot chats.
+        val chats = bots.flatMap { openChats(it) }.mapNotNull { it.sessionId }.toSet()
         val preferred = editing + author
         fun rank(id: String): Int = preferred.indexOf(id).let { if (it < 0) preferred.size else it }
         return sessions.filter {
             it.projectPath == project &&
-                it.origin == SessionOrigin.USER &&
+                (it.origin == SessionOrigin.USER || it.origin == SessionOrigin.BOT_MAIN && it.id in chats) &&
                 it.parentId == null &&
                 it.prepared == null &&
                 it.archivedAt == null
@@ -856,6 +883,15 @@ object ArtifactComments {
             val ra = rank(a.id)
             val rb = rank(b.id)
             if (ra == rb) b.updatedAt.compareTo(a.updatedAt) else ra.compareTo(rb)
+        }.ifEmpty {
+            // A Bot's own workspace is not a regular project. Its sessions may not have loaded yet.
+            val owner = botFolder.find(project.replace('\\', '/'))?.groupValues?.get(1)
+            val workspace = owner != null && (botId.matches(owner) || bots.any { it.id == owner })
+            if (workspace || sessions.any { it.projectPath == project && it.origin == SessionOrigin.BOT_MAIN }) {
+                emptyList()
+            } else {
+                fallback().sortedByDescending { it.updatedAt }
+            }
         }
     }
 }

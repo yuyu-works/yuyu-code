@@ -85,7 +85,7 @@ internal fun SubscriptionRows(
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val groups = listOf(
             t("Plan: Needs your attention") to urgent.sortedBy { it.status.attention(today)?.ordinal },
-            t("Plan: Other accounts") to rest.sortedByDescending { it.limits.tightest(nowMs)?.reached == true },
+            t("Plan: Other accounts") to rest.sortedByDescending { it.limits.leadTightest(nowMs)?.reached == true },
         )
         for ((groupIndex, entry) in groups.withIndex()) {
             val (title, group) = entry

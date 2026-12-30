@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -26,6 +27,8 @@ import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.SessionDraft
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import java.io.File
@@ -94,6 +97,30 @@ class PendingSendTest {
         assertTrue(channel.recorded.all { it.params.str("requestId") == "r1" })
         client.prompt("s1", go)
         assertFalse("requestId" in channel.lastRequest!!.params)
+    }
+
+    @Test
+    fun `createSession carries requestId only when provided`() = runBlocking {
+        val summary = SessionSummary(
+            id = "s1",
+            agentId = "codex",
+            projectPath = "/work/app",
+            title = "Start",
+            status = SessionStatus.READY,
+        )
+        val channel = FixtureChannel().handle("sessions.create") {
+            ModelJson.encodeToJsonElement(summary)
+        }
+        val client = HostClient(channel)
+        val go = text("Go")
+
+        client.createSession("codex", "/work/app", prompt = go, requestId = "r1")
+        client.createSession("codex", "/work/app", prompt = go)
+
+        val creates = channel.recorded.filter { it.method == "sessions.create" }
+        assertEquals(2, creates.size)
+        assertEquals("r1", creates[0].params.str("requestId"))
+        assertFalse("requestId" in creates[1].params)
     }
 
     @Test

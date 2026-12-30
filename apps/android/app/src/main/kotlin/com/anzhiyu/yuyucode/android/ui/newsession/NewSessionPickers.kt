@@ -92,6 +92,7 @@ internal data class WorktreeChoice(
     val enabled: Boolean = false,
     val base: String? = null,
     val customSlug: String = "",
+    val basePicked: Boolean = false,
 )
 
 // ============================================================================
@@ -1290,7 +1291,7 @@ internal fun NewSessionWorktreeSheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onChange(choice.copy(base = b.name)) }
+                                    .clickable { onChange(choice.copy(base = b.name, basePicked = true)) }
                                     .padding(horizontal = 8.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1332,7 +1333,7 @@ internal fun NewSessionWorktreeSheetContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onChange(choice.copy(base = b.name)) }
+                                    .clickable { onChange(choice.copy(base = b.name, basePicked = true)) }
                                     .padding(horizontal = 8.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

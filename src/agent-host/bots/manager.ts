@@ -577,6 +577,11 @@ import {
   formatChildHandoffOutcome,
   settledParentChildFailure,
 } from './handoff-outcome'
+import {
+  applyAndPersistHandoffDismissal,
+  buildActiveHandoffView,
+  listHandoffViewsFor,
+} from './handoff-dismissals'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
 import { ChannelReplies, stillAnswers } from './channel-replies'
@@ -5063,27 +5068,7 @@ export class BotManager {
     const deliverables = this.handoffs.has(record.id)
       ? this.collectHandoffDeliverables(record)
       : (record.deliverables ?? [])
-    return {
-      id: record.id,
-      fromBotId: record.fromBotId,
-      toBotId: record.botId,
-      fromSessionId: record.sourceSessionId,
-      ...(record.entryId ? { entryId: record.entryId } : {}),
-      title: record.title,
-      chain: [...record.chain],
-      status: 'running',
-      ...(deliverables.length > 0 ? { deliverables } : {}),
-      ...(record.routingReason ? { routingReason: record.routingReason } : {}),
-      ...(record.targetHostId !== undefined ? { targetHostId: record.targetHostId } : {}),
-      ...(record.targetHostName ? { targetHostName: record.targetHostName } : {}),
-      ...(record.projectPath !== undefined ? { projectPath: record.projectPath } : {}),
-      ...(record.projectName ? { projectName: record.projectName } : {}),
-      ...(record.workspace ? { workspace: true as const } : {}),
-      createdAt: record.createdAt,
-      endedAt: null,
-      ...(record.reassignedTo ? { reassignedTo: record.reassignedTo } : {}),
-      ...(record.reassignedFrom ? { reassignedFrom: record.reassignedFrom } : {}),
-    }
+    return buildActiveHandoffView(record, deliverables)
   }
 
   /** The hand-off `id` names, in flight or ended. */
@@ -5099,24 +5084,41 @@ export class BotManager {
    * first, at most `BOT_HANDOFF_VIEW_MAX`.
    */
   private handoffViewsFor(botId: string): BotHandoffView[] {
-    const since = this.now() - BOT_HANDOFF_VIEW_DAYS * 24 * 60 * 60_000
-    const live = [...this.handoffs.values()]
-      .filter((record) => record.chain.includes(botId) || record.fromBotId === botId)
-      .map((record) => this.handoffView(record))
-    const ended = this.handoffHistory
-      .filter(
-        (item) =>
-          (item.chain.includes(botId) || item.fromBotId === botId) &&
-          (item.endedAt ?? item.createdAt) >= since,
-      )
-      .map((item) => {
-        const view = historyView(item)
-        if (!this.endedHandoffPrompts.has(item.id)) view.originalPromptUnavailable = true
-        return view
-      })
-    return [...live, ...ended]
-      .sort((a, b) => (b.endedAt ?? b.createdAt) - (a.endedAt ?? a.createdAt))
-      .slice(0, BOT_HANDOFF_VIEW_MAX)
+    return listHandoffViewsFor({
+      botId,
+      active: this.handoffs.values(),
+      history: this.handoffHistory,
+      since: this.now() - BOT_HANDOFF_VIEW_DAYS * 24 * 60 * 60_000,
+      limit: BOT_HANDOFF_VIEW_MAX,
+      projectActive: (record) => this.handoffView(record),
+      hasOriginalPrompt: (id) => this.endedHandoffPrompts.has(id),
+    })
+  }
+
+  private async emitChangedBots(botIds: Iterable<string>): Promise<void> {
+    for (const id of botIds) {
+      const bot = this.bots.get(id)
+      if (bot) await this.emitBotChanged(bot)
+    }
+  }
+
+  private finishHandoffDismissal(
+    mode: 'dismiss' | 'restore',
+    handoffIds: readonly string[],
+    now: number,
+    requestAffectedBots: ReadonlySet<string>,
+  ): Promise<BotHandoffView[]> {
+    return applyAndPersistHandoffDismissal({
+      mode,
+      handoffIds,
+      now,
+      requestAffectedBots,
+      currentHistory: () => this.handoffHistory,
+      hasOriginalPrompt: (id) => this.endedHandoffPrompts.has(id),
+      isActive: (id) => this.handoffs.has(id) || this.settlingHandoffs.has(id),
+      persistHandoffs: () => this.persistHandoffs(),
+      notifyBots: (botIds) => this.emitChangedBots(botIds),
+    })
   }
 
   /** Tells every client again about the Bots a hand-off involves, so their Tasks follow it. */
@@ -16108,9 +16110,12 @@ export class BotManager {
    * keeping them in the work record and leaving read-only work sessions intact for inspection and
    * lossless undo.
    */
-  async archiveRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
+  async archiveRequests(
+    requestIds: readonly string[],
+    handoffIds: readonly string[] = [],
+  ): Promise<{ requests: BotRequest[]; handoffs?: BotHandoffView[] }> {
     await this.load()
-    await this.requests.recall(requestIds)
+    if (requestIds.length > 0) await this.requests.recall(requestIds)
     const now = this.now()
     const updated: BotRequest[] = []
     const affectedBots = new Set<string>()
@@ -16157,12 +16162,9 @@ export class BotManager {
       for (const req of updated) {
         await this.reconcileHandoffsForRequest(req, { allowSettle: true })
       }
-      for (const botId of affectedBots) {
-        const bot = this.bots.get(botId)
-        if (bot) await this.emitBotChanged(bot)
-      }
     }
-    return { requests: updated }
+    const handoffs = await this.finishHandoffDismissal('dismiss', handoffIds, now, affectedBots)
+    return handoffIds.length > 0 ? { requests: updated, handoffs } : { requests: updated }
   }
 
   /**
@@ -16303,10 +16305,7 @@ export class BotManager {
       await this.persistRequests()
       if (clearedChildOutcomes) await this.persistHandoffs()
       await this.remoteHandoffs.flush()
-      for (const botId of affectedBots) {
-        const bot = this.bots.get(botId)
-        if (bot) await this.emitBotChanged(bot)
-      }
+      await this.emitChangedBots(affectedBots)
       for (const req of updated) {
         this.drainAfter(req)
       }
@@ -16314,10 +16313,13 @@ export class BotManager {
     return { requests: updated }
   }
 
-  /** Restores previously dismissed Bot requests back into the Tasks panel (undo). */
-  async unarchiveRequests(requestIds: readonly string[]): Promise<{ requests: BotRequest[] }> {
+  /** Restores previously dismissed Bot requests and failed handoffs back into the Tasks panel (undo). */
+  async unarchiveRequests(
+    requestIds: readonly string[],
+    handoffIds: readonly string[] = [],
+  ): Promise<{ requests: BotRequest[]; handoffs?: BotHandoffView[] }> {
     await this.load()
-    await this.requests.recall(requestIds)
+    if (requestIds.length > 0) await this.requests.recall(requestIds)
     const now = this.now()
     const updated: BotRequest[] = []
     const affectedBots = new Set<string>()
@@ -16334,14 +16336,9 @@ export class BotManager {
       affectedBots.add(req.botId)
       this.emitRequest(req)
     }
-    if (updated.length > 0) {
-      await this.persistRequests()
-      for (const botId of affectedBots) {
-        const bot = this.bots.get(botId)
-        if (bot) await this.emitBotChanged(bot)
-      }
-    }
-    return { requests: updated }
+    if (updated.length > 0) await this.persistRequests()
+    const handoffs = await this.finishHandoffDismissal('restore', handoffIds, now, affectedBots)
+    return handoffIds.length > 0 ? { requests: updated, handoffs } : { requests: updated }
   }
 
   /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */
