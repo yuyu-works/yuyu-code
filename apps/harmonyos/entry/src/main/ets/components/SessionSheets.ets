@@ -903,8 +903,8 @@ export struct SessionDelegateSheet {
         '',
         trial,
       );
-      // Record cross-host delegation in the origin session when the origin host is online.
-      if (this.selectedHostId !== this.originHostId && this.store.isHostConnected(this.originHostId)) {
+      // Record the delegation in the origin session when the origin host is online.
+      if (this.store.isHostConnected(this.originHostId)) {
         const targetRawId = rawSessionIdOf(newFullId, this.selectedHostId);
         const originRawId = rawSessionIdOf(this.originFullSessionId, this.originHostId);
         const proj = this.projectsForSelectedHost().find((p: LiveProject): boolean => p.path === this.selectedProjectPath);

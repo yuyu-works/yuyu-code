@@ -200,6 +200,7 @@ test('#2432: same-host delegate honors project switch and worktree toggle instea
 
     assert.equal(app.calls.filter((c) => c.method === 'sessions.delegate').length, 1);
     assert.equal(app.calls.filter((c) => c.method === 'sessions.create').length, 0);
+    assert.equal(app.calls.filter((c) => c.method === 'sessions.recordRemoteDelegation').length, 0);
     assert.deepEqual(delegated, ['h1/delegated-h1']);
   }
 
@@ -232,6 +233,13 @@ test('#2432: same-host delegate honors project switch and worktree toggle instea
     assert.equal(creates[0].hostId, 'h1');
     assert.equal(creates[0].params.projectPath, '/work/other');
     assert.equal(creates[0].params.worktree, undefined);
+    const records = app.calls.filter((c) => c.method === 'sessions.recordRemoteDelegation');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].hostId, 'h1');
+    assert.equal(records[0].params.sessionId, 's1');
+    assert.equal(records[0].params.targetHostId, 'h1');
+    assert.equal(records[0].params.targetSessionId, 'created-h1');
+    assert.equal(records[0].params.targetProjectPath, '/work/other');
     assert.deepEqual(delegated, ['h1/created-h1']);
   }
 
@@ -267,6 +275,13 @@ test('#2432: same-host delegate honors project switch and worktree toggle instea
     assert.equal(creates[0].hostId, 'h1');
     assert.equal(creates[0].params.projectPath, '/work/app');
     assert.deepEqual(creates[0].params.worktree, { base: 'HEAD' });
+    const records = app.calls.filter((c) => c.method === 'sessions.recordRemoteDelegation');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].hostId, 'h1');
+    assert.equal(records[0].params.sessionId, 's1');
+    assert.equal(records[0].params.targetHostId, 'h1');
+    assert.equal(records[0].params.targetSessionId, 'created-h1');
+    assert.equal(records[0].params.targetProjectPath, '/work/app');
     assert.deepEqual(delegated, ['h1/created-h1']);
   }
 });
