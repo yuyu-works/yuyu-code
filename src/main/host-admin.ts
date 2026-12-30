@@ -9,7 +9,6 @@ import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
 import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
-import type { MarketKeyState } from '@shared/marketplace'
 import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
 import { MAX_MESSAGE } from '@shared/remote/channel'
@@ -32,7 +31,6 @@ import {
   assertRemoteSettingsPatchAllowed,
   canCancelRemoteUpdate,
   canStageRemoteUpdate,
-  hostSettingsPart,
   isHostAdminMethod,
   readOnlyHostKeys,
   splitSettingsPatch,
@@ -130,7 +128,8 @@ import { isExecutableFile, type ExecutableFileOptions } from './executable'
 import { t } from './i18n'
 import type { AgentStatus } from '@shared/agent-host'
 import { createLogger } from './log'
-import { MarketKeysError } from './market-keys'
+import { MarketKeysError, type MarketKeys } from './market-keys'
+import { setDeviceKeys, settingsWithKeyVersions } from './market-key-version'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import { applyRemoteSettingsChange, writesHostSettings } from './settings-call'
@@ -447,12 +446,10 @@ export interface HostAdminDeps {
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
   /** The Marketplace's keys, which check an untrusted patch themselves. */
-  marketKeys: {
-    set(patch: unknown, from: string): Promise<MarketKeyState>
-    /** Makes a change of the settings for a device, which then knows where servers went by it. */
-    editedBy<T>(from: string, edit: () => T): T
-    setAgentEnv(agentId: string, variable: string, value: string | null): Promise<void>
-  }
+  marketKeys: Pick<
+    MarketKeys,
+    'set' | 'editedBy' | 'setAgentEnv' | 'restoreTargets' | 'versions' | 'queueRestore'
+  >
   /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
   sshVault?: SshVault | null
   /** Host-local Managed SSH audit log; optional for hosts or tests without it. */
@@ -756,7 +753,7 @@ export class HostAdmin {
   }
 
   private part(file: SettingsFile): HostAdminResult<'settings.get'> {
-    const part = hostSettingsPart(file, this.deps.platform)
+    const part = settingsWithKeyVersions(file, this.deps.platform, this.deps.marketKeys)
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
@@ -895,7 +892,8 @@ export class HostAdmin {
         }
         assertRemoteSettingsPatchAllowed(settings.get(), record, platform)
         const validated = validateSettingsPatch(record)
-        const merged = mergeSettings(settings.get(), validated)
+        const { versions } = marketKeys
+        const merged = mergeSettings(settings.get(), validated, { versions })
         const userDataPath = settings.dataPath
         await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
         await applyRemoteSettingsChange(settings, record, marketKeys, deviceId, platform, targets)
@@ -947,7 +945,7 @@ export class HostAdmin {
         return this.hostPart()
       }
       case 'marketplace.setKeys':
-        return this.deps.marketKeys.set(fields(params).patch, deviceId)
+        return setDeviceKeys(marketKeys, fields(params), deviceId)
       case 'marketplace.setAgentEnv': {
         const { agentId, variable, value } = fields(params)
         if (
@@ -957,7 +955,7 @@ export class HostAdmin {
         ) {
           throw invalid('The agent environment key request is invalid')
         }
-        return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
+        return marketKeys.setAgentEnv(agentId, variable, value)
       }
       case 'remote.status':
         return this.remoteStatusFor(deviceId)

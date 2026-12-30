@@ -133,6 +133,7 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "%lld more pushed commits" to "%lld more pushed {commit|commits}",
     "%lld need you" to "%lld {needs|need} you",
     "%lld need you · %lld running" to "%lld {needs|need} you · %lld running",
+    "%lld need your approval" to "%lld {needs|need} your approval",
     "%lld new Bot replies" to "%lld new Bot {reply|replies}",
     "%lld new commits on %@" to "%lld new {commit|commits} on %@",
     "%lld notification channels" to "%lld notification {channel|channels}",

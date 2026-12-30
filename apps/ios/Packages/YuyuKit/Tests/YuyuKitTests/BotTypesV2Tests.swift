@@ -870,11 +870,12 @@ struct BotTypesV2Tests {
     }
     #expect(regEntry.registerProjectOnly)
     #expect(!regEntry.canPromoteLocalFolderToProject)
-    if case .allowed(let permanent, _, let paths, let level, let promotedProject) = regEntry.outcome {
+    if case .allowed(let permanent, _, let paths, let level, let promotedProject, let incompleteRegistration) = regEntry.outcome {
       #expect(permanent)
       #expect(paths == ["/Users/me/scratch"])
       #expect(level == .write)
       #expect(promotedProject)
+      #expect(incompleteRegistration == nil)
     } else {
       Issue.record("Expected allowed outcome with promotedProject")
     }

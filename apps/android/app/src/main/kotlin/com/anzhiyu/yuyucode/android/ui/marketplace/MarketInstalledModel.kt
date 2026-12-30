@@ -262,9 +262,9 @@ internal fun buildInstalledAttentionRows(
         }
     }
 
-    // 3. Workflows needing approval or changed on disk
+    // 3. Workflows needing approval, changed on disk, or holding a staged pending update
     workflows.forEach { wf ->
-        if (wf.approval == WorkflowApproval.PENDING || wf.approval == WorkflowApproval.CHANGED) {
+        if (wf.approval == WorkflowApproval.PENDING || wf.approval == WorkflowApproval.CHANGED || wf.pending != null) {
             rows += InstalledAttentionRow(
                 key = "wf-approval:${wf.id}",
                 title = wf.name,
@@ -348,6 +348,7 @@ internal fun buildInstalledUpdates(
     }
 
     workflows.forEach { wf ->
+        if (wf.pending != null) return@forEach
         val origin = wf.origin as? WorkflowOrigin.Community ?: return@forEach
         val communityVer = communityInstalled?.standings?.get(origin.listingId)?.updateFrom(origin.version)
         if (communityVer != null) {

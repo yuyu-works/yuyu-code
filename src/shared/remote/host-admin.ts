@@ -224,6 +224,10 @@ export interface HostSettingPatchOptions {
 
 /** The host's part of the settings file. */
 export interface HostSettingsPart {
+  /** Read-only destinations for key forms, kept outside the servers that devices edit. */
+  mcpKeyTargetVersions?: Record<string, string>
+  /** A conditional mcpEdit can restore one server on hosts that provide these revisions. */
+  mcpServerRevisions?: Record<string, string>
   general: Pick<
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
@@ -1228,7 +1232,10 @@ export interface HostAdminContract {
    * Fills or clears inputs of a server in the host's `marketplace.mcp`, as `marketplace.setKeys`
    * of the window does; answers which inputs are set, never their values.
    */
-  'marketplace.setKeys': { params: { patch: MarketKeysPatch }; result: MarketKeyState }
+  'marketplace.setKeys': {
+    params: { patch: MarketKeysPatch; expectedTargetVersion?: string }
+    result: MarketKeyState
+  }
   'marketplace.setAgentEnv': {
     params: { agentId: string; variable: string; value: string | null }
     result: void

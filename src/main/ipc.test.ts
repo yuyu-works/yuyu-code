@@ -97,6 +97,7 @@ const { createDevToolsWindow, markOverlay, markPanel, reloadMainWindow } = await
 const { rendererLoadUrl } = await import('./renderer')
 const { SettingsStore } = await import('./settings')
 const { HostAdmin } = await import('./host-admin')
+const { MarketKeyVersions } = await import('./market-key-version')
 const { answerSettingsCall } = await import('./settings-call')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
@@ -272,7 +273,10 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
-              marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+              marketKeys: {
+                versions: new MarketKeyVersions(),
+                editedBy: <T>(_from: string, edit: () => T) => edit(),
+              },
             } as ConstructorParameters<typeof HostAdmin>[0])
             const answer = await admin.answer('a'.repeat(32), 'settings.update', { patch })
             if ('error' in answer) throw new Error(answer.error.message)

@@ -505,6 +505,7 @@
     "syncDamaged": "Your sync settings were damaged. A backup was saved and sync is paused. Choose what to sync again before turning it back on.",
     "syncBackupFailed": "Your sync settings were damaged and a backup could not be saved. Sync is paused. Check that you can write to the data folder.",
     "tooManyServers": "Kettu keeps at most {{max}} servers",
+    "mcpRestoreChanged": "This server changed or was removed. Review its current settings before restoring it.",
     "mcpProjectsChanged": "This server changed or was removed. Review its current settings before saving the project scope again.",
     "mcpProjectsManaged": "The plugin manages this server’s project scope.",
     "mcpProjectsReadOnly": "The settings file is read-only. The project scope was not changed.",

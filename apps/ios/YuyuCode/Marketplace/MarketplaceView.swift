@@ -11,7 +11,7 @@ enum MarketSheet: Identifiable {
   case pluginUpdate(String)
   case serverAgents(MarketServer)
   case skillAgents(MarketSkill)
-  case keys(MarketServer)
+  case keys(MarketServer, targetVersion: String?)
   case addSkill
   case addFromGitHub
   case addPlugin
@@ -45,7 +45,7 @@ enum MarketSheet: Identifiable {
     case .pluginUpdate(let id): "pluginUpdate:\(id)"
     case .serverAgents(let s): "agents:\(s.id)"
     case .skillAgents(let s): "skillAgents:\(s.id)"
-    case .keys(let s): "keys:\(s.id)"
+    case .keys(let s, _): "keys:\(s.id)"
     case .addSkill: "addSkill"
     case .addFromGitHub: "addFromGitHub"
     case .addPlugin: "addPlugin"

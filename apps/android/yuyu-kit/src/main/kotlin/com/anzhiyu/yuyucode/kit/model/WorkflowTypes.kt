@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -415,10 +416,76 @@ data class WorkflowEntry(
     val enabled: Boolean = true,
     /** 若由插件附带安装，记录来源插件 ID 或名称。 */
     val plugin: String? = null,
+    /** Staged replacement version waiting for approval; absent on older hosts or when none is staged. */
+    @Serializable(with = LenientWorkflowPendingSerializer::class)
+    val pending: PendingVersion? = null,
 ) {
+    /** A newer version staged alongside an approved or edited workflow until the user approves it. */
+    @Serializable
+    data class PendingVersion(
+        val hash: String,
+        val version: String? = null,
+        val at: Double? = null,
+    )
+
     val usable: Boolean
         get() = workflow != null && problems.isEmpty() &&
             (approval == WorkflowApproval.OFFICIAL || approval == WorkflowApproval.APPROVED)
+
+    /** Newer of the installed community `origin.version` and any staged `pending.version`, or null if non-community. */
+    val settledCommunityVersion: String?
+        get() {
+            val originVersion = (origin as? WorkflowOrigin.Community)?.version ?: return null
+            val staged = pending?.version?.trim()?.takeIf { it.isNotEmpty() } ?: return originVersion
+            return if (MarketVersion.compare(staged, originVersion) > 0) staged else originVersion
+        }
+}
+
+private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.PendingVersion?> {
+    override val descriptor = buildClassSerialDescriptor("WorkflowPendingVersion")
+
+    override fun serialize(encoder: Encoder, value: WorkflowEntry.PendingVersion?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientWorkflowPendingSerializer only supports JSON")
+        if (value == null) {
+            jsonEncoder.encodeJsonElement(JsonNull)
+            return
+        }
+        val obj = buildJsonObject {
+            put("hash", value.hash)
+            if (value.version != null) put("version", value.version)
+            if (value.at != null) put("at", value.at)
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): WorkflowEntry.PendingVersion? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: return null
+
+        val hashPrim = obj["hash"] as? JsonPrimitive ?: return null
+        if (!hashPrim.isString) return null
+        val hash = hashPrim.content.takeIf { it.isNotEmpty() } ?: return null
+
+        val versionEl = obj["version"]
+        val version: String? = when (versionEl) {
+            null, JsonNull -> null
+            is JsonPrimitive -> if (versionEl.isString) versionEl.content else return null
+            else -> return null
+        }
+
+        val atEl = obj["at"]
+        val at: Double? = when (atEl) {
+            null, JsonNull -> null
+            is JsonPrimitive -> {
+                if (atEl.isString) return null
+                atEl.content.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            }
+            else -> return null
+        }
+
+        return WorkflowEntry.PendingVersion(hash = hash, version = version, at = at)
+    }
 }
 
 /**

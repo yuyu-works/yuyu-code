@@ -15409,6 +15409,57 @@
         }
       }
     },
+    "The key destination changed. Check it before saving again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The key destination changed. Check it before saving again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密钥去处已变，请核对后再保存。"
+          }
+        }
+      }
+    },
+    "Your phone can’t show the new destination. Check it on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your phone can’t show the new destination. Check it on your computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新的去处在手机上看不出来，请到电脑上核对。"
+          }
+        }
+      }
+    },
+    "Check the destination on your computer.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the destination on your computer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在电脑上核对去处。"
+          }
+        }
+      }
+    },
     "This request changed. Review it and confirm again.": {
       "extractionState": "manual",
       "localizations": {
@@ -23155,6 +23206,74 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 个没更新成"
+          }
+        }
+      }
+    },
+    "Version %@ is waiting for your approval": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version %@ is waiting for your approval"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 等你批准"
+          }
+        }
+      }
+    },
+    "A new version is waiting for your approval": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A new version is waiting for your approval"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新版本等你批准"
+          }
+        }
+      }
+    },
+    "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在电脑上对比两版，再批准。批准前，新需求照常用你批准过的那一版。"
+          }
+        }
+      }
+    },
+    "Compare the two versions on your computer before you approve it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compare the two versions on your computer before you approve it."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先在电脑上对比两版，再批准。"
           }
         }
       }

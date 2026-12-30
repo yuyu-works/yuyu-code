@@ -314,6 +314,8 @@ export interface SessionMcp {
     /** The servers of the session's folder the user let start, which Kettu runs as well. */
     project: readonly FolderServer[],
     aside: boolean,
+    /** Called when selecting the library and keys, after local server discovery. */
+    select?: () => void,
   ): McpServer[] | Promise<McpServer[]>
   /**
    * What the library hands the record's agent now, each server by name with a digest of how it

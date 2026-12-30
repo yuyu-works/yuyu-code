@@ -832,6 +832,12 @@ function brandTable(source) {
       '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Keys not confirmed', '密钥待确认'],
+    [
+      'The key destination changed. Check it before saving again.',
+      '密钥去处已变，请核对后再保存。',
+    ],
+    ["I've checked", '已核对'],
+    ['Check the destination on your computer.', '请在电脑上核对去处。'],
     ['not confirmed', '待确认'],
     ['Confirm them on %@', '请在 %@ 上确认'],
     [
@@ -1603,6 +1609,31 @@ function brandTable(source) {
     ['%@-minute', '%@-minute', '%@ 分钟'],
     ['%@-hour', '%@-hour', '%@ 小时'],
     ['%@-day', '%@-day', '%@ 天'],
+    [
+      '“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+      '“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+      '“%@”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。',
+    ],
+    [
+      'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
+      'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
+      '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
+    ],
+    [
+      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
+      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
+      '未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。',
+    ],
+    [
+      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
+      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
+      '已保存“%1$@”的授权记录（%2$@）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+    ],
+    [
+      'Access level unknown. Check on that computer.',
+      'Access level unknown. Check on that computer.',
+      '档位未知，请到那台电脑上看',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

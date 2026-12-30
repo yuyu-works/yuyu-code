@@ -460,7 +460,7 @@ struct BotTargetAccessLine: View {
   @ViewBuilder private func handed(_ handoff: BotTargetAccessEntry.Handoff) -> some View {
     let handle = BotTargetAccessCopy.handoffBotLabel(handoff)
     switch entry.outcome {
-    case .allowed(let permanent, _, _, _, _):
+    case .allowed(let permanent, _, _, _, _, _):
       AnsweredRequestLine(
         .ok,
         permanent
@@ -481,28 +481,50 @@ struct BotTargetAccessLine: View {
       ?? entry.hostName
     let name = entry.botName.isEmpty ? String(localized: "the Bot") : entry.botName
     switch entry.outcome {
-    case .allowed(_, _, let paths, _, _) where entry.unregisterProjectOnly:
+    case .allowed(_, _, let paths, _, _, _) where entry.unregisterProjectOnly:
       AnsweredRequestLine(
         .ok, String(localized: "Project removal approved", table: "Yuyu"),
         subject: paths.map { VisibleText.singleLine($0) }.joined(separator: "\n"))
     case .declined where entry.unregisterProjectOnly:
       AnsweredRequestLine(.no, String(localized: "Project removal declined", table: "Yuyu"), subject: place)
-    case .allowed(let permanent, _, _, let level, let promotedProject):
-      let receipt = BotTargetAccessCopy.receipt(
-        for: entry, permanent: permanent, level: level, promotedProject: promotedProject)
-      if let resolved = receipt.level {
-        let reads = resolved == .read
-        AnsweredRequestLine(
-          .ok,
-          permanent
-            ? (reads
-              ? String(localized: "You always let \(name) read \(place)")
-              : String(localized: "You always let \(name) change \(place)"))
-            : (reads
-              ? String(localized: "You let \(name) read \(place)")
-              : String(localized: "You let \(name) change \(place)")))
+    case .allowed(let permanent, let projectMode, let paths, let level, let promotedProject, let incompleteRegistration):
+      if let message = BotTargetAccessCopy.registrationReceiptMessage(
+        for: entry, permanent: permanent, projectMode: projectMode, projectPaths: paths, level: level,
+        promotedProject: promotedProject, incompleteRegistration: incompleteRegistration)
+      {
+        HStack(alignment: .top, spacing: 7) {
+          Image(icon: .xCircle)
+            .font(Typography.icon(16))
+            .foregroundStyle(Palette.dangerStrong)
+            .frame(width: Typography.iconSpace(16))
+            .padding(.top, 2)
+            .accessibilityHidden(true)
+          Text(verbatim: message)
+            .fontWeight(.medium)
+            .foregroundStyle(Palette.dangerStrong)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .threadFont(14, relativeTo: .subheadline)
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 26, alignment: .leading)
+        .accessibilityElement(children: .combine)
       } else {
-        AnsweredRequestLine(.ok, BotTargetAccessCopy.allowedUnknownLevelLabel, subject: place)
+        let receipt = BotTargetAccessCopy.receipt(
+          for: entry, permanent: permanent, level: level, promotedProject: promotedProject,
+          incompleteRegistration: incompleteRegistration)
+        if let resolved = receipt.level {
+          let reads = resolved == .read
+          AnsweredRequestLine(
+            .ok,
+            permanent
+              ? (reads
+                ? String(localized: "You always let \(name) read \(place)")
+                : String(localized: "You always let \(name) change \(place)"))
+              : (reads
+                ? String(localized: "You let \(name) read \(place)")
+                : String(localized: "You let \(name) change \(place)")))
+        } else {
+          AnsweredRequestLine(.ok, BotTargetAccessCopy.allowedUnknownLevelLabel, subject: place)
+        }
       }
     case .declined: AnsweredRequestLine(.no, String(localized: "You kept \(name) out of \(place)"))
     case .expired:
