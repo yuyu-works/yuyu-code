@@ -20,7 +20,7 @@ import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/o
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatShortcut } from '@renderer/lib/platform'
 import type { GitOperationKind } from '@renderer/stores/git'
-import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { resolveCommitActionAvailability } from './commit-menu-model'
 
 /**
@@ -61,7 +61,7 @@ export function CommitContextMenuItems({
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
   const primary = commits[0]
-  const hostSupported = useCanScopeGitWrite(status.projectPath)
+  const hostSupported = useHostSupportsGit(status.projectPath)
   const olderHostReason = useGitOlderHostReason(status.projectPath)
   const availability = resolveCommitActionAvailability(commits, status, {
     scope,

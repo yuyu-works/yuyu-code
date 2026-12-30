@@ -6,8 +6,9 @@ import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { hostVersionOf } from '@renderer/lib/workflow-host-save'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import {
+  hostSupportsSince,
   olderHostMessageForPath,
-  useHostKnownSince,
+  useHostSupportsSince,
   useOlderHostMessage,
 } from '@renderer/lib/older-host-state'
 import type { FailedOperation, GitOperationRequest } from '@renderer/stores/git'
@@ -18,9 +19,14 @@ export function canScopeGitWrite(projectPath: string): boolean {
   return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
 }
 
-/** Reactive counterpart of `canScopeGitWrite` for Git UI controls. */
-export function useCanScopeGitWrite(projectPath: string): boolean {
-  return useHostKnownSince(hostOfPath(projectPath), SINCE_KETTU_0_1_109)
+/** Whether the project's host supports Git features added in 0.2.18 (unknown/dev count as new). */
+export function hostSupportsGit(projectPath: string): boolean {
+  return hostSupportsSince(hostOfPath(projectPath), SINCE_KETTU_0_1_109)
+}
+
+/** Reactive counterpart of `hostSupportsGit` for Git UI controls. */
+export function useHostSupportsGit(projectPath: string): boolean {
+  return useHostSupportsSince(hostOfPath(projectPath), SINCE_KETTU_0_1_109)
 }
 
 export function gitOlderHostReason(projectPath: string): string {

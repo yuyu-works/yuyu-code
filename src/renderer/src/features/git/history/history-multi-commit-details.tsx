@@ -29,7 +29,7 @@ import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
 import { useIsShownDiff } from '../shown-diff'
 import { toast } from '@renderer/components/ui/toast'
-import { projectRelative, useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { projectRelative, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitsPeople } from './commit-authors-model'
@@ -254,7 +254,7 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
       ? `${oldest.shortOid} … ${newest.shortOid}`
       : (newest?.shortOid ?? '')
 
-  const supportsRangeDiff = useCanScopeGitWrite(projectPath)
+  const supportsRangeDiff = useHostSupportsGit(projectPath)
   const olderHostReason = useGitOlderHostReason(projectPath)
 
   const handleOpenFile = useCallback(

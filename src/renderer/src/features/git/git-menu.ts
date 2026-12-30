@@ -35,13 +35,15 @@ import {
   resolveActiveRepository,
   sameRepoPath,
 } from '@renderer/stores/project-repos'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { paneProjectPath, panelOf, sessionsShown, useViewStore } from '@renderer/stores/view'
 import { openGitPane } from './pane/open-pane'
 import { branchName } from './popover-keys'
 import { pushNow, runStep } from './steps'
-import { canScopeGitWrite, planSync } from './sync'
+import { hostSupportsGit, planSync } from './sync'
 
 export interface FrontGitTarget {
   /** Active repository root (or non-repo folder) whose status lives in `useGitStore.status`. */
@@ -203,7 +205,7 @@ export function computeGitMenuSnapshot(options?: { ignoreSearch?: boolean }): Gi
       gitFound &&
       !target.hasSubRepos &&
       !busy &&
-      canScopeGitWrite(target.repoRoot)
+      hostSupportsGit(target.repoRoot)
     return {
       state: { ...DISABLED_GIT_MENU_STATE, init },
       target,
@@ -336,6 +338,8 @@ function subscribeGitMenuSources(onChange: () => void): () => void {
     useSessionsStore.subscribe(onChange),
     useProjectsStore.subscribe(onChange),
     useGitStore.subscribe(onChange),
+    useHostsStore.subscribe(onChange),
+    useWebHostStore.subscribe(onChange),
     useCommitActionStore.subscribe(onChange),
     subscribeDiffStepper(onChange),
   ]

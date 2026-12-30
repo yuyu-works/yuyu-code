@@ -20,7 +20,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { setCommitAction, useCommitAction } from '@renderer/stores/git-commit-action'
-import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { GitButton } from './button'
 import { gitButtonClass } from './button-class'
 import { COMMIT_ACTION_ICON, commitActionLabel } from './commit-action-meta'
@@ -93,7 +93,7 @@ export function CommitSplitButton({
   const commitShortcut = useFormattedShortcut('gitCommit')
   const commitAndPushShortcut = useFormattedShortcut('gitCommitAndPush')
   const remembered = useCommitAction(projectPath)
-  const supportsAmend = useCanScopeGitWrite(projectPath)
+  const supportsAmend = useHostSupportsGit(projectPath)
   const olderHostReason = useGitOlderHostReason(projectPath)
   const basePlan = planCommitActions({ status, pr, gh, glab, remembered })
   const items = supportsAmend

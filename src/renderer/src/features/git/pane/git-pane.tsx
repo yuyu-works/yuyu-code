@@ -79,7 +79,7 @@ import { GitBar, GitNotice } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
 import { cappedCount } from '../parts/capped-count'
 import { EMPTY_LIST_SELECTION, type ListSelectionState } from '../parts/list-selection'
-import { pushRefused, useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { pushRefused, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { useBranches, useChanges, useStashes } from '../use-git-data'
 import { ChangesMoreItems } from './changes-more-menu'
 import { ChangesPage } from './changes-page'
@@ -417,7 +417,7 @@ export default function GitPane({
     }
   }, [historyScope, historySelection.selected.size, maximized, setHistoryScope, tab])
 
-  const supportsHistoryQuery = useCanScopeGitWrite(changesPath)
+  const supportsHistoryQuery = useHostSupportsGit(changesPath)
   const olderHostReason = useGitOlderHostReason(changesPath)
   const effectiveHistoryScope = supportsHistoryQuery ? historyScope : 'all'
   const headBranch = status?.head.branch ?? null

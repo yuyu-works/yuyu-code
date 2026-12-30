@@ -39,7 +39,7 @@ import type { PartialFileCommit } from '@shared/diff-change'
 import type { CommitAction } from '@shared/git-commit'
 import type { SwitchBranchOptions } from '@shared/git-switch'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
-import { canScopeGitWrite, gitOlderHostReason } from '@renderer/features/git/sync'
+import { hostSupportsGit, gitOlderHostReason } from '@renderer/features/git/sync'
 import { i18n } from '@renderer/lib/i18n'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -1771,7 +1771,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         ...(request.partialFiles?.length ? { partialFiles: request.partialFiles } : {}),
       })
     case 'amend':
-      if (!canScopeGitWrite(projectPath)) throw new Error(gitOlderHostReason(projectPath))
+      if (!hostSupportsGit(projectPath)) throw new Error(gitOlderHostReason(projectPath))
       return host('git.amendCommit', {
         projectPath,
         message: request.message,
@@ -1780,7 +1780,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         ...(request.partialFiles?.length ? { partialFiles: request.partialFiles } : {}),
       })
     case 'init':
-      if (!canScopeGitWrite(projectPath)) throw new Error(gitOlderHostReason(projectPath))
+      if (!hostSupportsGit(projectPath)) throw new Error(gitOlderHostReason(projectPath))
       return host('git.init', { projectPath })
     case 'discard':
       return host('git.discardChanges', {
@@ -1854,7 +1854,7 @@ export async function mergePullRequest(
   try {
     const { deleteBranch, ...baseRequest } = request
     const payload =
-      deleteBranch && canScopeGitWrite(projectPath)
+      deleteBranch && hostSupportsGit(projectPath)
         ? { projectPath, ...baseRequest, deleteBranch: true }
         : { projectPath, ...baseRequest }
     const pr = await host('git.mergePullRequest', payload)

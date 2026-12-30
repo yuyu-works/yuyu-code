@@ -103,7 +103,7 @@ import {
   projectRelative,
   PUSHING,
   stepOf,
-  useCanScopeGitWrite,
+  useHostSupportsGit,
   useGitOlderHostReason,
 } from './sync'
 import { useChanges, useIncoming } from './use-git-data'
@@ -1127,7 +1127,7 @@ function ContinueSection({ status }: { status: GitStatus }) {
   const { t } = useTranslation('git')
   const [copied, copy] = useCopied()
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
-  const supportsResumable = useCanScopeGitWrite(status.projectPath)
+  const supportsResumable = useHostSupportsGit(status.projectPath)
   const olderHostReason = useGitOlderHostReason(status.projectPath)
   const command = continueCommand(status)
   if (!command || !status.operation) return null

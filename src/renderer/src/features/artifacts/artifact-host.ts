@@ -6,7 +6,7 @@ import { hostDisplayName } from '@shared/remote/hosts'
 import { artifactHost } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { olderHostMessage } from '@renderer/lib/older-host'
-import { useHostKnownSince, useOlderHostMessage } from '@renderer/lib/older-host-state'
+import { useHostSupportsSince, useOlderHostMessage } from '@renderer/lib/older-host-state'
 import { isWeb } from '@renderer/lib/platform'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
@@ -162,7 +162,7 @@ export function useArtifactDiagramEditOff(
   isDiagram: boolean,
 ): string | null {
   const hostId = proxy ? proxy.viaHostId : artifactHost(id)
-  const supported = useHostKnownSince(hostId)
+  const supported = useHostSupportsSince(hostId)
   const fallback = useOlderHostMessage(hostId)
   if (!isDiagram || supported) return null
   return hostName ? olderHostMessage(hostName) : fallback

@@ -20,6 +20,7 @@ import {
   canScopeGitWrite,
   failureOf,
   gitOlderHostReason,
+  hostSupportsGit,
   lastLine,
   parseConflictFiles,
 } from '../sync'
@@ -197,7 +198,7 @@ export async function performBranchSwitch(
   const hasUntracked = changes.untracked > 0
 
   if (target.create && target.newWorktree) {
-    if (!canScopeGitWrite(projectPath)) {
+    if (!hostSupportsGit(projectPath)) {
       return { kind: 'failed', detail: gitOlderHostReason(projectPath) }
     }
     const res = await runCreateBranchWorktree(projectPath, {

@@ -32,7 +32,7 @@ import { GitRowMain } from '../parts/list'
 import { gitRowsGlide } from '../parts/list-rows'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { runStep } from '../steps'
-import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { historySourceKey, historySourceLabel, type HistorySource } from './history-sources-model'
 
 interface RemoteOnlyItem {
@@ -104,7 +104,7 @@ export function HistorySourcesList({
   const { t } = useTranslation('git')
   const running = useGitStore((s) => s.running[status.projectPath] ?? null)
   const blocked = !!status.operation || status.changes.conflicted > 0
-  const canFilterBranch = useCanScopeGitWrite(status.projectPath)
+  const canFilterBranch = useHostSupportsGit(status.projectPath)
   const olderHostReason = useGitOlderHostReason(status.projectPath)
   const selectedKey = historySourceKey(selected)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())

@@ -9,7 +9,7 @@ import type {
 } from '@shared/git'
 import { BoundedMap } from '@renderer/lib/bounded-map'
 import { errorMessage, host } from '@renderer/lib/host'
-import { canScopeGitWrite, gitOlderHostReason } from './sync'
+import { hostSupportsGit, gitOlderHostReason } from './sync'
 import { hostOfPath, onHost } from '@renderer/lib/host-paths'
 import { diffId, diffKey, useFilesStore } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
@@ -413,7 +413,7 @@ export function loadCommitFileDiff(
   force = false,
   baseRef: string | null = null,
 ): Promise<FileDiff> {
-  if (baseRef && !canScopeGitWrite(projectPath)) {
+  if (baseRef && !hostSupportsGit(projectPath)) {
     return Promise.reject(new Error(gitOlderHostReason(projectPath)))
   }
   const key = commitFileDiffKey(projectPath, oid, file, baseRef)

@@ -61,10 +61,11 @@ import { CommitSplitButton } from '../parts/commit-split-button'
 import { pushNow, runStep } from '../steps'
 import {
   canScopeGitWrite,
+  hostSupportsGit,
   lastLine,
   stepOf,
-  useCanScopeGitWrite,
   useGitOlderHostReason,
+  useHostSupportsGit,
 } from '../sync'
 import {
   afterCommit,
@@ -169,7 +170,7 @@ export function CommitBox({
   }, [])
 
   const blocked = !!status.operation || status.changes.conflicted > 0
-  const supportsAmend = useCanScopeGitWrite(projectPath)
+  const supportsAmend = useHostSupportsGit(projectPath)
   const olderHostReason = useGitOlderHostReason(projectPath)
   const rawActionPlan = planCommitActions({ status, pr, gh, glab, remembered })
   const actionPlan = supportsAmend
@@ -273,7 +274,7 @@ export function CommitBox({
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend') {
-        if (!canScopeGitWrite(projectPath)) {
+        if (!hostSupportsGit(projectPath)) {
           updateCommitBox(projectPath, { problem: olderHostReason })
           return
         }

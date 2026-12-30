@@ -42,7 +42,7 @@ import { GitBar } from '../parts/bar'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { branchName, fetchedText, isLinkedWorktree, operationStatusText } from '../popover-keys'
 import { runStep } from '../steps'
-import { lastLine, useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { lastLine, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
 
 export interface PaneRepoContext {
@@ -225,7 +225,7 @@ export function MoreMenu({
   const remoteHost = remoteHostOf(remote)
   const fetching = running === 'fetch'
   const resumable = resumableKindOf(operation)
-  const supportsResumable = useCanScopeGitWrite(projectPath)
+  const supportsResumable = useHostSupportsGit(projectPath)
   const olderHostReason = useGitOlderHostReason(projectPath)
   const canContinue =
     resumable !== null && supportsResumable && changes.conflicted === 0 && running === null

@@ -27,7 +27,7 @@ import { GitButton } from '../parts/button'
 import { gitButtonClass } from '../parts/button-class'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { runStep } from '../steps'
-import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import type { MergeState } from '../use-merge-state'
 
 /**
@@ -48,7 +48,7 @@ export function PrMergeDock({
 }) {
   const { t } = useTranslation('git')
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
-  const supportsDeleteBranch = useCanScopeGitWrite(status.projectPath)
+  const supportsDeleteBranch = useHostSupportsGit(status.projectPath)
   const olderHostReason = useGitOlderHostReason(status.projectPath)
   const [chosenMethod, setChosenMethod] = useState<{ url: string; method: MergeMethod } | null>(
     null,

@@ -20,7 +20,7 @@ import {
 } from '@shared/git-history-graph'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useGitStore } from '@renderer/stores/git'
-import { useCanScopeGitWrite } from '../sync'
+import { useHostSupportsGit } from '../sync'
 import { branchGraphFilterKey } from './history-filter-model'
 
 const LOAD_MORE_LIMIT = 160
@@ -242,7 +242,7 @@ export function useHistoryGraph({
   stats = false,
   filter = null,
 }: UseHistoryGraphOptions): HistoryGraphData {
-  const supportsQuery = useCanScopeGitWrite(projectPath)
+  const supportsQuery = useHostSupportsGit(projectPath)
   const effectiveRef = supportsQuery ? ref : null
   // Keep `maxColumns` out of the fetch key so maximizing/restoring recomputes lanes in place
   // without re-fetching commits or dropping loaded pages and scroll state.

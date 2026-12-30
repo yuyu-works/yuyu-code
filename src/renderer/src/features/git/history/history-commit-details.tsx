@@ -46,7 +46,7 @@ import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
 import { useIsShownDiff } from '../shown-diff'
-import { projectRelative, useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { projectRelative, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { retryCommit, useCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitPeople } from './commit-authors-model'
@@ -108,7 +108,7 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   const [fileMenu, setFileMenu] = useState<{ file: ChangedFile; anchor: PointAnchor } | null>(null)
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
   const repoRoot = status?.repo?.root ?? projectPath
-  const supportsWorkingTreeDiff = useCanScopeGitWrite(projectPath)
+  const supportsWorkingTreeDiff = useHostSupportsGit(projectPath)
   const olderHostReason = useGitOlderHostReason(projectPath)
   const ownerFolder = panelProjectPath ?? projectPath
 

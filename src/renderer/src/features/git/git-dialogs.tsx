@@ -106,7 +106,7 @@ import {
   lastLine,
   parseConflictFiles,
   pushTargetOf,
-  useCanScopeGitWrite,
+  useHostSupportsGit,
 } from './sync'
 import { Glyph } from '@renderer/features/shell/glyph'
 
@@ -161,6 +161,7 @@ function InitGitDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const open = dialog?.kind === 'init'
+  const supportsInit = useHostSupportsGit(status.projectPath)
   const path = hostPath(status.projectPath)
   const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
   return (
@@ -177,9 +178,9 @@ function InitGitDialog({
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction
-            disabled={!canScopeGitWrite(status.projectPath)}
+            disabled={!supportsInit}
             onClick={() => {
-              if (!canScopeGitWrite(status.projectPath)) return
+              if (!supportsInit) return
               onClose()
               void runStep(status.projectPath, { kind: 'init' })
             }}
@@ -727,7 +728,7 @@ function MergeDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const merge = dialog?.kind === 'merge' ? dialog : null
-  const supportsDeleteBranch = useCanScopeGitWrite(status.projectPath)
+  const supportsDeleteBranch = useHostSupportsGit(status.projectPath)
   const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
   return (
     <AlertDialog

@@ -9,7 +9,7 @@ import { openChangeDiff } from '../open-change-diff'
 import { prepareInlineDiff } from '../pane/inline-diff-model'
 import { useInlineFileDiff } from '../pane/use-inline-file-diff'
 import { ErrorRow } from '../rows'
-import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { HistoryCommitDetails } from './history-commit-details'
 import {
@@ -123,7 +123,7 @@ export const HistoryDetailsPanel = memo(function HistoryDetailsPanel({
       : null
   }, [commit, isMulti, selectedMultiFile, selectedSingleFile])
 
-  const supportsRangeDiff = useCanScopeGitWrite(projectPath)
+  const supportsRangeDiff = useHostSupportsGit(projectPath)
 
   const handleOpenFullDiff = useCallback(() => {
     if (!previewTarget || !status.repo) return
@@ -242,7 +242,7 @@ function CommitFilePreview({
   onOpenTab: () => void
 }) {
   const { t } = useTranslation('git')
-  const supportsRangeDiff = useCanScopeGitWrite(projectPath)
+  const supportsRangeDiff = useHostSupportsGit(projectPath)
   const olderHostReason = useGitOlderHostReason(projectPath)
   const rangeBlocked = baseRef !== null && !supportsRangeDiff
   const { data, error, retry } = useCommitFileDiff(projectPath, oid, file, !rangeBlocked, baseRef)

@@ -73,7 +73,7 @@ import {
 } from '../parts/list-selection'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
-import { canScopeGitWrite, gitOlderHostReason } from '../sync'
+import { hostSupportsGit, gitOlderHostReason } from '../sync'
 import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitPeople } from './commit-authors-model'
@@ -503,7 +503,7 @@ export function HistoryTable({
   const compareFirstAndLast = useCallback(
     (commits: readonly BranchGraphCommit[]) => {
       if (commits.length < 2) return
-      if (!canScopeGitWrite(status.projectPath)) {
+      if (!hostSupportsGit(status.projectPath)) {
         toast(gitOlderHostReason(status.projectPath), undefined, { tone: 'warning' })
         return
       }
@@ -694,7 +694,7 @@ export function HistoryTable({
 
   const compareCommitWithWorkingTree = useCallback(
     (commit: BranchGraphCommit) => {
-      if (!canScopeGitWrite(status.projectPath)) {
+      if (!hostSupportsGit(status.projectPath)) {
         toast(gitOlderHostReason(status.projectPath), undefined, { tone: 'warning' })
         return
       }

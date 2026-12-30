@@ -10,10 +10,11 @@ import {
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
 } from '@shared/settings'
-import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
+import { hostIsSince } from '@shared/project-menu'
+import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { useHostContext } from '@renderer/lib/host-features'
 import { olderHostMessage } from '@renderer/lib/older-host'
-import { useHostVersion } from '@renderer/lib/older-host-state'
+import { useHostVersion, useOlderHostMessage } from '@renderer/lib/older-host-state'
 import { formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
@@ -128,15 +129,16 @@ export function ReplyCardsChoice({ label }: { label: string }) {
   const scope = useHostScope()
   const remote = isWeb || scope.hostId !== null
   const onHost = useHostContext()
+  const fallbackMessage = useOlderHostMessage(scope.hostId)
   const infoVersion = scope.useInfoStore((s) => s.info?.version)
   const hostVersion = useHostVersion(scope.hostId)
-  const supported = !remote || hostKnownSince(infoVersion || hostVersion, SINCE_KETTU_0_1_109)
+  const supported = !remote || hostIsSince(infoVersion || hostVersion, SINCE_KETTU_0_1_109)
   const value = useSettings().general.replyCards ?? DEFAULT_SETTINGS.general.replyCards
   const [apply, error] = useApply()
   if (!supported) {
     return (
       <span className="text-small text-tertiary" data-older-host="">
-        {olderHostMessage(onHost.host)}
+        {onHost.host?.trim() ? olderHostMessage(onHost.host) : fallbackMessage}
       </span>
     )
   }
