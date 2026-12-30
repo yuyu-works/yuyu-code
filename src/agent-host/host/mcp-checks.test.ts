@@ -250,4 +250,109 @@ describe('McpCheckTracker', () => {
     await Promise.resolve()
     expect(tracker.last(server.id)).toEqual({ state: 'error', reason: 'exited' })
   })
+
+  it('clears stale pending recovery on new run() so later listed() keeps error', async () => {
+    const server = stdioServer('manual:rea')
+    const tracker = new McpCheckTracker({
+      servers: () => [server],
+      heldCheck: () => null,
+      hasHeldKeys: () => false,
+      sessionFolder: () => null,
+      routerState: () => ({ state: 'running', instances: 1 }),
+      knownTools: () => null,
+      check: async () => ({ state: 'error', reason: 'cannot-connect' }),
+      changed: () => {},
+    })
+
+    // Case 1: listed() arrives while the new check is still running.
+    tracker.set(server.id, { state: 'error', reason: 'cannot-connect' })
+    tracker.started(server.id, 40)
+    const first = deferred<McpCheck>()
+    const firstRun = tracker.run(server.id, () => first.promise)
+    tracker.listed(server.id, 3)
+    first.resolve({ state: 'error', reason: 'timeout' })
+    await firstRun
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.last(server.id)).toEqual({ state: 'error', reason: 'timeout' })
+
+    // Case 2: listed() arrives after the new check has finished with an error.
+    tracker.set(server.id, { state: 'error', reason: 'cannot-connect' })
+    tracker.started(server.id, 55)
+    const second = deferred<McpCheck>()
+    const secondRun = tracker.run(server.id, () => second.promise)
+    second.resolve({ state: 'error', reason: 'cannot-connect' })
+    await secondRun
+    tracker.listed(server.id, 4)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.last(server.id)).toEqual({ state: 'error', reason: 'cannot-connect' })
+  })
+
+  it('recovers when started() and listed() happen during an in-flight run()', async () => {
+    const server = stdioServer('manual:rea')
+    const inFlight = deferred<McpCheck>()
+    const tracker = new McpCheckTracker({
+      servers: () => [server],
+      heldCheck: () => null,
+      hasHeldKeys: () => false,
+      sessionFolder: () => null,
+      routerState: () => ({ state: 'running', instances: 1 }),
+      knownTools: () => null,
+      check: () => inFlight.promise,
+      changed: () => {},
+    })
+
+    const running = tracker.run(server.id, () => inFlight.promise)
+    tracker.started(server.id, 73)
+    tracker.listed(server.id, 5)
+    expect(tracker.last(server.id)).toEqual({ state: 'checking' })
+
+    inFlight.resolve({ state: 'error', reason: 'cannot-connect' })
+    await running
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(tracker.last(server.id)).toEqual({
+      state: 'connected',
+      tools: 5,
+      startMs: 73,
+      initializeMs: 0,
+      toolsMs: 0,
+    })
+  })
+
+  it('skips startFailed without consuming the throttle for needs-sign-in and held states', () => {
+    let now = 100_000
+    const server = stdioServer('manual:rea')
+    let routerState: McpRunState = { state: 'needs-sign-in' }
+    const checked: Array<{ id: string; project?: string }> = []
+    const tracker = new McpCheckTracker({
+      servers: () => [server],
+      heldCheck: () => null,
+      hasHeldKeys: () => false,
+      sessionFolder: (sid) => (sid === 's1' ? '/proj' : null),
+      routerState: () => routerState,
+      knownTools: () => null,
+      check: async (item, project) => {
+        checked.push({ id: item.id, project })
+        return { state: 'error', reason: 'cannot-connect' }
+      },
+      changed: () => {},
+      now: () => now,
+      throttleMs: 60_000,
+    })
+
+    tracker.startFailed(server.id, 's1')
+    expect(checked).toEqual([])
+
+    now += 10_000
+    routerState = { state: 'error', reason: 'Keys held', at: now, held: true }
+    tracker.startFailed(server.id, 's1')
+    expect(checked).toEqual([])
+
+    now += 10_000
+    routerState = { state: 'error', reason: 'Command not found', at: now }
+    tracker.startFailed(server.id, 's1')
+    expect(checked).toEqual([{ id: server.id, project: '/proj' }])
+  })
 })

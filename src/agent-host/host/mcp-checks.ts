@@ -68,6 +68,7 @@ export class McpCheckTracker {
   run(serverId: string, runCheck: () => Promise<McpCheck>): Promise<McpCheck> {
     const going = this.checking.get(serverId)
     if (going) return going
+    this.pending.delete(serverId)
     this.set(serverId, { state: 'checking' })
     const checked = runCheck()
       .then(
@@ -106,6 +107,10 @@ export class McpCheckTracker {
   /** An instance failed to start: drop any pending recovery and trigger the throttled check. */
   startFailed(serverId: string, sessionId: string | null): void {
     this.pending.delete(serverId)
+    const server = this.deps.servers().find((item) => item.id === serverId)
+    if (!server) return
+    const state = this.deps.routerState(server)
+    if (state.state !== 'error' || state.held) return
     this.checkAfterFailure(serverId, sessionId)
   }
 

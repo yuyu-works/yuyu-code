@@ -1012,7 +1012,7 @@ export class AgentHost {
     hasHeldKeys: (serverId) => this.hasHeldKeys(serverId),
     sessionFolder: (sessionId) =>
       this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId),
-    routerState: (server) => this.mcpRouter.state(server),
+    routerState: (server) => this.mcpState(server),
     knownTools: (server) => this.mcpRouter.knownTools(server),
     check: (server, project) =>
       this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
