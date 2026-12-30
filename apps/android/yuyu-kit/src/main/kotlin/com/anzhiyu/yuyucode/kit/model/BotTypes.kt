@@ -1440,6 +1440,7 @@ data class BotChanges(
     val roleMarkdown: String? = null,
     val paused: Boolean? = null,
     val chatLevel: BotGrantLevel? = null,
+    val clearChatLevel: Boolean = false,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,
     val routing: BotRoutingProfile? = null,
@@ -1484,7 +1485,11 @@ data class BotChanges(
         }
         if (roleMarkdown != null) put("roleMarkdown", roleMarkdown)
         if (paused != null) put("paused", paused)
-        if (chatLevel != null) put("chatLevel", chatLevel.rawValue)
+        if (clearChatLevel) {
+            put("chatLevel", JsonNull)
+        } else if (chatLevel != null) {
+            put("chatLevel", chatLevel.rawValue)
+        }
         if (notify != null) put("notify", ModelJson.encodeToJsonElement(BotNotify.serializer(), notify))
         if (collab != null) put("collab", ModelJson.encodeToJsonElement(BotCollab.serializer(), collab))
         if (clearRouting) {

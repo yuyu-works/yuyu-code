@@ -37,11 +37,14 @@ import {
   splitBotRoutinePrompt,
   type BotAvatar,
   type BotChat,
+  type BotGrantLevel,
   type BotRequestStatus,
   type BotView,
 } from './bots'
 import { sortBotsByPriority, sortedBotsForHost, visibleBotsForHost } from './bot-sidebar-dedupe'
 import { outlineMessage } from './outline'
+import type { AgentId } from './thread'
+import botEmptyModeSamples from './yuyu/bot-empty-modes.json'
 
 const CLAUDE_CHOICES = [
   { value: 'default' },
@@ -518,6 +521,51 @@ describe('resolveBotEmptyPermissionMode', () => {
         fallbackValue: 'plan',
       }),
     ).toBe('build')
+  })
+
+  it('matches every row in shared cross-platform bot-empty-modes.json fixture', () => {
+    expect(botEmptyModeSamples.cases.length).toBeGreaterThan(150)
+    for (const row of botEmptyModeSamples.cases) {
+      const bot = {
+        ...(row.botChatLevel ? { chatLevel: row.botChatLevel as BotGrantLevel } : {}),
+        ...(row.channelMaxLevel
+          ? {
+              channels: {
+                'plugin:tg:bot': {
+                  enabled: true,
+                  maxLevel: row.channelMaxLevel as BotGrantLevel,
+                },
+              },
+            }
+          : {}),
+      }
+      const chat =
+        row.chatKind === 'none'
+          ? null
+          : {
+              kind: row.chatKind as BotChat['kind'],
+              ...(row.chatLevel ? { level: row.chatLevel as BotGrantLevel } : {}),
+              ...(row.chatKind === 'channel'
+                ? {
+                    channel: {
+                      channelKey: 'plugin:tg:bot',
+                      chatId: 'chat-1',
+                      ...(row.channelDirect === true ? { direct: true as const } : {}),
+                    },
+                  }
+                : {}),
+            }
+      const actual = resolveBotEmptyPermissionMode({
+        agentId: row.agentId as AgentId,
+        bot,
+        chat,
+        choices: row.choices.map((value) => ({ value })),
+        explicitMode: row.explicitMode,
+        agentStartMode: row.startMode,
+        fallbackValue: row.fallbackValue,
+      })
+      expect(actual, row.name).toBe(row.expected)
+    }
   })
 })
 

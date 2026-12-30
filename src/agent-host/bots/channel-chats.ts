@@ -14,8 +14,8 @@ import { splitLeadingThinking } from '@shared/leading-thinking'
 import { BOT_OWNER_ROLE, type BotAskedIn, type BotTurnAccess } from '@shared/bot-channel-roles'
 import type { BotChannelBinding } from '@shared/bots'
 import type { BotChannelReplyLength, BotChannelReplySend } from '@shared/plugin-bot-channels'
-import { withoutReplyCards } from '@shared/reply-cards'
 import { latestTurnReply } from '../carried-context'
+import { cleanExternalChannelText } from './external-links'
 
 /**
  * What started a chat's latest turn: a message from its channel, which the reply answers; a report
@@ -204,8 +204,8 @@ export function channelReplyText(
   length: BotChannelReplyLength,
   more: string,
 ): string {
-  // A chat app draws no cards, so there each is its title over its table.
-  const clean = withoutReplyCards(text).trim()
+  // A chat app draws no cards or internal links, so strip both before cutting to length.
+  const clean = cleanExternalChannelText(text)
   const limit = CHANNEL_REPLY_LIMITS[length]
   if (clean.length <= limit) return clean
   const room = Math.max(0, limit - more.length - 3)

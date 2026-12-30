@@ -61,14 +61,34 @@ for (const m of permBlock.matchAll(
   tablePerms.push({ permission, risk: m[3], text: m[4] })
 }
 
+const PRODUCT_NAME = 'Yuyu Code'
+const PRODUCT_NAME_ZH = '鱼鱼 Code'
+const BRAND_WORD = /(?<![\w/\\@#.-])Kettu(?![\w/\\]|-[A-Z])/g
+const BRAND_AFTER_HAN =
+  /([\p{Script=Han}\u3000-\u303f\uff00-\uffef])[ \u00a0]+Kettu(?![\w/\\]|-[A-Z])/gu
+
+/** @param {string} text @param {'en' | 'zh-CN'} locale */
+function brandText(text, locale) {
+  if (!text.includes('Kettu')) return text
+  if (locale === 'zh-CN') {
+    return text
+      .replace(BRAND_AFTER_HAN, `$1${PRODUCT_NAME_ZH}`)
+      .replace(BRAND_WORD, PRODUCT_NAME_ZH)
+  }
+  return text.replace(BRAND_WORD, PRODUCT_NAME)
+}
+
 /** @param {string} key */
 function permTexts(key) {
   const enEntry = enMarket.plugin.permission[key]
   const zhEntry = zhMarket.plugin.permission[key]
   if (!enEntry || !zhEntry) throw new Error(`Missing marketplace permission text for ${key}`)
   return {
-    title: { en: enEntry.name, 'zh-CN': zhEntry.name },
-    description: { en: enEntry.description, 'zh-CN': zhEntry.description },
+    title: { en: brandText(enEntry.name, 'en'), 'zh-CN': brandText(zhEntry.name, 'zh-CN') },
+    description: {
+      en: brandText(enEntry.description, 'en'),
+      'zh-CN': brandText(zhEntry.description, 'zh-CN'),
+    },
   }
 }
 

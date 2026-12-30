@@ -27,6 +27,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import {
   HostScopeContext,
   hostScope,
+  hostScopeOpened,
   LOCAL_SCOPE,
   useSettingsHostStore,
 } from '@renderer/stores/host-scope'
@@ -670,6 +671,210 @@ describe('Settings links', () => {
     } finally {
       Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
       Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+      useSettingsHostStore.setState({ hostId: null })
+      guard.restore()
+    }
+  })
+
+  it('hides editable Reply Cards control on an older computer (0.2.17) and keeps it working on local and 0.2.18', async () => {
+    applyLanguage('en')
+    seedStores()
+    const studioHostId = 'studio'
+    let remoteVersion: string | undefined = '0.2.17'
+    const remotePart = hostSettingsPart(DEFAULT_SETTINGS)
+    const remotePatches: unknown[] = []
+    const localPatches: unknown[] = []
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const { update: originalUpdate } = useSettingsStore.getState()
+
+    Object.defineProperty(window.kettu, 'agents', {
+      value: new Proxy(originalAgents, {
+        get(target, key) {
+          if (key === 'request') {
+            return async (method: string) => {
+              if (method === 'agents.lightAgents') return { agents: [] }
+              return new Promise(() => {})
+            }
+          }
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: new Proxy(originalHosts, {
+        get(target, key) {
+          if (key === 'request') {
+            return async (hostId: string, method: string, params?: Record<string, unknown>) => {
+              if (hostId !== studioHostId) return new Promise(() => {})
+              if (method === 'settings.get') return remotePart
+              if (method === 'settings.update') {
+                remotePatches.push(params?.patch)
+                return {
+                  ...remotePart,
+                  general: {
+                    ...remotePart.general,
+                    ...((params?.patch as { general?: Record<string, unknown> } | undefined)
+                      ?.general ?? {}),
+                  },
+                }
+              }
+              if (method === 'agents.lightAgents') return { agents: [] }
+              if (method === 'host.info') {
+                return { version: remoteVersion, sharing: false, updates: false }
+              }
+              return new Promise(() => {})
+            }
+          }
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+
+    const setStudioVersion = (version: string | undefined) => {
+      remoteVersion = version
+      const status = useHostsStore.getState().status!
+      useHostsStore.setState({
+        status: {
+          ...status,
+          hosts: (status.hosts ?? []).map((h) =>
+            h.id === studioHostId ? { ...h, version: version ?? '' } : h,
+          ),
+        },
+      })
+      const scope = hostScope(studioHostId)
+      hostScopeOpened(studioHostId)
+      scope.useSettingsStore.setState((s) => ({
+        ...s,
+        loaded: true,
+        error: null,
+        settings: { ...DEFAULT_SETTINGS },
+      }))
+    }
+
+    useSettingsStore.setState({
+      update: async (patch) => {
+        localPatches.push(patch)
+      },
+    })
+
+    const guard = mountGuard()
+    try {
+      // 1. Older remote host (0.2.17): no editable segmented control, shows older-host notice.
+      setStudioVersion('0.2.17')
+      openSettings('conversation')
+      openHostSettings(studioHostId)
+      const view = render(<SettingsContent />, guard.rootOptions)
+      await settle()
+
+      const replyCardOff = i18n.t('settings:conversation.replyCards.off')
+      const hasReplyCardButtons = (row: Element | null) =>
+        [...(row?.querySelectorAll('button') ?? [])].some((b) =>
+          b.textContent?.includes(replyCardOff),
+        )
+
+      const olderRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(olderRow).not.toBeNull()
+      expect(olderRow!.querySelector('[data-older-host]')?.textContent).toContain(
+        i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
+      )
+      expect(hasReplyCardButtons(olderRow)).toBe(false)
+      expect(remotePatches).toEqual([])
+
+      // 2. Local desktop: segmented control renders and applies changes.
+      act(() => openHostSettings(null))
+      await settle()
+      const localRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(localRow).not.toBeNull()
+      expect(localRow!.querySelector('[data-older-host]')).toBeNull()
+      const localOff = [...localRow!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes(i18n.t('settings:conversation.replyCards.off')),
+      )
+      expect(localOff).not.toBeUndefined()
+      act(() => {
+        fireEvent.click(localOff!)
+      })
+      await settle()
+      expect(localPatches).toContainEqual({ general: { replyCards: 'off' } })
+
+      // 3. Newer remote host (0.2.18): segmented control renders and sends remote settings.update.
+      act(() => {
+        setStudioVersion('0.2.18')
+        openHostSettings(studioHostId)
+      })
+      await settle()
+      const newerRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(newerRow).not.toBeNull()
+      expect(newerRow!.querySelector('[data-older-host]')).toBeNull()
+      const newerOff = [...newerRow!.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes(i18n.t('settings:conversation.replyCards.off')),
+      )
+      expect(newerOff).not.toBeUndefined()
+      act(() => {
+        fireEvent.click(newerOff!)
+      })
+      await settle()
+      expect(remotePatches).toContainEqual({ general: { replyCards: 'off' } })
+
+      // 4. Unknown version and dev 0.0.0 keep Reply Cards editable (never misclassified as old).
+      for (const flexVersion of [undefined, '0.0.0'] as const) {
+        act(() => {
+          setStudioVersion(flexVersion)
+        })
+        await settle()
+        const flexRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+        expect(flexRow).not.toBeNull()
+        expect(flexRow!.querySelector('[data-older-host]')).toBeNull()
+        expect(hasReplyCardButtons(flexRow)).toBe(true)
+      }
+
+      // 5. Cold start (status: null) with kept 0.2.17 hides editable control on frame 1.
+      const prevStatus = useHostsStore.getState().status
+      act(() => {
+        remoteVersion = undefined
+        useHostsStore.setState({
+          status: null,
+          kept: [
+            {
+              id: studioHostId,
+              name: 'Studio',
+              platform: 'linux',
+              version: '0.2.17',
+              connection: { state: 'online', peer: true },
+              lastOnlineAt: 1,
+            },
+          ],
+        })
+        hostScopeOpened(studioHostId)
+      })
+      await settle()
+      const keptRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(keptRow).not.toBeNull()
+      expect(keptRow!.querySelector('[data-older-host]')?.textContent).toContain(
+        i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
+      )
+      expect(hasReplyCardButtons(keptRow)).toBe(false)
+
+      // Cold start (status: null) with empty kept keeps Reply Cards editable.
+      act(() => {
+        useHostsStore.setState({ status: null, kept: [] })
+      })
+      await settle()
+      const unknownColdRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(unknownColdRow!.querySelector('[data-older-host]')).toBeNull()
+      expect(hasReplyCardButtons(unknownColdRow)).toBe(true)
+
+      act(() => {
+        useHostsStore.setState({ status: prevStatus, kept: [] })
+      })
+
+      guard.expectNoCrash('Settings › Conversation › Reply cards older-host gating')
+    } finally {
+      Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+      useSettingsStore.setState({ update: originalUpdate })
       useSettingsHostStore.setState({ hostId: null })
       guard.restore()
     }

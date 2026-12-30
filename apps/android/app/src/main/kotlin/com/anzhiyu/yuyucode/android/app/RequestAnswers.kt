@@ -65,7 +65,11 @@ import com.anzhiyu.yuyucode.kit.model.ControlAskEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionAnswerKind
 import com.anzhiyu.yuyucode.kit.model.DeviceAccessEntry
 import com.anzhiyu.yuyucode.kit.model.FormValue
+import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
+import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
 import com.anzhiyu.yuyucode.kit.model.HostRequestEntry
+import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.model.KETTU_ALLOW_SESSION_OPTION_ID
 import com.anzhiyu.yuyucode.kit.model.MarketPublishEntry
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
@@ -166,6 +170,7 @@ class RequestAnswerer(
     private val openLink: (String) -> Unit = {},
     private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
     private val refreshLinks: (String) -> Unit = {},
+    private val genUiDrafts: () -> GenUiStateDraftStore? = { null },
 ) {
     constructor(
         client: HostClient,
@@ -266,6 +271,34 @@ class RequestAnswerer(
 
     fun of(sessionId: String): SessionAnswers = _state.value[sessionId] ?: SessionAnswers()
 
+    private fun wrapGenUiTerminal(
+        sessionId: String,
+        request: ThreadRequest,
+        call: suspend (HostClient) -> Any?,
+    ): suspend (HostClient) -> Any? {
+        if (request !is ThreadRequest.GenUi) return call
+        return { targetClient ->
+            val drafts = genUiDrafts()
+            val key = currentHost()?.id?.let { GenUiCardKey(it, sessionId, request.entry.id) }
+            if (drafts != null && key != null) drafts.beginTerminalAction(key)
+            var settled = false
+            try {
+                val result = call(targetClient)
+                settled = true
+                result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (classifyGenUiSaveFailure(e) == GenUiSaveResult.TERMINAL_REJECTED) {
+                    settled = true
+                }
+                throw e
+            } finally {
+                if (drafts != null && key != null) drafts.endTerminalAction(key, succeeded = settled)
+            }
+        }
+    }
+
     /** Capture the submitted version before the card hides, even when another computer forwards the answer. */
     private fun withNoteConfirmation(
         sessionId: String,
@@ -306,7 +339,9 @@ class RequestAnswerer(
         beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
-        val call = answerCall(sessionId, request, decision, payload) ?: return false
+        val call = answerCall(sessionId, request, decision, payload)
+            ?.let { wrapGenUiTerminal(sessionId, request, it) }
+            ?: return false
         return send(
             sessionId = sessionId,
             requestId = request.answerKey,
@@ -351,11 +386,13 @@ class RequestAnswerer(
         onAnswered: (Any?) -> Unit = {},
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
-        val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
+        val primaryCall = answerCall(targetSessionId, request, decision, payload)
+            ?.let { wrapGenUiTerminal(targetSessionId, request, it) }
+            ?: return false
         val fallbackCall = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
-            answerCall(fallbackSessionId, request, decision, payload)?.let { fn ->
-                suspend { fn(fallbackClient) }
-            }
+            answerCall(fallbackSessionId, request, decision, payload)
+                ?.let { wrapGenUiTerminal(fallbackSessionId, request, it) }
+                ?.let { fn -> suspend { fn(fallbackClient) } }
         } else {
             null
         }
@@ -804,6 +841,8 @@ internal fun answerCall(
             request.entry.handoff != null && (targetDecision != BotTargetAccessDecision.ALLOW_ONCE ||
                 payload != review?.payloadFor(request.entry)) -> null
             request.entry.handoff == null && "handoff" in payload -> null
+            request.entry.handoff == null && !request.entry.requestedProjectPath.isNullOrBlank() &&
+                payload["projectMode"] == BotHostProjectMode.ALL_PROJECTS -> null
             request.entry.handoff == null && payload["projectMode"] == BotHostProjectMode.SELECTED_PROJECTS &&
                 (payload["projectPaths"] as? List<*>)?.any { it is String && it.isNotBlank() } != true -> null
             else -> {

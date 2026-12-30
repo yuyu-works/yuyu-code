@@ -309,6 +309,26 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
     public var hash: String
     public var version: String?
     public var at: Double?
+
+    private enum CodingKeys: String, CodingKey { case hash, version, at }
+
+    public init(hash: String, version: String? = nil, at: Double? = nil) {
+      self.hash = hash
+      self.version = version
+      self.at = at
+    }
+
+    public init(from decoder: any Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      let decodedHash = try c.decode(String.self, forKey: .hash)
+      guard !decodedHash.isEmpty else {
+        throw DecodingError.dataCorruptedError(
+          forKey: .hash, in: c, debugDescription: "pending hash must not be empty")
+      }
+      hash = decodedHash
+      version = try c.decodeIfPresent(String.self, forKey: .version)
+      at = try c.decodeIfPresent(Double.self, forKey: .at)
+    }
   }
 
   /// Whether this workflow is enabled in the workflow menu; omitted by older hosts (treated as true).
@@ -316,8 +336,23 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   /// Staged replacement version waiting for approval; absent on older hosts or when none is staged.
   public var pending: PendingVersion?
 
+  private enum CodingKeys: String, CodingKey {
+    case id, source, workflow, name, problems, approval, hash, origin, file, addedAt, approvedAt, changedAt,
+      pins, enabled, pending
+  }
+
   /// Whether this workflow is currently enabled.
   public var isEnabled: Bool { enabled ?? true }
+
+  /// Newer of the installed community version and any staged `pending` version, or nil if not from the Marketplace.
+  public var settledCommunityVersion: String? {
+    guard case .community(_, let originVersion, _, _)? = origin else { return nil }
+    let staged = pending?.version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !staged.isEmpty, MarketVersion.compare(staged, originVersion) > 0 {
+      return staged
+    }
+    return originVersion
+  }
 
   /// Why this workflow cannot start a task when enabled, most pressing first; nil when readable,
   /// valid and approved.
@@ -333,6 +368,28 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
   /// It reads, has no problem, is enabled and is approved, so a new task may use it.
   public var usable: Bool {
     workflow != nil && problems.isEmpty && isEnabled && (approval == .official || approval == .approved)
+  }
+}
+
+extension WorkflowEntry {
+  /// Decodes optional `pending` leniently so a malformed value never turns a valid workflow unreadable.
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    source = try c.decode(WorkflowSource.self, forKey: .source)
+    workflow = try c.decodeIfPresent(Workflow.self, forKey: .workflow)
+    name = try c.decode(String.self, forKey: .name)
+    problems = try c.decode([WorkflowProblem].self, forKey: .problems)
+    approval = try c.decode(WorkflowApproval.self, forKey: .approval)
+    hash = try c.decode(String.self, forKey: .hash)
+    origin = try c.decodeIfPresent(WorkflowOrigin.self, forKey: .origin)
+    file = try c.decodeIfPresent(String.self, forKey: .file)
+    addedAt = try c.decodeIfPresent(Double.self, forKey: .addedAt)
+    approvedAt = try c.decodeIfPresent(Double.self, forKey: .approvedAt)
+    changedAt = try c.decodeIfPresent(Double.self, forKey: .changedAt)
+    pins = try c.decode([String: StepPick].self, forKey: .pins)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+    pending = (try? c.decodeIfPresent(PendingVersion.self, forKey: .pending)) ?? nil
   }
 }
 

@@ -9,6 +9,7 @@ import { openChangeDiff } from '../open-change-diff'
 import { prepareInlineDiff } from '../pane/inline-diff-model'
 import { useInlineFileDiff } from '../pane/use-inline-file-diff'
 import { ErrorRow } from '../rows'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { useCommit, useCommitFileDiff } from '../use-git-data'
 import { HistoryCommitDetails } from './history-commit-details'
 import {
@@ -122,15 +123,18 @@ export const HistoryDetailsPanel = memo(function HistoryDetailsPanel({
       : null
   }, [commit, isMulti, selectedMultiFile, selectedSingleFile])
 
+  const supportsRangeDiff = useHostSupportsGit(projectPath)
+
   const handleOpenFullDiff = useCallback(() => {
     if (!previewTarget || !status.repo) return
+    if (previewTarget.baseRef && !supportsRangeDiff) return
     openChangeDiff(status, previewTarget.file, previewTarget.oid, {
       ...KEPT,
       preview: false,
       ...(previewTarget.baseRef ? { baseRef: previewTarget.baseRef } : {}),
       ...(panelProjectPath ? { panelProjectPath } : {}),
     })
-  }, [panelProjectPath, previewTarget, status])
+  }, [panelProjectPath, previewTarget, status, supportsRangeDiff])
 
   if (!isMulti && !commit) {
     return (
@@ -238,9 +242,23 @@ function CommitFilePreview({
   onOpenTab: () => void
 }) {
   const { t } = useTranslation('git')
-  const { data, error, retry } = useCommitFileDiff(projectPath, oid, file, true, baseRef)
+  const supportsRangeDiff = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
+  const rangeBlocked = baseRef !== null && !supportsRangeDiff
+  const { data, error, retry } = useCommitFileDiff(projectPath, oid, file, !rangeBlocked, baseRef)
   const view = useMemo(() => prepareInlineDiff(file, data, error), [file, data, error])
   const fileDiff = useInlineFileDiff(file, view, data?.newText === null)
+
+  if (rangeBlocked) {
+    return (
+      <div
+        data-history-range-older-host=""
+        className="flex flex-1 flex-col items-center justify-center px-4 py-6 text-center"
+      >
+        <p className="text-small text-tertiary [overflow-wrap:anywhere]">{olderHostReason}</p>
+      </div>
+    )
+  }
 
   if (view.kind === 'loading') {
     return (

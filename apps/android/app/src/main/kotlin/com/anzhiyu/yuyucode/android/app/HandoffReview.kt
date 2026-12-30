@@ -45,8 +45,7 @@ internal class HandoffReview(private val entry: BotTargetAccessEntry) {
         if (!canAllow || current != entry) return null
         return mapOf(
             "handoff" to this, // Local only. Never upload the text or substitute the short reason.
-            "projectMode" to BotHostProjectMode.SELECTED_PROJECTS,
-            "projectPaths" to emptyList<String>(),
+            "projectMode" to BotHostProjectMode.ALL_PROJECTS,
             "level" to BotGrantLevel.READ,
         )
     }

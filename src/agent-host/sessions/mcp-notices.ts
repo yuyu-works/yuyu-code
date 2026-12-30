@@ -44,7 +44,10 @@ function problemNotice(problem: McpProblem, agent: string): McpNotice {
       return {
         severity: 'warning',
         title: t('notice.mcp.failed', { server }),
-        description: problem.reason,
+        description:
+          problem.missingCommand !== undefined
+            ? t('notice.mcp.commandNotFound', { command: problem.missingCommand })
+            : problem.reason,
       }
     case 'key':
     case 'sign-in':

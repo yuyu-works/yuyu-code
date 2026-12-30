@@ -7,7 +7,7 @@ import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { MarketServer } from '@shared/marketplace'
-import { mcpProjectsEdit } from '@shared/mcp-server-edit'
+import { mcpProjectRevision, mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { toggleServerForProject } from '@shared/project-mcp-view'
 import { withMaskedMcpServers } from '@shared/yuyu/mcp-server-mask'
 import {
@@ -61,6 +61,7 @@ import {
 } from './sync/provider'
 import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
+import { MarketKeyVersions } from './market-key-version'
 import { SettingsStore } from './settings'
 import { forgetUnread } from './unread-files'
 import { applyRemoteSettingsChange, applySettingsChange } from './settings-call'
@@ -1720,6 +1721,41 @@ describe('MCP project scope edits', () => {
   const base = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [server] } }, { synced: true })
   const save = (mcpProjects: unknown) => validateSettingsPatch({ marketplace: { mcpProjects } })
 
+  it('rejects a pending MCP restore if the computer disabled or removed the replacement', () => {
+    const replacement = hostSettingsPart(base).marketplace.mcp[0]!
+    const previous = { ...replacement, title: 'Previous' }
+    const pending = {
+      marketplace: {
+        mcpEdit: { put: [previous] },
+        mcpExpectedRevision: mcpProjectRevision(replacement),
+      },
+    }
+    const disabled = mergeSettings(base, {
+      marketplace: { mcpEdit: { put: [{ ...replacement, on: false }] } },
+    })
+    expect(() => mergeSettings(disabled, pending)).toThrow(/changed/)
+    expect(disabled.marketplace.mcp[0]!.on).toBe(false)
+    expect(() => mergeSettings(DEFAULT_SETTINGS, pending)).toThrow(/changed/)
+    const restored = mergeSettings(base, validateSettingsPatch(pending))
+    expect(restored.marketplace.mcp[0]!.title).toBe('Previous')
+    const masked = JSON.stringify(withMaskedMcpServers(pending.marketplace))
+    expect(masked).not.toContain(pending.marketplace.mcpExpectedRevision)
+  })
+
+  it('requires exactly one MCP put for a conditional restore', () => {
+    const expected = mcpProjectRevision(server)
+    for (const patch of [
+      {},
+      { mcpEdit: { remove: [server.id] } },
+      { mcpEdit: { put: [server], remove: [server.id] } },
+      { mcpEdit: { put: [server] }, mcp: [] },
+      { mcpEdit: { put: [server] }, mcpExpectedRevision: '' },
+    ]) {
+      const marketplace = { mcpExpectedRevision: expected, ...patch }
+      expect(() => validateSettingsPatch({ marketplace })).toThrow()
+    }
+  })
+
   it('saves and restores only projects without sending or replacing stored keys', () => {
     const disabled = toggleServerForProject(server, folder, false)
     const edit = mcpProjectsEdit(server, disabled.projects!)
@@ -1939,6 +1975,90 @@ describe("a skill's projects", () => {
     const next = mergeSettings(base, patch({ ...own, description: 'Other.', projects }))
     expect(next.marketplace.skills).toEqual([{ ...own, projects }])
     expect(mergeSettings(next, patch(own)).marketplace.skills).toEqual([own])
+  })
+
+  it('keeps projects and displayName on a whole-list write from an older client', () => {
+    const withMeta = { ...skill, displayName: 'PDF Reader', projects }
+    const other = { ...skill, id: 'github:owner/other', name: 'other' }
+    const removed = { ...skill, id: 'github:owner/removed', name: 'removed' }
+    const added = { ...skill, id: 'github:owner/added', name: 'added' }
+    const base = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ marketplace: { skills: [withMeta, other, removed] } }),
+    )
+    const olderWrite = validateSettingsPatch({
+      marketplace: {
+        skills: [skill, { ...other, on: false }, added],
+      },
+    })
+    expect(mergeSettings(base, olderWrite).marketplace.skills).toEqual([
+      withMeta,
+      { ...other, on: false },
+      added,
+    ])
+
+    const narrowed = { mode: 'only' as const, paths: [resolve('/work/other')] }
+    const explicit = validateSettingsPatch({
+      marketplace: {
+        skills: [{ ...skill, displayName: 'New PDF', projects: narrowed }, other],
+      },
+    })
+    expect(mergeSettings(base, explicit).marketplace.skills).toEqual([
+      { ...skill, displayName: 'New PDF', projects: narrowed },
+      other,
+    ])
+  })
+
+  it("keeps a plugin skill's projects and displayName on an older whole-list write", () => {
+    const own = {
+      ...skill,
+      id: 'plugin:p0123456789ab:pdf',
+      source: 'plugin' as const,
+      origin: 'kit',
+    }
+    const ownWithName = { ...own, displayName: 'Plugin PDF' }
+    const installed = mergeSettings(
+      DEFAULT_SETTINGS,
+      { marketplace: { skills: [ownWithName] as never } },
+      { plugins: true },
+    )
+    const base = mergeSettings(installed, patch({ ...ownWithName, projects }))
+    const olderWrite = validateSettingsPatch({
+      marketplace: {
+        skills: [{ ...own, description: 'Other.', on: false, agents: ['codex'] }],
+      },
+    })
+    expect(mergeSettings(base, olderWrite).marketplace.skills).toEqual([
+      { ...ownWithName, projects, on: false, agents: ['codex'] },
+    ])
+    const pluginClear = validateSettingsPatch({ marketplace: { skills: [own] } })
+    expect(mergeSettings(base, pluginClear, { plugins: true }).marketplace.skills).toEqual([own])
+  })
+
+  it('clears projects on skillsEdit.put and synced whole-list writes when omitted', () => {
+    const withMeta = { ...skill, displayName: 'PDF Reader', projects }
+    const own = {
+      ...skill,
+      id: 'plugin:p0123456789ab:plugin-pdf',
+      name: 'plugin-pdf',
+      source: 'plugin' as const,
+      origin: 'kit',
+    }
+    const installed = mergeSettings(
+      DEFAULT_SETTINGS,
+      { marketplace: { skills: [withMeta, own] as never } },
+      { plugins: true },
+    )
+    const base = mergeSettings(installed, patch({ ...own, projects }))
+    expect(mergeSettings(base, patch(skill)).marketplace.skills).toEqual([
+      skill,
+      { ...own, projects },
+    ])
+    const syncedWhole = validateSettingsPatch({ marketplace: { skills: [skill, own] } })
+    expect(mergeSettings(base, syncedWhole, { synced: true }).marketplace.skills).toEqual([
+      skill,
+      own,
+    ])
   })
 })
 
@@ -7811,7 +7931,12 @@ describe('appearance.sidebarStyle default, validation, persistence, and portabil
 
 describe('remote account switches', () => {
   const os = 'linux'
-  const keys = { editedBy: <T>(_device: string, apply: () => T): T => apply() }
+  const keys = {
+    editedBy: <T>(_device: string, apply: () => T): T => apply(),
+    queueRestore: <T>(update: () => Promise<T>): Promise<T> => update(),
+    restoreTargets: (): void => undefined,
+    versions: new MarketKeyVersions(),
+  }
 
   it('keeps both accounts disabled when two devices edit the same snapshot', async () => {
     const store = await SettingsStore.load(dir)

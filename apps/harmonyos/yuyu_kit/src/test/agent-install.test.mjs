@@ -831,6 +831,7 @@ test('only a sheet that leaves room for it has the close button of the system', 
     resets: { connected: true, each: [{ id: 'credit', until: null }] } };
   const store = {
     activeSummary: { hostId: 'mac' }, textSizeIndex: 2, hostById() {}, isHostConnected: () => true,
+    hostPairingKey: () => 'first',
     onHostEvent: () => () => {}, usageLimits: { cards: [card] },
   };
   const server = { id: 'test', title: 'Example', spec: { type: 'http', url: 'https://example.invalid',

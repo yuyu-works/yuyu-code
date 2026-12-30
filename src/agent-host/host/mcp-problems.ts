@@ -10,7 +10,7 @@ export type McpProblem = { server: string } & (
   | { why: McpSkip }
   | { why: 'copy'; names: string[] }
   | { why: 'held'; tools: string[] }
-  | { why: 'failed'; reason: string }
+  | { why: 'failed'; reason: string; missingCommand?: string }
 )
 
 export interface McpProblemsDeps {
@@ -81,8 +81,16 @@ export class McpProblems {
       const state = this.deps.state(server)
       if (state.state === 'needs-sign-in') out.push({ server: server.name, why: 'sign-in' })
       else if (state.state === 'error') {
-        const reason = this.deps.mask(id)(state.reason)
-        out.push({ server: server.name, why: 'failed', reason })
+        const mask = this.deps.mask(id)
+        const reason = mask(state.reason)
+        const missingCommand =
+          state.missingCommand !== undefined ? mask(state.missingCommand) : undefined
+        out.push({
+          server: server.name,
+          why: 'failed',
+          reason,
+          ...(missingCommand !== undefined ? { missingCommand } : {}),
+        })
       }
       const tools = heldTools(server, this.deps.changes(server))
       if (tools.length > 0) out.push({ server: server.name, why: 'held', tools })

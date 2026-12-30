@@ -1530,20 +1530,17 @@ struct BotChatView: View {
       }
     }
     if let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
-      let choices = modeOption.choices ?? []
-      let ceiling = bot.chatCeiling(for: chat)
-      let pickedMode: String? = {
-        if let m = active.mode, !m.isEmpty,
-          choices.contains(where: { $0.value == m }),
-          BotPermissionMode.isAllowed(agentId: active.agentId, mode: m, ceiling: ceiling)
-        {
-          return m
-        }
-        return BotPermissionMode.defaultMode(
-          choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: active.agentId)
-      }()
-      if let pickedMode {
-        picks[modeOption.id] = .string(pickedMode)
+      let resolvedMode = BotPermissionMode.resolveEmptyMode(
+        agentId: active.agentId,
+        bot: bot,
+        chat: chat,
+        choices: modeOption.choices ?? [],
+        explicitMode: active.mode,
+        agentStartMode: entry.startMode,
+        fallbackValue: modeOption.stringValue
+      )
+      if let resolvedMode {
+        picks[modeOption.id] = .string(resolvedMode)
       }
     }
     return entry.startConfig(picks: picks).filter { option in

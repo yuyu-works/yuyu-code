@@ -12,6 +12,7 @@ import { showAppAlert } from '../state/AppAlert';
 import { HostCallError } from '../state/HostSessions';
 import { securityLock } from '../state/SecurityLockStore';
 import {
+  chatLevelFollowAgentText,
   fullAccessVerifyPrompt,
   reconfirmFullChatLevelMessage,
   sshExecutionAction,
@@ -23,7 +24,6 @@ import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import {
   allBotChats,
-  BOT_DEFAULT_CHAT_LEVEL,
   BOT_GRANT_LEVELS,
   BOT_MOVE_KEEPS_CHATS_FEATURE,
   BOT_ROUTING_MAX_SPECIALTIES,
@@ -821,8 +821,8 @@ export struct BotSettingsPage {
     return this.bot()?.effort ?? '';
   }
 
-  private currentChatLevel(): BotGrantLevel {
-    return this.bot()?.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL;
+  private currentChatLevel(): BotGrantLevel | '' {
+    return this.bot()?.chatLevel ?? '';
   }
 
   private currentBotName(): string {
@@ -2444,11 +2444,22 @@ export struct BotSettingsPage {
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
         Column({ space: 8 }) {
-          Text(botV2Strings(this.lang()).defaultChatLevel)
-            .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.ink)
-            .width('100%');
+          Row({ space: 8 }) {
+            Text(botV2Strings(this.lang()).defaultChatLevel)
+              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink)
+              .layoutWeight(1);
+            if (this.currentChatLevel() === '') {
+              Text(chatLevelFollowAgentText(this.lang()))
+                .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center);
           BotGrantLevelPicker({
             selected: this.currentChatLevel(),
             palette: this.palette,

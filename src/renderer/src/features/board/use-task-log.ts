@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import type { TaskLogResult } from '@shared/agent-host'
 import {
   EMPTY_REMOTE_LOG,
@@ -114,8 +114,13 @@ export function useCommandLog(
       } catch (err) {
         // Fall back to `sessions.taskOutput` on older remote hosts for initial/tail reads only.
         if (params.beforeOffset === undefined) {
+          const code = errorCode(err)
           const msg = errorMessage(err)
-          if (/unknown method|not found|unsupported/i.test(msg)) {
+          if (
+            code === 'unknown_method' ||
+            code === 'not_found' ||
+            /unknown method|not found|unsupported/i.test(msg)
+          ) {
             const fallback = await host('sessions.taskOutput', {
               sessionId: targetSessionId,
               taskId: targetTaskId,

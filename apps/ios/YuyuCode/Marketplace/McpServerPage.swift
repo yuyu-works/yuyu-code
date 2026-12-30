@@ -429,7 +429,7 @@ struct McpServerPage: View {
 
       if !server.spec.inputs.isEmpty {
         Button {
-          sheet = .keys(server)
+          sheet = model.keysSheet(server)
         } label: {
           LabeledContent {
             let saved = model.savedInputs(server.id)
@@ -499,7 +499,22 @@ struct McpServerPage: View {
         }
       }
 
-      if let catalog = catalogMatch {
+      if let listingId = CommunityIds.listing(of: server.id) {
+        let newer = model.update(forKept: server.id, version: server.version)
+        NavigationLink {
+          CommunityItemPage(model: model, listingId: listingId, name: server.title)
+        } label: {
+          if let newer {
+            LabeledContent {
+              Text("Update to \(newer)").foregroundStyle(Palette.control)
+            } label: {
+              Label("View in Discover", image: .globe)
+            }
+          } else {
+            Label("View in Discover", image: .globe)
+          }
+        }
+      } else if let catalog = catalogMatch {
         NavigationLink {
           MarketItemPage(model: model, item: .server(catalog))
         } label: {
@@ -535,7 +550,7 @@ struct McpServerPage: View {
         },
       ]
       if !server.spec.inputs.isEmpty {
-        items.append(.row(String(localized: "Change keys…"), icon: .key) { sheet = .keys(server) })
+        items.append(.row(String(localized: "Change keys…"), icon: .key) { sheet = model.keysSheet(server) })
       }
       items.append(.row(String(localized: "Choose agents…"), icon: .users) { sheet = .serverAgents(server) })
       items.append(.row(String(localized: "Manage terminals"), icon: .terminal) { openTerminalPage = true })

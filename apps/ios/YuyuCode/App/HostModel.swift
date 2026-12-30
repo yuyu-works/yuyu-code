@@ -291,6 +291,10 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var drafts: DraftStore?
   /// The editor's unsaved files, which outlive the pages that edit them.
   @ObservationIgnored private let fileDrafts = FileDrafts()
+  /// Fallback GenUI draft store used only when a host runs outside an `AppModel`.
+  @ObservationIgnored private let localGenUiDrafts = GenUiDraftStore()
+  /// Shared in-memory GenUI draft coordinator for this host's sessions.
+  var genUiDrafts: GenUiDraftStore { app?.genUiDrafts ?? localGenUiDrafts }
   /// Notes written for tasks' waiting steps, and the steps whose answer is on its way.
   var taskDrafts: [String: String] = [:]
   /// What was typed in the Commit and Create pull request sheets, until the write it was for goes through.
@@ -750,6 +754,7 @@ final class HostModel: Identifiable {
     botOrderUnsent = false
     fileDrafts.removeAll()
     gitDrafts.removeAll()
+    genUiDrafts.removeHost(id)
     client.artifactCache.clearAll()
     client.pictures.clearAll()
   }
@@ -759,12 +764,14 @@ final class HostModel: Identifiable {
     ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
   ) {
     let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+    genUiDrafts.removeSessions(missingFromList, hostId: id)
     client.pictures.forget(sessions: missingFromList)
     client.pictures.forget(sessions: explicitlyRemoved)
   }
 
   /// Removes a deleted session's unsent pictures before its saved draft is discarded.
   private func discardDrafts(of sessionIds: Set<String>) {
+    genUiDrafts.removeSessions(sessionIds, hostId: id)
     for sessionId in sessionIds {
       if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
       drafts?.remove(sessionId, on: id)
@@ -2596,6 +2603,7 @@ final class HostModel: Identifiable {
       self.state = connectionRecovery.displayedState
       arrival.stateChanged(state)
       createdAdmin?.connectionChanged(connected: state == .connected)
+      genUiDrafts.setHostOnline(id, online: state == .connected)
       terminalFeed?.yield(.state(state))
       deviceFeed?.yield(.state(state))
       remoteDesktopFeeds.values.forEach { $0.yield(.state(state)) }

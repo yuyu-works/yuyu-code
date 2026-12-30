@@ -42,7 +42,7 @@ import { GitBar } from '../parts/bar'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { branchName, fetchedText, isLinkedWorktree, operationStatusText } from '../popover-keys'
 import { runStep } from '../steps'
-import { lastLine } from '../sync'
+import { lastLine, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { RepoSwitcher, type AddableWorktreeRepo } from './repo-switcher'
 
 export interface PaneRepoContext {
@@ -225,7 +225,10 @@ export function MoreMenu({
   const remoteHost = remoteHostOf(remote)
   const fetching = running === 'fetch'
   const resumable = resumableKindOf(operation)
-  const canContinue = resumable !== null && changes.conflicted === 0 && running === null
+  const supportsResumable = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
+  const canContinue =
+    resumable !== null && supportsResumable && changes.conflicted === 0 && running === null
   const command = !resumable && changes.conflicted === 0 ? continueCommand(status) : null
   return (
     <DropdownMenu>
@@ -268,22 +271,34 @@ export function MoreMenu({
                 </DropdownMenuItem>
               </TooltipTrigger>
               <TooltipContent side="left">
-                {changes.conflicted > 0
-                  ? t('pane.operation.resolveFirst')
-                  : running
-                    ? t('sync.waiting')
-                    : t('pane.operation.continueHint')}
+                {!supportsResumable
+                  ? olderHostReason
+                  : changes.conflicted > 0
+                    ? t('pane.operation.resolveFirst')
+                    : running
+                      ? t('sync.waiting')
+                      : t('pane.operation.continueHint')}
               </TooltipContent>
             </Tooltip>
-            <DropdownMenuItem
-              variant="destructive"
-              data-operation-action="abort"
-              disabled={running !== null}
-              onClick={() => void executeAbortOperation(status, resumable)}
-            >
-              <Glyph icon={Cancel01Icon} />
-              {t('pane.operation.abort')}
-            </DropdownMenuItem>
+            <Tooltip>
+              <TooltipTrigger render={<div />}>
+                <DropdownMenuItem
+                  variant="destructive"
+                  data-operation-action="abort"
+                  disabled={!supportsResumable || running !== null}
+                  title={!supportsResumable ? olderHostReason : undefined}
+                  onClick={() => void executeAbortOperation(status, resumable)}
+                >
+                  <Glyph icon={Cancel01Icon} />
+                  {t('pane.operation.abort')}
+                </DropdownMenuItem>
+              </TooltipTrigger>
+              {(!supportsResumable || running !== null) && (
+                <TooltipContent side="left">
+                  {!supportsResumable ? olderHostReason : t('sync.waiting')}
+                </TooltipContent>
+              )}
+            </Tooltip>
             <DropdownMenuSeparator />
           </>
         )}

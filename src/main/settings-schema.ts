@@ -213,7 +213,7 @@ import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import { withParts } from '@shared/mcp-switch'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
-import { withProjects } from '@shared/project-scope'
+import { retainSkillFields, withProjects } from '@shared/project-scope'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -256,6 +256,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
+import { canRestoreServer, checkedRestore, restoreId, type RestoreOptions } from './market-restore'
 import { reservedMcpEdit } from './yuyu/mcp-undo'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
@@ -2058,12 +2059,9 @@ function checkMarketplace(
   path: string,
 ): NonNullable<SettingsPatch['marketplace']> | string {
   if (!isRecord(value)) return `"${path}" must be an object`
-  const extra = extraKey(
-    value,
-    ['mcp', 'skills', 'mcpEdit', 'mcpProjects', 'skillsEdit', 'disabledBuiltinSkills'],
-    path,
-    true,
-  )
+  const edits = ['mcpEdit', 'skillsEdit', 'mcpProjects', 'mcpExpectedRevision']
+  const allowed = ['mcp', 'skills', 'disabledBuiltinSkills', ...edits]
+  const extra = extraKey(value, allowed, path, true)
   if (extra) return extra
   const checked: NonNullable<SettingsPatch['marketplace']> = {}
   if (value.mcpProjects !== undefined) {
@@ -2162,7 +2160,7 @@ function checkMarketplace(
     if (typeof disabled === 'string') return disabled
     checked.disabledBuiltinSkills = disabled
   }
-  return checked
+  return checkedRestore(checked, value.mcpExpectedRevision)
 }
 
 /** The start modes a patch sets: each for an agent that takes one, or null to clear it. */
@@ -2913,7 +2911,7 @@ export function withConfirmedServer(
   return next
 }
 
-export interface MergeOptions {
+export interface MergeOptions extends RestoreOptions {
   /** The plugin service's own patch, which alone may add or drop what a plugin brought. */
   plugins?: boolean
   /** The skill service's own patch, which alone may change which copy a kept skill's files are in. */
@@ -3080,12 +3078,15 @@ export function mergeSettings(
     marketplace.mcp = own ? whole : settledPluginItems(marketplace.mcp, whole)
   }
   if (patch.marketplace?.skills) {
-    const marketplace = edit('marketplace')
-    const whole = structuredClone(patch.marketplace.skills)
-    marketplace.skills = own ? whole : settledPluginItems(marketplace.skills, whole)
+    const market = edit('marketplace')
+    const whole = retainSkillFields(market.skills, patch.marketplace.skills, own || options.synced)
+    market.skills = own ? whole : settledPluginItems(market.skills, whole)
   }
   if (patch.marketplace?.mcpEdit) {
     const marketplace = edit('marketplace')
+    if (!canRestoreServer(marketplace.mcp, patch.marketplace, options)) {
+      throw new SettingsError(t('settings.mcpRestoreChanged'))
+    }
     marketplace.mcp = editedList(
       marketplace.mcp,
       structuredClone(patch.marketplace.mcpEdit),
@@ -3097,6 +3098,7 @@ export function mergeSettings(
   if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
     const marketplace = edit('marketplace')
     marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current))
+    options.restoreTargets?.(marketplace.mcp, restoreId(patch.marketplace))
   }
   if (patch.marketplace?.skillsEdit) {
     const marketplace = edit('marketplace')

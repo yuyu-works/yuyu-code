@@ -91,6 +91,8 @@ import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
+import com.anzhiyu.yuyucode.kit.model.MarketVersion
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.StepBy
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -141,7 +143,13 @@ fun WorkflowDetailScreen(
         loading = true
         error = null
         runCatching {
-            file = host.client.workflow(workflowId)
+            val loaded = host.client.workflow(workflowId)
+            file = loaded
+            val baseline = loaded.entry.settledCommunityVersion
+            val remembered = communityUpdateVersion
+            if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
+                communityUpdateVersion = null
+            }
             marketSettings = runCatching { host.client.marketplace() }.getOrNull()
             connections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
         }.onFailure { error = it.message ?: YuyuStrings.t("Could not load workflow") }
@@ -201,8 +209,12 @@ fun WorkflowDetailScreen(
                                                 communityOrigin != null -> {
                                                     val ci = host.client.communityInstalled(refresh = true)
                                                     host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                    val latestFile = runCatching { host.client.workflow(workflowId) }.getOrNull()
+                                                    if (latestFile != null) file = latestFile
+                                                    val baseline = (latestFile?.entry ?: entry).settledCommunityVersion
+                                                        ?: communityOrigin.version
                                                     val nextVer = ci.standings[communityOrigin.listingId]
-                                                        ?.updateFrom(communityOrigin.version)
+                                                        ?.updateFrom(baseline)
                                                     communityUpdateVersion = nextVer
                                                     app.showToast(
                                                         if (nextVer != null) YuyuStrings.tf("Update v%@ available", nextVer)
@@ -256,7 +268,11 @@ fun WorkflowDetailScreen(
                     item { MarketBanner(text = error!!, tone = "danger") }
                 }
 
-                if (communityUpdateVersion != null && communityOrigin != null) {
+                val visibleCommunityUpdate = communityUpdateVersion?.takeIf { target ->
+                    val baseline = entry?.settledCommunityVersion
+                    baseline == null || MarketVersion.compare(target, baseline) > 0
+                }
+                if (visibleCommunityUpdate != null && communityOrigin != null) {
                     item(key = "workflow_community_update") {
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -274,7 +290,7 @@ fun WorkflowDetailScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = YuyuStrings.tf("Update v%@ available", communityUpdateVersion!!),
+                                        text = YuyuStrings.tf("Update v%@ available", visibleCommunityUpdate),
                                         style = YuyuType.facts,
                                         color = colors.ink2,
                                     )
@@ -290,11 +306,32 @@ fun WorkflowDetailScreen(
                                         error = null
                                         scope.launch {
                                             runCatching {
-                                                host.client.addCommunityWorkflow(communityOrigin.listingId, approve = true)
+                                                val updated = host.client.addCommunityWorkflow(communityOrigin.listingId)
+                                                val outcome = MarketUpdateOutcome.forWorkflowUpdate(
+                                                    beforeVersion = communityOrigin.version,
+                                                    after = updated,
+                                                )
                                                 host.marketplaceState.markInstalledDirty()
                                                 communityUpdateVersion = null
                                                 reload()
-                                                app.showToast(YuyuStrings.t("Updated"))
+                                                val toastText = when (outcome) {
+                                                    MarketUpdateOutcome.UPDATED -> YuyuStrings.t("Updated")
+                                                    MarketUpdateOutcome.NEEDS_CONFIRMATION -> {
+                                                        val nextVersion = updated.pending?.version
+                                                            ?: (updated.origin as? WorkflowOrigin.Community)?.version
+                                                        if (!nextVersion.isNullOrBlank()) {
+                                                            YuyuStrings.tf(
+                                                                "%@ updated to %@. Approve the new version to use it.",
+                                                                updated.name,
+                                                                nextVersion,
+                                                            )
+                                                        } else {
+                                                            YuyuStrings.t("Waiting for your approval")
+                                                        }
+                                                    }
+                                                    else -> YuyuStrings.t("Up to date")
+                                                }
+                                                app.showToast(toastText)
                                             }.onFailure { error = it.message }
                                             busy = false
                                         }
@@ -315,6 +352,40 @@ fun WorkflowDetailScreen(
                     }
                 } else {
                     val (shownTitle, shownDesc) = workflow?.text(locale) ?: (entry.name to "")
+
+                    val stagedPending = entry.pending
+                    if (stagedPending != null) {
+                        val stagedVersion = stagedPending.version?.trim().orEmpty()
+                        val pendingTitle = if (stagedVersion.isNotEmpty()) {
+                            YuyuStrings.tf("Version %@ is waiting for your approval", stagedVersion)
+                        } else {
+                            YuyuStrings.t("A new version is waiting for your approval")
+                        }
+                        val currentNeedsApproval = entry.approval == WorkflowApproval.PENDING ||
+                            entry.approval == WorkflowApproval.CHANGED
+                        val pendingBody = if (currentNeedsApproval) {
+                            YuyuStrings.t("Compare the two versions on your computer before you approve it.")
+                        } else {
+                            YuyuStrings.t(
+                                "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved.",
+                            )
+                        }
+                        item(key = "workflow_pending_version") {
+                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.attRing) {
+                                Text(
+                                    text = pendingTitle,
+                                    style = YuyuType.rowTitle,
+                                    color = colors.ink,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = pendingBody,
+                                    style = YuyuType.facts,
+                                    color = colors.ink2,
+                                )
+                            }
+                        }
+                    }
 
                     // 1. 头部概要、启停开关与统计指标
                     item {

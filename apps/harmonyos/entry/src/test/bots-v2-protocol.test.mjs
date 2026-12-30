@@ -1699,3 +1699,169 @@ test('HarmonyOS Bot chat mode footer separates personal chats from uncapped outs
   const chatPage = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
   assert.match(chatPage, /if \(this\.isOutsideGroup\(\)\)\s*\{\s*return botOutsideUncappedModeFooter\(this\.lang\(\)\);/);
 });
+
+test('HarmonyOS bot_target_access incomplete registration receipts cover all four desktop cases and tolerate bad fields', () => {
+  const decode = (outcomeOverrides, entryOverrides = {}) =>
+    parseBotTargetAccessEntry({
+      id: 'ta-inc',
+      botId: 'b1',
+      botName: 'Dev',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'Mac',
+      platform: 'darwin',
+      requestedProjectPath: '/work/demo',
+      requestedProjectName: 'demo',
+      registerProjectOnly: true,
+      grantsChecked: true,
+      level: 'write',
+      ...entryOverrides,
+      outcome: {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/work/demo'],
+        level: 'write',
+        ...outcomeOverrides,
+      },
+    });
+
+  // 1. registrationStatus.archived
+  const archived = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: null, archived: true },
+  });
+  assert.equal(archived.outcome.registrationIncomplete, true);
+  assert.deepEqual(archived.outcome.registrationStatus, { availableLevel: null, archived: true });
+  assert.deepEqual(kit.botTargetAccessReceipt(archived, archived.outcome), {
+    registered: false,
+    migrated: false,
+    level: 'write',
+  });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(archived, archived.outcome, 'en'),
+    '“demo” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(archived, archived.outcome, 'zh-CN'),
+    '“demo”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。',
+  );
+
+  // 2. registrationStatus.availableLevel
+  const available = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: 'commands' },
+  });
+  assert.deepEqual(available.outcome.registrationStatus, { availableLevel: 'commands' });
+  assert.equal(kit.botTargetAccessReceipt(available, available.outcome).registered, false);
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(available, available.outcome, 'en'),
+    'Couldn’t confirm project registration. The Bot can still access demo (Read-write + commands). Try adding the project again.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(available, available.outcome, 'zh-CN'),
+    '未能确认项目已添加。Bot 仍可访问“demo”（读写 + 命令），请重试添加项目。',
+  );
+
+  // 3. registrationStatus with availableLevel: null
+  const unavailable = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: null },
+  });
+  assert.deepEqual(unavailable.outcome.registrationStatus, { availableLevel: null });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unavailable, unavailable.outcome, 'en'),
+    'Couldn’t confirm project registration. The Bot can’t access demo yet. Try adding the project again.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unavailable, unavailable.outcome, 'zh-CN'),
+    '未能确认项目已添加。Bot 暂时无法访问“demo”，请重试添加项目。',
+  );
+
+  // 4. registrationIncomplete only (hidden char + multi-path comma join)
+  const incomplete = decode(
+    {
+      projectPaths: ['/work/a', '/work/b'],
+      registrationIncomplete: true,
+    },
+    {
+      availableProjects: [
+        { path: '/work/a', name: 'Alpha\u202E' },
+        { path: '/work/b', name: 'Beta' },
+      ],
+    },
+  );
+  assert.equal(incomplete.outcome.registrationIncomplete, true);
+  assert.equal(incomplete.outcome.registrationStatus, undefined);
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(incomplete, incomplete.outcome, 'en'),
+    'The grant for Alpha[U+202E], Beta (Read-write files) was saved. Project registration and current folder access are unconfirmed.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(incomplete, incomplete.outcome, 'zh-CN'),
+    '已保存“Alpha[U+202E], Beta”的授权记录（读写文件）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+  );
+
+  // 4b. registrationIncomplete without saved level uses unknown-level wording
+  const unknownLevel = decode({ level: undefined, registrationIncomplete: true }, { level: undefined });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unknownLevel, unknownLevel.outcome, 'en'),
+    'The grant for demo (Access level unknown. Check on that computer.) was saved. Project registration and current folder access are unconfirmed.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unknownLevel, unknownLevel.outcome, 'zh-CN'),
+    '已保存“demo”的授权记录（档位未知，请到那台电脑上看）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+  );
+
+  // 5. Missing registrationIncomplete keeps normal receipt intact
+  const normal = decode({});
+  assert.equal(normal.outcome.registrationIncomplete, undefined);
+  assert.equal(normal.outcome.registrationStatus, undefined);
+  assert.equal(kit.botTargetAccessRegistrationReceiptText(normal, normal.outcome, 'en'), undefined);
+  assert.deepEqual(kit.botTargetAccessReceipt(normal, normal.outcome), {
+    registered: true,
+    migrated: false,
+    level: 'write',
+  });
+
+  // 6. Malformed field types never drop the card and fall back safely
+  for (const badFlag of ['true', 1, null, {}, [], false]) {
+    const entry = decode({
+      registrationIncomplete: badFlag,
+      registrationStatus: { availableLevel: 'read' },
+    });
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome.registrationIncomplete, undefined);
+    assert.equal(entry.outcome.registrationStatus, undefined);
+    assert.equal(kit.botTargetAccessRegistrationReceiptText(entry, entry.outcome, 'en'), undefined);
+  }
+  for (const badStatus of [
+    'bad',
+    123,
+    null,
+    [],
+    {},
+    { availableLevel: 'admin' },
+    { availableLevel: 123 },
+    { availableLevel: null, archived: 'true' },
+    { availableLevel: null, archived: 1 },
+  ]) {
+    const entry = decode({
+      registrationIncomplete: true,
+      registrationStatus: badStatus,
+    });
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome.registrationIncomplete, true);
+    assert.equal(entry.outcome.registrationStatus, undefined);
+    assert.equal(
+      kit.botTargetAccessRegistrationReceiptText(entry, entry.outcome, 'en'),
+      'The grant for demo (Read-write files) was saved. Project registration and current folder access are unconfirmed.',
+    );
+  }
+
+  // 7. BotThreadCardsV2 wires incomplete registration receipt with error icon, danger tint, and top alignment
+  const cardSrc = readFileSync(new URL('../main/ets/components/BotThreadCardsV2.ets', import.meta.url), 'utf8');
+  assert.match(cardSrc, /botTargetAccessRegistrationReceiptText\(this\.entry,\s*out,\s*this\.lang\)/);
+  assert.match(cardSrc, /icon:\s*this\.isRegistrationIncomplete\(\)\s*\?\s*'x-circle'\s*:\s*'shield'/);
+  assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*this\.palette\.danger\s*:\s*this\.palette\.ink3/);
+  assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*VerticalAlign\.Top\s*:\s*VerticalAlign\.Center/);
+});

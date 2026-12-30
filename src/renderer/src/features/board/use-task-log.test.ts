@@ -221,6 +221,7 @@ const hostMock = vi.fn()
 
 vi.mock('@renderer/lib/host', () => ({
   host: (...args: unknown[]) => hostMock(...args),
+  errorCode: () => null,
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
 }))
 

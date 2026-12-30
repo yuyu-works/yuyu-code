@@ -11,6 +11,7 @@ import { TOOL_CLOSED, pluginToolRule, type ToolRule } from '@shared/plugin-tools
 import { isPluginToolName, pluginStarter } from '@shared/plugins'
 import { proxyTarget } from '@shared/proxy-text'
 import { CATALOG, parseToolId } from '@shared/settings-catalog'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { TOOL_GROUPS } from '../artifacts/tool-groups'
 import type { Caller } from '../artifacts/tools'
 import { isCardToolName } from '../reply-cards/tools'
@@ -281,7 +282,7 @@ export class KettuTools {
     need(context.permissions, rule.permission, `"${name}"`)
     if (!this.deps.service.toolsForPlugins().some((tool) => tool.name === name)) {
       throw new Error(
-        `"${name}" is not available: the user turned it off in Kettu, or this computer does not ` +
+        `"${name}" is not available: the user turned it off in ${PRODUCT_NAME}, or this computer does not ` +
           'have what it needs. tools.list() gives the tools that are available now.',
       )
     }

@@ -4793,7 +4793,7 @@ describe('list_agents limits', () => {
 
     const old = await listed(limitTools({ oldRemote: true }).t, { limits: true, host: 'box' })
     expect(old.content.agents[0]).not.toHaveProperty('limits')
-    expect(old.content.limits_note).toContain('older Kettu')
+    expect(old.content.limits_note).toContain('older Yuyu Code')
   })
 
   it('follows the sessions a session was started from back to a channel', () => {

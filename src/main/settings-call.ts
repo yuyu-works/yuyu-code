@@ -9,7 +9,7 @@ import type { SettingsFile } from '@shared/settings'
 import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
 import type { SettingsStore } from './settings'
-import { SettingsError, validateSettingsPatch } from './settings-schema'
+import { SettingsError, validateSettingsPatch, type MergeOptions } from './settings-schema'
 
 export interface SettingsOwner {
   settings: Pick<SettingsStore, 'get' | 'update'> &
@@ -37,7 +37,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function applySettingsChange(
   settings: SettingsOwner['settings'],
   patch: unknown,
-  options: { plugins?: boolean; copies?: boolean } = {},
+  options: MergeOptions = {},
   publish: <T>(apply: () => T) => T = (apply) => apply(),
   beforeWrite?: () => void,
 ): SettingsFile | Promise<SettingsFile> {
@@ -75,7 +75,7 @@ export function mergeDisabledAgents(
 export function applyRemoteSettingsChange(
   settings: SettingsOwner['settings'],
   patch: Record<string, unknown>,
-  keys: Pick<MarketKeys, 'editedBy'>,
+  keys: Pick<MarketKeys, 'editedBy' | 'restoreTargets' | 'versions' | 'queueRestore'>,
   deviceId: string,
   platform: Platform,
   disabledAgentIds?: unknown,
@@ -83,13 +83,22 @@ export function applyRemoteSettingsChange(
   if (disabledAgentIds !== undefined) {
     patch = mergeDisabledAgents(settings, patch, disabledAgentIds)
   }
-  return applySettingsChange(
-    settings,
-    patch,
-    {},
-    (apply) => keys.editedBy(deviceId, apply),
-    () => assertRemoteSettingsPatchAllowed(settings.get(), patch, platform),
-  )
+  const update = () =>
+    applySettingsChange(
+      settings,
+      patch,
+      {
+        versions: keys.versions,
+        restoreTargets: (servers, id) => keys.restoreTargets?.(servers, id),
+      },
+      (apply) => keys.editedBy(deviceId, apply),
+      () => assertRemoteSettingsPatchAllowed(settings.get(), patch, platform),
+    )
+  // A key write may already be saving to disk. Publish only once its result is known.
+  if (isRecord(patch.marketplace) && patch.marketplace.mcpExpectedRevision !== undefined) {
+    return keys.queueRestore(async () => update())
+  }
+  return update()
 }
 
 export async function answerSettingsCall(

@@ -1743,6 +1743,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var roleMarkdown: String?
   public var paused: Bool?
   public var chatLevel: BotGrantLevel?
+  /// When true, explicitly encodes `"chatLevel": null` to follow each agent's default permission mode.
+  public var clearChatLevel: Bool
   public var notify: BotNotify?
   public var collab: BotCollab?
   public var routing: BotRoutingProfile?
@@ -1763,7 +1765,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
+    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, clearChatLevel: Bool = false, notify: BotNotify? = nil,
+    collab: BotCollab? = nil,
     routing: BotRoutingProfile? = nil, clearRouting: Bool = false, showWorkInProjects: Bool? = nil
   ) {
     self.name = name
@@ -1787,6 +1790,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.roleMarkdown = roleMarkdown
     self.paused = paused
     self.chatLevel = chatLevel
+    self.clearChatLevel = clearChatLevel
     self.notify = notify
     self.collab = collab
     self.routing = routing
@@ -1817,6 +1821,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     roleMarkdown = try c.decodeIfPresent(String.self, forKey: .roleMarkdown)
     paused = try c.decodeIfPresent(Bool.self, forKey: .paused)
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
+    clearChatLevel = (try? c.decodeNil(forKey: .chatLevel)) == true && chatLevel == nil
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
     routing = try? c.decodeIfPresent(BotRoutingProfile.self, forKey: .routing)
@@ -1852,7 +1857,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(channels, forKey: .channels)
     try c.encodeIfPresent(roleMarkdown, forKey: .roleMarkdown)
     try c.encodeIfPresent(paused, forKey: .paused)
-    try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    if clearChatLevel {
+      try c.encodeNil(forKey: .chatLevel)
+    } else {
+      try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    }
     try c.encodeIfPresent(notify, forKey: .notify)
     try c.encodeIfPresent(collab, forKey: .collab)
     if clearRouting {

@@ -290,7 +290,7 @@ export struct BotOptionPicker {
 @Component
 export struct BotGrantLevelPicker {
   @Prop levels: BotGrantLevel[] = BOT_GRANT_LEVELS;
-  @Prop selected: BotGrantLevel = 'read';
+  @Prop selected: BotGrantLevel | '' = 'read';
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
