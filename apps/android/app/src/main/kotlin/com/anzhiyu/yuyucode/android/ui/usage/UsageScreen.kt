@@ -169,7 +169,7 @@ import com.anzhiyu.yuyucode.kit.model.planSummary
 import com.anzhiyu.yuyucode.kit.model.resetsSoon
 import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
 import com.anzhiyu.yuyucode.kit.model.scope
-import com.anzhiyu.yuyucode.kit.model.tightest
+import com.anzhiyu.yuyucode.kit.model.leadTightest
 import com.anzhiyu.yuyucode.kit.model.expiryNote
 import com.anzhiyu.yuyucode.kit.model.formatPlanBalance
 import com.anzhiyu.yuyucode.kit.model.formattedAmount
@@ -1225,7 +1225,7 @@ private fun UsageHelloHeader(
                         a.second.percent.compareTo(b.second.percent)
                     }
                 }
-        pick { it.limits.tightest(nowMs, weekMs) } ?: pick { it.limits.tightest(nowMs) }
+        pick { it.limits.leadTightest(nowMs, weekMs) } ?: pick { it.limits.leadTightest(nowMs) }
     }
 
     Column(

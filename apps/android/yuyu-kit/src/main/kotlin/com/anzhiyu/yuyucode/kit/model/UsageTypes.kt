@@ -923,6 +923,41 @@ fun List<PlanLimit>.tightest(now: Double, lengthMs: Double): CardWindow? =
             }
         }
 
+/** Paid use beyond the plan, with a cap of its own. */
+val PlanLimit.isExtraUsage: Boolean
+    get() = window.substringAfter(':') == "overage"
+
+/**
+ * Windows in the account's primary percentage-based group (the first non-extra-usage group
+ * from [cardGroups]); falls back to all [cardWindows] when no primary group exists.
+ */
+fun List<PlanLimit>.leadCardWindows(now: Double): List<CardWindow> {
+    val primary = filterNot { it.isExtraUsage }.cardGroups(now).firstOrNull()?.windows
+    return if (!primary.isNullOrEmpty()) primary else cardWindows(now)
+}
+
+/** 返回主组内最紧张的窗口（已耗尽者优先，否则百分比最高者）；无主组时退回全部窗口。 */
+fun List<PlanLimit>.leadTightest(now: Double): CardWindow? =
+    leadCardWindows(now).maxWithOrNull { a, b ->
+        if (a.reached != b.reached) {
+            if (a.reached) 1 else -1
+        } else {
+            a.percent.compareTo(b.percent)
+        }
+    }
+
+/** 返回主组内指定窗口时长下最紧张的窗口；无主组时退回全部窗口。 */
+fun List<PlanLimit>.leadTightest(now: Double, lengthMs: Double): CardWindow? =
+    leadCardWindows(now)
+        .filter { it.limit.lengthMs == lengthMs }
+        .maxWithOrNull { a, b ->
+            if (a.reached != b.reached) {
+                if (a.reached) 1 else -1
+            } else {
+                a.percent.compareTo(b.percent)
+            }
+        }
+
 private enum class PlanModelFamily {
     GEMINI,
     CLAUDE,

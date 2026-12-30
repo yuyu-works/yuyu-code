@@ -335,7 +335,7 @@ struct AgentQuota: View {
 
   var body: some View {
     let now = Date.now.timeIntervalSince1970 * 1000
-    if let window = host.planLimits(of: agent).tightest(now: now) {
+    if let window = host.planLimits(of: agent).leadTightest(now: now) {
       SetMeter(
         fraction: window.shownShare(in: mode), share: window.formattedPercent(in: mode),
         tone: Palette.limit(window.level)

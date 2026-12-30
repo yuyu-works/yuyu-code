@@ -499,7 +499,7 @@ export function usageLimitsWindows(limits: UsageLimitsWindow[], now: number): Us
     }).map(limit => {
       const stale = limit.resetsAt !== null && limit.resetsAt !== undefined && limit.resetsAt <= now;
       const percent = stale ? 0 : Math.round(limit.usedPercent ?? 0);
-      const reached = limit.resetsAt !== null && limit.resetsAt !== undefined && !stale &&
+      const reached = limit.extraUsage !== true && !stale &&
         (limit.state === 'reached' || percent >= 100);
       const level: 'ok' | 'warn' | 'bad' = stale ? 'ok' : limit.state === 'reached' || percent >= 90 ? 'bad' : percent >= 70 ? 'warn' : 'ok';
       const result: UsageLimitsCardWindow = { limit: limit, percent: percent, reached: reached, level: level };
@@ -525,11 +525,40 @@ export function usageLimitsWide(card: UsageLimitsCard, now: number): boolean {
   return usageLimitsGroups(card.limits, now).some(group => group.scope !== null && group.windows.length > 1);
 }
 
+export function usageLimitsIsExtraUsage(limit: UsageLimitsWindow): boolean {
+  const colon = limit.window.indexOf(':');
+  const own = colon >= 0 ? limit.window.slice(colon + 1) : limit.window;
+  return own === 'overage';
+}
+
+export function usageLimitsLeadWindows(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow[] {
+  const groups = usageLimitsGroups(limits.filter(limit => !usageLimitsIsExtraUsage(limit)), now);
+  if (groups.length > 0 && groups[0].windows.length > 0) return groups[0].windows;
+  return usageLimitsWindows(limits, now);
+}
+
+export function usageLimitsPickTightest(windows: UsageLimitsCardWindow[]): UsageLimitsCardWindow | null {
+  if (windows.length === 0) return null;
+  let best = windows[0];
+  for (let i = 1; i < windows.length; i++) {
+    const candidate = windows[i];
+    if (candidate.reached !== best.reached ? candidate.reached : candidate.percent > best.percent) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/** The fullest window in the primary group, a reached window first; falls back to all windows. */
+export function usageLimitsLeadTightest(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow | null {
+  return usageLimitsPickTightest(usageLimitsLeadWindows(limits, now));
+}
+
 export function usageLimitsFullest(cards: UsageLimitsCard[], now: number): UsageLimitsFullest | null {
   const candidates: UsageLimitsFullest[] = [];
   for (const card of cards) {
     const title = usageLimitsTitle(card, cards);
-    for (const window of usageLimitsWindows(card.limits, now)) {
+    for (const window of usageLimitsLeadWindows(card.limits, now)) {
       candidates.push({ card: card, title: title, window: window });
     }
   }
@@ -913,16 +942,7 @@ export function usageLimitsHolding(limits: UsageLimitsWindow[], option: UsageLim
 
 /** The fullest window, a reached window first (1:1 port of iOS `[PlanLimit].tightest`). */
 export function usageLimitsTightest(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow | null {
-  const windows = usageLimitsWindows(limits, now);
-  if (windows.length === 0) return null;
-  let best = windows[0];
-  for (let i = 1; i < windows.length; i++) {
-    const candidate = windows[i];
-    if (candidate.reached !== best.reached ? candidate.reached : candidate.percent > best.percent) {
-      best = candidate;
-    }
-  }
-  return best;
+  return usageLimitsPickTightest(usageLimitsWindows(limits, now));
 }
 
 /**

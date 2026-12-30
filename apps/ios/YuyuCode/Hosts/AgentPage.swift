@@ -413,7 +413,7 @@ struct AgentPage: View {
     // The first row already says the kind of a sign-in without an email.
     let shown = account.account?.email == nil && !several ? nil : plan
     guard several, account.id != agent?.id, !YuyuBrand.SUBSCRIPTION_DATES || account.subscription?.stopped == nil,
-      let window = host.planLimits(of: account).tightest(now: Date.now.timeIntervalSince1970 * 1000)
+      let window = host.planLimits(of: account).leadTightest(now: Date.now.timeIntervalSince1970 * 1000)
     else { return shown.map { Text(verbatim: $0) } ?? (account.account == nil ? Text("Account not reported") : nil) }
     let used =
       window.limit.window == "seven_day"
