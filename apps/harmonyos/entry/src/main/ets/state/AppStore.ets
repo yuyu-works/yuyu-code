@@ -354,6 +354,7 @@ import {
   resolveBotPin,
   RichAgentStatus,
   seedSequence,
+  SessionBlobCache,
   SharingStatus,
   SubmittedReport,
   summarizeFleetUpdates,
@@ -2006,6 +2007,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   overviewDismissedAlerts: string[] = [];
 
   private agentInboxUnsupportedHosts: Set<string> = new Set();
+  private sessionBlobCache: SessionBlobCache = new SessionBlobCache();
   private sessionBlobInFlight: Map<string, Promise<string>> = new Map();
   private hydratingEntries: Set<string> = new Set();
   private hostLoadWatchCounts: Map<string, number> = new Map();
@@ -12869,6 +12871,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.knownDraftIds.delete(fullSessionId);
     this.coordDraftsLoaded.delete(fullSessionId);
     if (!removingHost) void this.drafts.discard(fullSessionId);
+    this.dropSessionBlobs(`${fullSessionId}:`);
     this.sessionIssues.delete(fullSessionId);
     if (fullSessionId === this.activeSessionId) {
       this.activeDraft.text = '';
@@ -18504,7 +18507,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.shareArtifactTitles();
     this.sessionViewers = recordDropPrefix(this.sessionViewers, hostId + '/');
     this.appIssues = recordDropKey(this.appIssues, hostId);
-    this.sessionBlobsByKey = recordDropPrefix(this.sessionBlobsByKey, hostId + '/');
+    this.dropSessionBlobs(hostId + '/');
     this.mutedSessionsByHost = recordDropKey(this.mutedSessionsByHost, hostId);
     this.attentionEventHosts.delete(hostId);
     this.gitStatusByKey = recordDropPrefix(this.gitStatusByKey, hostId + '\n');
@@ -18692,8 +18695,26 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   // ==================================================================  // HM-6 Wire Protocol (image-refs / tool-digests) & Host Admin Suite Methods
   // ==================================================================
+  private dropSessionBlobs(prefix: string): void {
+    this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+    this.sessionBlobInFlight.forEach((_: Promise<string>, key: string): void => {
+      if (key.startsWith(prefix)) this.sessionBlobInFlight.delete(key);
+    });
+    const result = this.sessionBlobCache.dropPrefix(prefix);
+    if (result.changed) {
+      this.sessionBlobsByKey = result.snapshot;
+      this.sessionBlobsRevision++;
+    }
+  }
+
   sessionBlobUrl(fullSessionId: string, hash: string): string | undefined {
-    return this.sessionBlobsByKey[`${fullSessionId}:${hash}`];
+    const key = `${fullSessionId}:${hash}`;
+    const url = this.sessionBlobsByKey[key];
+    if (url !== undefined) {
+      this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+      this.sessionBlobCache.touch(key);
+    }
+    return url;
   }
 
   /** One read at a time for each picture, whoever asks for it meanwhile. */
@@ -18701,17 +18722,27 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (hash.length === 0) return Promise.resolve('');
     const key = `${fullSessionId}:${hash}`;
     const existing = this.sessionBlobsByKey[key];
-    if (existing !== undefined && existing.length > 0) return Promise.resolve(existing);
+    if (existing !== undefined && existing.length > 0) {
+      this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+      this.sessionBlobCache.touch(key);
+      return Promise.resolve(existing);
+    }
     const underWay = this.sessionBlobInFlight.get(key);
     if (underWay !== undefined) return underWay;
-    const reading = this.readSessionBlob(fullSessionId, hash).then((url: string): string => {
-      if (url.length > 0) {
-        this.sessionBlobsByKey = recordSet(this.sessionBlobsByKey, key, url);
+    let reading: Promise<string> | undefined = undefined;
+    reading = this.readSessionBlob(fullSessionId, hash).then((url: string): string => {
+      if (url.length > 0 && reading !== undefined && this.sessionBlobInFlight.get(key) === reading) {
+        this.sessionBlobCache.syncExternal(this.sessionBlobsByKey);
+        const protectedPrefix = this.activeSessionId !== null && this.activeSessionId.length > 0
+          ? `${this.activeSessionId}:` : undefined;
+        this.sessionBlobsByKey = this.sessionBlobCache.set(key, url, protectedPrefix);
         this.sessionBlobsRevision++;
       }
       return url;
     }).catch((): string => '').finally((): void => {
-      this.sessionBlobInFlight.delete(key);
+      if (reading !== undefined && this.sessionBlobInFlight.get(key) === reading) {
+        this.sessionBlobInFlight.delete(key);
+      }
     });
     this.sessionBlobInFlight.set(key, reading);
     return reading;
