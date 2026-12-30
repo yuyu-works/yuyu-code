@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 import { contrastRatio, parseColor } from '../../../../../tools/lint/contrast.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { formatAppActionFailure } from '../main/ets/state/ActionFeedback.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
@@ -84,7 +84,13 @@ async function paired(status = READY, system = {}) {
     ...batchUpdates, tabComputers, ...system, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
   const mac = { store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [] };
   const answers = {
-    'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
+    'plugins.setSecret': ({ key, value }) => {
+      mac.plugin = {
+        ...mac.plugin, updatedAt: (mac.plugin.updatedAt ?? 0) + 1, secretsSet: value === null ? [] : [key],
+      };
+      return mac.plugin;
+    },
+    'plugins.list': () => ({ plugins: [mac.plugin] }), 'sharing.status': () => sharing, 'updates.status': () => status,
     'sharing.refresh': () => sharing, 'sharing.remove': () => ({ ...sharing, cloudflare: null }),
     'sharing.unpublish': () => ({ status: { ...sharing, published: [] } }),
     'sharing.openLink': () => ({ url: 'https://example.com/once' }),
@@ -92,13 +98,14 @@ async function paired(status = READY, system = {}) {
   };
   const client = new HostSessions('h1', 'Mac', async (raw) => {
     const { id, method, params } = JSON.parse(raw);
+    if (method === 'plugins.setSecret' || method === 'plugins.setSetting') mac.setting = params;
     if (method === 'plugins.applyUpdate') mac.applied.push(params);
     if (method === 'updates.confirm') mac.answered.push(params);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     if (mac.refuse === undefined || method === 'plugins.list') {
       const answer = answers[method] ?? (method.startsWith('updates.') ? () => mac.updateReply ?? status : () => plugin);
-      return reply({ type: 'response', result: answer() });
+      return reply({ type: 'response', result: answer(params) });
     }
     if (mac.refuse.failed !== undefined) return reply({ type: 'response', result: mac.refuse });
     return reply({ type: 'error', error: mac.refuse });
@@ -188,6 +195,66 @@ async function plugins(mac) {
   page.secretDrafts = { 'p1:token': 'abc' };
   return page;
 }
+
+async function marketplace(mac) {
+  mac.plugin = { ...plugin, secretsSet: ['token'], contents: { ...plugin.contents,
+    settings: [...plugin.contents.settings, { key: 'visible', type: 'boolean', title: 'Visible' }] } };
+  const strings = load('theme/MarketplaceStrings.ets', parts);
+  const { MarketplacePluginPage } = load('pages/MarketplacePluginPage.ets', { ...parts, ...strings });
+  const page = await show(MarketplacePluginPage, mac);
+  page.pluginId = plugin.id;
+  mac.store.showToast = message => told.push(message);
+  mac.asked.length = 0;
+  return page;
+}
+
+test('marketplace settings keep a saved secret until Clear is pressed', async () => {
+  const mac = await paired();
+  const page = await marketplace(mac);
+  await press(page, copy.save);
+  all(page, 'TextInput')[0].onChange[0]('   ');
+  await press(page, copy.save);
+  assert.deepEqual([mac.asked, told, mac.plugin.secretsSet], [[], [], ['token']]);
+  await press(page, copy.agentClearApiKey);
+  assert.deepEqual(mac.setting, { pluginId: 'p1', key: 'token', value: null });
+  assert.deepEqual(mac.plugin.secretsSet, []);
+  assert.deepEqual(told, [copy.done]);
+  assert.ok(!controls(page).some(c => c.label === copy.agentClearApiKey));
+  all(page, 'TextInput')[0].onChange[0]('  replacement  ');
+  await press(page, copy.save);
+  assert.deepEqual(mac.setting, { pluginId: 'p1', key: 'token', value: 'replacement' });
+  assert.equal(page.secretDrafts.token, '');
+  assert.ok(controls(page).some(c => c.label === copy.agentClearApiKey));
+  assert.doesNotMatch(told.join(), /replacement/);
+});
+
+test('marketplace settings roll back a refused switch and explain every refused write', async () => {
+  const mac = await paired();
+  const page = await marketplace(mac);
+  mac.refuse = ERROR;
+  const toggle = mountedComponent(page, parts.HostSwitch);
+  assert.ok(toggle);
+  all(toggle, 'Toggle')[0].onChange[0](true);
+  assert.equal(toggle.shown, true);
+  await settled();
+  assert.equal(toggle.shown, false);
+  assert.deepEqual(mac.setting, { pluginId: 'p1', key: 'visible', value: true });
+  assert.deepEqual(told.splice(0), [REASON]);
+  all(page, 'TextInput')[0].onChange[0]('replacement');
+  for (const [label, at, key, value] of [
+    ['Large', 0, 'size', 'large'], [copy.save, 1, 'name', 'Ann'],
+    [copy.save, 0, 'token', 'replacement'], [copy.agentClearApiKey, 0, 'token', null],
+  ]) {
+    await press(page, label, at);
+    assert.deepEqual(mac.setting, { pluginId: 'p1', key, value });
+    assert.deepEqual(told.splice(0), [REASON]);
+  }
+  mac.refuse = { code: 'internal', message: 'Rejected replacement' };
+  await press(page, copy.save);
+  assert.deepEqual(told, ['Rejected ••••']);
+  assert.equal(page.secretDrafts.token, 'replacement');
+  assert.deepEqual(mac.plugin.secretsSet, ['token']);
+});
 
 test('a first plugin script needs computer review on both pages with or without a token', async () => {
   const mac = await paired();

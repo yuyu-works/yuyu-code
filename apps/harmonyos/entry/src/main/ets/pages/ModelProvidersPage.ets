@@ -39,7 +39,6 @@ import {
   removeProviderNow,
   saveProviderEdit,
   saveProviderKey,
-  saveProviderKeyConfirmed,
   saveProviderSync,
   settingEdit,
   syncGoneModels,
@@ -601,18 +600,6 @@ export struct ModelProvidersPage {
     this.savingDetail = true;
     if (await this.change(p, (): Promise<ProviderSaveOutcome> => saveProviderKey(this.rpc(), p.id, key))) {
       if (this.selectedId === p.id && this.apiKeyDraft.trim() === key) this.apiKeyDraft = '';
-      this.store.showToast(providersThemesStrings(this.lang).providersKeySet, '', undefined, 'check');
-    }
-    this.savingDetail = false;
-  }
-
-  private async useSavedKey(p: HostModelProvider): Promise<void> {
-    if (this.savingDetail) return;
-    this.savingDetail = true;
-    // The addresses on the page now, not the ones the computer may have when the request goes out.
-    const shown = p.endpoints;
-    if (await this.change(p, (): Promise<ProviderSaveOutcome> => saveProviderKeyConfirmed(this.rpc(), p.id, shown))) {
-      if (this.selectedId === p.id) this.testResult = null;
       this.store.showToast(providersThemesStrings(this.lang).providersKeySet, '', undefined, 'check');
     }
     this.savingDetail = false;
@@ -1372,17 +1359,6 @@ export struct ModelProvidersPage {
                   .wordBreak(WordBreak.BREAK_ALL)
                   .width('100%')
               }, (url: string) => url)
-              if (this.detail().keyHeld !== true) {
-                Button(providersThemesStrings(this.lang).providersKeyUseSaved)
-                  .width('100%')
-                  .constraintSize({ minHeight: 38 })
-                  .borderRadius(10)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor(this.palette.control)
-                  .backgroundColor(this.palette.card)
-                  .enabled(!this.savingDetail)
-                  .onClick(() => { void this.useSavedKey(this.detail()); })
-              }
             }
             .width('100%')
             .padding(12)
