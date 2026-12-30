@@ -151,47 +151,42 @@ export function sendOnce<T>(options: {
   const pending = nextSend(before, { scope, message, options: '' }, randomId)
   const onArrived = new Set<() => void>()
   if (options.onArrived) onArrived.add(options.onArrived)
-  let promise: Promise<T>
-  try {
-    promise = Promise.resolve(send(pending.requestId, pending === before))
-  } catch (error) {
-    promise = Promise.reject(error)
-  }
   const entry: InFlightSend = {
     promise: undefined as unknown as Promise<unknown>,
     onArrived,
   }
-  const run = promise
-    .then(
-      (result) => {
+  inFlight.set(key, entry)
+  const run = (async (): Promise<T> => {
+    try {
+      const result = await send(pending.requestId, pending === before)
+      if (kept.get(key) === pending) kept.delete(key)
+      return result
+    } catch (error) {
+      if (!mayHaveArrived(error)) {
         if (kept.get(key) === pending) kept.delete(key)
-        return result
-      },
-      (error: unknown) => {
-        if (!mayHaveArrived(error)) {
-          if (kept.get(key) === pending) kept.delete(key)
-          throw error
-        }
-        if (kept.get(key) !== pending) {
-          kept.set(key, pending)
-          if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!)
-          void askWhetherSent(hostId, pending, () => kept.get(key) === pending).then((arrived) => {
-            if (!arrived) return
-            kept.delete(key)
-            for (const notify of onArrived) notify()
-          })
-        }
         throw error
-      },
-    )
-    .finally(() => {
+      }
+      if (kept.get(key) !== pending) {
+        kept.set(key, pending)
+        if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!)
+        void askWhetherSent(hostId, pending, () => kept.get(key) === pending).then((arrived) => {
+          if (!arrived) return
+          kept.delete(key)
+          for (const notify of onArrived) notify()
+        })
+      }
+      throw error
+    } finally {
       if (inFlight.get(key) === entry) {
         inFlight.delete(key)
         notifyInFlight()
       }
-    })
+    }
+  })()
   entry.promise = run
-  inFlight.set(key, entry)
-  notifyInFlight()
+  // Mark rejections observed so a fire-and-forget caller cannot trigger unhandledRejection while
+  // callers awaiting `run` still receive the original rejection on the same microtask turn.
+  void run.catch(() => {})
+  if (inFlight.get(key) === entry) notifyInFlight()
   return run
 }
