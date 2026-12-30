@@ -389,20 +389,46 @@ private struct CommandLine<Title: View, Status: View>: View {
   @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
-    let large = typeSize.isAccessibilitySize
     let layout =
-      large
+      typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-      : AnyLayout(HStackLayout(spacing: 8))
+      : AnyLayout(CommandRowLayout())
     layout {
       title.frame(maxWidth: .infinity, alignment: .leading)
-      if large {
-        status
-      } else {
-        status.containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.40 }
-      }
+      status
     }
     .lineLimit(1)
+  }
+}
+
+/// Short statuses take their natural width. Only a long one needs a limit, measured
+/// against the space left inside this row after its padding and state icon.
+private struct CommandRowLayout: Layout {
+  private let gap: CGFloat = 8
+
+  private func offers(_ subviews: Subviews, width: CGFloat) -> (title: ProposedViewSize, status: ProposedViewSize) {
+    let ideal = subviews[1].sizeThatFits(.unspecified).width
+    let limit = width * 0.4
+    let status = ideal <= limit ? ProposedViewSize.unspecified : ProposedViewSize(width: limit, height: nil)
+    let remaining = max(0, width - gap - subviews[1].sizeThatFits(status).width)
+    return (ProposedViewSize(width: remaining, height: nil), status)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard subviews.count == 2 else { return .zero }
+    let width =
+      GeometrySafety.proposalWidth(proposal.width)
+      ?? subviews.reduce(gap) { $0 + $1.sizeThatFits(.unspecified).width }
+    let offers = offers(subviews, width: width)
+    let height = max(subviews[0].sizeThatFits(offers.title).height, subviews[1].sizeThatFits(offers.status).height)
+    return CGSize(width: width, height: height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 2 else { return }
+    let offers = offers(subviews, width: bounds.width)
+    subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: offers.title)
+    subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: offers.status)
   }
 }
 

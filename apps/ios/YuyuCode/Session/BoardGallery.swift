@@ -48,6 +48,10 @@
           "reason", "make preview", "failed", 120_000,
           "The preview server could not start because the requested port was already in use by another application."),
         command(
+          "archive", "tar -czf build/journal-preview.tar.gz --exclude node_modules Sources Resources Tests",
+          "completed", 160_000),
+        command("gemini", "npm test", "failed", 200_000, "Command exited with code 1."),
+        command(
           "done", "swift build", "completed", 240_000, "Background command \"swift build\" completed (exit code 0)"),
         command("stop", "npm run watch", "stopped", 300_000),
       ]

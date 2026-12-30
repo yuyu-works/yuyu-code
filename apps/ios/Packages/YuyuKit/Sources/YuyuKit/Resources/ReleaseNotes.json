@@ -5,7 +5,7 @@
     "date": "2026-12-31",
     "en": [
       "Background tasks no longer run off the screen when a command has failed",
-      "A failed command shows its exit code instead of a long English sentence"
+      "A failed command shows its exit code instead of a long sentence"
     ],
     "zh": [
       "有后台命令失败时，后台任务页不再被挤到屏幕外",
