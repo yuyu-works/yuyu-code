@@ -9,6 +9,7 @@ import { batchPlugin, marketBatchUpdates, skillUpdateParams } from '../main/ets/
 import { parseMarketWireEvent } from '../main/ets/state/McpProtocol.ts';
 import { parseTaskList } from '../main/ets/state/WorkflowProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuLibraryModel.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 
 const theme = { ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }), ...load('theme/Typography.ets') };
@@ -144,6 +145,27 @@ test('only the visible mode reads data and closing releases the listeners and di
   assert.equal(calls.length, count);
   close();
   assert.equal(events.size + connections.size + timers.size, 0);
+});
+
+test('installed MCP warnings and library notes relocalize the same check but preserve host messages', t => {
+  const { child } = show(t);
+  const { SearchMarketplace } = load('pages/SearchMarketplace.ets', { ...parts, yuyuUiCopy });
+  const market = Object.create(SearchMarketplace.struct.prototype);
+  const spec = { type: 'http', url: 'https://example.org/mcp' };
+  const check = { state: 'error', reason: 'http', status: 403 };
+  const summary = kit.buildInstalledSummary({
+    settings: { marketplace: { mcp: ['failed', 'custom'].map(id => ({ id, name: id, spec })) } },
+    mcpChecks: { failed: check, custom: check },
+    connections: { custom: { state: 'error', message: 'TLS handshake failed' } },
+  });
+  for (const [language, status] of [['en', 'example.org returned HTTP 403'], ['zh-CN', 'example.org 返回 HTTP 403']]) {
+    child.strings = market.strings = stringsFor(language);
+    for (const [id, expected] of [['failed', status], ['custom', 'TLS handshake failed']]) {
+      const item = summary.items.find(i => i.id === id);
+      assert.equal(market.attentionTagText(item), expected);
+      assert.equal(child.marketNote({ item }), expected);
+    }
+  }
 });
 
 test('batch choices agree with the installed page for revisions, holds, external and built-in items and Skills', () => {

@@ -5,6 +5,7 @@ import {
   MARKETPLACE_PRIMARY_SPACES,
   buildDiscoverSections,
   buildInstalledSummary,
+  marketplaceAttentionReason,
   mergeInstalledSources,
   classifyMarketplaceInstallMode,
   computeAvatarInitial,
@@ -2360,6 +2361,13 @@ export struct SearchMarketplace {
     return kind === 'tools_changed' || kind === 'update_needs_approval' || kind === 'needs_approval';
   }
 
+  private installedRowKey(item: MarketplaceInstalledItem): string {
+    const warning = item.kind === 'mcp' && item.status === 'error'
+      ? marketplaceAttentionReason(item, this.strings.language) : '';
+    return JSON.stringify([this.activeHostId, item.kind, item.id, item.name, item.version,
+      item.status, this.updateOnComputer(item), warning]);
+  }
+
   private attentionTagText(item: MarketplaceInstalledItem): string {
     const yc = yuyuUiCopy(this.strings.language);
     switch (item.attentionKind) {
@@ -2380,7 +2388,7 @@ export struct SearchMarketplace {
       case 'needs_approval': return yc.attentionNeedsApproval;
       default: break;
     }
-    const raw = item.attentionReason ?? item.statusDetail ?? '';
+    const raw = marketplaceAttentionReason(item, this.strings.language);
     return raw.length > 0 ? raw : this.installedStatusLabel(item);
   }
 
@@ -2677,7 +2685,7 @@ export struct SearchMarketplace {
                       }
                       this.NeedsAttentionRow(item);
                     },
-                    (item: MarketplaceInstalledItem): string => `prob-${this.activeHostId}-${item.kind}-${item.id}-${item.name}-${item.version}-${item.status}-${this.updateOnComputer(item)}`,
+                    (item: MarketplaceInstalledItem): string => 'prob-' + this.installedRowKey(item),
                   );
                 }
                 .width('100%')
@@ -2856,7 +2864,7 @@ export struct SearchMarketplace {
                           }
                           this.InstalledItemRow(item);
                         },
-                        (item: MarketplaceInstalledItem): string => `grp-${this.activeHostId}-${kind}-${item.id}-${item.name}-${item.version}-${item.status}-${this.updateOnComputer(item)}`,
+                        (item: MarketplaceInstalledItem): string => 'grp-' + this.installedRowKey(item),
                       );
                       if (kind === 'mcp' && this.showBuiltInTools(this.installedCategory)) {
                         if (this.installedItemsOfKind(kind).length > 0) {
