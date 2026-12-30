@@ -792,7 +792,7 @@ test('the app lock stops new host changes and allows background reads', async t 
     'fs.write', 'fs.mkdir', 'fs.rename', 'fs.delete', 'git.push', 'git.commitChanges', 'providers.setKey',
     'sshVault.setEnabled', 'sshVault.importServers', 'sshVault.upsertServer', 'sshVault.deleteServers',
     'sshVault.trustHostKeys', 'sshVault.upsertCredential', 'sshVault.deleteCredential',
-    'updates.download', 'updates.restart', 'sessions.prompt', 'sessions.queue', 'terminals.input',
+    'updates.download', 'updates.downloadOnly', 'updates.restart', 'sessions.prompt', 'sessions.queue', 'terminals.input',
   ]) {
     await assert.rejects(client.call(client.wire.request(method)), HostRequestNotStarted, method);
     assert.equal(client.isAwaited, false, method);

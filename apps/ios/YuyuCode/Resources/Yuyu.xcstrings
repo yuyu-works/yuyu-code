@@ -24398,6 +24398,23 @@
           }
         }
       }
+    },
+    "Doesn't support download only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Doesn't support download only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持仅下载"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

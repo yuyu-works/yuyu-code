@@ -115,7 +115,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'terminals.create', 'terminals.handBack', 'terminals.input', 'terminals.kill', 'terminals.rename',
   'terminals.resize', 'terminals.restart', 'terminals.revokeAccess', 'terminals.takeOver',
   'themes.add', 'themes.installMarketplace', 'themes.remove', 'themes.replace',
-  'updates.cancel', 'updates.confirm', 'updates.dismiss', 'updates.download', 'updates.restart',
+  'updates.cancel', 'updates.confirm', 'updates.dismiss', 'updates.download', 'updates.downloadOnly', 'updates.restart',
   'usage.clearRecord', 'usage.reimport', 'usage.sync',
   'workflows.add', 'workflows.answerSuggestion', 'workflows.approve', 'workflows.keepMine', 'workflows.pin',
   'workflows.remove', 'workflows.setEnabled', 'workflows.setSettings', 'workflows.undoApprove', 'workflows.update',

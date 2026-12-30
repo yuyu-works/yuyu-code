@@ -1556,6 +1556,8 @@ public struct HostDetails: Codable, Hashable, Sendable {
   public var updates: Bool
   /// 支持完整的远程更新生命周期状态与时机确认协议（`updates.confirm`）；旧版主机缺省。
   public var remoteUpdateFlow: Bool?
+  /// Only an explicit true permits `updates.downloadOnly`; older hosts omit it and `updates.download` may install.
+  public var remoteDownloadOnly: Bool?
   /// Turning remote access off, which the desktop app allows and the daemon does not.
   public var remoteSwitch: Bool
   /// Resetting remote access to a new identity.
@@ -1592,6 +1594,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
 
   public init(
     name: String, version: String, system: String, sharing: Bool, updates: Bool, remoteUpdateFlow: Bool? = nil,
+    remoteDownloadOnly: Bool? = nil,
     remoteSwitch: Bool, remoteReset: Bool, ownRelay: Bool? = nil, dualRelay: Bool? = nil,
     multiRelay: Bool? = nil, relayMeasure: Bool? = nil, drives: Bool? = nil, computerUse: Bool? = nil,
     logsPath: String? = nil, diagnostics: Bool? = nil, remoteDataControl: Bool? = nil,
@@ -1603,6 +1606,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     self.sharing = sharing
     self.updates = updates
     self.remoteUpdateFlow = remoteUpdateFlow
+    self.remoteDownloadOnly = remoteDownloadOnly
     self.remoteSwitch = remoteSwitch
     self.remoteReset = remoteReset
     self.ownRelay = ownRelay
@@ -1621,7 +1625,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case name, version, system, sharing, updates, remoteUpdateFlow, remoteSwitch, remoteReset
+    case name, version, system, sharing, updates, remoteUpdateFlow, remoteDownloadOnly, remoteSwitch, remoteReset
     case ownRelay, dualRelay, multiRelay, relayMeasure, drives, computerUse, logsPath, diagnostics
     case remoteDataControl, configSync, sshVault, storage, sessionImportV2
   }
@@ -1634,6 +1638,7 @@ public struct HostDetails: Codable, Hashable, Sendable {
     sharing = try c.decodeIfPresent(Bool.self, forKey: .sharing) ?? false
     updates = try c.decodeIfPresent(Bool.self, forKey: .updates) ?? false
     remoteUpdateFlow = try c.decodeIfPresent(Bool.self, forKey: .remoteUpdateFlow)
+    remoteDownloadOnly = try c.decodeIfPresent(Bool.self, forKey: .remoteDownloadOnly)
     remoteSwitch = try c.decodeIfPresent(Bool.self, forKey: .remoteSwitch) ?? false
     remoteReset = try c.decodeIfPresent(Bool.self, forKey: .remoteReset) ?? false
     ownRelay = try c.decodeIfPresent(Bool.self, forKey: .ownRelay)

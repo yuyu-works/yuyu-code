@@ -1,5 +1,5 @@
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
-import { supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
+import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -28,7 +28,7 @@ const { LIGHT_PALETTE, DARK_PALETTE, resolveProtectedPalette } = load('theme/Pal
 const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
-const parts = { ...kit, YuyuOverviewShell() {}, ...load('theme/PullColors.ets'), supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, YuyuOverviewShell() {}, ...load('theme/PullColors.ets'), downloadOnlyUnsupportedText, supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };

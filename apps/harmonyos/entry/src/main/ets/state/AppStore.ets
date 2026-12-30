@@ -370,6 +370,7 @@ import {
   SessionBlobCache,
   SharingStatus,
   SubmittedReport,
+  effectiveUpdatePhase,
   summarizeFleetUpdates,
   trackerApplyStatus,
   trackerBeginAction,
@@ -14852,6 +14853,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (update.hostDetails !== undefined) {
       this.hostDetailsByHost = recordSet(this.hostDetailsByHost, hostId, update.hostDetails);
       this.hostAdminRevision++;
+      this.hostUpdatesRevision++;
     }
     if (update.hostSettings !== undefined) {
       this.failedSettings.delete(hostId);
@@ -19923,6 +19925,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         currentVersion: h.version,
         isConnected: this.hostOnline(h.id),
         supportsUpdates: this.hostUpdateSupportedByHost[h.id],
+        supportsDownloadOnly: this.hostDetailsByHost[h.id]?.remoteDownloadOnly === true,
         tracker: this.hostUpdateTrackersByHost[h.id] ?? emptyHostUpdateTracker(),
         runningSessions,
         localError: this.hostUpdateErrorByHost[h.id],
@@ -19930,7 +19933,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         batchSkipped: this.fleetSkippedHosts[h.id] === true,
       });
     }
-    const summary = summarizeFleetUpdates(inputs, this.fleetCheckingAll, Date.now());
+    const summary = summarizeFleetUpdates(inputs, this.fleetCheckingAll, Date.now(), this.fleetStrategy);
     for (let i = 0; i < summary.primaryHosts.length; i++) {
       const item = summary.primaryHosts[i];
       if (item.canTrigger && this.hostUpdateBusy(item.id)) {
@@ -19944,6 +19947,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   setFleetUpdateStrategy(strategy: FleetUpdateStrategy): void {
     this.fleetStrategy = strategy;
     this.hostUpdatesRevision++;
+    if (strategy === 'downloadOnly') this.refreshFleetHostDetails();
+  }
+
+  refreshFleetHostDetails(): void {
+    const hosts = tabComputers(this.hosts);
+    for (let i = 0; i < hosts.length; i++) {
+      const h = hosts[i];
+      if (!this.hostOnline(h.id)) continue;
+      const client = this.clients.get(h.id);
+      if (client === undefined) continue;
+      const current = this.hostUpdateReader(h.id, client);
+      void client.call(client.wire.hostInfo(), undefined, current).catch((): void => {});
+    }
   }
 
   setFleetHostSkipped(hostId: string, skipped: boolean): void {
@@ -19982,6 +19998,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     request: (client: HostSessions) => LiveSessionRequest,
     current?: () => boolean,
     batch?: UpdateBatchItem,
+    ignoreActiveConflict: boolean = false,
   ): Promise<void> {
     if (current && !current()) return;
     const active = this.beginHostUpdate(hostId);
@@ -20009,6 +20026,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!active()) return;
       if (batch && this.fleetInBatchHosts.get(hostId) === batch) this.fleetInBatchHosts.delete(hostId);
       const err = caught as Error;
+      if (ignoreActiveConflict && err instanceof HostCallError && err.code === 'conflict' && (!current || current())) {
+        const client = this.clients.get(hostId);
+        if (client !== undefined) {
+          try {
+            const reader = this.hostUpdateReader(hostId, client);
+            const latest = await client.call(client.wire.updatesStatus(), undefined,
+              (): boolean => active() && reader());
+            if (!active()) return;
+            if (latest.updateStatus !== undefined) {
+              const phase = effectiveUpdatePhase(latest.updateStatus);
+              if (phase === 'downloading' || phase === 'moving' || phase === 'accepted' || phase === 'ready' ||
+                phase === 'waiting_for_idle' || phase === 'awaiting_confirmation' ||
+                phase === 'awaiting_host_confirmation' || phase === 'restarting') {
+                this.applyHostUpdateStatus(hostId, latest.updateStatus);
+                return;
+              }
+            }
+          } catch {
+            if (!active()) return;
+          }
+        }
+      }
       const next = trackerFailAction(this.hostUpdateTrackersByHost[hostId] ?? emptyHostUpdateTracker());
       this.hostUpdateTrackersByHost = recordSet(this.hostUpdateTrackersByHost, hostId, next);
       this.hostUpdatesRevision++;
@@ -20048,15 +20087,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return (): boolean => epoch === this.updateForegroundEpoch && owner() && pairing === this.hostPairingKey(hostId);
   }
 
-  updateStart(hostId: string, action: 'download' | 'restart', batch?: UpdateBatchItem): () => Promise<void> {
+  updateStart(hostId: string, action: 'download' | 'downloadOnly' | 'restart', batch?: UpdateBatchItem): () => Promise<void> {
     const owner = batch?.current ?? this.updateOwner(hostId);
     const shown = this.hostUpdateTrackersByHost[hostId]?.status;
     // The offer only applies through the first write. The accepted request changes phase as it progresses.
-    const current = (): boolean => owner() && (!batch || supportedFleetStrategy(batch.strategy)) &&
-      canStartUpdate(shown, action) && sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
+    const current = (): boolean => owner() &&
+      (!batch || (supportedFleetStrategy(batch.strategy) &&
+        (batch.strategy !== 'downloadOnly' || action === 'downloadOnly'))) &&
+      canStartUpdate(shown, action, this.hostDetailsByHost[hostId]?.remoteDownloadOnly === true) &&
+      sameUpdateTarget(shown, this.hostUpdateTrackersByHost[hostId]?.status);
     if (action === 'restart') {
       return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'restarting' }, 'restart_update', true,
         (client: HostSessions): LiveSessionRequest => client.wire.updatesRestart(), current, batch);
+    }
+    if (action === 'downloadOnly') {
+      return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'downloading' }, 'download_update', false,
+        (client: HostSessions): LiveSessionRequest => client.wire.updatesDownloadOnly(), current, batch, true);
     }
     return (): Promise<void> => this.runHostUpdate(hostId, { kind: 'downloading' }, 'download_update', false,
       (client: HostSessions): LiveSessionRequest => client.wire.updatesDownload(), current, batch);
@@ -20092,8 +20138,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (client: HostSessions): LiveSessionRequest => client.wire.updatesConfirm(requestId, action), current);
   }
 
-  updateAction(hostId: string, action: 'download' | 'restart' | UpdateConfirmationAction): () => Promise<void> {
-    if (action === 'download' || action === 'restart') return this.updateStart(hostId, action);
+  updateAction(hostId: string, action: 'download' | 'downloadOnly' | 'restart' | UpdateConfirmationAction): () => Promise<void> {
+    if (action === 'download' || action === 'downloadOnly' || action === 'restart') {
+      return this.updateStart(hostId, action);
+    }
     const shown = this.hostUpdateTrackersByHost[hostId]?.status;
     if (action !== 'cancel' || shown?.confirmation) return this.updateAnswer(hostId, action);
 
@@ -20186,6 +20234,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!supportedFleetStrategy(this.fleetStrategy)) return items;
     for (const host of this.fleetUpdateSummary().primaryHosts) {
       if (!host.canTrigger || !this.clients.has(host.id)) continue;
+      if (this.fleetStrategy === 'downloadOnly') {
+        if (host.phase !== 'available' && host.phase !== 'failed') continue;
+        if (this.hostDetailsByHost[host.id]?.remoteDownloadOnly !== true) continue;
+        items.push({
+          hostId: host.id, action: 'downloadOnly',
+          version: host.targetVersion ?? '', device: this.deviceIdForHost(host.id), strategy: this.fleetStrategy,
+          current: this.updateOwner(host.id),
+        });
+        continue;
+      }
       if (host.phase !== 'ready' && host.phase !== 'available' && host.phase !== 'failed') continue;
       items.push({
         hostId: host.id, action: host.phase === 'ready' ? 'restart' : 'download',

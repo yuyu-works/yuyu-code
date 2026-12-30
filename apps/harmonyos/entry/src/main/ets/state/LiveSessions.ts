@@ -4560,6 +4560,7 @@ export class LiveSessions {
   hostRunningWork(): LiveSessionRequest { return this.request('updates.runningWork', null); }
   updatesCheck(): LiveSessionRequest { return this.request('updates.check', null); }
   updatesDownload(): LiveSessionRequest { return this.request('updates.download', null); }
+  updatesDownloadOnly(): LiveSessionRequest { return this.request('updates.downloadOnly', null); }
   updatesConfirm(requestId: string, action: UpdateConfirmationAction): LiveSessionRequest {
     return this.request('updates.confirm', { requestId: identifier(requestId), action });
   }
@@ -5683,7 +5684,8 @@ export class LiveSessions {
         : {};
     }
     if (request.method === 'updates.status' || request.method === 'updates.check' ||
-      request.method === 'updates.download' || request.method === 'updates.confirm' ||
+      request.method === 'updates.download' || request.method === 'updates.downloadOnly' ||
+      request.method === 'updates.confirm' ||
       request.method === 'updates.restart' || request.method === 'updates.cancel' ||
       request.method === 'updates.dismiss') {
       return result !== null && result !== undefined && typeof result === 'object'
