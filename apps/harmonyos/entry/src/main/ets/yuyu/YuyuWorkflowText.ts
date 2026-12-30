@@ -343,6 +343,7 @@ export interface WorkflowVersionCopy {
   tabChanges: string;
   tabFullNew: string;
   unreadable: string;
+  incomplete: string;
   promptChanged: string;
   replacesEdits: string;
   mayReplaceEdits: string;
@@ -379,6 +380,7 @@ const EN_VERSION_COPY: WorkflowVersionCopy = {
   tabChanges: 'Changes',
   tabFullNew: 'Full new file',
   unreadable: 'The new version can’t be read. Check for updates again to fetch it.',
+  incomplete: 'This change includes details that can’t be fully shown on this phone. Review it on your computer.',
   promptChanged: 'Prompts changed',
   replacesEdits: 'You edited this workflow. Approving replaces your changes.',
   mayReplaceEdits: 'If you edited this workflow, approving replaces your changes.',
@@ -415,6 +417,7 @@ const ZH_VERSION_COPY: WorkflowVersionCopy = {
   tabChanges: '变更对比',
   tabFullNew: '新版全文',
   unreadable: '新版本读不出来。再检查一次更新，重新下载它。',
+  incomplete: '这项改动包含手机上显示不全的内容，请到电脑上查看。',
   promptChanged: '提示词改了',
   replacesEdits: '你改过这个工作流，批准会替换你的修改。',
   mayReplaceEdits: '如果你改过这个工作流，批准会替换你的修改。',

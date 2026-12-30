@@ -309,6 +309,13 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/model/WorkflowTypes.kt": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Staged workflow completeness validation only; never displayed."
+    },
     "apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/model/WorkflowVersionReview.kt": {
       "reads": {
         "tools.mcp": 6,
@@ -543,8 +550,8 @@
     },
     "apps/harmonyos/entry/src/main/ets/state/WorkflowProtocol.ts": {
       "reads": {
-        "tools.mcp": 1,
-        "tools.skills": 1
+        "tools.mcp": 2,
+        "tools.skills": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -633,8 +640,8 @@
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/WorkflowVersionReview.ts": {
       "reads": {
-        "tools.mcp": 10,
-        "tools.skills": 10
+        "tools.mcp": 12,
+        "tools.skills": 12
       },
       "reason": "Diff comparison only; displayed names pass through displayWorkflowServerName and displayWorkflowSkillName (YuyuBrand.ts)."
     },
@@ -728,6 +735,13 @@
         ".toolTitle": 1
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/WorkflowTypes.swift": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Staged workflow completeness validation only; never displayed."
     },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/WorkflowVersionReview.swift": {
       "reads": {

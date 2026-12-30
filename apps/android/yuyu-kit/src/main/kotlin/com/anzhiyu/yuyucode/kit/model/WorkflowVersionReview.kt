@@ -117,8 +117,10 @@ data class WorkflowVersionDiff(
             if (current.maxRounds != next.maxRounds) metaChanged.add("max_rounds")
             if (current.maxDurationMinutes != next.maxDurationMinutes) metaChanged.add("max_duration_minutes")
 
-            val prevById = current.steps.associateBy { it.id }
-            val nextById = next.steps.associateBy { it.id }
+            val prevById = LinkedHashMap<String, WorkflowStep>(current.steps.size)
+            for (step in current.steps) prevById.putIfAbsent(step.id, step)
+            val nextById = LinkedHashMap<String, WorkflowStep>(next.steps.size)
+            for (step in next.steps) nextById.putIfAbsent(step.id, step)
 
             val stepsAdded = ArrayList<AddedStep>()
             val stepsModified = ArrayList<ModifiedStep>()
@@ -143,8 +145,9 @@ data class WorkflowVersionDiff(
             }
 
             val stepsRemoved = ArrayList<RemovedStep>()
+            val seenRemovedIds = HashSet<String>()
             for (oldStep in current.steps) {
-                if (oldStep.id !in nextById) {
+                if (oldStep.id !in nextById && seenRemovedIds.add(oldStep.id)) {
                     stepsRemoved.add(
                         RemovedStep(
                             id = oldStep.id,
@@ -275,6 +278,7 @@ object WorkflowVersionReviewPolicy {
         val matchedPending: PendingWorkflowRead?,
         val changedWhileOpening: Boolean,
         val unreadable: Boolean,
+        val incomplete: Boolean = false,
         val problems: List<WorkflowProblem>,
         val choosesVersion: Boolean,
         val canApprove: Boolean,
@@ -347,22 +351,26 @@ object WorkflowVersionReviewPolicy {
 
         val changedWhileOpening = expectedHash.isNotEmpty() && readPending.hash != expectedHash
         val chooses = readPending.choosesVersion
+        val stagedWorkflow = readPending.workflow
+        val incomplete = readPending.unreadablePayload ||
+            (stagedWorkflow != null && !PendingWorkflowRead.isCompleteWorkflow(stagedWorkflow))
         val missingBaseline = file.entry.workflow == null && !chooses
         val missingActiveText = file.entry.workflow != null && file.text == null
-        val unreadable = readPending.workflow == null ||
-            readPending.unreadablePayload ||
+        val unreadable = stagedWorkflow == null ||
+            incomplete ||
             readPending.text.isEmpty() ||
             missingBaseline ||
             missingActiveText
 
         val interactive = isOnline && !isBusy && !isPaused
         val canApprove = interactive && !unreadable && readPending.isApprovable
-        val canKeepMine = interactive && chooses
+        val canKeepMine = interactive && chooses && !unreadable
 
         return Decision(
             matchedPending = readPending,
             changedWhileOpening = changedWhileOpening,
             unreadable = unreadable,
+            incomplete = incomplete,
             problems = readPending.problems,
             choosesVersion = chooses,
             canApprove = canApprove,

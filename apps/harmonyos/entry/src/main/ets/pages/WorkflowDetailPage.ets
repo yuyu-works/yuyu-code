@@ -1830,7 +1830,9 @@ export struct WorkflowDetailPage {
                   Column({ space: 8 }) {
                     Row({ space: 8 }) {
                       YuyuIcon({ icon: 'alert-circle', iconSize: 15, tint: this.palette.danger });
-                      Text(workflowVersionCopy(this.lang).unreadable)
+                      Text(this.versionDecision().incomplete
+                        ? workflowVersionCopy(this.lang).incomplete
+                        : workflowVersionCopy(this.lang).unreadable)
                         .fontSize(12.5)
                         .lineHeight(18)
                         .fontColor(this.palette.danger)
@@ -1848,16 +1850,18 @@ export struct WorkflowDetailPage {
 
                 if (this.versionMatchedPending() !== undefined) {
                   if (this.yamlTab === 'changes') {
-                    if (this.entry() !== undefined) {
-                      Text(workflowPendingBannerBody(this.entry()!, this.versionMatchedPending()!, this.lang))
-                        .fontSize(12.5)
-                        .lineHeight(18)
-                        .fontColor(this.palette.ink2)
-                        .width('100%');
+                    if (!this.versionDecision().unreadable) {
+                      if (this.entry() !== undefined) {
+                        Text(workflowPendingBannerBody(this.entry()!, this.versionMatchedPending()!, this.lang))
+                          .fontSize(12.5)
+                          .lineHeight(18)
+                          .fontColor(this.palette.ink2)
+                          .width('100%');
+                      }
+                      this.VersionDiffSummary();
+                      this.VersionStepsSection();
+                      this.VersionLineDiff();
                     }
-                    this.VersionDiffSummary();
-                    this.VersionStepsSection();
-                    this.VersionLineDiff();
                   } else {
                     Text(this.versionMatchedPending()!.text)
                       .fontSize(12)

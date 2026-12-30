@@ -175,6 +175,7 @@ const TEXT = [
   ['You edited this workflow. Approving replaces your changes.', '你改过这个工作流，批准会替换你的修改。'],
   ['If you edited this workflow, approving replaces your changes.', '如果你改过这个工作流，批准会替换你的修改。'],
   ['The new version can’t be read. Check for updates again to fetch it.', '新版本读不出来。再检查一次更新，重新下载它。'],
+  ['This change includes details that can’t be fully shown on this phone. Review it on your computer.', '这项改动包含手机上显示不全的内容，请到电脑上查看。'],
   ['Approved the new version of %@', '已批准「%@」的新版本'],
   ['Your version was kept as a copy first.', '已先为你那一版保存了副本。'],
   ['Kept your version of %@', '「%@」保留了你的版本'],

@@ -92,6 +92,7 @@ export interface WorkflowVersionDecision {
   matchedPending?: PendingWorkflowRead;
   changedWhileOpening: boolean;
   unreadable: boolean;
+  incomplete: boolean;
   problems: WorkflowProblem[];
   choosesVersion: boolean;
   canApprove: boolean;
@@ -117,11 +118,42 @@ export function workflowEntryChoosesVersion(entry?: WorkflowEntry): boolean {
   return entry !== undefined && pendingVersionChoosesVersion(entry.pending);
 }
 
+const RECOGNIZED_STAGED_PERMISSIONS = new Set<string>(['read-only', 'ask', 'accept-edits', 'auto']);
+
+/** Model-level completeness check for a staged workflow (also catches direct construction). */
+export function isStagedWorkflowComplete(workflow: WorkflowDefinition): boolean {
+  if (workflow.steps.length === 0) return false;
+  const seenIds = new Set<string>();
+  const seenTrimmedIds = new Set<string>();
+  for (let i = 0; i < workflow.steps.length; i++) {
+    const step = workflow.steps[i];
+    const trimmedId = step.id.trim();
+    if (trimmedId.length === 0 || seenIds.has(step.id) || seenTrimmedIds.has(trimmedId)) return false;
+    seenIds.add(step.id);
+    seenTrimmedIds.add(trimmedId);
+    if (step.by !== 'agent' && step.by !== 'you') return false;
+    if (step.permission !== undefined && !RECOGNIZED_STAGED_PERMISSIONS.has(step.permission)) return false;
+    if (step.allowedPaths !== undefined) {
+      for (let j = 0; j < step.allowedPaths.length; j++) {
+        if (step.allowedPaths[j].trim().length === 0) return false;
+      }
+    }
+    for (let j = 0; j < step.tools.mcp.length; j++) {
+      if (step.tools.mcp[j].trim().length === 0) return false;
+    }
+    for (let j = 0; j < step.tools.skills.length; j++) {
+      if (step.tools.skills[j].trim().length === 0) return false;
+    }
+  }
+  return true;
+}
+
 export function pendingReadIsApprovable(pending?: PendingWorkflowRead): boolean {
   return pending !== undefined &&
     pending.hash.length > 0 &&
     pending.text.length > 0 &&
     pending.workflow !== undefined &&
+    isStagedWorkflowComplete(pending.workflow) &&
     pending.problems.length === 0 &&
     pending.unreadablePayload !== true;
 }
@@ -305,9 +337,13 @@ export function computeWorkflowVersionDiff(
   if (current.maxDurationMinutes !== next.maxDurationMinutes) metaChanged.push('max_duration_minutes');
 
   const prevById = new Map<string, WorkflowStep>();
-  for (let i = 0; i < current.steps.length; i++) prevById.set(current.steps[i].id, current.steps[i]);
+  for (let i = 0; i < current.steps.length; i++) {
+    if (!prevById.has(current.steps[i].id)) prevById.set(current.steps[i].id, current.steps[i]);
+  }
   const nextById = new Map<string, WorkflowStep>();
-  for (let i = 0; i < next.steps.length; i++) nextById.set(next.steps[i].id, next.steps[i]);
+  for (let i = 0; i < next.steps.length; i++) {
+    if (!nextById.has(next.steps[i].id)) nextById.set(next.steps[i].id, next.steps[i]);
+  }
 
   const stepsAdded: WorkflowAddedStep[] = [];
   const stepsModified: WorkflowModifiedStep[] = [];
@@ -334,9 +370,11 @@ export function computeWorkflowVersionDiff(
   }
 
   const stepsRemoved: WorkflowRemovedStep[] = [];
+  const seenRemovedIds = new Set<string>();
   for (let i = 0; i < current.steps.length; i++) {
     const oldStep = current.steps[i];
-    if (!nextById.has(oldStep.id)) {
+    if (!nextById.has(oldStep.id) && !seenRemovedIds.has(oldStep.id)) {
+      seenRemovedIds.add(oldStep.id);
       stepsRemoved.push({
         id: oldStep.id,
         name: oldStep.name,
@@ -428,6 +466,7 @@ export function evaluateWorkflowVersionReview(
     return {
       changedWhileOpening: false,
       unreadable: false,
+      incomplete: false,
       problems: [],
       choosesVersion: false,
       canApprove: false,
@@ -446,6 +485,7 @@ export function evaluateWorkflowVersionReview(
     return {
       changedWhileOpening: false,
       unreadable: true,
+      incomplete: false,
       problems: readPending?.problems ?? [],
       choosesVersion: false,
       canApprove: false,
@@ -455,23 +495,27 @@ export function evaluateWorkflowVersionReview(
 
   const changedWhileOpening = expectedHash.length > 0 && readPending.hash !== expectedHash;
   const chooses = pendingReadChoosesVersion(readPending);
+  const incomplete =
+    readPending.unreadablePayload === true ||
+    (readPending.workflow !== undefined && !isStagedWorkflowComplete(readPending.workflow));
   const missingBaseline = file.entry.workflow === undefined && !chooses;
   const missingActiveText = file.entry.workflow !== undefined && file.text === undefined;
   const unreadable =
     readPending.workflow === undefined ||
-    readPending.unreadablePayload === true ||
+    incomplete ||
     readPending.text.length === 0 ||
     missingBaseline ||
     missingActiveText;
 
   const interactive = isOnline && !isBusy && !isPaused;
   const canApprove = interactive && !unreadable && pendingReadIsApprovable(readPending);
-  const canKeepMine = interactive && chooses;
+  const canKeepMine = interactive && chooses && !unreadable;
 
   const out: WorkflowVersionDecision = {
     matchedPending: readPending,
     changedWhileOpening,
     unreadable,
+    incomplete,
     problems: readPending.problems,
     choosesVersion: chooses,
     canApprove,

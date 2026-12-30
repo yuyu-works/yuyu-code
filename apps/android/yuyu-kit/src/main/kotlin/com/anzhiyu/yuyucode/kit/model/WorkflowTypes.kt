@@ -614,7 +614,137 @@ data class PendingWorkflowRead(
 
     /** True only when the waiting file was read cleanly, parsed completely, and has no problems. */
     val isApprovable: Boolean
-        get() = hash.isNotEmpty() && text.isNotEmpty() && workflow != null && problems.isEmpty() && !unreadablePayload
+        get() = hash.isNotEmpty() &&
+            text.isNotEmpty() &&
+            workflow != null &&
+            isCompleteWorkflow(workflow) &&
+            problems.isEmpty() &&
+            !unreadablePayload
+
+    companion object {
+        private val recognizedPermissions = setOf("read-only", "ask", "accept-edits", "auto")
+        private val recognizedStepBys = setOf("agent", "you")
+        private val recognizedHandIns = setOf("document", "outcome", "note")
+        private val recognizedTaskEnds = setOf("done", "dropped")
+
+        private fun isJsonString(el: JsonElement?): Boolean = el is JsonPrimitive && el.isString
+
+        private fun isOptionalJsonString(el: JsonElement?): Boolean =
+            el == null || el is JsonNull || isJsonString(el)
+
+        private fun isStrictJsonBoolean(el: JsonElement?): Boolean =
+            el is JsonPrimitive && !el.isString && (el.content == "true" || el.content == "false")
+
+        private fun isOptionalStrictJsonBoolean(el: JsonElement?): Boolean =
+            el == null || el is JsonNull || isStrictJsonBoolean(el)
+
+        private fun isOptionalInt(el: JsonElement?, min: Int): Boolean = when (el) {
+            null, JsonNull -> true
+            is JsonPrimitive -> {
+                if (el.isString) false
+                else {
+                    val d = el.content.toDoubleOrNull()
+                    d != null && d.isFinite() && d >= min.toDouble() && d == kotlin.math.floor(d)
+                }
+            }
+            else -> false
+        }
+
+        private fun isNonEmptyJsonStringArray(el: JsonElement?): Boolean =
+            el is JsonArray && el.all { it is JsonPrimitive && it.isString && it.content.trim().isNotEmpty() }
+
+        /** Validates the raw JSON structure of a staged workflow so defaults never hide missing or bad fields. */
+        fun isValidRawWorkflow(el: JsonElement): Boolean {
+            val obj = el as? JsonObject ?: return false
+            if (!isJsonString(obj["name"])) return false
+            if (!isOptionalJsonString(obj["description"])) return false
+            val localesEl = obj["locales"]
+            if (localesEl != null && localesEl !is JsonNull && localesEl !is JsonObject) return false
+            if (!isOptionalInt(obj["format"], 1)) return false
+            if (!isOptionalInt(obj["sendBackLimit"], 1)) return false
+            if (!isOptionalInt(obj["parallel"], 1)) return false
+            if (!isOptionalInt(obj["maxRounds"], 1)) return false
+            if (!isOptionalInt(obj["maxDurationMinutes"], 1)) return false
+            val steps = obj["steps"] as? JsonArray ?: return false
+            if (steps.isEmpty()) return false
+
+            val seenIds = HashSet<String>()
+            val seenTrimmedIds = HashSet<String>()
+            for (item in steps) {
+                val step = item as? JsonObject ?: return false
+                val idPrim = step["id"] as? JsonPrimitive ?: return false
+                if (!idPrim.isString) return false
+                val rawId = idPrim.content
+                val trimmedId = rawId.trim()
+                if (trimmedId.isEmpty() || !seenIds.add(rawId) || !seenTrimmedIds.add(trimmedId)) return false
+                if (!isJsonString(step["name"])) return false
+                if (!isJsonString(step["prompt"])) return false
+                val byPrim = step["by"] as? JsonPrimitive ?: return false
+                if (!byPrim.isString || byPrim.content !in recognizedStepBys) return false
+                if (!isStrictJsonBoolean(step["youReview"])) return false
+                val handInEl = step["handIn"]
+                if (handInEl != null && handInEl !is JsonNull) {
+                    val handInPrim = handInEl as? JsonPrimitive ?: return false
+                    if (!handInPrim.isString || handInPrim.content !in recognizedHandIns) return false
+                }
+                val outcomes = step["outcomes"] as? JsonArray ?: return false
+                for (outcomeEl in outcomes) {
+                    val outcome = outcomeEl as? JsonObject ?: return false
+                    if (!isJsonString(outcome["name"])) return false
+                    val toEl = outcome["to"] as? JsonArray ?: return false
+                    if (!isNonEmptyJsonStringArray(toEl)) return false
+                    val endEl = outcome["end"]
+                    if (endEl != null && endEl !is JsonNull) {
+                        val endPrim = endEl as? JsonPrimitive ?: return false
+                        if (!endPrim.isString || endPrim.content !in recognizedTaskEnds) return false
+                    }
+                    if (!isOptionalInt(outcome["limit"], 1)) return false
+                }
+                val reviewOfEl = step["reviewOf"]
+                if (reviewOfEl != null && reviewOfEl !is JsonNull && !isNonEmptyJsonStringArray(reviewOfEl)) {
+                    return false
+                }
+                val toolsObj = step["tools"] as? JsonObject ?: return false
+                if (!isNonEmptyJsonStringArray(toolsObj["mcp"])) return false
+                if (!isNonEmptyJsonStringArray(toolsObj["skills"])) return false
+                val permissionEl = step["permission"]
+                if (permissionEl != null && permissionEl !is JsonNull) {
+                    val permPrim = permissionEl as? JsonPrimitive ?: return false
+                    if (!permPrim.isString || permPrim.content !in recognizedPermissions) return false
+                }
+                val allowedPathsEl = step["allowedPaths"]
+                if (allowedPathsEl != null && allowedPathsEl !is JsonNull && !isNonEmptyJsonStringArray(allowedPathsEl)) {
+                    return false
+                }
+                if (!isOptionalJsonString(step["host"])) return false
+                if (!isOptionalJsonString(step["project"])) return false
+                if (!isOptionalJsonString(step["role"])) return false
+                if (!isOptionalJsonString(step["mode"])) return false
+                if (!isOptionalJsonString(step["output"])) return false
+                if (!isOptionalStrictJsonBoolean(step["interactive"])) return false
+            }
+            return true
+        }
+
+        /** Model-level completeness check for a staged workflow (also catches direct construction). */
+        fun isCompleteWorkflow(workflow: Workflow): Boolean {
+            if (workflow.steps.isEmpty()) return false
+            val seenIds = HashSet<String>()
+            val seenTrimmedIds = HashSet<String>()
+            for (step in workflow.steps) {
+                val trimmedId = step.id.trim()
+                if (trimmedId.isEmpty() || !seenIds.add(step.id) || !seenTrimmedIds.add(trimmedId)) return false
+                if (step.by != StepBy.AGENT && step.by != StepBy.YOU) return false
+                val perm = step.permission
+                if (perm != null && perm !in recognizedPermissions) return false
+                val paths = step.allowedPaths
+                if (paths != null && paths.any { it.trim().isEmpty() }) return false
+                if (step.tools.mcp.any { it.trim().isEmpty() }) return false
+                if (step.tools.skills.any { it.trim().isEmpty() }) return false
+            }
+            return true
+        }
+    }
 }
 
 private object LenientPendingWorkflowReadSerializer : KSerializer<PendingWorkflowRead?> {
@@ -679,12 +809,21 @@ private object LenientPendingWorkflowReadSerializer : KSerializer<PendingWorkflo
         val workflowEl = obj["workflow"]
         val workflow: Workflow? = if (workflowEl == null || workflowEl == JsonNull) {
             null
+        } else if (!PendingWorkflowRead.isValidRawWorkflow(workflowEl)) {
+            corrupt = true
+            null
         } else {
-            runCatching { jsonDecoder.json.decodeFromJsonElement<Workflow>(workflowEl) }
+            val decoded = runCatching { jsonDecoder.json.decodeFromJsonElement<Workflow>(workflowEl) }
                 .getOrElse {
                     corrupt = true
                     null
                 }
+            if (decoded != null && PendingWorkflowRead.isCompleteWorkflow(decoded)) {
+                decoded
+            } else {
+                corrupt = true
+                null
+            }
         }
 
         val problemsEl = obj["problems"]

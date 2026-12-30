@@ -218,7 +218,11 @@ internal fun WorkflowVersionReviewBody(
         if (decision.unreadable) {
             YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.attRing) {
                 Text(
-                    text = YuyuStrings.t("The new version can’t be read. Check for updates again to fetch it."),
+                    text = if (decision.incomplete) {
+                        YuyuStrings.t("This change includes details that can’t be fully shown on this phone. Review it on your computer.")
+                    } else {
+                        YuyuStrings.t("The new version can’t be read. Check for updates again to fetch it.")
+                    },
                     style = YuyuType.facts,
                     color = colors.ink2,
                 )

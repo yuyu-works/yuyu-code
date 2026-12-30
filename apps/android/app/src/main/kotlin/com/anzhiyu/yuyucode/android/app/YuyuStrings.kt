@@ -1344,7 +1344,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28840).apply {
+        HashMap<String, String>(28842).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -14095,6 +14095,7 @@ object YuyuStrings {
         m["This build of Kettu isn't updated from Settings"] = "这个版本的鱼鱼 Code 不从设置里更新"
         m["This can't be undone"] = "此操作无法撤销"
         m["This canvas could not be parsed."] = "无法解析此画布。"
+        m["This change includes details that can’t be fully shown on this phone. Review it on your computer."] = "这项改动包含手机上显示不全的内容，请到电脑上查看。"
         m["This channel cannot send files yet"] = "这个渠道还不能发文件"
         m["This chat"] = "当前对话"
         m["This clears Kettu's cached usage database on this computer."] = "这将清除这台电脑上鱼鱼 Code 缓存的用量数据库。"
@@ -14306,10 +14307,10 @@ object YuyuStrings {
         m["This screen will update as soon as you're done."] = "完成后此页面会自动更新。"
         m["This secret is shown only once. Copy it now to sign incoming webhook requests."] = "此密钥仅展示一次。请立即复制，用于校验传入的 Webhook 请求签名。"
         m["This self-hosted relay doesn't support discovery yet. Update kettu-relay to the latest version."] = "此自建中继暂不支持发现功能。请将 yuyu-relay 更新至最新版本。"
-        m["This self-hosted relay doesn't support discovery yet. Update kettu-relay."] = "此自建中继暂不支持发现功能，请更新 yuyu-relay。"
     }
 
     private fun fillChunk51(m: MutableMap<String, String>) {
+        m["This self-hosted relay doesn't support discovery yet. Update kettu-relay."] = "此自建中继暂不支持发现功能，请更新 yuyu-relay。"
         m["This self-hosted relay entry no longer exists on the computer."] = "这台电脑上已不存在该自建中继条目。"
         m["This self-hosted relay is already configured on %@."] = "该自建中继已在 %@ 上配置过。"
         m["This self-hosted relay is already saved on this device."] = "该自建中继已保存在本机。"
@@ -14559,10 +14560,10 @@ object YuyuStrings {
         m["Trust this computer on the phone"] = "在手机上信任此电脑"
         m["Trust this folder for %@?"] = "让 %@ 信任这个文件夹？"
         m["Trust this folder?"] = "信任这个文件夹？"
-        m["Trusted %@"] = "%@ 信任的"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["Trusted %@"] = "%@ 信任的"
         m["Trusted before"] = "之前信任的"
         m["Try %lld"] = "第 %lld 次尝试"
         m["Try %lld · next in %llds"] = "第 %1\$lld 次尝试 · %2\$lld 秒后重试"
@@ -14812,10 +14813,10 @@ object YuyuStrings {
         m["Unverified"] = "未验证"
         m["Up"] = "上"
         m["Up (folder)"] = "上一级"
-        m["Up arrow"] = "上方向键"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Up arrow"] = "上方向键"
         m["Up late"] = "夜深了"
         m["Up one folder"] = "上一级"
         m["up to %lld"] = "最多 %lld 次"
@@ -15065,10 +15066,10 @@ object YuyuStrings {
         m["Used in this session"] = "本会话用过"
         m["Used on"] = "用在"
         m["Used on %@ days"] = "%@ 天有用量"
-        m["Used up"] = "已用完"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Used up"] = "已用完"
         m["Used when a device can’t reach this computer directly. Kettu picks the fastest that works."] = "设备无法直连这台电脑时使用。鱼鱼 Code 会选择可用的最快中继。"
         m["Used when a device can’t reach this computer directly. Kettu tries them from the top."] = "设备无法直连这台电脑时使用。鱼鱼 Code 会从上到下依次尝试。"
         m["Used when direct and P2P connections fail. Any signed-in account can use it."] = "直连和 P2P 失败后使用，登录即可。"
@@ -15318,10 +15319,10 @@ object YuyuStrings {
         m["Waiting to be added on %@"] = "等待在 %@ 上添加"
         m["Waiting to be added there or on another of your devices"] = "等在那里或你的另一台设备上添加"
         m["Waiting to restart"] = "等待重启"
-        m["Waiting to send reply to %@"] = "等待向 %@ 发送回复"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Waiting to send reply to %@"] = "等待向 %@ 发送回复"
         m["Waiting to start"] = "等待开始"
         m["Waiting to update to Kettu %@"] = "等待更新到鱼鱼 Code %@"
         m["waits for an answer"] = "在等回答"
@@ -15571,10 +15572,10 @@ object YuyuStrings {
         m["Who it is, what it looks at first, and how it answers"] = "它是谁、先看什么、怎么回答"
         m["Who it listens to"] = "它听谁的"
         m["Who may use it"] = "访问权限"
-        m["Who reaches what, and how fast"] = "谁连着谁，速度如何"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["Who reaches what, and how fast"] = "谁连着谁，速度如何"
         m["Who runs it"] = "由谁运行"
         m["Whole computer"] = "整台电脑"
         m["Whole computer · all projects"] = "整台电脑 · 全部项目"
@@ -15824,10 +15825,10 @@ object YuyuStrings {
         m["You enter a short code at %@. Agents never see the sign-in."] = "在 %@ 输入一个短码。智能体看不到登录信息。"
         m["You find it under Tasks until then."] = "在那之前可以在“任务”里找到它。"
         m["You get a link that\nopens in any browser"] = "发布后会有一个链接，\n别人用浏览器就能看"
-        m["You have control of %@"] = "你已接管 %@"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["You have control of %@"] = "你已接管 %@"
         m["You have this tab"] = "你正在控制此标签页"
         m["You have this terminal"] = "这个终端由你操作"
         m["You haven't trusted its key yet"] = "你还没有信任它的密钥"

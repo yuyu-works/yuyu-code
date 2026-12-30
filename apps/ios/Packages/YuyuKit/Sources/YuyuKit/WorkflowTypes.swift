@@ -674,9 +674,149 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
 
   public var choosesVersion: Bool { keepable == true && edited != false }
 
+  private static let recognizedPermissions: Set<String> = ["read-only", "ask", "accept-edits", "auto"]
+  private static let recognizedStepBys: Set<String> = ["agent", "you"]
+  private static let recognizedHandIns: Set<String> = ["document", "outcome", "note"]
+  private static let recognizedTaskEnds: Set<String> = ["done", "dropped"]
+
+  private static func isNonEmptyStringArray(_ value: JSONValue) -> Bool {
+    guard case .array(let items) = value else { return false }
+    for item in items {
+      guard case .string(let text) = item,
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return false }
+    }
+    return true
+  }
+
+  private static func isOptionalString(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    if case .string = value { return true }
+    return false
+  }
+
+  private static func isOptionalBool(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    if case .bool = value { return true }
+    return false
+  }
+
+  private static func isOptionalPositiveInt(_ value: JSONValue?) -> Bool {
+    guard let value, value != .null else { return true }
+    switch value {
+    case .int(let n): return n >= 1
+    case .double(let d): return d.isFinite && d >= 1 && d.rounded() == d
+    default: return false
+    }
+  }
+
+  /// Validates the raw JSON structure of a staged workflow so unknown executors, duplicate or empty
+  /// step ids, empty step lists, or malformed approval-relevant fields never pass silently.
+  public static func isValidRawWorkflow(_ raw: JSONValue) -> Bool {
+    guard case .object(let obj) = raw else { return false }
+    guard case .string = obj["name"] else { return false }
+    if !isOptionalString(obj["description"]) { return false }
+    if let locales = obj["locales"], locales != .null {
+      guard case .object = locales else { return false }
+    }
+    if !isOptionalPositiveInt(obj["parallel"]) { return false }
+    if !isOptionalPositiveInt(obj["maxRounds"]) { return false }
+    if !isOptionalPositiveInt(obj["maxDurationMinutes"]) { return false }
+    guard case .array(let rawSteps) = obj["steps"], !rawSteps.isEmpty else { return false }
+
+    var seenIds = Set<String>()
+    var seenTrimmedIds = Set<String>()
+    for item in rawSteps {
+      guard case .object(let step) = item else { return false }
+      guard case .string(let id) = step["id"] else { return false }
+      let trimmedId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedId.isEmpty, seenIds.insert(id).inserted, seenTrimmedIds.insert(trimmedId).inserted else {
+        return false
+      }
+      guard case .string = step["name"] else { return false }
+      guard case .string = step["prompt"] else { return false }
+      guard case .string(let by) = step["by"], recognizedStepBys.contains(by) else { return false }
+      guard case .bool = step["youReview"] else { return false }
+      if let handIn = step["handIn"], handIn != .null {
+        guard case .string(let rawHandIn) = handIn, recognizedHandIns.contains(rawHandIn) else { return false }
+      }
+      guard case .array(let outcomes) = step["outcomes"] else { return false }
+      for outcomeItem in outcomes {
+        guard case .object(let outcome) = outcomeItem else { return false }
+        guard case .string = outcome["name"] else { return false }
+        guard case .array(let targets) = outcome["to"] else { return false }
+        for target in targets {
+          guard case .string(let targetId) = target,
+            !targetId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          else { return false }
+        }
+        if let end = outcome["end"], end != .null {
+          guard case .string(let rawEnd) = end, recognizedTaskEnds.contains(rawEnd) else { return false }
+        }
+        if !isOptionalPositiveInt(outcome["limit"]) { return false }
+      }
+      if let reviewOf = step["reviewOf"], reviewOf != .null {
+        guard isNonEmptyStringArray(reviewOf) else { return false }
+      }
+      guard let tools = step["tools"], tools != .null, case .object(let toolsObj) = tools else {
+        return false
+      }
+      guard let mcp = toolsObj["mcp"], mcp != .null, isNonEmptyStringArray(mcp),
+        let skills = toolsObj["skills"], skills != .null, isNonEmptyStringArray(skills)
+      else { return false }
+      if let permission = step["permission"], permission != .null {
+        guard case .string(let rawPerm) = permission, recognizedPermissions.contains(rawPerm) else {
+          return false
+        }
+      }
+      if let allowedPaths = step["allowedPaths"], allowedPaths != .null {
+        guard isNonEmptyStringArray(allowedPaths) else { return false }
+      }
+      if !isOptionalString(step["host"]) { return false }
+      if !isOptionalString(step["project"]) { return false }
+      if !isOptionalString(step["role"]) { return false }
+      if !isOptionalString(step["mode"]) { return false }
+      if !isOptionalString(step["output"]) { return false }
+      if !isOptionalBool(step["interactive"]) { return false }
+    }
+    return true
+  }
+
+  /// Model-level completeness check for a staged workflow (also catches direct construction).
+  public static func isCompleteWorkflow(_ workflow: Workflow) -> Bool {
+    guard !workflow.steps.isEmpty else { return false }
+    var seenIds = Set<String>()
+    var seenTrimmedIds = Set<String>()
+    for step in workflow.steps {
+      let trimmedId = step.id.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmedId.isEmpty, seenIds.insert(step.id).inserted, seenTrimmedIds.insert(trimmedId).inserted else {
+        return false
+      }
+      guard step.by == .agent || step.by == .you else { return false }
+      if let permission = step.permission, !recognizedPermissions.contains(permission) {
+        return false
+      }
+      if let allowedPaths = step.allowedPaths {
+        for path in allowedPaths where path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          return false
+        }
+      }
+      for mcp in step.tools.mcp where mcp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
+      for skill in step.tools.skills where skill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return false
+      }
+    }
+    return true
+  }
+
   /// True only when the waiting file was read cleanly, parsed completely, and has no problems.
   public var isApprovable: Bool {
-    !hash.isEmpty && !text.isEmpty && workflow != nil && problems.isEmpty && !unreadablePayload
+    guard !hash.isEmpty, !text.isEmpty, let workflow, problems.isEmpty, !unreadablePayload else {
+      return false
+    }
+    return Self.isCompleteWorkflow(workflow)
   }
 
   public init(from decoder: any Decoder) throws {
@@ -700,7 +840,10 @@ public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
 
     var payloadCorrupt = false
     if let rawWorkflow = try c.decodeIfPresent(JSONValue.self, forKey: .workflow), rawWorkflow != .null {
-      if let decodedWorkflow = try? rawWorkflow.decode(as: Workflow.self) {
+      if Self.isValidRawWorkflow(rawWorkflow),
+        let decodedWorkflow = try? rawWorkflow.decode(as: Workflow.self),
+        Self.isCompleteWorkflow(decodedWorkflow)
+      {
         workflow = decodedWorkflow
       } else {
         workflow = nil

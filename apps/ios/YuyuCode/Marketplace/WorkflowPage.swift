@@ -1001,7 +1001,13 @@ struct WorkflowFileSheet: View {
           if decision.unreadable {
             Banner(tone: .warn, icon: .alert) {
               VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: yuyuVersionText("The new version can’t be read. Check for updates again to fetch it."))
+                Text(
+                  verbatim: decision.incomplete
+                    ? yuyuVersionText(
+                      "This change includes details that can’t be fully shown on this phone. Review it on your computer."
+                    )
+                    : yuyuVersionText("The new version can’t be read. Check for updates again to fetch it.")
+                )
                 Button("Try again") { retryLoad() }
                   .buttonStyle(.secondary(.small))
               }
@@ -1258,7 +1264,7 @@ struct WorkflowFileSheet: View {
         .foregroundStyle(Palette.ink3)
 
       VStack(alignment: .leading, spacing: 0) {
-        ForEach(Array(workflow.steps.enumerated()), id: \.element.id) { index, step in
+        ForEach(Array(workflow.steps.enumerated()), id: \.offset) { index, step in
           if index > 0 { Divider().padding(.leading, 34) }
           let tools = step.tools.mcp.map { YuyuBrand.workflowServerUse(name: $0, installedTitle: nil).displayName }
             + step.tools.skills.map { MarketText.title(YuyuBrand.workflowSkillUse(name: $0, installedName: nil).displayName) }

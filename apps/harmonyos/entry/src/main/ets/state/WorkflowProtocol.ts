@@ -489,6 +489,96 @@ function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEn
   return parseWorkflowEntry(raw, hostId);
 }
 
+const RECOGNIZED_PENDING_PERMISSIONS = new Set<string>(['read-only', 'ask', 'accept-edits', 'auto']);
+const RECOGNIZED_PENDING_STEP_BYS = new Set<string>(['agent', 'you']);
+const RECOGNIZED_PENDING_HAND_INS = new Set<string>(['document', 'outcome', 'note']);
+const RECOGNIZED_PENDING_TASK_ENDS = new Set<string>(['done', 'dropped']);
+
+function isNonEmptyStringArray(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    if (typeof item !== 'string' || item.trim().length === 0) return false;
+  }
+  return true;
+}
+
+function isOptionalPositiveInt(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+function validPendingWorkflowStep(step: WireObj, seenIds: Set<string>, seenTrimmedIds: Set<string>): boolean {
+  if (typeof step.id !== 'string') return false;
+  const trimmedId = step.id.trim();
+  if (trimmedId.length === 0 || seenIds.has(step.id) || seenTrimmedIds.has(trimmedId)) return false;
+  seenIds.add(step.id);
+  seenTrimmedIds.add(trimmedId);
+
+  if (typeof step.name !== 'string' || typeof step.prompt !== 'string') return false;
+  if (typeof step.by !== 'string' || !RECOGNIZED_PENDING_STEP_BYS.has(step.by)) return false;
+  if (typeof step.youReview !== 'boolean') return false;
+  if (step.handIn !== undefined && step.handIn !== null) {
+    if (typeof step.handIn !== 'string' || !RECOGNIZED_PENDING_HAND_INS.has(step.handIn)) return false;
+  }
+  if (!Array.isArray(step.outcomes)) return false;
+  for (let i = 0; i < step.outcomes.length; i++) {
+    const outcome = asObj(step.outcomes[i]);
+    if (outcome === undefined || typeof outcome.name !== 'string' || !isNonEmptyStringArray(outcome.to)) {
+      return false;
+    }
+    if (outcome.end !== undefined && outcome.end !== null) {
+      if (typeof outcome.end !== 'string' || !RECOGNIZED_PENDING_TASK_ENDS.has(outcome.end)) return false;
+    }
+    if (!isOptionalPositiveInt(outcome.limit)) return false;
+  }
+  if (step.reviewOf !== undefined && step.reviewOf !== null && !isNonEmptyStringArray(step.reviewOf)) {
+    return false;
+  }
+  const tools = asObj(step.tools);
+  if (tools === undefined || !isNonEmptyStringArray(tools.mcp) || !isNonEmptyStringArray(tools.skills)) {
+    return false;
+  }
+  if (step.permission !== undefined && step.permission !== null) {
+    if (typeof step.permission !== 'string' || !RECOGNIZED_PENDING_PERMISSIONS.has(step.permission)) {
+      return false;
+    }
+  }
+  if (step.allowedPaths !== undefined && step.allowedPaths !== null && !isNonEmptyStringArray(step.allowedPaths)) {
+    return false;
+  }
+  if (step.host !== undefined && step.host !== null && typeof step.host !== 'string') return false;
+  if (step.project !== undefined && step.project !== null && typeof step.project !== 'string') return false;
+  if (step.role !== undefined && step.role !== null && typeof step.role !== 'string') return false;
+  if (step.mode !== undefined && step.mode !== null && typeof step.mode !== 'string') return false;
+  if (step.output !== undefined && step.output !== null && typeof step.output !== 'string') return false;
+  if (step.interactive !== undefined && step.interactive !== null && typeof step.interactive !== 'boolean') {
+    return false;
+  }
+  return true;
+}
+
+/** Validates the raw staged workflow payload so malformed/unrecognized fields never pass silently. */
+function validPendingWorkflowDefinition(wf: WireObj | undefined): boolean {
+  if (wf === undefined || typeof wf.name !== 'string') return false;
+  if (wf.format !== undefined && wf.format !== null && !isOptionalPositiveInt(wf.format)) return false;
+  if (wf.description !== undefined && wf.description !== null && typeof wf.description !== 'string') return false;
+  if (wf.locales !== undefined && wf.locales !== null && asObj(wf.locales) === undefined) return false;
+  if (!isOptionalPositiveInt(wf.sendBackLimit)) return false;
+  if (!isOptionalPositiveInt(wf.parallel)) return false;
+  if (!isOptionalPositiveInt(wf.maxRounds)) return false;
+  if (!isOptionalPositiveInt(wf.maxDurationMinutes)) return false;
+  if (!Array.isArray(wf.steps) || wf.steps.length === 0) return false;
+
+  const seenIds = new Set<string>();
+  const seenTrimmedIds = new Set<string>();
+  for (let i = 0; i < wf.steps.length; i++) {
+    const step = asObj(wf.steps[i]);
+    if (step === undefined || !validPendingWorkflowStep(step, seenIds, seenTrimmedIds)) return false;
+  }
+  return true;
+}
+
 export function parsePendingWorkflowRead(value: unknown): PendingWorkflowRead | undefined {
   if (value === undefined || value === null) return undefined;
   const raw = asObj(value);
@@ -500,7 +590,7 @@ export function parsePendingWorkflowRead(value: unknown): PendingWorkflowRead | 
   let workflow: WorkflowDefinition | undefined = undefined;
   if (raw.workflow !== undefined && raw.workflow !== null) {
     const wfObj = asObj(raw.workflow);
-    if (validWorkflowDefinition(wfObj)) {
+    if (validPendingWorkflowDefinition(wfObj)) {
       workflow = parseWorkflowDefinition(wfObj);
     } else {
       unreadablePayload = true;

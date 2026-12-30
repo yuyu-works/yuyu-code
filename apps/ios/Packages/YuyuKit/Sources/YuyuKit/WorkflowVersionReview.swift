@@ -125,8 +125,8 @@ public struct WorkflowVersionDiff: Hashable, Sendable {
     if prev.maxRounds != next.maxRounds { metaChanged.append("max_rounds") }
     if prev.maxDurationMinutes != next.maxDurationMinutes { metaChanged.append("max_duration_minutes") }
 
-    let prevById = Dictionary(uniqueKeysWithValues: prev.steps.map { ($0.id, $0) })
-    let nextById = Dictionary(uniqueKeysWithValues: next.steps.map { ($0.id, $0) })
+    let prevById = Dictionary(prev.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let nextById = Dictionary(next.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
     var stepsAdded: [AddedStep] = []
     var stepsModified: [ModifiedStep] = []
@@ -151,13 +151,16 @@ public struct WorkflowVersionDiff: Hashable, Sendable {
     }
 
     var stepsRemoved: [RemovedStep] = []
+    var seenRemovedIds = Set<String>()
     for oldStep in prev.steps where nextById[oldStep.id] == nil {
-      stepsRemoved.append(
-        RemovedStep(
-          id: oldStep.id,
-          name: oldStep.name,
-          hadReviewGate: oldStep.by == .you || oldStep.youReview
-        ))
+      if seenRemovedIds.insert(oldStep.id).inserted {
+        stepsRemoved.append(
+          RemovedStep(
+            id: oldStep.id,
+            name: oldStep.name,
+            hadReviewGate: oldStep.by == .you || oldStep.youReview
+          ))
+      }
     }
 
     let prevTools = collectTools(prev)
@@ -293,6 +296,7 @@ public enum WorkflowVersionReviewPolicy {
     public var matchedPending: PendingWorkflowRead?
     public var changedWhileOpening: Bool
     public var unreadable: Bool
+    public var incomplete: Bool
     public var problems: [WorkflowProblem]
     public var choosesVersion: Bool
     public var canApprove: Bool
@@ -338,6 +342,7 @@ public enum WorkflowVersionReviewPolicy {
         matchedPending: nil,
         changedWhileOpening: false,
         unreadable: false,
+        incomplete: false,
         problems: [],
         choosesVersion: false,
         canApprove: false,
@@ -356,6 +361,7 @@ public enum WorkflowVersionReviewPolicy {
         matchedPending: nil,
         changedWhileOpening: false,
         unreadable: true,
+        incomplete: false,
         problems: file.pending?.problems ?? [],
         choosesVersion: false,
         canApprove: false,
@@ -367,23 +373,27 @@ public enum WorkflowVersionReviewPolicy {
 
     let changedWhileOpening = !expectedHash.isEmpty && readPending.hash != expectedHash
     let chooses = readPending.choosesVersion
+    let incomplete =
+      readPending.unreadablePayload
+      || (readPending.workflow.map { !PendingWorkflowRead.isCompleteWorkflow($0) } ?? false)
     let missingBaseline = file.entry.workflow == nil && !chooses
     let missingActiveText = file.entry.workflow != nil && file.text == nil
     let unreadable =
       readPending.workflow == nil
-      || readPending.unreadablePayload
+      || incomplete
       || readPending.text.isEmpty
       || missingBaseline
       || missingActiveText
 
     let interactive = isOnline && !isBusy && !isPaused
     let canApprove = interactive && !unreadable && readPending.isApprovable
-    let canKeepMine = interactive && chooses
+    let canKeepMine = interactive && chooses && !unreadable
 
     return Decision(
       matchedPending: readPending,
       changedWhileOpening: changedWhileOpening,
       unreadable: unreadable,
+      incomplete: incomplete,
       problems: readPending.problems,
       choosesVersion: chooses,
       canApprove: canApprove,
