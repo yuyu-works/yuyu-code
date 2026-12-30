@@ -10,16 +10,22 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inUsageWorker } from '../../testing/usage-worker'
 import { UsageDb } from '../db'
 import { UsageManager } from '../manager'
 import type { ScanContext } from '../model'
 import { UsageStore } from '../store'
 import { AGY_EXTRA_HOMES_ENV, antigravityReader } from './antigravity'
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, realpath: vi.fn(fs.realpath) }
+})
 
 const SID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 const PLANNER = 15
@@ -844,6 +850,25 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
       expect(next.usage).toEqual(first.usage)
     },
   )
+
+  it('reads a transcript when the drive does not support realpath', async () => {
+    const t = setup()
+    const logs = path.join(t.root, 'brain', SID, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const file = path.join(logs, 'transcript.jsonl')
+    const line = JSON.stringify({ step_index: 7, input_tokens: 100, output_tokens: 10 })
+    writeFileSync(file, line + '\n')
+
+    const error = Object.assign(new Error('realpath not supported'), { code: 'ENOTSUP' })
+    vi.mocked(realpath).mockRejectedValue(error)
+    try {
+      await t.scan()
+      expect(realpath).toHaveBeenCalledWith(file)
+      expect(t.rows()).toEqual({ 7: 100 })
+    } finally {
+      vi.mocked(realpath).mockReset()
+    }
+  })
 
   it('counts two independent transcript files with the same session ID', async () => {
     const h = sameSessionAccounts('none')

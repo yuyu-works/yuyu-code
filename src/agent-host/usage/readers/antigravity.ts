@@ -1892,8 +1892,10 @@ export const antigravityReader: LogReader = {
       for (const entry of brain.entries) {
         if (context.signal.aborted) break
         if (!dbSessionsWithUsage.has(sessionKeyOf(agentId, entry.name.toLowerCase()))) continue
-        const file = await realpath(transcriptPath(brainDir, entry.name)).catch(() => null)
-        if (file) coveredTranscripts.add(canonicalPathKey(file, context.platform))
+        const file = transcriptPath(brainDir, entry.name)
+        coveredTranscripts.add(
+          canonicalPathKey(await resolveCanonical(file, context.platform), context.platform),
+        )
       }
     }
 
@@ -1917,9 +1919,10 @@ export const antigravityReader: LogReader = {
         if (!info.isFile()) continue
         const size = Number(info.size)
         if (size <= 0) continue
-        const canonicalFile = await realpath(file).catch(() => null)
-        if (!canonicalFile) continue
-        const fileKey = canonicalPathKey(canonicalFile, context.platform)
+        const fileKey = canonicalPathKey(
+          await resolveCanonical(file, context.platform),
+          context.platform,
+        )
         if (coveredTranscripts.has(fileKey) || seenTranscriptFiles.has(fileKey)) continue
         seenTranscriptFiles.add(fileKey)
         const cursor = context.cursor(file)
