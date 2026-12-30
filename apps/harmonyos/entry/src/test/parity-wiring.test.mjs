@@ -1281,7 +1281,11 @@ test('project tools use the session worktree and archives keep the original proj
   const nav = page.shellNav(search.id);
   nav.openArchived('b', '/demo');
   textOn(page);
-  assert.deepEqual([archive.initialHostId, archive.initialProjectPath], ['b', '/demo']);
+  assert.deepEqual([archive.initialHostId, archive.initialProjectPath, archive.initialBot], ['b', '/demo', null]);
+  archive.onBack();
+  nav.openArchived('b', '/demo', { hostId: 'a', botId: 'same' });
+  textOn(page);
+  assert.deepEqual([archive.initialHostId, archive.initialProjectPath, archive.initialBot], ['b', '/demo', { hostId: 'a', botId: 'same' }]);
   archive.onBack();
   nav.openProject('b', '/demo');
   textOn(page);

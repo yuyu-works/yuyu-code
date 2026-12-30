@@ -173,6 +173,7 @@ private fun CardProjectPage(
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var expandedSettled by rememberSaveable { mutableStateOf(false) }
     var showRecord by rememberSaveable { mutableStateOf(false) }
     val swipe = remember { mutableStateOf<String?>(null) }
     val work = dispatch.byProject[item.id].orEmpty()
@@ -205,6 +206,16 @@ private fun CardProjectPage(
                 SessionListEntry(node, group.kind, waiting, running)
             }
         })
+    }
+    val resolvedExpansion = remember(sections, expanded, expandedSettled, query) {
+        SectionExpansionState(expanded, expandedSettled).resolveDefault(
+            sections = sections.keys.toList(),
+            searching = query.isNotBlank(),
+        )
+    }
+    SideEffect {
+        if (resolvedExpansion.expanded != expanded) expanded = resolvedExpansion.expanded
+        if (resolvedExpansion.settled != expandedSettled) expandedSettled = resolvedExpansion.settled
     }
     val chosen = remember(selected, sections) {
         val ids = selected.toSet()
@@ -353,7 +364,8 @@ private fun CardProjectPage(
                 ListMessage(YuyuStrings.t(if (rows.isEmpty()) "No sessions yet" else "No matching sessions"))
             }
             cardSections(
-                sections, expanded, { expanded = it }, query.isNotBlank(), { it.stableListKey },
+                sections, resolvedExpansion.expanded,
+                { expanded = it; expandedSettled = true }, query.isNotBlank(), { it.stableListKey },
                 batchStates = { node ->
                     workRows[node.stableListKey]?.batch.orEmpty().map { row ->
                         when {
