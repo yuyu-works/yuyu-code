@@ -268,6 +268,7 @@ import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion, savedVersion } from './artifacts/types/export'
 import { ArtifactTypes } from './artifacts/types/registry'
 import { upgradeContent } from './artifacts/types/writes'
+import { LimitsRequestQueue } from './agent-manager/limits-requests'
 import { AgentManager } from './agents'
 import { processLauncher } from './agent-manager/deps'
 import { buildCatalog, configFolders, type AgentDefinition } from './catalog'
@@ -1630,6 +1631,7 @@ export class AgentHost {
   })
   /** Unified registry for external quota sources (Tier 2 `quotaSource` plugins + HTTP `quotaSpec`). */
   private readonly externalQuotas: ExternalQuotaRegistry
+  private readonly limitsRequests: LimitsRequestQueue
   private lastProcesses = '[]'
   private activityTimer: NodeJS.Timeout | null = null
   private readonly activityReport = new LiveActivityReport()
@@ -3892,6 +3894,13 @@ export class AgentHost {
       hasUsableBoundProvider: (agentId) => this.hasUsableBoundProviderFor(agentId),
       proxyHealth: this.proxyHealth,
       resolveLaunchPath: (folder) => this.resolveLaunchPath(folder),
+    })
+    this.limitsRequests = new LimitsRequestQueue({
+      ...options.limitsRequests,
+      run: (agentId, opts) => this.agents.refreshLimits(agentId, opts),
+      isReading: (agentId) => this.agents.isReadingLimits(agentId),
+      isEligible: (agentId) => this.agents.has(agentId) && !this.agents.isDisabled(agentId),
+      isStopped: () => this.stopping !== null,
     })
     const routineHooks: RoutineSessionHooksRef = { current: null }
     const taskHooks: TaskSessionHooksRef = { current: null }
@@ -11691,6 +11700,7 @@ export class AgentHost {
       this.sessions.shutdown()
       this.sshTools.disconnectAll()
       this.externalQuotas.dispose()
+      this.limitsRequests.dispose()
       this.providerLibrary.stop()
       this.providerModelWatch.stop()
       this.gatewayWatch.stop()
@@ -12136,7 +12146,8 @@ export class AgentHost {
       'agents.gatewayModels': ({ agentId }) => this.gateways.models(agentId),
       'agents.refreshGateway': ({ agentId, force }) => this.gateways.refresh(agentId, force),
       'agents.updateGateway': (update) => this.gateways.update(update),
-      'agents.refreshLimits': ({ agentId, force }) => agents.refreshLimits(agentId, { force }),
+      'agents.refreshLimits': ({ agentId, force }) =>
+        this.limitsRequests.request(agentId, { force }),
       'agents.spendReset': ({ agentId, creditId, requestId }) =>
         agents.spendReset(agentId, creditId, requestId),
       'agents.details': ({ agentId }) => agents.details(agentId),

@@ -48377,6 +48377,7 @@ export class SessionManager {
           ? runtime.connection.archiveSession
           : runtime.connection.unarchiveSession
         if (typeof method === 'function') {
+          this.deps.agents.noteRuntimeUse?.(agentId)
           targets.push({ item, agentId, acpSessionId, runtime })
         }
       }
@@ -48572,6 +48573,7 @@ export class SessionManager {
           continue
         }
         try {
+          this.deps.agents.noteRuntimeUse?.(target.agentId)
           await runtime.connection.renameSession(target.acpSessionId, nextTitle)
           if (
             target.agentId === currentRecord.agentId &&

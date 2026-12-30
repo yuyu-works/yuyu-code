@@ -442,7 +442,7 @@ function Page() {
       <>
         {awayHost !== null && <WindowHostAway hostId={awayHost.id} read={quota.cards.length > 0} />}
         <AwayContent away={away}>
-          <QuotaView quota={quota} away={away} />
+          <QuotaView quota={quota} away={away} scrollRoot={scroller} />
         </AwayContent>
       </>
     )
