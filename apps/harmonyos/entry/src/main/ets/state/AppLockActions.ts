@@ -116,8 +116,8 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'themes.add', 'themes.installMarketplace', 'themes.remove', 'themes.replace',
   'updates.cancel', 'updates.confirm', 'updates.dismiss', 'updates.download', 'updates.restart',
   'usage.clearRecord', 'usage.reimport', 'usage.sync',
-  'workflows.add', 'workflows.answerSuggestion', 'workflows.approve', 'workflows.pin', 'workflows.remove',
-  'workflows.setEnabled', 'workflows.setSettings', 'workflows.update',
+  'workflows.add', 'workflows.answerSuggestion', 'workflows.approve', 'workflows.keepMine', 'workflows.pin',
+  'workflows.remove', 'workflows.setEnabled', 'workflows.setSettings', 'workflows.undoApprove', 'workflows.update',
   'worktrees.remove', 'worktrees.retrySetup', 'worktrees.skipSetup',
 ]);
 
