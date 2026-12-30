@@ -321,6 +321,7 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
           publicKey: 'key-studio',
           name: 'Studio',
           platform: 'linux' as const,
+          version: '',
           addresses: [],
           deviceName: 'Studio',
           addedAt: 1,
@@ -333,7 +334,9 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
         status: {
           self: { name: 'This Mac', platform: 'darwin', version: '0.2.18', model: 'Mac' },
           hosts: baseHosts.map((h) =>
-            h.id === 'studio' ? { ...h, version, connection: { state: 'online', peer: true } } : h,
+            h.id === 'studio'
+              ? { ...h, version: version ?? '', connection: { state: 'online', peer: true } }
+              : h,
           ),
           plainTextKey: false,
           keyFailed: false,

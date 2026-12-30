@@ -739,7 +739,9 @@ describe('Settings links', () => {
       useHostsStore.setState({
         status: {
           ...status,
-          hosts: (status.hosts ?? []).map((h) => (h.id === studioHostId ? { ...h, version } : h)),
+          hosts: (status.hosts ?? []).map((h) =>
+            h.id === studioHostId ? { ...h, version: version ?? '' } : h,
+          ),
         },
       })
       const scope = hostScope(studioHostId)

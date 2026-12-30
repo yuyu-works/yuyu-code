@@ -305,7 +305,7 @@ describe('PR merge deleteBranch gating on older computers', () => {
                 publicKey: 'key-remote',
                 name: 'Studio',
                 platform: 'linux',
-                ...(remote.version !== undefined ? { version: remote.version } : {}),
+                version: remote.version ?? '',
                 addresses: [],
                 deviceName: 'Studio',
                 addedAt: 1,
