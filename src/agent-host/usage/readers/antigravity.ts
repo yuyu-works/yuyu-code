@@ -1867,27 +1867,47 @@ export const antigravityReader: LogReader = {
     }
 
     // 2. Fall back to brain/<id>/.system_generated/logs/transcript.jsonl when no .db usage exists.
-    const seenBrainDirs = new Set<string>()
-    const seenTranscriptFiles = new Set<string>()
-    const pendingTranscripts: PendingTranscript[] = []
+    const multipleAccounts = roots.some(({ agentId }) => agentId !== roots[0]?.agentId)
+    const brainDirs = new Map<string, { agentId: AgentId; brainDir: string; entries: Dirent[] }>()
+    const coveredTranscripts = new Set<string>()
+    const transcriptPath = (dir: string, name: string) =>
+      p.join(dir, name, '.system_generated', 'logs', 'transcript.jsonl')
+
+    // List each directory once, but check DB coverage for every account sharing it before
+    // considering any fallback. A different account can also link just the transcript file.
     for (const { agentId, root } of roots) {
       if (context.signal.aborted) break
       const brainDir = p.join(root, 'brain')
       const canonicalBrainDir = await resolveCanonical(brainDir, context.platform)
       const brainKey = canonicalPathKey(canonicalBrainDir, context.platform)
-      if (seenBrainDirs.has(brainKey)) continue
-      seenBrainDirs.add(brainKey)
-      const listed = await safeReaddir(brainDir, context.log)
-      if (listed.kind !== 'missing') foundAnyRoot = true
-      if (listed.kind !== 'ok') continue
+      let brain = brainDirs.get(brainKey)
+      if (!brain) {
+        const listed = await safeReaddir(brainDir, context.log)
+        if (listed.kind !== 'missing') foundAnyRoot = true
+        const entries = listed.kind === 'ok' ? listed.entries : []
+        brain = { agentId, brainDir, entries }
+        brainDirs.set(brainKey, brain)
+      }
+      if (!multipleAccounts || dbSessionsWithUsage.size === 0) continue
+      for (const entry of brain.entries) {
+        if (context.signal.aborted) break
+        if (!dbSessionsWithUsage.has(sessionKeyOf(agentId, entry.name.toLowerCase()))) continue
+        const file = await realpath(transcriptPath(brainDir, entry.name)).catch(() => null)
+        if (file) coveredTranscripts.add(canonicalPathKey(file, context.platform))
+      }
+    }
 
-      for (const entry of listed.entries) {
+    const seenTranscriptFiles = new Set<string>()
+    const pendingTranscripts: PendingTranscript[] = []
+    for (const { agentId, brainDir, entries } of brainDirs.values()) {
+      if (context.signal.aborted) break
+      for (const entry of entries) {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
         if (!SESSION_UUID_RE.test(entry.name)) continue
         const sessionId = entry.name.toLowerCase()
         if (dbSessionsWithUsage.has(sessionKeyOf(agentId, sessionId))) continue
 
-        const file = p.join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl')
+        const file = transcriptPath(brainDir, entry.name)
         let info
         try {
           info = await stat(file, { bigint: true })
@@ -1897,11 +1917,10 @@ export const antigravityReader: LogReader = {
         if (!info.isFile()) continue
         const size = Number(info.size)
         if (size <= 0) continue
-        const fileKey = canonicalPathKey(
-          await resolveCanonical(file, context.platform),
-          context.platform,
-        )
-        if (seenTranscriptFiles.has(fileKey)) continue
+        const canonicalFile = await realpath(file).catch(() => null)
+        if (!canonicalFile) continue
+        const fileKey = canonicalPathKey(canonicalFile, context.platform)
+        if (coveredTranscripts.has(fileKey) || seenTranscriptFiles.has(fileKey)) continue
         seenTranscriptFiles.add(fileKey)
         const cursor = context.cursor(file)
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null

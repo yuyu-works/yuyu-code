@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -753,7 +754,7 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
     expect(result.cursors).toHaveLength(2)
   })
 
-  function sameSessionAccounts(shared: 'files' | 'directory' | 'none') {
+  function sameSessionAccounts(shared: 'files' | 'directory' | 'none', linkedId = SID) {
     const h = createHarness()
     const extraHome = path.join(h.base, 'second')
     const extraRoot = path.join(extraHome, '.gemini', 'antigravity-cli')
@@ -772,7 +773,7 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
     const line = JSON.stringify({ step_index: 7, input_tokens: 100, output_tokens: 10 }) + '\n'
     if (shared === 'files') {
       mkdirSync(extraConv, { recursive: true })
-      symlinkSync(db, path.join(extraConv, `${SID}.db`))
+      symlinkSync(db, path.join(extraConv, `${linkedId}.db`))
       const primaryLog = transcript(h.primaryRoot)
       mkdirSync(path.dirname(primaryLog), { recursive: true })
       writeFileSync(primaryLog, line)
@@ -781,7 +782,7 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
       if (shared === 'directory') symlinkSync(primaryConv, extraConv, DIR_LINK_TYPE)
       writeFileSync(log, line)
     }
-    return { ...h, env, db, log, primaryConv }
+    return { ...h, env, db, log, primaryConv, extraConv, extraRoot }
   }
 
   it.skipIf(process.platform === 'win32')(
@@ -794,6 +795,73 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
       expect((await h.runScan(h.env)).plannedFiles).toBe(0)
     },
   )
+
+  it.skipIf(process.platform === 'win32')(
+    'skips the same transcript even when the database link has a different session ID',
+    async () => {
+      const h = sameSessionAccounts('files', SID2)
+      const first = await h.runScan(h.env)
+      expect(first.committedIds).toEqual([h.db])
+      expect(first.usage).toEqual([{ agent_id: 'antigravity', input: 100 }])
+      const next = await h.runScan(h.env)
+      expect(next.committedIds).toEqual([])
+      expect(next.usage).toEqual(first.usage)
+    },
+  )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'skips the linked transcript when only the second conversations directory becomes unreadable',
+    async () => {
+      const h = sameSessionAccounts('files')
+      const first = await h.runScan(h.env)
+      expect(first.committedIds).toEqual([h.db])
+      expect(first.usage).toEqual([{ agent_id: 'antigravity', input: 100 }])
+      chmodSync(h.extraConv, 0o000)
+      try {
+        const next = await h.runScan(h.env)
+        expect(next.committedIds).toEqual([])
+        expect(next.usage).toEqual(first.usage)
+      } finally {
+        chmodSync(h.extraConv, 0o700)
+      }
+    },
+  )
+
+  it.each(['first', 'second'])(
+    'skips a shared brain transcript when only the %s account has the database',
+    async (owner) => {
+      const h = sameSessionAccounts('none')
+      symlinkSync(path.join(h.extraRoot, 'brain'), path.join(h.primaryRoot, 'brain'), DIR_LINK_TYPE)
+      mkdirSync(h.extraConv, { recursive: true })
+      const db = owner === 'first' ? h.db : path.join(h.extraConv, `${SID}.db`)
+      if (owner === 'second') renameSync(h.db, db)
+      const first = await h.runScan(h.env)
+      expect(first.committedIds).toEqual([db])
+      const agent = owner === 'first' ? 'antigravity' : 'antigravity~work'
+      expect(first.usage).toEqual([{ agent_id: agent, input: 100 }])
+      const next = await h.runScan(h.env)
+      expect(next.committedIds).toEqual([])
+      expect(next.usage).toEqual(first.usage)
+    },
+  )
+
+  it('counts two independent transcript files with the same session ID', async () => {
+    const h = sameSessionAccounts('none')
+    rmSync(h.db)
+    const dir = path.join(h.primaryRoot, 'brain', SID, '.system_generated', 'logs')
+    mkdirSync(dir, { recursive: true })
+    const log = path.join(dir, 'transcript.jsonl')
+    writeFileSync(log, JSON.stringify({ step_index: 0, input_tokens: 50, output_tokens: 5 }) + '\n')
+    const first = await h.runScan(h.env)
+    expect(first.committedIds).toEqual([log, h.log])
+    expect(first.usage).toEqual([
+      { agent_id: 'antigravity', input: 50 },
+      { agent_id: 'antigravity~work', input: 100 },
+    ])
+    const next = await h.runScan(h.env)
+    expect(next.committedIds).toEqual([])
+    expect(next.usage).toEqual(first.usage)
+  })
 
   it('covers independent transcripts of accounts sharing only conversations', async () => {
     const h = sameSessionAccounts('directory')
