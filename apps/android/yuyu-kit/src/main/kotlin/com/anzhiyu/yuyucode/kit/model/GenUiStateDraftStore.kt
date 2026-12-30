@@ -102,7 +102,7 @@ private fun diffDirtyKeys(prev: GenUiState, next: GenUiState, target: MutableSet
     }
 }
 
-private data class UnackedSave(
+internal data class UnackedSave(
     val id: Long,
     val state: GenUiState,
     val json: String,
