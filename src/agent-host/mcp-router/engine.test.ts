@@ -2453,3 +2453,119 @@ describe('Instance.start() and stop() race conditions (#7546)', () => {
     expect(server.closed).toBe(true)
   })
 })
+
+describe('start lifecycle callbacks', () => {
+  it('reports startFailed on open failure and handshake failure, masks missingCommand, and skips stop or post-start exit', async () => {
+    const statuses: Array<{ error: string | null; missingCommand?: string }> = []
+    const failures: Array<Link | null> = []
+    const starts: number[] = []
+
+    // 1. open() throws with missingCommand containing a secret.
+    const openFail = new Instance({
+      serverId: 'srv-open',
+      serverName: 'rea',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: async () => {
+        throw Object.assign(new Error('Command not found: /opt/bin/rea-secret-tok'), {
+          code: 'ENOENT',
+          missingCommand: '/opt/bin/rea-secret-tok',
+        })
+      },
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      mask: (value) => value.replaceAll('secret-tok', '[redacted]'),
+      status: (error, details) =>
+        statuses.push({
+          error,
+          ...(details?.missingCommand ? { missingCommand: details.missingCommand } : {}),
+        }),
+      startFailed: (link) => {
+        expect(openFail.isStarting).toBe(false)
+        failures.push(link)
+      },
+      started: (ms) => starts.push(ms),
+      ended: () => {},
+    })
+    instances.push(openFail)
+    const link1 = new Link(openFail, new FakeClient(), () => {})
+    await expect(openFail.ensure(link1)).rejects.toThrow('/opt/bin/rea-[redacted]')
+    expect(statuses).toEqual([
+      {
+        error: 'Command not found: /opt/bin/rea-[redacted]',
+        missingCommand: '/opt/bin/rea-[redacted]',
+      },
+    ])
+    expect(failures).toEqual([link1])
+    expect(starts).toEqual([])
+
+    // 2. Handshake failure triggers startFailed once transport closes.
+    const handFailServer = new FakeServer((message, server) => {
+      if ('id' in message && message.id !== null) {
+        server.emit({
+          jsonrpc: '2.0',
+          id: message.id,
+          error: { code: -32000, message: 'boom' },
+        })
+      }
+    })
+    const handFailures: number[] = []
+    const handFail = new Instance({
+      serverId: 'srv-hand',
+      serverName: 'broken',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: async () => ({ transport: handFailServer, stderr: () => '' }),
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      startFailed: () => {
+        expect(handFail.isStarting).toBe(false)
+        handFailures.push(1)
+      },
+      ended: () => {},
+    })
+    instances.push(handFail)
+    const link2 = new Link(handFail, new FakeClient(), () => {})
+    await expect(handFail.ensure(link2)).rejects.toThrow('boom')
+    expect(handFailures).toHaveLength(1)
+
+    // 3. Successful start invokes started(startMs), and a later process exit (closed) does NOT invoke startFailed.
+    const healthyServer = new FakeServer(legacyServer())
+    const healthyStarts: number[] = []
+    const healthyFailures: number[] = []
+    const healthy = new Instance({
+      serverId: 'srv-ok',
+      serverName: 'ok',
+      spec: SPEC,
+      sharing: 'session',
+      lazy: true,
+      idleMs: null,
+      startMs: 5_000,
+      open: async () => ({ transport: healthyServer, stderr: () => '' }),
+      answers: new Answers(null),
+      client: { name: 'kettu', version: '0.0.0' },
+      log: () => {},
+      started: (ms) => {
+        expect(healthy.running).toBe(true)
+        healthyStarts.push(ms)
+      },
+      startFailed: () => healthyFailures.push(1),
+      ended: () => {},
+    })
+    instances.push(healthy)
+    const link3 = new Link(healthy, new FakeClient(), () => {})
+    await healthy.ensure(link3)
+    expect(healthyStarts).toHaveLength(1)
+    expect(healthyStarts[0]).toBeGreaterThanOrEqual(0)
+    await healthyServer.close()
+    expect(healthyFailures).toEqual([])
+  })
+})

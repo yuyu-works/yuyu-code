@@ -397,6 +397,7 @@
   "notice.lostValues.start.cannotTurnOn": {"en":"This session has no {{option}} option, so it cannot be turned on.","zh":"这个会话没有 {{option}} 选项，无法开启。"},
   "notice.lostValues.start.missing": {"en":"This session has no {{option}} option, so {{wanted}} is not available.","zh":"这个会话没有 {{option}} 选项，无法使用 {{wanted}}。"},
   "notice.lostValues.start.title": {"en":"This session could not start with all of your settings","zh":"这个会话没能按你的全部设置启动"},
+  "notice.mcp.commandNotFound": {"en":"{{command}} was not found on this computer. Install it, or change its path on the server's page in the Marketplace, then restart the session.","zh":"这台电脑上找不到命令 {{command}}。装好它，或者在市场里打开这个服务器改路径，再重启会话。"},
   "notice.mcp.copy.description": {"en":"What you set for {{server}} in the Marketplace, such as tools turned off, does not hold for the copy in {{agent}}’s own configuration ({{names}}), which Yuyu Code cannot turn off. Remove it there to use only Yuyu Code’s.","zh":"你在市场里对 {{server}} 的设置（比如关掉的工具）管不到 {{agent}} 自己配置里的那一份（{{names}}），鱼鱼 Code 也关不掉它。想只用鱼鱼 Code 的，请在 {{agent}} 的配置里删掉它。"},
   "notice.mcp.copy.title": {"en":"{{agent}} also runs its own {{server}}","zh":"{{agent}} 还在运行它自己的 {{server}}"},
   "notice.mcp.failed": {"en":"{{server}} did not connect","zh":"{{server}} 没有连上"},

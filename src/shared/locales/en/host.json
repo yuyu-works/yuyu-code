@@ -475,6 +475,7 @@
       "key": "A value it needs is not filled in. Fill it in on the server’s page in the Marketplace, then restart the session.",
       "signIn": "It needs you to sign in. Sign in on the server’s page in the Marketplace, then restart the session.",
       "failed": "{{server}} did not connect",
+      "commandNotFound": "{{command}} was not found on this computer. Install it, or change its path on the server's page in the Marketplace, then restart the session.",
       "held": {
         "title_one": "{{server}}: {{count}} tool is held back",
         "title_other": "{{server}}: {{count}} tools are held back",
