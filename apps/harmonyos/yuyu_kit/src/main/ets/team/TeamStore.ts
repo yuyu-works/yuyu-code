@@ -80,10 +80,15 @@ export interface TeamRequestEnd {
   now: TeamRecovery | null;
 }
 
+interface RequestRetry {
+  id: string;
+  at: number;
+}
+
 /** What outlives the keys of a request. */
 export interface TeamMarks {
   /** Only the outstanding application is subject to this server deadline. */
-  requestRetry?: { id: string; at: number };
+  requestRetry?: RequestRetry;
   /** From now on this device is let in by digits that the user compares, and by no code. */
   needsDigits: boolean;
   /** Present only when this invitation's decline is the sole reason to require digits. */

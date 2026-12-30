@@ -82,7 +82,7 @@ export interface TeamAsking {
 }
 
 export interface TeamAskerOptions {
-  now: number;
+  now: () => number;
   api: TeamApi;
   accountId: string;
   work: TeamWork;
@@ -198,7 +198,7 @@ export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | nu
 
 /** Moves this device's request in one team forward. */
 export class TeamAsker {
-  private readonly now: number;
+  private readonly now: () => number;
   private readonly api: TeamApi;
   private readonly accountId: string;
   private readonly work: TeamWork;
@@ -308,8 +308,10 @@ export class TeamAsker {
       if (failure.status === 429 && (resending || checking)) {
         // The first POST may already have reached the server. Persist only its
         // wait alongside the existing application, including across restarts.
-        const at = retryLeaveAt(failure, this.now);
-        if (this.request === request && Number.isFinite(at) && at > this.now) {
+        // A slow response must not consume any of the server's requested wait.
+        const received = this.now();
+        const at = retryLeaveAt(failure, received);
+        if (this.request === request && Number.isFinite(at) && at > received) {
           this.work.saved.marks.requestRetry = { id: request.id, at };
           this.work.hasNewMarks = true;
           await this.keep();
@@ -490,7 +492,7 @@ export class TeamAsker {
   private waiting(request: TeamOwnRequest): boolean {
     const { requestRetry } = this.work.saved.marks;
     if (requestRetry?.id !== request.id) return false;
-    if (requestRetry.at > this.now) return true;
+    if (requestRetry.at > this.now()) return true;
     this.work.saved.marks.requestRetry = undefined;
     this.work.hasNewMarks = true;
     return false;

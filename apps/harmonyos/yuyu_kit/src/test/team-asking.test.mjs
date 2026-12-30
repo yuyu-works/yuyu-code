@@ -722,9 +722,14 @@ for (const conflict of [false, true]) {
     let posts = 0;
     const limited = { status: 429, body: '', headers: { 'Retry-After': '90' } };
     world.answer = async request => {
-      if (isLooking(request)) return ++looks === 1 ? reply(404, { error: 'not_found' }) : limited;
+      if (isLooking(request)) {
+        if (++looks === 1) return reply(404, { error: 'not_found' });
+        phone.now += 5_000;
+        return limited;
+      }
       if (!isAsking(request)) return null;
       posts++;
+      if (!conflict) phone.now += 5_000;
       return conflict ? reply(409, { error: 'team_conflict' }) : limited;
     };
     await phone.sync.refresh();

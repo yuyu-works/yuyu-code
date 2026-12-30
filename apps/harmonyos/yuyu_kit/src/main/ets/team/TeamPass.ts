@@ -87,6 +87,8 @@ export interface TeamPassOptions {
   isLast: boolean;
   /** In milliseconds. */
   now: number;
+  /** Wall clock for deadlines relative to the response, after the pass started. */
+  requestTime: () => number;
   /** Writes down what is new of the team, and says whether that worked. */
   keep: () => Promise<boolean>;
   /** Only a regular refresh may deliver keys, and only while it is still current. */
@@ -428,7 +430,7 @@ export class TeamPass {
 
   private asker(): TeamAsker {
     return new TeamAsker({
-      now: this.options.now,
+      now: this.options.requestTime,
       api: this.api, accountId: this.place.accountId, work: this.work, keep: this.options.keep,
       meet: (accountId: string, name: string): void => this.meet(accountId, name),
       isRestoring: (): Promise<boolean> => this.isServerRestoring(),

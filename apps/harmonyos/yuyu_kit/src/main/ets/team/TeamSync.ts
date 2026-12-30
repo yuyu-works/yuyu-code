@@ -1036,7 +1036,7 @@ export class TeamSync {
 
   private asker(entry: Entry, api: TeamApi): TeamAsker {
     return new TeamAsker({
-      now: this.now(),
+      now: this.now,
       api, accountId: this.place.accountId, work: entry.work, keep: (): Promise<boolean> => this.keep(entry),
       meet: (accountId: string, name: string): void => {
         const { content } = entry.work;
@@ -1134,7 +1134,8 @@ export class TeamSync {
       await reserve();
       const listing = await checkTeam();
       const pass = new TeamPass(this.place, api, this.signer, work, {
-        ...READ_ALL, listing, isLast: false, now: this.now(), keep: (): Promise<boolean> => this.keep(entry),
+        ...READ_ALL, listing, isLast: false, now: this.now(), requestTime: this.now,
+        keep: (): Promise<boolean> => this.keep(entry),
       });
       await pass.retryShelved(deliveries, { current, ready });
       if (!current()) throw new TeamObstacle('changed');
@@ -1640,7 +1641,7 @@ export class TeamSync {
     this.show();
     for (let look = 1; ; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work, {
-        ...aim, listing, deliver, isLast: look === MOST_LOOKS, now: this.now(),
+        ...aim, listing, deliver, isLast: look === MOST_LOOKS, now: this.now(), requestTime: this.now,
         keep: (): Promise<boolean> => this.keep(entry),
       });
       const end = await pass.run();
@@ -1845,7 +1846,7 @@ export class TeamSync {
       const work = newTeamWork(teamId, saved, readContent(saved.content), this.restoreFor(teamId));
       const pass = new TeamPass(this.place, api, this.signer, work, {
         ...READ_ALL, isChecking: true, checkingNotice: true, isLast: false, listing,
-        now: this.now(), keep: async (): Promise<boolean> => false,
+        now: this.now(), requestTime: this.now, keep: async (): Promise<boolean> => false,
       });
       const end = await pass.run();
       if (this.isClosed || !current()) return;
