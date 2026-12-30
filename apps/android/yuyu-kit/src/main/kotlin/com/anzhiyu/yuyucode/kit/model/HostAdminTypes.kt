@@ -168,8 +168,10 @@ data class HostSettings(
         val lightModel: LightModel? = null,
         /** Whether the host predicts the next user message after a turn finishes (null on older hosts). */
         val promptSuggestions: Boolean? = null,
-        /** Preferred agent id for new sessions (null follows desktop automatic order). */
+        /** Preferred agent id for new sessions (null follows [defaultAgentUnset] or automatic order). */
         val defaultAgent: String? = null,
+        /** Behavior when [defaultAgent] is null (`"last"` or `"ask"`); null on hosts older than 0.2.14. */
+        val defaultAgentUnset: String? = null,
         /**
          * The use of a plan limit, in percent, that pauses an agent's routines, changed on the
          * computer (null on older hosts, where it is 90).
@@ -701,8 +703,14 @@ data class HostSettingsPatch(
     fun lightModel(model: HostSettings.LightModel): HostSettingsPatch =
         setting("general", buildJsonObject { put("lightModel", ModelJson.encodeToJsonElement(model)) })
 
-    fun defaultAgent(agentId: String?): HostSettingsPatch =
-        setting("general", buildJsonObject { put("defaultAgent", agentId?.let { JsonPrimitive(it) } ?: JsonNull) })
+    fun defaultAgent(agentId: String?, unset: String? = null): HostSettingsPatch =
+        setting(
+            "general",
+            buildJsonObject {
+                put("defaultAgent", agentId?.let { JsonPrimitive(it) } ?: JsonNull)
+                if (unset != null) put("defaultAgentUnset", unset)
+            },
+        )
 
     fun autoUpdate(harnessId: String, on: Boolean): HostSettingsPatch =
         agent(harnessId, buildJsonObject { put("autoUpdate", on) })
@@ -3076,6 +3084,26 @@ enum class MemoryRefusal(val rawValue: String) {
             val rpc = error as? HostRpcException ?: return null
             return fromRaw(rpc.reason)
         }
+    }
+}
+
+/** What the computer's Default agent setting currently holds, even if that agent is disabled or unlisted. */
+sealed class DefaultAgentSetting {
+    data class Agent(val id: String) : DefaultAgentSetting()
+    data object LastUsed : DefaultAgentSetting()
+    data object Ask : DefaultAgentSetting()
+}
+
+/** Resolves which default-agent setting the computer currently holds. */
+fun resolveDefaultAgentSetting(
+    defaultAgentId: String?,
+    defaultAgentUnset: String?,
+): DefaultAgentSetting {
+    val id = defaultAgentId?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        id != null -> DefaultAgentSetting.Agent(id)
+        defaultAgentUnset?.trim() == "last" -> DefaultAgentSetting.LastUsed
+        else -> DefaultAgentSetting.Ask
     }
 }
 

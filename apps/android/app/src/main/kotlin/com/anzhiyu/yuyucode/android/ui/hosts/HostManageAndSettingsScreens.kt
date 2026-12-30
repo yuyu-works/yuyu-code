@@ -239,8 +239,10 @@ import com.anzhiyu.yuyucode.kit.model.HostAdminEvent
 import com.anzhiyu.yuyucode.kit.model.HostDetails
 import com.anzhiyu.yuyucode.kit.model.HostDiagnosticsStatus
 import com.anzhiyu.yuyucode.kit.model.HostInboxStatus
+import com.anzhiyu.yuyucode.kit.model.DefaultAgentSetting
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
+import com.anzhiyu.yuyucode.kit.model.resolveDefaultAgentSetting
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.model.LightAgent
@@ -9652,9 +9654,17 @@ private fun HostSettingsHostContent(
                     YuyuSectionHeader(title = YuyuStrings.t("General"))
                     Spacer(Modifier.height(4.dp))
                     YuyuCard(modifier = Modifier.fillMaxWidth()) {
-                        val setUpAgents = hostUi.agents.filter { it.eligibleForDefault(hostUi.disabledAgentIds) }
                         if (hostUi.reportsDefaultAgent && hostUi.reportsDisabledAgents) {
-                            val selectedAgent = setUpAgents.firstOrNull { it.id == hostUi.defaultAgentId }
+                            val currentDefault = resolveDefaultAgentSetting(
+                                defaultAgentId = hostUi.defaultAgentId,
+                                defaultAgentUnset = hostUi.defaultAgentUnset,
+                            )
+                            val defaultAgentLabel = formatDefaultAgentSettingLabel(
+                                setting = currentDefault,
+                                agents = hostUi.agents,
+                                lastUsedLabel = YuyuStrings.t("Last used"),
+                                askLabel = YuyuStrings.t("Ask each time"),
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -9676,7 +9686,7 @@ private fun HostSettingsHostContent(
                                     )
                                 }
                                 Text(
-                                    text = selectedAgent?.name ?: YuyuStrings.t("Ask each time"),
+                                    text = defaultAgentLabel,
                                     style = YuyuType.facts,
                                     color = colors.ink2,
                                     maxLines = 1,
@@ -10693,7 +10703,10 @@ private fun HostSettingsHostContent(
 
     if (showDefaultAgentDialog && settings != null) {
         val choices = hostUi.agents.filter { it.eligibleForDefault(hostUi.disabledAgentIds) }
-        val currentDefault = choices.firstOrNull { it.id == hostUi.defaultAgentId }?.id
+        val currentDefault = resolveDefaultAgentSetting(
+            defaultAgentId = hostUi.defaultAgentId,
+            defaultAgentUnset = hostUi.defaultAgentUnset,
+        )
         AlertDialog(
             onDismissRequest = { showDefaultAgentDialog = false },
             containerColor = colors.card,
@@ -10703,10 +10716,14 @@ private fun HostSettingsHostContent(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val entries: List<Pair<String?, String>> = listOf(null to YuyuStrings.t("Ask each time")) +
-                        choices.map { it.id to ("${it.name} (${it.id})") }
-                    entries.forEach { (id, label) ->
-                        val picked = currentDefault == id
+                    val entries: List<Pair<DefaultAgentSetting, String>> = listOfNotNull(
+                        (DefaultAgentSetting.LastUsed to YuyuStrings.t("Last used"))
+                            .takeIf { hostUi.defaultAgentUnset != null },
+                        DefaultAgentSetting.Ask to YuyuStrings.t("Ask each time"),
+                    ) + choices.map { DefaultAgentSetting.Agent(it.id) to ("${it.name} (${it.id})") }
+                    entries.forEach { (option, label) ->
+                        val picked = currentDefault == option
+                        val agentId = (option as? DefaultAgentSetting.Agent)?.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -10714,11 +10731,15 @@ private fun HostSettingsHostContent(
                                 .background(if (picked) colors.primaryBg else Color.Transparent)
                                 .clickable {
                                     showDefaultAgentDialog = false
-                                    val target = choices.firstOrNull { it.id == id }
-                                    if (id != null && target == null) return@clickable
+                                    val action = when (option) {
+                                        DefaultAgentSetting.LastUsed -> AccountAction.LastUsed
+                                        DefaultAgentSetting.Ask, is DefaultAgentSetting.Agent -> AccountAction.Default
+                                    }
+                                    val target = agentId?.let { id -> choices.firstOrNull { it.id == id } }
+                                    if (agentId != null && target == null) return@clickable
                                     scope.launch {
                                         runCatching {
-                                            host.changeAccount(AccountAction.Default, target) {
+                                            host.changeAccount(action, target) {
                                                 isActive && app.viewing(host, AppRoute.HostSettings(host.id))
                                             }
                                         }.onFailure {
@@ -10733,8 +10754,8 @@ private fun HostSettingsHostContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            if (id != null) {
-                                AgentMark(agentId = id, size = 18.dp)
+                            if (agentId != null) {
+                                AgentMark(agentId = agentId, size = 18.dp)
                             }
                             Text(
                                 text = label,
@@ -10869,6 +10890,18 @@ private fun HostSettingsHostContent(
 // ============================================================================
 // 4. HostNotificationsScreen：主机端发往本机的推送通知偏好设置
 // ============================================================================
+
+internal fun formatDefaultAgentSettingLabel(
+    setting: DefaultAgentSetting,
+    agents: List<AgentStatus>,
+    lastUsedLabel: String,
+    askLabel: String,
+): String = when (setting) {
+    is DefaultAgentSetting.Agent ->
+        agents.firstOrNull { it.id == setting.id }?.name?.takeIf { it.isNotBlank() } ?: setting.id
+    DefaultAgentSetting.LastUsed -> lastUsedLabel
+    DefaultAgentSetting.Ask -> askLabel
+}
 
 // 0.2.17 stored the preference with reminder scheduling disabled.
 private val dormantExpiryVersion = Regex("""v?0\.2\.1[4-7](?:[-+][0-9A-Za-z.+-]+)?""")
