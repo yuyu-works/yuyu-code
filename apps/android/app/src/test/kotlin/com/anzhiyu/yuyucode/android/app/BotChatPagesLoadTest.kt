@@ -99,10 +99,9 @@ class BotChatPagesLoadTest {
                     // Stale page for the cursor before bot.changed arrived.
                     YuyuJson.encodeToJsonElement(BotChatsResult(chats = listOf(chat("o", 1)), before = null))
                 } else {
-                    assertEquals("o3", params.obj("before")?.str("id"))
-                    YuyuJson.encodeToJsonElement(
-                        BotChatsResult(chats = listOf(chat("o", 2), chat("o", 1)), before = null),
-                    )
+                    // The rows already loaded reach o2, so the new window keeps it and asks from there.
+                    assertEquals("o2", params.obj("before")?.str("id"))
+                    YuyuJson.encodeToJsonElement(BotChatsResult(chats = listOf(chat("o", 1)), before = null))
                 }
             }
         val host = HostModel(

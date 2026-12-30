@@ -212,8 +212,9 @@ import Testing
           state.cache.apply(.botChanged(shifted))
           return BotChatsResult(chats: [chat("o", 1)], before: nil)
         }
-        #expect(before == BotChatPage.Cursor(at: 3, id: "o3"))
-        return BotChatsResult(chats: [chat("o", 2), chat("o", 1)], before: nil)
+        // The rows already loaded reach o2, so the new window keeps it and asks from there.
+        #expect(before == BotChatPage.Cursor(at: 2, id: "o2"))
+        return BotChatsResult(chats: [chat("o", 1)], before: nil)
       },
       append: { result, botId, before, askedAt in
         state.cache.appendBotChats(result, to: botId, archived: false, before: before, askedAt: askedAt)
