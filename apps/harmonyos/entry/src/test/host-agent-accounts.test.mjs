@@ -171,8 +171,14 @@ test('one registration changes at a time, including the base account and the las
   mac.settings.general.defaultAgent = B;
   mac.push();
   await store.setHostAgentEnabled('h1', C, false);
+  assert.deepEqual(mac.writes().at(-1), ['settings.update', {
+    patch: { disabledAgents: ['other', C] }, disabledAgentIds: [C],
+  }]);
   assert.deepEqual(mac.settings.disabledAgents, ['other', C]);
   await store.setHostAgentEnabled('h1', C, true);
+  assert.deepEqual(mac.writes().at(-1), ['settings.update', {
+    patch: { disabledAgents: ['other'] }, disabledAgentIds: [C],
+  }]);
   assert.deepEqual(mac.settings.disabledAgents, ['other']);
   await store.removeHostAgent('h1', C);
   assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: C, trash: false }]);

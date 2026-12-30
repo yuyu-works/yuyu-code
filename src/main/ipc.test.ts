@@ -97,6 +97,7 @@ const { createDevToolsWindow, markOverlay, markPanel, reloadMainWindow } = await
 const { rendererLoadUrl } = await import('./renderer')
 const { SettingsStore } = await import('./settings')
 const { HostAdmin } = await import('./host-admin')
+const { MarketKeyVersions } = await import('./market-key-version')
 const { answerSettingsCall } = await import('./settings-call')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
@@ -195,6 +196,36 @@ it('validates report offers and forwards only the choice made for each submissio
   ])
 })
 
+it.each(['phone', 'desktop'])(
+  'keeps both disabled accounts when the %s saves first',
+  async (first) => {
+    const settings = await SettingsStore.load(await tempFolder('account-switch-'))
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
+    const admin = new HostAdmin({
+      settings,
+      marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+    } as ConstructorParameters<typeof HostAdmin>[0])
+    const shown = settings.get().disabledAgents
+    const desktop = () =>
+      ipcHandlers.get('settings:update')!(eventFrom(contents), {
+        disabledAgents: [...shown, 'claude-code'],
+        disabledAgentIds: ['claude-code'],
+      })
+    const phone = async () => {
+      const answer = await admin.answer('a'.repeat(32), 'settings.update', {
+        patch: { disabledAgents: [...shown, 'codex'] },
+        disabledAgentIds: ['codex'],
+      })
+      expect(answer).not.toHaveProperty('error')
+    }
+    for (const save of first === 'phone' ? [phone, desktop] : [desktop, phone]) await save()
+    await settings.flush()
+    expect([...settings.get().disabledAgents].sort()).toEqual(['claude-code', 'codex'])
+  },
+)
+
 describe.each(['local', 'paired', 'session'])(
   'MCP project scope edits through %s settings',
   (route) => {
@@ -242,7 +273,10 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
-              marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+              marketKeys: {
+                versions: new MarketKeyVersions(),
+                editedBy: <T>(_from: string, edit: () => T) => edit(),
+              },
             } as ConstructorParameters<typeof HostAdmin>[0])
             const answer = await admin.answer('a'.repeat(32), 'settings.update', { patch })
             if ('error' in answer) throw new Error(answer.error.message)

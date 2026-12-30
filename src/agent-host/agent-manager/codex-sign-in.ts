@@ -61,6 +61,11 @@ export class CodexSignIns {
     return this.changes.get(slot)?.reading === true || this.waits(slot)
   }
 
+  /** After the busy process stops, its cached account still cannot confirm a removal. */
+  pendingForRemoval(slot: Slot): boolean {
+    return this.changes.get(slot)?.signedIn === true
+  }
+
   /** Whether the running process goes on without the last login until no session is busy in it. */
   waits(slot: Slot): boolean {
     const change = this.changes.get(slot)

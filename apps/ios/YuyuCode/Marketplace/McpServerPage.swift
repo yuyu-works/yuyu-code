@@ -429,7 +429,7 @@ struct McpServerPage: View {
 
       if !server.spec.inputs.isEmpty {
         Button {
-          sheet = .keys(server)
+          sheet = model.keysSheet(server)
         } label: {
           LabeledContent {
             let saved = model.savedInputs(server.id)
@@ -535,7 +535,7 @@ struct McpServerPage: View {
         },
       ]
       if !server.spec.inputs.isEmpty {
-        items.append(.row(String(localized: "Change keys…"), icon: .key) { sheet = .keys(server) })
+        items.append(.row(String(localized: "Change keys…"), icon: .key) { sheet = model.keysSheet(server) })
       }
       items.append(.row(String(localized: "Choose agents…"), icon: .users) { sheet = .serverAgents(server) })
       items.append(.row(String(localized: "Manage terminals"), icon: .terminal) { openTerminalPage = true })

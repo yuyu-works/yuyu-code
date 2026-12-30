@@ -56,6 +56,7 @@ async function setup(
     unavailable?: number
     beforeWrite?: (relative: string) => Promise<void>
     now?: () => number
+    pictures?: (version: number) => { path: string; bytes: Uint8Array }[]
   } = {},
 ) {
   const base = options.base ?? (await realpath(await tempFolder('kettu-project-files-')))
@@ -92,9 +93,11 @@ async function setup(
     },
     markdown: async (version) => [
       { path: 'document.md', bytes: Buffer.from(texts.get(version.version.version)!) },
-      ...(version.version.version >= 2
-        ? [{ path: 'images/chart.png', bytes: Buffer.from(`png ${version.version.version}`) }]
-        : []),
+      ...(options.pictures
+        ? options.pictures(version.version.version)
+        : version.version.version >= 2
+          ? [{ path: 'images/chart.png', bytes: Buffer.from(`png ${version.version.version}`) }]
+          : []),
     ],
     office: async (version, format, file) => {
       const { text } = options
@@ -2768,5 +2771,276 @@ describe('Office files', () => {
     await writeFile(file, 'User edit after stop')
     await store.flush()
     expect(await readFile(file, 'utf8')).toBe('User edit after stop')
+  })
+})
+
+describe('legacy picture ownership and unchanged picture reuse', () => {
+  async function writeLegacySyncedState(base: string, imagesDir = 'images/plan'): Promise<void> {
+    await mkdir(path.join(base, 'state'), { recursive: true })
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({
+        version: 1,
+        synced: { [ID]: { path: 'plan.md', at: 1, imagesDir } },
+      }),
+    )
+  }
+
+  it('updates a legacy synced picture in place across consecutive versions without creating -2', async () => {
+    const base = await realpath(await tempFolder('legacy-pic-inplace-'))
+    await writeLegacySyncedState(base)
+    const { project, store, newVersion, stopped } = await setup({
+      base,
+      pictures: (v) => [{ path: 'images/chart.png', bytes: Buffer.from(`png v${v}`) }],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/chart.png'), 'png v1')
+
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png v2')
+    expect(await readdir(path.join(project, 'images/plan'))).toEqual(['chart.png'])
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v2\n\n![Chart](images/plan/chart.png)\n',
+    )
+    expect(stopped).toEqual([])
+    expect(await store.synced(ID)).toBe('plan.md')
+
+    await newVersion('# Plan v3\n\n![Chart](images/chart.png)\n')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png v3')
+    expect(await readdir(path.join(project, 'images/plan'))).toEqual(['chart.png'])
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v3\n\n![Chart](images/plan/chart.png)\n',
+    )
+    expect(stopped).toEqual([])
+  })
+
+  it('preserves a user-edited legacy picture and writes the new version under -2', async () => {
+    const base = await realpath(await tempFolder('legacy-pic-edited-'))
+    await writeLegacySyncedState(base)
+    const { project, newVersion, stopped } = await setup({
+      base,
+      pictures: (v) => [{ path: 'images/chart.png', bytes: Buffer.from(`png v${v}`) }],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/chart.png'), 'user-edited-png')
+
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe(
+      'user-edited-png',
+    )
+    expect(await readFile(path.join(project, 'images/plan/chart-2.png'), 'utf8')).toBe('png v2')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v2\n\n![Chart](images/plan/chart-2.png)\n',
+    )
+    expect(stopped).toEqual([])
+  })
+
+  it('recreates a missing legacy picture under its original name', async () => {
+    const base = await realpath(await tempFolder('legacy-pic-missing-'))
+    await writeLegacySyncedState(base)
+    const { project, newVersion, stopped } = await setup({
+      base,
+      pictures: (v) => [{ path: 'images/chart.png', bytes: Buffer.from(`png v${v}`) }],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png v2')
+    expect(await readdir(path.join(project, 'images/plan'))).toEqual(['chart.png'])
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v2\n\n![Chart](images/plan/chart.png)\n',
+    )
+    expect(stopped).toEqual([])
+  })
+
+  it('skips writing an unchanged picture to disk and still records ownership', async () => {
+    const writes: string[] = []
+    const base = await realpath(await tempFolder('pic-unchanged-skip-'))
+    await writeLegacySyncedState(base)
+    const { project, store, newVersion, stopped } = await setup({
+      base,
+      beforeWrite: async (relative) => {
+        writes.push(relative)
+      },
+      pictures: (v) => [
+        {
+          path: 'images/chart.png',
+          bytes: Buffer.from(v <= 2 ? 'same-png' : 'png v3'),
+        },
+      ],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/chart.png'), 'same-png')
+
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+    expect(writes).toEqual(['plan.md'])
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('same-png')
+    expect(await readdir(path.join(project, 'images/plan'))).toEqual(['chart.png'])
+    expect(stopped).toEqual([])
+
+    // Ownership was recorded so the next version updates chart.png in place.
+    writes.length = 0
+    await newVersion('# Plan v3\n\n![Chart](images/chart.png)\n')
+    expect(writes).toEqual(['images/plan/chart.png', 'plan.md'])
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png v3')
+    expect(await store.synced(ID)).toBe('plan.md')
+
+    // Modern synced link also skips rewriting when a subsequent version keeps the same picture.
+    writes.length = 0
+    await newVersion('# Plan v4\n\n![Chart](images/chart.png)\n')
+    expect(writes).toEqual(['plan.md'])
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png v3')
+  })
+
+  it('does not delete or modify a reused unchanged picture when writing Markdown fails', async () => {
+    const base = await realpath(await tempFolder('pic-reuse-md-fail-'))
+    await writeLegacySyncedState(base)
+    const writes: string[] = []
+    let failMd = true
+    const { project, newVersion } = await setup({
+      base,
+      beforeWrite: async (relative) => {
+        writes.push(relative)
+        if (failMd && relative === 'plan.md') throw new Error('disk full')
+      },
+      pictures: () => [{ path: 'images/chart.png', bytes: Buffer.from('same-png') }],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/chart.png'), 'same-png')
+
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+    expect(writes).toEqual(['plan.md'])
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('same-png')
+    expect(await readdir(path.join(project, 'images/plan'))).toEqual(['chart.png'])
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
+    failMd = false
+  })
+
+  it('keeps the legacy picture baseline when the first update hits an offline disk', async () => {
+    const base = await realpath(await tempFolder('legacy-pic-offline-'))
+    await writeLegacySyncedState(base)
+    const { files, project, store, newVersion, stopped } = await setup({
+      base,
+      pictures: (v) => [{ path: 'images/chart.png', bytes: Buffer.from(`png v${v}`) }],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/chart.png'), 'png v1')
+
+    const readStamp = files.exportStamp.bind(files)
+    files.exportStamp = async () => {
+      throw new Error('offline')
+    }
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+
+    files.exportStamp = readStamp
+    await newVersion('# Plan v3\n\n![Chart](images/chart.png)\n')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png v3')
+    expect(await readdir(path.join(project, 'images/plan'))).toEqual(['chart.png'])
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v3\n\n![Chart](images/plan/chart.png)\n',
+    )
+    expect(stopped).toEqual([])
+    expect(await store.synced(ID)).toBe('plan.md')
+  })
+
+  it('handles mixed legacy pictures independently when one matches and the other was edited', async () => {
+    const base = await realpath(await tempFolder('legacy-pic-mixed-'))
+    await writeLegacySyncedState(base)
+    const { project, newVersion, stopped } = await setup({
+      base,
+      pictures: (v) => [
+        { path: 'images/a.png', bytes: Buffer.from(`a v${v}`) },
+        { path: 'images/b.png', bytes: Buffer.from(`b v${v}`) },
+      ],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/a.png'), 'a v1')
+    await writeFile(path.join(project, 'images/plan/b.png'), 'user-edited-b')
+
+    await newVersion('# Plan v2\n\n![A](images/a.png)\n![B](images/b.png)\n')
+    expect(await readFile(path.join(project, 'images/plan/a.png'), 'utf8')).toBe('a v2')
+    expect(await readFile(path.join(project, 'images/plan/b.png'), 'utf8')).toBe('user-edited-b')
+    expect(await readFile(path.join(project, 'images/plan/b-2.png'), 'utf8')).toBe('b v2')
+    expect((await readdir(path.join(project, 'images/plan'))).sort()).toEqual([
+      'a.png',
+      'b-2.png',
+      'b.png',
+    ])
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v2\n\n![A](images/plan/a.png)\n![B](images/plan/b-2.png)\n',
+    )
+    expect(stopped).toEqual([])
+  })
+
+  it('reuses an unchanged picture on manual confirmed replacement without adopting symlinks', async () => {
+    const writes: string[] = []
+    const { project, store } = await setup({
+      beforeWrite: async (relative) => {
+        writes.push(relative)
+      },
+      pictures: () => [
+        { path: 'images/same.png', bytes: Buffer.from('same-bytes') },
+        { path: 'images/linked.png', bytes: Buffer.from('linked-bytes') },
+      ],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), 'old-md')
+    await writeFile(path.join(project, 'images/plan/same.png'), 'same-bytes')
+    await writeFile(path.join(project, 'real-target.png'), 'linked-bytes')
+    await symlink(
+      path.join(project, 'real-target.png'),
+      path.join(project, 'images/plan/linked.png'),
+    )
+
+    await store.save({
+      id: ID,
+      version: 1,
+      file: 'plan.md',
+      sync: true,
+      replace: true,
+      confirmedHash: contentHash(Buffer.from('old-md')),
+    })
+
+    // same.png was reused without writing; symlinked linked.png was NOT adopted and got -2.
+    expect(writes).toEqual(['images/plan/linked-2.png', 'plan.md'])
+    expect(await readFile(path.join(project, 'images/plan/same.png'), 'utf8')).toBe('same-bytes')
+    expect(await readFile(path.join(project, 'images/plan/linked-2.png'), 'utf8')).toBe(
+      'linked-bytes',
+    )
+  })
+
+  it('treats an oversized legacy picture as changed without reading it and writes under -2', async () => {
+    const base = await realpath(await tempFolder('legacy-pic-oversized-'))
+    await writeLegacySyncedState(base)
+    const { files, project, newVersion, stopped } = await setup({
+      base,
+      pictures: (v) => [{ path: 'images/chart.png', bytes: Buffer.from(`png v${v}`) }],
+    })
+    await mkdir(path.join(project, 'images/plan'), { recursive: true })
+    await writeFile(path.join(project, 'plan.md'), '# Plan\n\nFirst.\n')
+    await writeFile(path.join(project, 'images/plan/chart.png'), Buffer.alloc(1_000_001))
+
+    let bytesReadCount = 0
+    const origBytes = files.fileBytes.bind(files)
+    files.fileBytes = async (...args) => {
+      bytesReadCount += 1
+      return origBytes(...args)
+    }
+
+    await newVersion('# Plan v2\n\n![Chart](images/chart.png)\n')
+    expect(bytesReadCount).toBe(0)
+    expect((await stat(path.join(project, 'images/plan/chart.png'))).size).toBe(1_000_001)
+    expect(await readFile(path.join(project, 'images/plan/chart-2.png'), 'utf8')).toBe('png v2')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe(
+      '# Plan v2\n\n![Chart](images/plan/chart-2.png)\n',
+    )
+    expect(stopped).toEqual([])
   })
 })

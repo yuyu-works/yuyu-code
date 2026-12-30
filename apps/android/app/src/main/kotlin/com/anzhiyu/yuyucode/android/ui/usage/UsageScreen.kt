@@ -5006,7 +5006,10 @@ internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
         trU(isZh, "Monthly", "月度")
     limit.window == "annual" ->
         trU(isZh, "Annual", "年度")
-    else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
+    else -> {
+        val raw = if (':' in limit.window) limit.label else limit.label.substringBefore(" · ")
+        localizedPlanLimitLabel(raw, limit.window, isZh)
+    }
 }
 
 internal fun formatResetShort(resetsAtMs: Double, nowMs: Double, isZh: Boolean): String {

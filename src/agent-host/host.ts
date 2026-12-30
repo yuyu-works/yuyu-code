@@ -4305,20 +4305,17 @@ export class AgentHost {
             : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
-        library: async (sessionId, record, connection, transports, taken, project, aside) => {
+        library: async (sessionId, record, connection, transports, taken, project, aside, pick) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
             this.mcpProblems.start(sessionId)
             this.sessionMcp.set(sessionId, handed)
             this.sessionToolNames.delete(sessionId)
           }
-          const folder =
-            record.worktree && record.worktree.removed !== 'branch'
-              ? (record.worktree.cwd ?? record.worktree.path)
-              : record.projectPath
+          const tree = record.worktree?.removed === 'branch' ? undefined : record.worktree
+          const folder = tree ? (tree.cwd ?? tree.path) : record.projectPath
           const declared = project.map((server) => this.projectServer(server, folder))
-          const library = [...this.settings.marketplace.mcp, ...declared]
-          if (library.length === 0) return []
+          if (!this.settings.marketplace.mcp.length && !declared.length) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
           const own = await sessionOwnMcp({
@@ -4333,6 +4330,8 @@ export class AgentHost {
             projects,
             getEnv: (name, agent) => this.env.get(name, agent),
           })
+          pick?.()
+          const library = [...this.settings.marketplace.mcp, ...declared]
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,
@@ -13299,7 +13298,7 @@ export class AgentHost {
       'bots.show': ({ botId, chatSessionId, opened }, { portId }) =>
         this.bots.show(botId, portId, chatSessionId ?? null, opened),
       'bots.create': (draft) => this.bots.create(draft),
-      'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
+      'bots.update': (input) => this.bots.update(input.botId, input.changes, input.baseGrants),
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
       // A paired device's answer crosses the encrypted channel, which caps one message.
       'bots.export': async ({ botId }, { device }) => {

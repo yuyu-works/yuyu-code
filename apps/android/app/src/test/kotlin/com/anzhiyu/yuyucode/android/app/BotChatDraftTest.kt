@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.DraftStore
@@ -63,8 +64,12 @@ class BotChatDraftTest {
     }
 
     /** One run of the app: a host with its drafts on disk. */
-    private fun run(folder: File, channel: FixtureChannel = channel(), body: suspend (HostModel) -> Unit) = runBlocking {
-        val drafts = DraftStore(folder = folder, delayMillis = 0L)
+    private fun run(
+        folder: File,
+        channel: FixtureChannel = channel(),
+        drafts: DraftStore = DraftStore(folder = folder, delayMillis = 0L),
+        body: suspend (HostModel) -> Unit,
+    ) = runBlocking {
         val host = HostModel(
             knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 7 }),
             channel = channel,
@@ -162,6 +167,39 @@ class BotChatDraftTest {
     }
 
     @Test
+    fun `speech after a first send survives a restart and only the send clears on success`(@TempDir folder: File) {
+        val gate = CompletableDeferred<Unit>()
+        val sent = bot.copy(chats = listOf(bot.allChats.single().copy(sessionId = "thread")))
+        val channel = channel().handle("bots.sendChat") {
+            gate.await()
+            YuyuJson.encodeToJsonElement(BotSendMainResult("thread", sent))
+        }
+        val store = DraftStore(folder = folder, delayMillis = 0L)
+        run(folder, channel, store) { host ->
+            val composer = host.botComposer(bot.id, "main")
+            composer.updateDraft("First")
+            composer.sendFirstChatMessage(bot = bot, chatId = "main", agentOptions = emptyList())
+            val key = "bot-chat:${bot.id}:main"
+            val request = requireNotNull(host.readDraft(key)?.pending).requestId
+            composer.updateDraft("half a sentence")
+            store.flushNow()
+            val cold = requireNotNull(DraftStore(folder = folder).read(host.id, key))
+            assertEquals("half a sentence", cold.text)
+            assertEquals("First", cold.unsent.single().text)
+            assertEquals(request, cold.unsent.single().send?.requestId)
+            assertTrue(cold.unsent.single().send?.unsure == true)
+            assertEquals("main", cold.botStart?.unsent?.get(cold.unsent.single().id)?.chatId)
+
+            gate.complete(Unit)
+            store.flushNow()
+            val reopened = DraftStore(folder = folder)
+            assertNull(reopened.read(host.id, key))
+            assertEquals("half a sentence", reopened.read(host.id, "thread")?.text)
+            assertTrue(host.sessionModel("thread").state.value.unsent.isEmpty())
+        }
+    }
+
+    @Test
     fun `a first message on its way is still there if the app ends before the answer`(@TempDir folder: File) {
         run(folder) { host ->
             val composer = host.botComposer(bot.id, "main")
@@ -172,6 +210,50 @@ class BotChatDraftTest {
         }
         run(folder) { host ->
             assertEquals("First message", host.botComposer(bot.id, "main").state.value.draft)
+        }
+    }
+
+    @Test
+    fun `closing an empty main retires its composer but archiving a real chat keeps its draft`(@TempDir folder: File) {
+        val side = BotChat(id = "side", sessionId = "thread")
+        val both = bot.copy(chats = bot.allChats + side)
+        val remaining = bot.copy(chats = listOf(side))
+        val archived = bot.copy(chats = listOf(side.copy(archived = true)))
+        val channel = channel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(both))) }
+            .handle("bots.archiveChat") { params ->
+                YuyuJson.encodeToJsonElement(if (params.str("chatId") == "main") remaining else archived)
+            }
+            .handle("bots.restoreChat") { YuyuJson.encodeToJsonElement(remaining) }
+        run(folder, channel) { host ->
+            val old = host.botComposer(bot.id, "main")
+            old.updateDraft("before closing")
+            host.archiveBotChat(bot.id, "main").getOrThrow()
+            old.updateDraft("late speech")
+            assertEquals("", old.state.value.draft)
+
+            host.sessionModel("thread").updateDraft("keep this")
+            val updated = host.archiveBotChat(bot.id, "side").getOrThrow()
+            assertEquals("main", updated.allChats.first().id)
+            val reused = host.botComposer(bot.id, "main")
+            assertFalse(old === reused)
+            assertEquals("", reused.state.value.draft)
+            host.restoreBotChat(bot.id, "side").getOrThrow()
+            assertEquals("keep this", host.sessionModel("thread").state.value.draft)
+        }
+        run(folder) { host ->
+            assertEquals("", host.botComposer(bot.id, "main").state.value.draft)
+            assertEquals("keep this", host.sessionModel("thread").state.value.draft)
+        }
+    }
+
+    @Test
+    fun `an unchanged answer for the last empty chat keeps the current draft`(@TempDir folder: File) {
+        run(folder, channel().handle("bots.archiveChat") { YuyuJson.encodeToJsonElement(bot) }) { host ->
+            val current = host.botComposer(bot.id, "main")
+            current.updateDraft("still open")
+            host.archiveBotChat(bot.id, "main").getOrThrow()
+            assertEquals("still open", host.botComposer(bot.id, "main").state.value.draft)
         }
     }
 

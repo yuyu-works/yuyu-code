@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketServer, McpValue } from '@shared/marketplace'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { parseMarketKeys } from '../agent-host/marketplace/servers'
@@ -17,8 +18,10 @@ import {
   type MarketKeysPush,
 } from './market-keys'
 import { t } from './i18n'
+import { settingsWithKeyVersions } from './market-key-version'
 import { SettingsStore } from './settings'
-import { mergeSettings } from './settings-schema'
+import { applyRemoteSettingsChange } from './settings-call'
+import { mergeSettings, validateSettingsPatch } from './settings-schema'
 import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import { rememberFiles } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
@@ -1112,6 +1115,47 @@ describe('what the values of a server were given for', () => {
     expect(held(later, next)).toEqual(['NOTES_TOKEN'])
   })
 
+  it('rejects a stale phone form even after the move notice expires', async () => {
+    let time = 1_000_000
+    servers = [at(ONE)]
+    const keys = await load({ now: () => time })
+    await set(keys, TOKEN, 'phone')
+    const version = keys.versions.target(at(ONE))
+    await change(keys, at(TWO), 'desktop')
+    time += MOVE_NOTICE_MS + 1
+    const patch = { serverId: github.id, values: { Authorization: 'replacement' } }
+    await expect(keys.set(patch, 'phone', version)).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: t('marketKeys.serverChanged'),
+    })
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    expect(held(keys, at(TWO))).toEqual(['Authorization'])
+  })
+
+  it('accepts a phone form for the same target after the move notice expires', async () => {
+    let time = 1_000_000
+    servers = [at(ONE)]
+    const keys = await load({ now: () => time })
+    const version = keys.versions.target(at(ONE))
+    await change(keys, at(ONE, { title: 'Renamed' }), 'desktop')
+    time += MOVE_NOTICE_MS + 1
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } }, 'phone', version)
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it('checks every stale form but accepts a freshly reviewed address', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await change(keys, at(TWO), 'desktop')
+    const patch = { serverId: github.id, values: { Authorization: TOKEN } }
+    const stale = keys.versions.target(at(ONE))
+    const current = keys.versions.target(at(TWO))
+    await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
+    await keys.set(patch, 'phone', current)
+    await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
+    expect(given(keys, github)).toEqual({ Authorization: [TWO] })
+  })
+
   it('is refused once from a device that may not know yet where the server went', async () => {
     let time = 1_000_000
     servers = [at(ONE)]
@@ -1146,6 +1190,30 @@ describe('what the values of a server were given for', () => {
     expect(given(again, github)).toEqual({ Authorization: [ONE, TWO] })
   })
 
+  it('refuses the old phone version on every save after an address input changes', async () => {
+    let time = 1_000_000
+    servers = [notes]
+    const keys = await load({ now: () => time })
+    const file = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: servers } })
+    const version = () =>
+      settingsWithKeyVersions(file, 'darwin', keys).mcpKeyTargetVersions![notes.id]!
+    const serverId = notes.id
+    const patch = { serverId, values: { NOTES_TOKEN: TOKEN } }
+    await keys.set({ serverId, values: { NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' } })
+    const opened = version()
+    await keys.set({ serverId, values: { NOTES_DIR: '/two' } })
+    time += MOVE_NOTICE_MS + 1
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(keys.set(patch, 'phone', opened)).rejects.toMatchObject({
+        message: t('marketKeys.serverChanged'),
+      })
+    }
+    expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])
+    expect(version()).not.toBe(opened)
+    await keys.set(patch, 'phone', version())
+    expect(held(keys, notes)).toEqual([])
+  })
+
   it('waits when another input changed below it while its user typed', async () => {
     let time = 1_000_000
     servers = [notes]
@@ -1155,6 +1223,7 @@ describe('what the values of a server were given for', () => {
       keys.set({ serverId: notes.id, target, typedAt, values })
     await type({ NOTES_TOKEN: TOKEN, NOTES_DIR: '/one' }, time)
     const start = ++time
+    const version = keys.versions.target(notes)
     time += 1
     await keys.applySyncSecrets({
       mcpValues: { [notes.id]: { NOTES_TOKEN: TOKEN, NOTES_DIR: '/two' } },
@@ -1163,10 +1232,141 @@ describe('what the values of a server were given for', () => {
     await expect(
       keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'typed-for-one' } }, 'phone'),
     ).rejects.toBeInstanceOf(MarketKeysError)
+    await expect(
+      keys.set({ serverId: notes.id, values: { NOTES_TOKEN: TOKEN } }, 'tablet', version),
+    ).rejects.toBeInstanceOf(MarketKeysError)
     await type({ NOTES_TOKEN: 'typed-for-one' }, start)
     expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])
     await type({ NOTES_TOKEN: 'typed-for-two' }, time)
     expect(held(keys, notes)).toEqual([])
+  })
+
+  const installed = async (original: MarketServer) => {
+    let file = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [original] } })
+    servers = file.marketplace.mcp
+    const keys = await load()
+    const settings = {
+      get: () => file,
+      update: (patch: unknown, options = {}) => {
+        file = mergeSettings(file, validateSettingsPatch(patch), options)
+        servers = file.marketplace.mcp
+        keys.prune()
+        return file
+      },
+    }
+    const put = async (server: MarketServer, mcpExpectedRevision?: string) => {
+      const marketplace = { mcpEdit: { put: [server] }, mcpExpectedRevision }
+      await applyRemoteSettingsChange(settings, { marketplace }, keys, 'phone', 'darwin')
+      await keys.flush()
+    }
+    const revision = () =>
+      settingsWithKeyVersions(file, 'darwin', keys).mcpServerRevisions![original.id]!
+    return { keys, put, revision }
+  }
+
+  it('preserves a replacement-only input saved before the phone cancels', async () => {
+    const original = at(ONE)
+    const { keys, put, revision } = await installed(original)
+    if (linear.spec.type !== 'http') throw new Error()
+    const replacement = { ...original, spec: { ...linear.spec, headers: [input('X-New', true)] } }
+    await put(replacement)
+    const installedRevision = revision()
+    await keys.set({ serverId: original.id, values: { 'X-New': TOKEN } })
+    expect(revision()).not.toBe(installedRevision)
+    await expect(put(original, installedRevision)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    await expect(put(original, revision())).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    expect(servers[0]?.spec.type === 'http' && !!servers[0].spec.oauth).toBe(true)
+    expect((await load()).values()[original.id]?.['X-New'] === TOKEN).toBe(true)
+  })
+
+  it.each(['sync', 'login'])('queues rollback behind a pending %s', async (change) => {
+    const original = at(ONE)
+    const { keys, put, revision } = await installed(original)
+    await put({ ...original, spec: linear.spec })
+    const previous = revision()
+    const writing =
+      change === 'sync'
+        ? keys.applySyncSecrets({ mcpValues: { [original.id]: null } })
+        : keys.setOAuth(original.id, SIGN_IN)
+    const refused = expect(put(original, previous)).rejects.toThrow(t('settings.mcpRestoreChanged'))
+    await Promise.all([writing, refused])
+    expect(revision()).not.toBe(previous)
+  })
+
+  it('keeps a fixed header pending when restoring a required input', async () => {
+    const original = at(ONE)
+    if (original.spec.type !== 'http') throw new Error()
+    original.spec.headers = [
+      { name: 'Authorization', value: 'Bearer fixture-example' },
+      { name: 'X-Required', input: true, secret: true, required: true },
+    ]
+    const { keys, put, revision } = await installed(original)
+    const moved = { ...original, spec: { ...original.spec, url: TWO + '/mcp' } }
+    await put(moved)
+    await keys.set({ serverId: github.id, values: { 'X-Required': TOKEN } })
+    expect(held(keys, servers[0]!)).toEqual(['Authorization'])
+    await put({ ...original, spec: linear.spec })
+    await put({ ...moved, keyTargets: { Authorization: [TWO] } }, revision())
+    expect(keys.state()[github.id]).toEqual(['X-Required'])
+    expect(held(keys, servers[0]!)).toEqual(['Authorization'])
+  })
+
+  it('restores the original inputs and approvals when a phone cancels an OAuth replacement', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    const replacement = { ...at(ONE), spec: linear.spec }
+    await change(keys, replacement, 'phone')
+    expect(keys.state()).toEqual({})
+    expect(given(keys, github)).toBeUndefined()
+    keys.prune()
+    await keys.flush()
+    await change(keys, at(ONE), 'phone')
+    expect(keys.state()[github.id]).toEqual(['Authorization'])
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    expect((await load()).state()[github.id]).toEqual(['Authorization'])
+
+    await change(keys, at(TWO), 'desktop')
+    await change(keys, replacement, 'phone')
+    await change(keys, at(TWO), 'phone')
+    expect(held(keys, at(TWO))).toEqual(['Authorization'])
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it.each(['address', 'device', 'sync', 'edit', 'login', 'uninstall'])(
+    'does not revive replaced inputs after a different %s',
+    async (other) => {
+      servers = [at(ONE)]
+      const keys = await load()
+      await set(keys, TOKEN)
+      const replacement = { ...at(ONE), spec: linear.spec }
+      await change(keys, replacement, 'phone')
+      if (other === 'address') await change(keys, at(TWO), 'phone')
+      if (other === 'device') await change(keys, at(ONE), 'tablet')
+      if (other === 'sync') await keys.applySyncSecrets({ mcpValues: { [github.id]: null } })
+      if (other === 'edit') await change(keys, { ...replacement, on: false }, 'desktop')
+      if (other === 'login') await keys.setOAuth(github.id, SIGN_IN)
+      if (other === 'uninstall') await change(keys)
+      await change(keys, at(ONE), 'phone')
+      expect(given(keys, github)).toBeUndefined()
+      expect(keys.state()).toEqual({})
+    },
+  )
+
+  it('keeps a newer input saved during replacement instead of restoring the previous keys', async () => {
+    const original = at(ONE)
+    if (original.spec.type !== 'http' || linear.spec.type !== 'http') throw new Error()
+    const common = input('X-Other', true)
+    original.spec.headers.push(common)
+    const replacement = { ...original, spec: { ...linear.spec, headers: [common] } }
+    servers = [original]
+    const keys = await load()
+    await set(keys, TOKEN)
+    await change(keys, replacement, 'phone')
+    await keys.set({ serverId: github.id, values: { 'X-Other': 'updated' } }, 'phone')
+    await change(keys, original, 'phone')
+    expect(Object.keys(keys.values()[github.id] ?? {})).toEqual(['X-Other'])
+    expect(held(keys, original)).toEqual(['X-Other'])
   })
 
   it('comes back with the values of an uninstalled server', async () => {

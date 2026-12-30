@@ -38,6 +38,8 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
+import { MarketKeyVersions } from './market-key-version'
+import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import {
@@ -804,10 +806,12 @@ export class MarketKeys {
   private clearRevision?: string
   /** The servers the settings kept at the last prune, by id, with their specs; null before one. */
   private known: Map<string, string> | null = null
+  readonly versions = new MarketKeyVersions()
   /** The servers that lately began to send their keys elsewhere, by id. */
   private readonly moves = new Map<string, Move>()
   /** The device whose change of the settings is being made. */
-  private editor: string | undefined
+  private editor: DeviceEdit | undefined
+  private readonly replacements = new MarketReplacementKeys(this.versions)
   /** The keys and sign-in of servers uninstalled lately, by id. */
   private readonly held = new Map<string, HeldServer>()
 
@@ -1271,18 +1275,30 @@ export class MarketKeys {
    * be one the server's spec declares. `from` is the device that sent it, if one did. Settles once
    * the file holds the change.
    */
-  async set(raw: unknown, from?: string): Promise<MarketKeyState> {
+  async set(raw: unknown, from?: string, expectedTargetVersion?: unknown): Promise<MarketKeyState> {
     const patch = parsePatch(raw)
     return this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const servers = this.options.servers()
       const server = servers?.find((each) => each.id === patch.serverId)
       if (!servers || !server) throw invalid(t('marketKeys.noServer'))
+      if (
+        expectedTargetVersion !== undefined &&
+        expectedTargetVersion !== this.versions.target(server)
+      ) {
+        throw invalid(t('marketKeys.serverChanged'))
+      }
       const { spec } = server
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
       const move = this.moves.get(server.id)
-      if (from !== undefined && patch.target === undefined && move && !move.told.has(from)) {
-        // A key may be typed for what the server was. The next one is for what it is now.
+      if (
+        expectedTargetVersion === undefined &&
+        from !== undefined &&
+        patch.target === undefined &&
+        move &&
+        !move.told.has(from)
+      ) {
+        // Older devices can only be warned once after a move.
         const isFresh = (this.options.now ?? Date.now)() - move.at < MOVE_NOTICE_MS
         if (isFresh && patch.values.some(([, value]) => value !== null)) {
           move.told.add(from)
@@ -1303,6 +1319,7 @@ export class MarketKeys {
       put(targets, server.id, lists)
       const next = { ...this.contents, keys, targets }
       await this.commit(this.awaitsServers ? next : pruned(next, servers, this.known), true)
+      this.replacements.forget(server.id)
       if (movedInputs(server, spec, before, inputs).length > 0) this.move(server.id, true, from)
       return this.state()
     })
@@ -1310,7 +1327,7 @@ export class MarketKeys {
 
   /** Makes a change of the settings for the device `from`, which knows of it then. */
   editedBy<T>(from: string, edit: () => T): T {
-    this.editor = from
+    this.editor = { device: from, before: this.options.servers() }
     try {
       return edit()
     } finally {
@@ -1318,8 +1335,19 @@ export class MarketKeys {
     }
   }
 
+  restoreTargets(servers: MarketServer[], conditionalId?: string): void {
+    if (!this.editor || !this.replacements.restoreTargets(this.editor, servers, conditionalId)) {
+      throw invalid(t('settings.mcpRestoreChanged'))
+    }
+  }
+
+  queueRestore<T>(update: () => Promise<T>): Promise<T> {
+    return this.run(update)
+  }
+
   private move(serverId: string, isInput: boolean, by?: string): void {
     const at = (this.options.now ?? Date.now)()
+    if (isInput) this.versions.moved(serverId)
     const inputAt = isInput ? at : (this.moves.get(serverId)?.inputAt ?? 0)
     this.moves.set(serverId, { at, inputAt, told: new Set(by === undefined ? [] : [by]) })
   }
@@ -1363,7 +1391,10 @@ export class MarketKeys {
     const targets: Targets = new Map(this.contents.targets)
     targets.set(serverId, new Map([...lists, ...Object.entries(given)]))
     const next = { ...this.contents, targets }
-    if (!sameContents(next, this.contents)) await this.commit(next, true)
+    if (!sameContents(next, this.contents)) {
+      await this.commit(next, true)
+      this.replacements.forget(serverId)
+    }
   }
 
   /**
@@ -1396,6 +1427,7 @@ export class MarketKeys {
         if (addedKeys) await this.save(this.contents)
         throw error
       }
+      for (const { server } of entries) this.replacements.forget(server.id)
       if (addedKeys) {
         this.contents = next
         this.options.changed(this.contentsForHost())
@@ -1435,6 +1467,7 @@ export class MarketKeys {
       }
       try {
         await this.commit(next, state !== null)
+        this.replacements.forget(serverId)
       } catch (error) {
         log.error(`Could not write ${this.options.file}`, error)
         // A clearing is in use already; a sign-in that could not be written is not.
@@ -1709,6 +1742,8 @@ export class MarketKeys {
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
       }
+      for (const id of Object.keys(patch.mcpValues ?? {})) this.replacements.forget(id)
+      for (const id of Object.keys(patch.mcpOauth ?? {})) this.replacements.forget(id)
       for (const id of moved) this.move(id, true)
     })
   }
@@ -1721,7 +1756,8 @@ export class MarketKeys {
     // Capture each edit in order, even if a reinstall arrives before the queued removal runs.
     const recovering = this.awaitsServers ? this.options.servers() : undefined
     if (recovering === null) return
-    const by = this.editor
+    const edit = this.editor
+    const published = this.options.servers()
     void this.run(async () => {
       if (recovering) {
         const next = this.pruneDuringRecovery(recovering, uninstalled)
@@ -1737,8 +1773,9 @@ export class MarketKeys {
       if (stored.keys.size > 0 && stored.targets.size === 0) {
         this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
       }
-      this.noteMoves(servers, by)
+      this.noteMoves(servers, edit?.device)
       const next = pruned(this.withHeld(servers), servers, this.known)
+      if (published) this.replacements.prune(edit, published, servers, this.contents, next)
       this.hold(servers)
       if (!sameContents(next, stored)) await this.commit(next, false)
     }).catch((error: unknown) => {
@@ -1836,6 +1873,8 @@ export class MarketKeys {
   }
 
   private holdServer(id: string, spec: string, now: number): void {
+    this.versions.moved(id)
+    this.replacements.forget(id)
     const keys = this.contents.keys.get(id)
     const targets = this.contents.targets.get(id)
     const oauth = this.contents.oauth.get(id)

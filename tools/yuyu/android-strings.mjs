@@ -832,6 +832,12 @@ function brandTable(source) {
       '对话不会搬过去，会从 %@ 上永久删除。',
     ],
     ['Keys not confirmed', '密钥待确认'],
+    [
+      'The key destination changed. Check it before saving again.',
+      '密钥去处已变，请核对后再保存。',
+    ],
+    ["I've checked", '已核对'],
+    ['Check the destination on your computer.', '请在电脑上核对去处。'],
     ['not confirmed', '待确认'],
     ['Confirm them on %@', '请在 %@ 上确认'],
     [
@@ -1599,6 +1605,10 @@ function brandTable(source) {
       '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
     ],
     ['Removed from sidebar', 'Removed from sidebar', '已从侧边栏移除'],
+    ['Daily (plan window)', 'Daily', '每日'],
+    ['%@-minute', '%@-minute', '%@ 分钟'],
+    ['%@-hour', '%@-hour', '%@ 小时'],
+    ['%@-day', '%@-day', '%@ 天'],
     [
       '“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
       '“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
@@ -1838,6 +1848,8 @@ function brandCountForms(text) {
       'is still running, with no activity for %lld minutes',
       'is still running, with no activity for %lld {minute|minutes}',
     ],
+    ['%lld needs you', '%lld {needs|need} you'],
+    ['^[%lld request](inflect: true) need your OK', '%lld {request needs|requests need} your OK'],
   ]) {
     if (branded.includes(`    "${key}" to "`)) continue
     const end = branded.lastIndexOf('\n)')

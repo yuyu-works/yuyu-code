@@ -7,7 +7,7 @@ import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
 import type { MarketServer } from '@shared/marketplace'
-import { mcpProjectsEdit } from '@shared/mcp-server-edit'
+import { mcpProjectRevision, mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { toggleServerForProject } from '@shared/project-mcp-view'
 import { withMaskedMcpServers } from '@shared/yuyu/mcp-server-mask'
 import {
@@ -63,7 +63,7 @@ import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { SettingsStore } from './settings'
 import { forgetUnread } from './unread-files'
-import { applySettingsChange } from './settings-call'
+import { applyRemoteSettingsChange, applySettingsChange } from './settings-call'
 import { inWriteTurn } from './atomic-write'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
 import { installRoots, ownsInstallRoot, readableRoots } from '../agent-host/agent-install-roots'
@@ -1719,6 +1719,41 @@ describe('MCP project scope edits', () => {
   }
   const base = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [server] } }, { synced: true })
   const save = (mcpProjects: unknown) => validateSettingsPatch({ marketplace: { mcpProjects } })
+
+  it('rejects a pending MCP restore if the computer disabled or removed the replacement', () => {
+    const replacement = hostSettingsPart(base).marketplace.mcp[0]!
+    const previous = { ...replacement, title: 'Previous' }
+    const pending = {
+      marketplace: {
+        mcpEdit: { put: [previous] },
+        mcpExpectedRevision: mcpProjectRevision(replacement),
+      },
+    }
+    const disabled = mergeSettings(base, {
+      marketplace: { mcpEdit: { put: [{ ...replacement, on: false }] } },
+    })
+    expect(() => mergeSettings(disabled, pending)).toThrow(/changed/)
+    expect(disabled.marketplace.mcp[0]!.on).toBe(false)
+    expect(() => mergeSettings(DEFAULT_SETTINGS, pending)).toThrow(/changed/)
+    const restored = mergeSettings(base, validateSettingsPatch(pending))
+    expect(restored.marketplace.mcp[0]!.title).toBe('Previous')
+    const masked = JSON.stringify(withMaskedMcpServers(pending.marketplace))
+    expect(masked).not.toContain(pending.marketplace.mcpExpectedRevision)
+  })
+
+  it('requires exactly one MCP put for a conditional restore', () => {
+    const expected = mcpProjectRevision(server)
+    for (const patch of [
+      {},
+      { mcpEdit: { remove: [server.id] } },
+      { mcpEdit: { put: [server], remove: [server.id] } },
+      { mcpEdit: { put: [server] }, mcp: [] },
+      { mcpEdit: { put: [server] }, mcpExpectedRevision: '' },
+    ]) {
+      const marketplace = { mcpExpectedRevision: expected, ...patch }
+      expect(() => validateSettingsPatch({ marketplace })).toThrow()
+    }
+  })
 
   it('saves and restores only projects without sending or replacing stored keys', () => {
     const disabled = toggleServerForProject(server, folder, false)
@@ -7806,6 +7841,40 @@ describe('appearance.sidebarStyle default, validation, persistence, and portabil
     await save({ version: 1, appearance: { sidebarStyle: 'bogus' } })
     const fallback = await SettingsStore.load(dir)
     expect(fallback.get().appearance.sidebarStyle).toBe('classic')
+  })
+})
+
+describe('remote account switches', () => {
+  const os = 'linux'
+  const keys = { editedBy: <T>(_device: string, apply: () => T): T => apply() }
+
+  it('keeps both accounts disabled when two devices edit the same snapshot', async () => {
+    const store = await SettingsStore.load(dir)
+    const snapshot = store.get().disabledAgents
+    const disable = (id: string) =>
+      applyRemoteSettingsChange(store, { disabledAgents: [...snapshot, id] }, keys, id, os, [id])
+    await Promise.all([disable('codex'), disable('claude-code')])
+    await store.flush()
+    expect(store.get().disabledAgents).toEqual(['codex', 'claude-code'])
+
+    await applyRemoteSettingsChange(store, { disabledAgents: [] }, keys, 'phone', os, ['codex'])
+    expect(store.get().disabledAgents).toEqual(['claude-code'])
+    await applyRemoteSettingsChange(store, { disabledAgents: [] }, keys, 'legacy', os)
+    await store.flush()
+    expect(store.get().disabledAgents).toEqual([])
+  })
+
+  it('rejects missing lists and invalid account targets without enabling anything', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ disabledAgents: ['codex'] })
+    await store.flush()
+    expect(() => applyRemoteSettingsChange(store, {}, keys, 'phone', os, ['codex'])).toThrow()
+    for (const ids of [null, [], ['unknown!'], ['codex', 'codex']]) {
+      expect(() =>
+        applyRemoteSettingsChange(store, { disabledAgents: [] }, keys, 'phone', os, ids),
+      ).toThrow()
+    }
+    expect(store.get().disabledAgents).toEqual(['codex'])
   })
 })
 

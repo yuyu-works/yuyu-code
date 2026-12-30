@@ -1177,16 +1177,16 @@ internal fun PluginInstallPlanSheet(
 internal fun ServerKeysSheet(
     host: HostModel,
     server: MarketServer,
+    expectedTargetVersion: String?,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
+    onTargetChanged: (MarketSettings) -> Unit,
     onSaved: (Map<String, List<String>>) -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val drafts = remember(server.id) { mutableStateMapOf<String, String>() }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1197,6 +1197,7 @@ internal fun ServerKeysSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1213,26 +1214,38 @@ internal fun ServerKeysSheet(
                     color = colors.ink,
                 )
                 MarketTextField(
-                    value = drafts[inp.name].orEmpty(),
-                    onValueChange = { drafts[inp.name] = it },
+                    value = form.drafts[inp.name].orEmpty(),
+                    onValueChange = { form.drafts[inp.name] = it },
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
                 )
             }
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
+            form.error?.let { MarketBanner(text = it, tone = "danger") }
+            form.review?.let { review ->
+                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
+                val instructions = if (review.checkOnComputer || review.nextVersion == null) {
+                    YuyuStrings.t("Check the destination on your computer.")
+                } else null
+                MarketBanner(text = listOfNotNull(notice, review.origin, instructions).joinToString("\n"), tone = "warn")
+                if (review.nextVersion != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("I've checked"),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = form::confirm,
+                    )
+                }
+            }
             YuyuButton(
-                text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
-                enabled = !busy && drafts.isNotEmpty(),
+                text = if (form.busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
+                enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    busy = true
                     scope.launch {
-                        runCatching {
-                            val updated = host.client.setMarketKeys(server.id, drafts.mapValues { it.value.trim().ifBlank { null } })
-                            onSaved(updated)
-                        }.onFailure { error = it.message }
-                        busy = false
+                        form.save(
+                            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
+                            refresh = { host.client.marketplace().also(onTargetChanged) },
+                        )?.let(onSaved)
                     }
                 },
             )

@@ -31,6 +31,7 @@ import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { inProcessTransport } from '../acp/connection'
 import type { ExitInfo } from '../agent-process'
 import type { AgentLauncher } from '../agent-manager/deps'
+import * as ownMcp from '../host/session-own-mcp'
 import { LineTransport } from '../mcp-router/transports'
 import { startTestHost, type TestHost } from '../testing/harness'
 
@@ -237,7 +238,8 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
   const target = { agentId, projectPath: host.project }
   const open = async (preparedId?: string, worktree?: { base: string }) => {
     const { id } = await window.request('sessions.create', { ...target, preparedId, worktree })
-    await window.open(id)
+    const snapshot = await window.open(id)
+    const watchedFrom = window.events.length
     /** Sends `text`, to `next` as the agent the session goes on with if given. */
     const chat = async (text: string, next?: AgentId): Promise<string> => {
       const turn = scripted.prompts.length + 1
@@ -263,7 +265,7 @@ async function start(takes: ScriptedOptions = {}, options: StartOptions = {}) {
       await window.untilStatus(id, 'closed')
       await update({ idleSessions: DEFAULT_SETTINGS.idleSessions })
     }
-    return { chat, id, release, reopen }
+    return { chat, id, release, reopen, snapshot, watchedFrom }
   }
   /** A draft, `replace` rather than one that opens. */
   const prepare = async (replace = false): Promise<string> =>
@@ -651,8 +653,8 @@ describe('a Marketplace server whose key waits for its user', () => {
   type Place = 'one' | 'two'
 
   /** A session with a bridge to a server that takes a key: a command, or one at an address. */
-  async function openWithKey(kind: 'command' | 'address') {
-    const { host, open: another, scripted, update, window } = await start({ keeps: true })
+  async function openWithKey(kind: 'command' | 'address', refuses?: ScriptedOptions['refuses']) {
+    const { host, open: another, scripted, update, window } = await start({ keeps: true, refuses })
     const input = { input: true as const, secret: true, required: true }
     const name = kind === 'command' ? 'NOTES_KEY' : 'Authorization'
     const starts = path.join(host.dir, 'starts')
@@ -784,6 +786,58 @@ describe('a Marketplace server whose key waits for its user', () => {
       expect(await used()).toEqual([`${KEY} at two`])
     },
   )
+
+  it.each([true, false])(
+    'checks for an MCP key confirmed during startup exactly once (confirmed: %s)',
+    async (confirmed) => {
+      const handed = Promise.withResolvers<string[]>()
+      const resume = Promise.withResolvers<void>()
+      let pause = false
+      const { open, put, window } = await openWithKey('command', (servers) => {
+        if (!pause) return
+        handed.resolve(servers.map((server) => server.name))
+        return resume.promise
+      })
+      await put('two', 'one')
+      pause = true
+      const opening = open()
+      try {
+        expect(await handed.promise).not.toContain('notes')
+        if (confirmed) await put('two', 'one', 'two')
+      } finally {
+        resume.resolve()
+      }
+      const { id, snapshot, watchedFrom } = await opening
+      const expected = confirmed ? ['notes'] : []
+      expect(window.thread(id).session.mcpChanged ?? []).toEqual(expected)
+      // Creation can finish before the port subscribes, so count the initial view as well.
+      const hints = window.events.slice(watchedFrom).flatMap((event) =>
+        event.type === 'session.patches' && event.batch.sessionId === id
+          ? event.batch.patches.flatMap((patch) =>
+              patch.op === 'session.update' ? (patch.changes.mcpChanged ?? []) : [],
+            )
+          : [],
+      )
+      expect([...(snapshot.session.mcpChanged ?? []), ...hints]).toEqual(expected)
+    },
+  )
+
+  it('does not prompt for a key confirmed before the agent receives its MCP list', async () => {
+    const { open, put, window } = await openWithKey('command')
+    await put('two', 'one')
+    const read = ownMcp.sessionOwnMcp
+    const discovery = vi.spyOn(ownMcp, 'sessionOwnMcp').mockImplementationOnce(async (options) => {
+      await put('two', 'one', 'two')
+      return read(options)
+    })
+    try {
+      const { id, servers } = await open()
+      expect(servers.map((server) => server.name)).toContain('notes')
+      expect(window.thread(id).session.mcpChanged ?? []).toEqual([])
+    } finally {
+      discovery.mockRestore()
+    }
+  })
 
   it('is told to the sessions that opened without it once the key is given', async () => {
     const { chat, id, open, put, window } = await openWithKey('command')

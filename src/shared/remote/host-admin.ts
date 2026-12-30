@@ -224,6 +224,10 @@ export interface HostSettingPatchOptions {
 
 /** The host's part of the settings file. */
 export interface HostSettingsPart {
+  /** Read-only destinations for key forms, kept outside the servers that devices edit. */
+  mcpKeyTargetVersions?: Record<string, string>
+  /** A conditional mcpEdit can restore one server on hosts that provide these revisions. */
+  mcpServerRevisions?: Record<string, string>
   general: Pick<
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
@@ -1198,7 +1202,10 @@ export interface AccountAttachResult {
 export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
   /** Refused unless every key it sets is the host's. */
-  'settings.update': { params: { patch: SettingsPatch }; result: HostSettingsPart }
+  'settings.update': {
+    params: { patch: SettingsPatch; disabledAgentIds?: AgentId[] }
+    result: HostSettingsPart
+  }
   /** Adds an agent to a multi-agent harness, in a folder on the host or a new one. */
   'settings.addAgent': {
     params: { harnessId: HarnessId; name: string; folder: string | null; sharedConfig?: boolean }
@@ -1210,7 +1217,10 @@ export interface HostAdminContract {
     params: { agentId: AgentId; sharedConfig: boolean }
     result: null
   }
-  'settings.removeAgent': { params: { agentId: AgentId; trash: boolean }; result: null }
+  'settings.removeAgent': {
+    params: { agentId: AgentId; trash: boolean; expectedLoginId?: string }
+    result: null
+  }
   /** A program on the host for the harness; the host checks it is a file it may run. */
   'settings.setAgentBinary': {
     params: { harnessId: HarnessId; path: string }
@@ -1222,7 +1232,10 @@ export interface HostAdminContract {
    * Fills or clears inputs of a server in the host's `marketplace.mcp`, as `marketplace.setKeys`
    * of the window does; answers which inputs are set, never their values.
    */
-  'marketplace.setKeys': { params: { patch: MarketKeysPatch }; result: MarketKeyState }
+  'marketplace.setKeys': {
+    params: { patch: MarketKeysPatch; expectedTargetVersion?: string }
+    result: MarketKeyState
+  }
   'marketplace.setAgentEnv': {
     params: { agentId: string; variable: string; value: string | null }
     result: void

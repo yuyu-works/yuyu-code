@@ -1,6 +1,7 @@
 // What an agent's page changes on its computer, in the shapes the host takes.
 
 import type {
+  HostAgentToggle,
   HostSettings,
   HostSettingsAgentPatch,
   HostSettingsPatch,
@@ -16,16 +17,13 @@ export const ADDABLE_HARNESSES: string[] = [
 
 export const PROMPT_CACHE_TTLS: string[] = ['5m', '1h'];
 
-/**
- * The host's whole list of turned-off agents with one agent changed: the host replaces the list, so
- * every other agent on it must be sent back. Throws when the list could not be read.
- */
-export function disabledAgentsWith(settings: HostSettings | undefined, agentId: string, enabled: boolean): string[] {
+/** Keep the target alongside the full list that older hosts need. */
+export function disabledAgentsWith(settings: HostSettings | undefined, agentId: string, enabled: boolean): HostAgentToggle {
   const current = settings?.disabledAgents;
   if (current === undefined) throw new Error('The host did not send its turned-off agents');
   const next = current.filter((id: string): boolean => id !== agentId);
   if (!enabled) next.push(agentId);
-  return next;
+  return { agentId, list: next };
 }
 
 export function eligibleForDefault(agent: RichAgentStatus | undefined, settings: HostSettings | undefined): boolean {

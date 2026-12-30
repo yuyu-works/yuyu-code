@@ -8,6 +8,7 @@
   "botGrantLevelUnknown": "Access level unknown. Check on that computer.",
   "botGrantCard": {
     "folderChanged": "The folder has changed. Review the path and ask for a new card.",
+    "grantsChanged": "Bot permissions changed. Refresh and try again.",
     "limit": "This Bot has reached its limit of {{max}} grants. Remove one grant and try again."
   },
   "botMoveWaiting": "The move to {{host}} is unconfirmed. Choose “Try again” or “Keep here” in the app on this computer.",

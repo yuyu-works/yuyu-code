@@ -1444,6 +1444,8 @@ data class BotChanges(
     val collab: BotCollab? = null,
     val routing: BotRoutingProfile? = null,
     val clearRouting: Boolean = false,
+    // Sent beside changes because older hosts reject unknown fields in the patch.
+    val baseGrants: List<BotGrant>? = null,
 ) {
     /** Encodes only populated keys accepted by the host `bots.update` validator. */
     fun toJsonObject(): JsonObject = buildJsonObject {

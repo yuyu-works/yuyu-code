@@ -93,7 +93,6 @@ import {
   isBotAuthorizedHost,
   keepStoredAvatarLook,
   normalizeBotAvatar,
-  isBotGrant,
   isBotHandle,
   isBotPlaceGrant,
   isBotRequestAwaitingApproval,
@@ -477,12 +476,14 @@ import {
   WORKSPACE_SCOPED_HARNESSES,
   legacyView,
   legacyScopeOf,
+  mergeGrantEdit,
   withoutGrantHold,
   botAuthorizesRemoteHost,
   describeGrants,
   enrichBotCreateProposal,
   resolveBotGrantDisplayNames,
 } from './grants'
+import { botGrants } from '../validate/bots'
 import { markRequestWaitingLimit, plannedLimitContinueAt } from './work-state'
 import { assertNotReplaced, assertReplaceable, couldStillStart, isInLine } from './replaced-work'
 import {
@@ -5489,14 +5490,7 @@ export class BotManager {
   ): BotGrant[] | null {
     let grants: BotGrant[]
     if (input.grants !== undefined) {
-      if (
-        !Array.isArray(input.grants) ||
-        input.grants.length > BOT_MAX_GRANTS ||
-        !input.grants.every(isBotGrant)
-      ) {
-        throw invalidParams('Invalid Bot grants list.')
-      }
-      grants = normalizeBotGrants(input.grants)
+      grants = normalizeBotGrants(botGrants(input.grants))
     } else if (input.authorizedHosts !== undefined || input.scope !== undefined) {
       const hosts = input.authorizedHosts ?? authorizedHostsFromGrants(current)
       if (
@@ -5706,7 +5700,7 @@ export class BotManager {
   }
 
   /** Updates Bot settings or ROLE.md instructions. */
-  async update(botId: string, changes: BotChanges): Promise<BotView> {
+  async update(botId: string, changes: BotChanges, baseGrants?: BotGrant[]): Promise<BotView> {
     await this.load()
     const initial = this.bots.get(botId)
     if (!initial) throw botChangeError('not_found', notFound(`Bot ${botId} not found`))
@@ -5751,7 +5745,9 @@ export class BotManager {
       }
       if (changes.chatLevel === null) delete next.chatLevel
       else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
-      if (nextGrants !== null) next.grants = nextGrants
+      if (nextGrants !== null) {
+        next.grants = mergeGrantEdit(current.grants, nextGrants, baseGrants)
+      }
       if (changes.limits !== undefined) {
         next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
       }
