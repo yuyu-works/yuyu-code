@@ -48,12 +48,6 @@ struct SessionListFold {
   let joinedBelow: Bool
   let toggle: () -> Void
 
-  static func groups<Key: Hashable>(_ keys: [Key], expanded: Binding<Set<Key>>) -> [Key: Self] {
-    groups(keys, opened: expanded.wrappedValue) { key in
-      expanded.wrappedValue.formSymmetricDifference([key])
-    }
-  }
-
   static func groups<Key: Hashable>(
     _ keys: [Key], opened: Set<Key>, toggle: @escaping (Key) -> Void
   ) -> [Key: Self] {

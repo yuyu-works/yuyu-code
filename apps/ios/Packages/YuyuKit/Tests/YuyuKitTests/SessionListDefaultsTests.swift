@@ -53,8 +53,9 @@ struct SessionListDefaultsTests {
     let older = [slot(.thisWeek, .closedDate), slot(.dec, .closedDate)]
     let withRunning = [slot(.running, .open), slot(.thisWeek, .closedDate), slot(.dec, .closedDate)]
 
-    // Empty while loading does not mark the scope as decided.
+    // Empty while loading records the scope but does not mark it as decided.
     #expect(state.visibleExpanded(for: empty, scope: "proj-a", searching: false).isEmpty)
+    #expect(state.sync(scope: "proj-a", groups: empty, searching: false))
     #expect(!state.sync(scope: "proj-a", groups: empty, searching: false))
     #expect(!state.decided)
 
