@@ -271,24 +271,94 @@ public enum WorkflowApproval: String, Codable, Hashable, Sendable {
 }
 
 /// Who does a step: an agent with its model and effort; nil ones leave the agent's own.
+/// Computer-set fields (`fast`, `serviceTier`, `host`, `project`, `permissionMode`) stay as raw
+/// JSON values so omitted keys and explicit `null` stay distinct on the wire.
 public struct StepPick: Codable, Hashable, Sendable {
+  public static let extraKeys: [String] = ["fast", "serviceTier", "host", "project", "permissionMode"]
+
   public var agentId: String
   public var model: String?
   public var effort: String?
+  public var extra: JSONObject
 
-  public init(agentId: String, model: String?, effort: String?) {
+  private enum CodingKeys: String, CodingKey {
+    case agentId, model, effort, fast, serviceTier, host, project, permissionMode
+  }
+
+  private static let extraCodingKeys: [(CodingKeys, String)] = [
+    (.fast, "fast"),
+    (.serviceTier, "serviceTier"),
+    (.host, "host"),
+    (.project, "project"),
+    (.permissionMode, "permissionMode"),
+  ]
+
+  public init(agentId: String, model: String?, effort: String?, extra: JSONObject = [:]) {
     self.agentId = agentId
     self.model = model
     self.effort = effort
+    var kept: JSONObject = [:]
+    for key in Self.extraKeys {
+      if let value = extra[key] { kept[key] = value }
+    }
+    self.extra = kept
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    model = (try? c.decodeIfPresent(String.self, forKey: .model)) ?? nil
+    effort = (try? c.decodeIfPresent(String.self, forKey: .effort)) ?? nil
+    var kept: JSONObject = [:]
+    for (key, name) in Self.extraCodingKeys where c.contains(key) {
+      if (try? c.decodeNil(forKey: key)) == true {
+        kept[name] = .null
+      } else if let value = try? c.decode(JSONValue.self, forKey: key) {
+        kept[name] = value
+      }
+    }
+    extra = kept
   }
 
   public func encode(to encoder: any Encoder) throws {
     // The host checks for null, not a missing key, when the agent's own is meant.
     var c = encoder.container(keyedBy: CodingKeys.self)
+    for (key, name) in Self.extraCodingKeys {
+      guard let value = extra[name] else { continue }
+      if value == .null {
+        try c.encodeNil(forKey: key)
+      } else {
+        try c.encode(value, forKey: key)
+      }
+    }
     try c.encode(agentId, forKey: .agentId)
     try c.encode(model, forKey: .model)
     try c.encode(effort, forKey: .effort)
   }
+}
+
+/// Keeps computer-only fields (`host`, `project`, `permissionMode`, and `fast`/`serviceTier` while
+/// the agent stays the same) from the pick a phone replaces, matching host `phoneStepPick`.
+public func phoneStepPick(_ pick: StepPick?, own: StepPick?, workflow: StepPick? = nil) -> StepPick? {
+  guard let pick else { return nil }
+  var extra: JSONObject = [:]
+  if let own {
+    for key in ["host", "project", "permissionMode"] {
+      if let value = own.extra[key] { extra[key] = value }
+    }
+  }
+  let speed = own ?? workflow
+  let keepsSpeed =
+    speed?.agentId == pick.agentId && pick.extra["fast"] == nil && pick.extra["serviceTier"] == nil
+  if keepsSpeed, let speed {
+    for key in ["fast", "serviceTier"] {
+      if let value = speed.extra[key] { extra[key] = value }
+    }
+  }
+  for key in StepPick.extraKeys {
+    if let value = pick.extra[key] { extra[key] = value }
+  }
+  return StepPick(agentId: pick.agentId, model: pick.model, effort: pick.effort, extra: extra)
 }
 
 /// Why an enabled workflow cannot start a task now, most pressing first.
@@ -460,7 +530,10 @@ extension WorkflowEntry {
     addedAt = try c.decodeIfPresent(Double.self, forKey: .addedAt)
     approvedAt = try c.decodeIfPresent(Double.self, forKey: .approvedAt)
     changedAt = try c.decodeIfPresent(Double.self, forKey: .changedAt)
-    pins = try c.decode([String: StepPick].self, forKey: .pins)
+    pins =
+      (try? c.decodeIfPresent([String: JSONValue].self, forKey: .pins))?.compactMapValues {
+        try? $0.decode(as: StepPick.self)
+      } ?? [:]
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
     edited = (try? c.decodeIfPresent(Bool.self, forKey: .edited)) ?? nil
     pending = (try? c.decodeIfPresent(PendingVersion.self, forKey: .pending)) ?? nil

@@ -1934,7 +1934,7 @@ struct NewSessionView: View {
       }
       return
     }
-    taskPins[choice.step.id] = pick
+    taskPins[choice.step.id] = phoneStepPick(pick, own: nil, workflow: workflow?.entry.pins[choice.step.id])
   }
 
   private func stepSheet(_ choice: StepChoice, host: HostModel) -> some View {

@@ -439,6 +439,7 @@ import {
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
 import { findCommand, isExecutableFile, type Env } from './find-command'
+import { fromPhone } from './from-phone'
 import type { GitServiceApi } from './git/api'
 import { createExec, type ExecRunner } from './git/exec'
 import { gitHandlers } from './git/handlers'
@@ -13729,8 +13730,9 @@ export class AgentHost {
             })
         }
       },
-      'workflows.pin': async ({ workflowId, stepId, pick }) => {
-        const entry = await this.workflowLibrary.setPin(workflowId, stepId, pick)
+      'workflows.pin': async ({ workflowId, stepId, pick }, { device }) => {
+        const phone = fromPhone(device)
+        const entry = await this.workflowLibrary.setPin(workflowId, stepId, pick, phone)
         this.tasks.recheck()
         return entry
       },
@@ -13819,7 +13821,8 @@ export class AgentHost {
         const send = () => this.tasks.note(taskId, text)
         return sessions.sends.onceFor(taskId, requestId, send, () => this.tasks.get(taskId))
       },
-      'tasks.pin': ({ taskId, stepId, pick }) => this.tasks.pinStep(taskId, stepId, pick),
+      'tasks.pin': ({ taskId, stepId, pick }, { device }) =>
+        this.tasks.pinStep(taskId, stepId, pick, fromPhone(device)),
       'tasks.update': async ({ taskId, ...change }) => {
         const view = await this.tasks.update(taskId, change)
         if (change.archived !== undefined) this.projects.refreshActivity()

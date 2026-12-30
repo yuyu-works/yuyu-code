@@ -141,6 +141,7 @@ import { arrowKey, forwardReach, outcomeOf, stepOf } from './graph'
 import { mergeWorkflowOptions } from './host-agents'
 import { idleTaskHold, type TaskIdleDeps } from './idle-archive'
 import { combinePersonTriggerAttachments, resolvePersonTriggerInput } from './person-input'
+import { phoneStepPick } from './phone-pick'
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
@@ -8196,12 +8197,20 @@ export class TaskEngine implements TaskSessionHooks {
   }
 
   /** Who does a step for this task only; a step that waits for someone starts with them. */
-  pinStep(taskId: string, stepId: string, pick: StepPick | null): Promise<TaskView> {
+  pinStep(
+    taskId: string,
+    stepId: string,
+    sent: StepPick | null,
+    fromPhone = false,
+  ): Promise<TaskView> {
     return this.locked(async () => {
       const task = this.task(taskId)
       if (!canPinStep(task, stepId)) throw new HostError('conflict', t('tasks.cannotPin'))
+      const workflowPins = this.deps.library.pins(task.workflowId)
+      const shared = this.effectiveWorkflowPin(task, workflowPins, stepId)
+      const pick = fromPhone ? phoneStepPick(sent, task.pins[stepId], shared) : sent
       const hadTaskPin = Boolean(task.pins[stepId])
-      const hasWorkflowPin = Boolean(this.deps.library.pins(task.workflowId)[stepId])
+      const hasWorkflowPin = Boolean(workflowPins[stepId])
       if (pick) {
         task.pins[stepId] = { ...pick }
         if (task.ignoredWorkflowPins?.includes(stepId)) {
@@ -8433,10 +8442,13 @@ export class TaskEngine implements TaskSessionHooks {
               this.inheritedPick(task),
             ) ?? this.inheritedPick(task))
           : this.inheritedPick(task)
+      const { agentId, model, effort } = existing ?? fallback
+      const filled = agentId === fallback.agentId ? fallback : null
       task.pins[stepId] = {
-        agentId: existing?.agentId ?? fallback.agentId,
-        model: existing?.model ?? fallback.model,
-        effort: existing?.effort ?? fallback.effort,
+        ...existing,
+        agentId,
+        model: model ?? filled?.model ?? null,
+        effort: effort ?? filled?.effort ?? null,
         host: null,
         project: null,
       }

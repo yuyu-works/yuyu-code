@@ -487,7 +487,12 @@ struct TaskScreen: View {
         autoNote: TaskWords.autoNote(view, step.id), reviews: [], taken: taken(view, step),
         title: Text("Pin for this task")
       ) { pick in
-        Task { await model.pin(step.id, pick) }
+        let live = model.view ?? view
+        let sent = phoneStepPick(
+          pick,
+          own: live.pins[step.id],
+          workflow: WorkflowLibrary.of(host).entry(live.summary.workflowId)?.pins[step.id])
+        Task { await model.pin(step.id, sent) }
       } footer: {
         PinEveryTaskRow(host: host, workflowId: view.summary.workflowId) {
           picking = nil

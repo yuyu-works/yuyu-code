@@ -1,7 +1,7 @@
 // What the composers hold and have not sent, by session: kept in memory while the app runs and
 // saved on the device until it is sent or emptied.
 
-import { attachmentFingerprintOf, pruneHostShareSends, SHARE_DRAFT_PREFIX } from '../../../../../yuyu_kit/src/main/ets/index';
+import { attachmentFingerprintOf, pruneHostShareSends, readStepPickExtra, SHARE_DRAFT_PREFIX } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
@@ -263,7 +263,14 @@ function savedOptions(value: unknown): DraftOptions | undefined {
     for (const key of Object.keys(value.pins)) {
       const pin = value.pins[key];
       if (isObject(pin) && typeof pin.agentId === 'string') {
-        pins[key] = { agentId: pin.agentId, model: savedString(pin.model) ?? null, effort: savedString(pin.effort) ?? null };
+        const next: StepPick = {
+          agentId: pin.agentId,
+          model: savedString(pin.model) ?? null,
+          effort: savedString(pin.effort) ?? null,
+        };
+        const extra = readStepPickExtra(pin.extra as Object | null | undefined) ?? readStepPickExtra(pin as Object);
+        if (extra !== undefined) next.extra = extra;
+        pins[key] = next;
       }
     }
     options.pins = pins;
