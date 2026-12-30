@@ -906,6 +906,7 @@ import {
   rejectsSessionMcp,
   type OwnServerRoute,
 } from '@shared/own-server'
+import { proferDirectories } from './acp/profer'
 import { defaultProviderModel } from '@shared/yuyu/model-order'
 import type { BackgroundCompactOutcome, BackgroundCompactTrigger } from './sessions/compact-usage'
 import {
@@ -4255,26 +4256,20 @@ export class SessionManager {
     return roots
   }
 
-  /** Whether the agent for `record` supports `additionalDirectories` at runtime. */
-  private supportsAdditionalDirectories(
-    record: Pick<SessionRecord, 'agentId'>,
-    runtime: AgentRuntime | null | undefined,
-  ): boolean {
-    const resolved = resolveHarnessCapabilities(record.agentId, runtime?.init.capabilities ?? null)
-    return resolved.find((item) => item.id === 'additionalDirectories')?.status === 'supported'
-  }
-
   /** Multi-directory workspace prompt block for `record`, or null for single-folder sessions. */
   private workspacePromptFor(
     record: Pick<SessionRecord, 'agentId' | 'projectPath' | 'folders' | 'worktree'>,
     runtime: AgentRuntime | null | undefined,
     workspace: SessionWorkspace = sessionWorkspace(record, this.deps.platform),
   ): string | null {
+    const resolved = resolveHarnessCapabilities(record.agentId, runtime?.init.capabilities ?? null)
     return workspacePromptBlock({
       cwd: workspace.cwd,
       folders: workspace.folders,
       extraRoots: workspace.extraRoots,
-      supportsAdditionalDirectories: this.supportsAdditionalDirectories(record, runtime),
+      supportsAdditionalDirectories: resolved.some(
+        (item) => item.id === 'additionalDirectories' && item.status === 'supported',
+      ),
       platform: this.deps.platform,
     })
   }
@@ -12940,9 +12935,8 @@ export class SessionManager {
     }
     const project = await this.projectGate.projectState(sessionId, record)
     const projectHooks = this.projectGate.projectHooksGate(sessionId)
-    const noSessionMcp = rejectsSessionMcp(record.agentId)
-    // These agents reject session/new with any server, including one from the Marketplace.
-    const ownRaw = noSessionMcp ? [] : this.kettuServers(sessionId, record, runtime, freshPrefix)
+    const harness = harnessOf(record.agentId)
+    const ownRaw = this.kettuServers(sessionId, record, runtime, freshPrefix)
     if (!options?.aside) this.mcpBridgeFallback.noteHanded(sessionId, ownRaw)
     const own =
       ownRaw.length > 0 && harnessOf(record.agentId) === 'pi' && this.deps.mcp?.directTools
@@ -12983,16 +12977,14 @@ export class SessionManager {
     const workspace = sessionWorkspace(record, this.deps.platform)
     const workspacePrompt = this.workspacePromptFor(record, runtime, workspace)
     const botContext = frozen ? frozen.botContext : await this.botMainContextFor(sessionId, record)
-    const library = noSessionMcp
-      ? []
-      : await this.libraryServers(
-          sessionId,
-          record,
-          runtime,
-          own,
-          project.servers,
-          options?.aside === true,
-        )
+    const library = await this.libraryServers(
+      sessionId,
+      record,
+      runtime,
+      own,
+      project.servers,
+      options?.aside === true,
+    )
     const suggestMode = this.suggestModeFor(record, runtime, freshPrefix)
     const planTool = this.usesPlanTool(record, runtime)
     const agySuggestRoute = this.pinnedAgySuggestRoute(record, runtime, freshPrefix)
@@ -13001,7 +12993,7 @@ export class SessionManager {
       ? frozen && frozen.systemPromptAppend !== undefined
         ? frozen.systemPromptAppend
         : yuyuAhead(
-            reached || noSessionMcp
+            reached || harness === 'profer' || harness === 'openclaw'
               ? (this.deps.mcp?.guide(
                   record.agentId,
                   suggestMode,
@@ -13009,6 +13001,7 @@ export class SessionManager {
                   record,
                   sessionId,
                   runtime?.init.version,
+                  reached,
                 ) ?? null)
               : null,
             memory?.text ?? null,
@@ -13019,7 +13012,6 @@ export class SessionManager {
       : null
     let providerLaunch: SessionOptions['providerLaunch']
     let officialProviderIsolation: boolean | undefined
-    const harness = harnessOf(record.agentId)
     if (
       !freshPrefix &&
       !record.provider &&
@@ -13134,7 +13126,7 @@ export class SessionManager {
       (record.bot.homeHostId === undefined || record.bot.homeHostId === null)
         ? (this.deps.botWriteRoots?.(record.bot.botId, sessionId) ?? [])
         : []
-    const additionalDirectories = resolveBotWorkspaceAdditionalDirectories({
+    let dirs = resolveBotWorkspaceAdditionalDirectories({
       record,
       cwd: workspace.cwd,
       extraRoots: workspace.extraRoots,
@@ -13143,6 +13135,11 @@ export class SessionManager {
       isReadOnlyOrPlan: this.isReadOnlyOrPlanMode(sessionId),
       platform: this.deps.platform,
     })
+    if (harness === 'profer') {
+      dirs = runtime?.init.capabilities.additionalDirectories
+        ? await proferDirectories(dirs, (msg) => this.deps.diagnostics.log('warn', msg))
+        : []
+    }
     const keptSpeed = providerLaunch?.codexThreadConfig && record.keptChoices?.find(isSpeedOptionId)
     const initialModel = zcodeAttachInitialModel(record)
     return {
@@ -13165,7 +13162,7 @@ export class SessionManager {
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
       ...(botContext ? { botContext } : {}),
       ...(this.deps.botTools?.leavesOwnOut(record) ? { leaveOwnOut: true as const } : {}),
-      ...(!noSessionMcp && additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+      ...(harness !== 'openclaw' && dirs.length > 0 ? { additionalDirectories: dirs } : {}),
       ...(append ? { systemPromptAppend: append } : {}),
       ...(this.wantsPromptSuggestions(record) ? { suggestions: true } : {}),
       ...(agySuggestRoute !== undefined ? { agySuggestRoute } : {}),
@@ -14178,6 +14175,7 @@ export class SessionManager {
     aside: boolean,
   ): Promise<McpServer[]> {
     if (!this.deps.mcp || !runtime) return []
+    if (rejectsSessionMcp(record.agentId, runtime.init.capabilities.mcpHttp)) return []
     const live = this.live.get(sessionId)
     const select = live && !aside ? this.libraryChanges.starting(live, record) : undefined
     const servers = await this.deps.mcp.library(
@@ -29605,7 +29603,8 @@ export class SessionManager {
     const runtime = this.deps.agents.runtime(record.agentId)
     const servers = this.kettuServers(live.id, record, runtime)
     const tools = servers.length > 0
-    const noSessionMcp = rejectsSessionMcp(record.agentId)
+    const harness = harnessOf(record.agentId)
+    const fallbackGuide = harness === 'profer' || harness === 'openclaw'
     // What the session's own instructions would hold, the plan paragraph with the guide.
     // The bridge's entry, unlike one over HTTP, does not carry it.
     const carried = record.instructionsAhead && servers.every((server) => server.type !== 'stdio')
@@ -29618,13 +29617,14 @@ export class SessionManager {
           record,
           live.id,
           runtime?.init.version,
+          tools,
         ) ?? '')
     const memory = (await this.memoryFor(live.id, record, tools))?.text ?? null
     const role = record.role ? roleBlock(record.role.title, record.role.instructions) : null
     const workspacePrompt = this.workspacePromptFor(record, runtime)
     const botContext = await this.botMainContextFor(live.id, record)
     return yuyuAhead(
-      (tools || noSessionMcp) && this.deps.mcp && text ? text : null,
+      (tools || fallbackGuide) && this.deps.mcp && text ? text : null,
       memory,
       role,
       workspacePrompt,

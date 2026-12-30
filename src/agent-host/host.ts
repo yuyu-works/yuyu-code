@@ -4416,6 +4416,13 @@ export class AgentHost {
               if (how === 'own' && !aside) this.mcpProblems.ownRun(sessionId, server)
             },
             skipped: (server, why) => !aside && this.mcpProblems.skip(sessionId, server, why),
+            rejected: (server, reason) => {
+              this.diagnostics.log(
+                'warn',
+                `Profer skipped MCP ${JSON.stringify(server.name)}: ${reason}`,
+              )
+              if (!aside) this.mcpProblems.failed(sessionId, server, reason)
+            },
             ...own,
             holds: (server) => this.mcpProblems.holdsBack(sessionId, server),
             copies: (server, names) => !aside && this.mcpProblems.copy(sessionId, server, names),
@@ -4494,14 +4501,16 @@ export class AgentHost {
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
-        guide: (agentId, suggests, plan = true, record, sessionId, version) => {
+        guide: (agentId, suggests, plan = true, record, sessionId, version, hasOwnServer) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
               : record && this.sendsEveryTool(record) // yuyu
                 ? 'lean'
                 : this.agents.toolListing(agentId, version)
-          if (harnessOf(agentId) === 'profer') return tCatalog('yuyu:agent.proferCapabilities')
+          if (harnessOf(agentId) === 'profer' && !hasOwnServer) {
+            return tCatalog('yuyu:agent.proferCapabilities')
+          }
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),

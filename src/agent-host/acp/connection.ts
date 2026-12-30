@@ -414,6 +414,7 @@ import { createKimiGoalTracker, tryDeliverKimiGoalUpdate, type KimiGoalTracker }
 import { OmpBackgroundWait } from './omp-background-wait'
 import { PlainBackgroundCommands, preserveCancelledToolStatus } from './plain-commands'
 import { OpenClawModels } from './openclaw-models'
+import { ProferSessions } from './profer'
 import { OwnBridge } from './own-bridge'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
@@ -1065,7 +1066,7 @@ export class AcpConnection implements AgentConnection {
   /** 当前会话进行中的取消耗时追踪记录（按 sessionId 索引），供退出 prompt 时输出结构化日志。 */
   private readonly cancelTraces = new Map<string, AcpCancelTrace>()
   // ACP v1 updates have no turn id. Ignore a stopped Profer stream until the next prompt.
-  private readonly stoppedProfer = new Set<string>()
+  private readonly profer?: ProferSessions
   /** agy 根会话（及其子智能体共享）的「本会话总是允许」授权记忆。 */
   private readonly agySessionGrants = new Map<string, AgySessionGrants>()
   /** agy 用户 settings.json 中 permissions.ask 规则缓存（按文件 mtime 自动刷新）。 */
@@ -1208,6 +1209,7 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
+    if (hooks.agentId && harnessOf(hooks.agentId) === 'profer') this.profer = new ProferSessions()
     if (
       hooks.agentId &&
       harnessOf(hooks.agentId) === 'openclaw' &&
@@ -1228,12 +1230,12 @@ export class AcpConnection implements AgentConnection {
     })
     const app = client({ name: CLIENT_NAME }) // yuyu: ours
       .onNotification(methods.client.session.update, (ctx) => {
-        if (this.stoppedProfer.has(ctx.params.sessionId)) return
+        if (this.profer?.stopped.has(ctx.params.sessionId)) return
         this.openAsks.ended(ctx.params.sessionId, ctx.params.update)
         this.deliver(ctx.params.sessionId, ctx.params.update)
       })
       .onRequest(methods.client.session.requestPermission, async (ctx) => {
-        if (this.stoppedProfer.has(ctx.params.sessionId)) {
+        if (this.profer?.stopped.has(ctx.params.sessionId)) {
           return { outcome: { outcome: 'cancelled' } }
         }
         const target = this.targets.get(ctx.params.sessionId)
@@ -1269,6 +1271,9 @@ export class AcpConnection implements AgentConnection {
           // Never approve without the user: a request for an unknown session is declined.
           hooks.log('warn', `Permission request for unknown session ${ctx.params.sessionId}`)
           return { outcome: { outcome: 'cancelled' } }
+        }
+        if (this.profer?.allows(ctx.params, this.prompting)) {
+          return { outcome: { outcome: 'selected', optionId: 'allow' } }
         }
         // 解包 agy 懒加载 MCP 包装层（call_mcp_tool）与 Kettu 网关（call_kettu_tool），还原为真实工具再做权限判定。
         const asked = this.agy
@@ -2138,6 +2143,7 @@ export class AcpConnection implements AgentConnection {
   }
 
   private allowWithoutAsking(sessionId: string, options: SessionOptions): void {
+    this.profer?.opened(sessionId, options, this.supportsAdditionalDirectories)
     if (this.agy) this.autoAllowed.set(sessionId, agyAutoAllowed(options.mcpServers))
     this.rememberAgyMcpServers(sessionId, options)
   }
@@ -2962,7 +2968,7 @@ export class AcpConnection implements AgentConnection {
     this.prompting.delete(sessionId)
     this.cancelPendingPrompts(sessionId)
     this.cancelTraces.delete(sessionId)
-    this.stoppedProfer.delete(sessionId)
+    this.profer?.forget(sessionId)
     this.agyPlans.delete(sessionId)
     this.clearAgyPlanTimer(sessionId)
     this.agyBuildModes.delete(sessionId)
@@ -3044,7 +3050,7 @@ export class AcpConnection implements AgentConnection {
     this.configQueues.clear()
     this.rejectAllPendingPrompts()
     this.cancelTraces.clear()
-    this.stoppedProfer.clear()
+    this.profer?.clear()
     this.prompting.clear()
     for (const timer of this.agyPlanTimers.values()) clearTimeout(timer)
     this.agyPlanTimers.clear()
@@ -3140,6 +3146,7 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions,
     send: (servers: AcpMcpServer[]) => Promise<T>,
   ): Promise<T> {
+    if (this.profer) return this.call(() => send(mcpServers(options.mcpServers)))
     return this.ownBridge.open(options, (servers) =>
       this.withCrowMcpDiagnostic(() => this.call(() => send(mcpServers(servers)))),
     )
@@ -3761,9 +3768,7 @@ export class AcpConnection implements AgentConnection {
     return out && Object.keys(out).length > 0 ? out : undefined
   }
 
-  private extraDirectories(
-    options: SessionOptions,
-  ): { additionalDirectories: string[] } | Record<string, never> {
+  private extraDirectories(options: SessionOptions): { additionalDirectories?: string[] } {
     if (!this.supportsAdditionalDirectories || !options.additionalDirectories?.length) return {}
     return { additionalDirectories: [...options.additionalDirectories] }
   }
@@ -4841,7 +4846,7 @@ export class AcpConnection implements AgentConnection {
     }
     const promptToken = Symbol('prompt')
     this.prompted.add(sessionId)
-    this.stoppedProfer.delete(sessionId)
+    this.profer?.stopped.delete(sessionId)
     this.prompting.set(sessionId, promptToken)
     this.agySwarm?.onPromptStart(sessionId)
     const agyRetry = this.agy
@@ -6352,7 +6357,7 @@ export class AcpConnection implements AgentConnection {
       responseAt: null,
     }
     if (isPrompting) {
-      if (this.hooks.agentId === 'profer') this.stoppedProfer.add(sessionId)
+      this.profer?.stopped.add(sessionId)
       this.cancelTraces.set(sessionId, trace)
     }
     await this.call(() => this.connection.agent.notify(methods.agent.session.cancel, { sessionId }))

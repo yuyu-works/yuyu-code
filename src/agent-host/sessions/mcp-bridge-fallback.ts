@@ -154,7 +154,8 @@ export class McpBridgeFallback {
     agentId: AgentId,
     runtime: Pick<AgentRuntime, 'init'> | null | undefined,
   ): boolean {
-    if (!runtime) return false
+    // Profer negotiates resources per connection. Same-version builds can differ.
+    if (!runtime || harnessOf(agentId) === 'profer') return false
     const caps = runtime.init.capabilities
     if (!caps.mcpHttp || !caps.mcpStdio) return false
     return runtime.init.protocolVersion !== undefined || harnessOf(agentId) === 'antigravity'
