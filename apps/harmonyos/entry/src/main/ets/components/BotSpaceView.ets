@@ -6,7 +6,7 @@
 
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { botSpaceTotalFileCount, emptyBotSpaceList, parseMarkdown } from '@yuyu/kit';
+import { botSpaceTotalFileCount, emptyBotSpaceList, MAX_UPLOAD_BYTES, parseMarkdown } from '@yuyu/kit';
 import type {
   BotSpaceList,
   BotView,
@@ -15,7 +15,8 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { friendlyErrorWords } from '../state/ErrorWords';
-import { attachmentName, pickAttachments } from '../state/AttachmentPicker';
+import { attachmentName, pickAttachments, readBytes } from '../state/AttachmentPicker';
+import { hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import { formatBotCount } from '../state/BotCountText';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -119,16 +120,21 @@ export struct BotSpaceView {
       const uri = uris[0];
       const name = attachmentName(uri);
       this.uploading = true;
-      const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+      const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
       let bytes = new Uint8Array(0);
       try {
-        const stat = fileIo.statSync(file.fd);
-        const cap = Math.min(stat.size, 8 * 1024 * 1024);
-        const buf = new ArrayBuffer(cap);
-        const readLen = fileIo.readSync(file.fd, buf);
-        bytes = new Uint8Array(buf, 0, readLen);
+        const size = (await fileIo.stat(file.fd)).size;
+        if (size === 0) {
+          this.store.showToast(hostFilesCopy(this.lang).hostUploadEmpty, '', undefined, 'alert');
+          return;
+        }
+        if (size > MAX_UPLOAD_BYTES) {
+          this.store.showToast(hostFilesCopy(this.lang).hostUploadLimit, '', undefined, 'alert');
+          return;
+        }
+        bytes = await readBytes(file.fd, size, MAX_UPLOAD_BYTES);
       } finally {
-        fileIo.closeSync(file);
+        await fileIo.close(file);
       }
       await this.store.botSpaceAdd(this.hostId, this.bot.id, name, bytes);
       this.store.showToast(botV2Strings(this.lang).uploadedFileToast.replace('{name}', name), '', undefined, 'upload');

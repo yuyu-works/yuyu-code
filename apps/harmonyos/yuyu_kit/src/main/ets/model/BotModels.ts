@@ -2000,6 +2000,31 @@ export function slugifyBotHandle(input: string): string {
   return result.length === 0 ? 'bot' : result;
 }
 
+const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export function isValidBotHandle(handle: string): boolean {
+  return BOT_HANDLE_RE.test(handle);
+}
+
+export function uniqueBotHandle(wanted: string, existing: ReadonlyArray<string>): string {
+  const normalizedWanted = wanted.trim().toLowerCase();
+  const base = isValidBotHandle(normalizedWanted) ? normalizedWanted : slugifyBotHandle(wanted);
+  const taken = new Set<string>();
+  for (let i = 0; i < existing.length; i++) {
+    const h = existing[i].trim().toLowerCase();
+    if (h.length > 0) taken.add(h);
+  }
+  if (!taken.has(base)) return base;
+  for (let n = 2; n <= 99; n++) {
+    const suffix = `-${n}`;
+    let stem = base.length + suffix.length <= 32 ? base : base.slice(0, 32 - suffix.length);
+    while (stem.endsWith('-')) stem = stem.slice(0, -1);
+    const candidate = `${stem.length > 0 ? stem : 'bot'}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return base;
+}
+
 export function sanitizeBotHandleInput(input: string): string {
   const stripped = input.startsWith('@') ? input.slice(1) : input;
   const lower = stripped.toLowerCase();
