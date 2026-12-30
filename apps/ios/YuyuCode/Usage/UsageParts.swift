@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // What the page's parts are drawn with: its colors, the small bars, the pickers over the lists,
 // the cards and the horizontal scrub of a chart.
@@ -13,8 +13,19 @@ extension Palette {
   static let usageWarn = Color(light: 0xA96F00, dark: 0xE0B04A)
   static let usageBad = Color(light: 0xCF352F, dark: 0xEE7A74)
 
-  /// An agent's color by its place among the computers' agents, so a filter never changes it.
-  static func usageAgent(_ place: Int) -> Color { usageAgents[place % usageAgents.count] }
+  /// Keep a vendor's color stable across filters, metrics, and the three breakdowns.
+  static func usageVendor(_ agentId: String, names: UsageNames) -> Color {
+    let vendor = UsageWords.vendor(agentId)
+    switch vendor {
+    case "codex": return Color(light: 0x5B7BFA, dark: 0x5B7BFA)
+    case "claude-code": return Color(light: 0xE08A63, dark: 0xE08A63)
+    case "antigravity": return Color(light: 0x23B07D, dark: 0x23B07D)
+    default:
+      let place = names.order.firstIndex { UsageWords.vendor($0) == vendor } ?? names.order.count
+      return usageAgents[place % usageAgents.count]
+    }
+  }
+
   private static let usageAgents: [Color] = [
     Color(light: 0x2F6BFF, dark: 0x5B8CFF), Color(light: 0x8B5CF6, dark: 0xA27BFF),
     Color(light: 0x14B8A6, dark: 0x2CC9B7), Color(light: 0xF59E0B, dark: 0xF7B13C),
@@ -28,13 +39,6 @@ extension Palette {
     Color(light: 0x1BAF7A, dark: 0x199E70), Color(light: 0xEB6834, dark: 0xE0672F),
     Color(light: 0x7C3AED, dark: 0xA78BFA),
   ]
-
-  /// A model or a project by its rank, the largest in the full attention orange.
-  static func usageRank(_ rank: Int) -> Color {
-    let steps = [1, 0.74, 0.54, 0.38, 0.24, 0.14]
-    return attDot.mix(with: app, by: 1 - steps[min(rank, steps.count - 1)])
-  }
-  static let usageRest = ink.opacity(0.14)
 
   /// A day's shade in the activity.
   static func usageHeat(_ level: Int) -> Color {
@@ -157,20 +161,28 @@ struct UsageCard<Head: View, Content: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        title.font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
-          .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
-          .accessibilityAddTraits(.isHeader)
-        Spacer(minLength: 0)
-        head
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          heading
+          Spacer(minLength: 0)
+          head
+        }
+        VStack(alignment: .leading, spacing: 6) {
+          heading
+          head
+        }
       }
       .frame(minHeight: 22)
       content
     }
-    .padding(14)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Palette.usageWell, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-    .padding(.bottom, 8)
+    .padding(.horizontal, 18).padding(.top, 15).padding(.bottom, 16)
+    .modifier(UsageSurface())
+  }
+
+  private var heading: some View {
+    title.font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+      .foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.75)
+      .accessibilityAddTraits(.isHeader)
   }
 }
 
@@ -198,7 +210,7 @@ struct UsageRead: View {
   }
 }
 
-/// A line under a chart, over a hairline.
+/// A line under a chart.
 struct UsageFoot<Content: View>: View {
   @ViewBuilder var content: Content
 
@@ -216,9 +228,7 @@ struct UsageFoot<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     .font(Typography.facts).tracking(-0.2).monospacedDigit().foregroundStyle(Palette.ink3).lineLimit(1)
-    .padding(.top, 11)
-    .overlay(alignment: .top) { Rectangle().fill(Palette.line).frame(height: 0.5) }
-    .padding(.top, 8)
+    .padding(.top, 7)
   }
 }
 
@@ -227,14 +237,9 @@ struct UsageEndNote: View {
   let text: Text
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 7) {
-      Image(icon: .info).font(Typography.icon(14)).foregroundStyle(Palette.faint)
-      text.font(Typography.scaled(12.5, relativeTo: .caption)).lineSpacing(2.5).foregroundStyle(Palette.ink3)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .padding(.horizontal, 2)
-    .padding(.top, 14)
-    .accessibilityElement(children: .combine)
+    text.font(Typography.scaled(12.5, relativeTo: .caption)).lineSpacing(2.5).foregroundStyle(Palette.ink3)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 4).padding(.top, 4)
   }
 }
 
@@ -342,11 +347,10 @@ struct UsageDrawerHead<Trail: View>: View {
 }
 
 /// A finger that slides along a chart. It starts only on a sideways move, so the page still
-/// scrolls when the finger goes up or down over the chart, and a tap reads one place.
+/// scrolls when the finger goes up or down over the chart.
 struct UsageScrub: UIGestureRecognizerRepresentable {
-  /// The place under the finger, and whether the finger only tapped it.
-  let at: (CGPoint, Bool) -> Void
-  var ended: () -> Void = {}
+  let at: (CGPoint) -> Void
+  let ended: () -> Void
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
@@ -367,7 +371,7 @@ struct UsageScrub: UIGestureRecognizerRepresentable {
 
   func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
     switch recognizer.state {
-    case .began, .changed: at(context.converter.localLocation, false)
+    case .began, .changed: at(context.converter.localLocation)
     case .ended, .cancelled, .failed: ended()
     default: break
     }
@@ -403,7 +407,7 @@ struct UsageReader<Part: Equatable>: ViewModifier {
   func body(content: Content) -> some View {
     content
       .gesture(UsageHold(at: { read = part($0) }, ended: { read = nil }))
-      .gesture(UsageScrub(at: { point, _ in read = part(point) }, ended: { read = nil }))
+      .gesture(UsageScrub(at: { read = part($0) }, ended: { read = nil }))
       .onContinuousHover { phase in
         if case .active(let point) = phase { read = part(point) } else { read = nil }
       }
@@ -421,12 +425,5 @@ extension View {
         guard count > 0, room > 0 else { return nil }
         return min(count - 1, max(0, Int((point.x - inset) / room * CGFloat(count))))
       })
-  }
-
-  /// Reads the place under a tap or a sideways finger.
-  func usageScrub(_ at: @escaping (CGPoint, Bool) -> Void) -> some View {
-    contentShape(Rectangle())
-      .onTapGesture(coordinateSpace: .local) { at($0, true) }
-      .gesture(UsageScrub(at: at))
   }
 }

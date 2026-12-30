@@ -1,15 +1,13 @@
 import SwiftUI
 import YuyuKit
 
-/// The metric over the range as stacked bars, an agent a color. A finger that slides over it
-/// writes the bar's values into the title and the legend; a legend row hides its agent.
+/// A single selection drives the three figures, stacked bars and vendor legend.
 struct UsageTrendCard: View {
   let board: UsageBoard
   let names: UsageNames
   let rangeText: String
-  var currencies: [String] = []
-  var currency: String? = nil
-  var onChooseCurrency: ((String) -> Void)? = nil
+  let model: UsagePageModel
+  let hosts: [HostModel]
   @State private var hidden: Set<String> = []
   @State private var picked: Int?
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -17,11 +15,11 @@ struct UsageTrendCard: View {
   private var trend: UsageBoard.Trend { board.trend }
 
   private var activeCurrencies: [String] {
-    currencies.isEmpty ? board.parts.pricedCurrencies.map(\.currency) : currencies
+    board.currencies.isEmpty ? board.parts.pricedCurrencies.map(\.currency) : board.currencies
   }
 
   private var activeCurrency: String {
-    if let currency, activeCurrencies.isEmpty || activeCurrencies.contains(currency) { return currency }
+    if activeCurrencies.isEmpty || activeCurrencies.contains(board.currency) { return board.currency }
     return activeCurrencies.first ?? "USD"
   }
 
@@ -32,48 +30,85 @@ struct UsageTrendCard: View {
   var body: some View {
     let plot = UsagePlot(trend, hidden: hidden)
     let bar = picked.flatMap { trend.bars.indices.contains($0) ? trend.bars[$0] : nil }
-    UsageCard(title: Text(verbatim: title)) {
-      if let picked, let bar {
-        UsageRead(name: name(bar), value: valueText(plot.totals[picked]))
-      } else {
-        UsageMeta(text: Text(verbatim: rangeText))
+    VStack(alignment: .leading, spacing: 0) {
+      UsageFigures(board: board, metric: model.metric, picked: picked) {
+        picked = nil
+        model.choose(metric: $0)
       }
-    } content: {
-      if trend.kind == .cost, activeCurrencies.count > 1, let onChooseCurrency {
-        PopButton {
-          activeCurrencies.map { code in
-            .row(code, on: code == activeCurrency) { onChooseCurrency(code) }
-          }
-        } label: {
-          UsagePick(icon: .money, text: Text(verbatim: activeCurrency))
+      VStack(alignment: .leading, spacing: 0) {
+        if model.behind {
+          UsageMeta(text: Text(verbatim: rangeText)).padding(.top, 8)
         }
-        .buttonStyle(.plain)
-        .padding(.top, 6)
+        if board.needsHours {
+          waiting.padding(.top, 12)
+        } else if !board.isPreview {
+          chart(plot, bar)
+        }
       }
-      UsagePlotView(
-        plot: plot, picked: picked, labels: labels, currency: activeCurrency, currencySymbols: board.currencySymbols
-      ) { index, tapped in
-        guard trend.bars.indices.contains(index), !trend.bars[index].later else { return }
-        picked = tapped && picked == index ? nil : index
-      }
-      .padding(.top, 10)
-      .accessibilityElement()
-      .accessibilityLabel(Text(verbatim: title))
-      .accessibilityValue(Text(verbatim: spoken(plot, bar)))
-      .accessibilityAdjustableAction { step($0) }
-      legend(plot, bar)
-      foot(plot)
+      .padding(.horizontal, 12)
     }
-    .sensoryFeedback(.selection, trigger: picked)
+    .padding(.horizontal, 6).padding(.top, 6).padding(.bottom, 14)
+    .modifier(UsageSurface())
     .onChange(of: trend.bars) { picked = nil }
     .onChange(of: trend.series.map(\.id)) { hidden = [] }
+  }
+
+  @ViewBuilder private var waiting: some View {
+    if model.loading && (board.readingHours || model.showingSaved || board.isPreview) {
+      Text("Reading…").foregroundStyle(Palette.ink3)
+    } else if hosts.contains(where: \.state.isConnected) {
+      HStack {
+        Text("By hour").foregroundStyle(Palette.ink3)
+        UsageAction(title: Text("Try again")) { model.load() }
+      }
+    } else {
+      Text("Not known for this range while the computer is offline.").foregroundStyle(Palette.ink3)
+    }
+  }
+
+  @ViewBuilder private func chart(_ plot: UsagePlot, _ bar: UsageBoard.Trend.Bar?) -> some View {
+    if trend.kind == .cost, activeCurrencies.count > 1 {
+      PopButton {
+        activeCurrencies.map { code in
+          let cost = board.allParts.pricedCurrencies.first { $0.currency == code }?.parts.cost
+          let value = cost.map { UsageFormat.cost($0, code, symbols: board.currencySymbols) }
+          return .row(code, value: value, on: code == activeCurrency) { model.choose(currency: code) }
+        }
+      } label: {
+        UsagePick(icon: .money, text: Text(verbatim: activeCurrency))
+      }
+      .buttonStyle(.plain)
+    }
+    UsagePlotView(
+      plot: plot, picked: $picked, labels: labels, currency: activeCurrency, currencySymbols: board.currencySymbols
+    )
+    .padding(.top, 8)
+    .accessibilityElement()
+    .accessibilityLabel(Text(verbatim: "\(title), \(rangeText)"))
+    .accessibilityValue(Text(verbatim: spoken(plot, bar)))
+    .accessibilityAdjustableAction { step($0) }
+    .accessibilityAction { picked = nil }
+    legend(plot, bar)
+    VStack(alignment: .leading, spacing: 0) {
+      foot(plot)
+      // The daily average and active days are already in the legend and caption.
+      if trend.unit != .day || model.metric != .tokens || plot.average == nil {
+        UsageMeta(text: detail(model.metric)).padding(.top, 3)
+      }
+    }
+    .opacity(bar == nil ? 1 : 0)
+    .overlay(alignment: .leading) {
+      if let picked, let bar {
+        UsageRead(name: name(bar), value: valueText(plot.totals[picked])).padding(.top, 7)
+      }
+    }
   }
 
   // MARK: Legend
 
   private func legend(_ plot: UsagePlot, _ bar: UsageBoard.Trend.Bar?) -> some View {
     let columns = Array(
-      repeating: GridItem(.flexible(), spacing: 22), count: typeSize >= .xxxLarge ? 1 : 2)
+      repeating: GridItem(.flexible(), spacing: 26), count: typeSize >= .xxxLarge ? 1 : 2)
     return LazyVGrid(columns: columns, spacing: 0) {
       ForEach(Array(trend.series.enumerated()), id: \.element.id) { index, series in
         let off = hidden.contains(series.id)
@@ -82,14 +117,14 @@ struct UsageTrendCard: View {
           toggle(series.id)
         } label: {
           HStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 3).fill(Palette.usageAgent(series.color)).frame(width: 9, height: 9)
+            AgentMark(series.id, size: 15).foregroundStyle(series.color).accessibilityHidden(true)
               .padding(.trailing, 7)
-            Text(verbatim: names.agentName(series.id)).contentTransition(.opacity).lineLimit(1)
-            Spacer(minLength: 6)
-            Text(verbatim: valueText(value)).fontWeight(.medium).strikethrough(off)
+            Text(verbatim: UsageWords.vendorName(series.id, names: names)).lineLimit(1).minimumScaleFactor(0.7)
+            Spacer(minLength: 4)
+            Text(verbatim: valueText(value)).fontWeight(.semibold).strikethrough(off)
               .foregroundStyle(Palette.ink).lineLimit(1).layoutPriority(1)
           }
-          .frame(minHeight: 32)
+          .frame(minHeight: 27)
           .opacity(off ? 0.4 : 1)
           .contentShape(Rectangle().inset(by: -3))
         }
@@ -101,20 +136,20 @@ struct UsageTrendCard: View {
       if let average = plot.average {
         HStack(spacing: 7) {
           DashMark().stroke(Palette.ink.opacity(0.55), style: StrokeStyle(lineWidth: 1.5, dash: [2.6, 2]))
-            .frame(width: 11, height: 2).padding(.trailing, -2)
+            .frame(width: 15, height: 2)
           Text(verbatim: averageName).lineLimit(1).minimumScaleFactor(0.8)
           Spacer(minLength: 4)
           if case .line(let value) = average {
-            Text(verbatim: valueText(value)).fontWeight(.medium).foregroundStyle(Palette.ink)
+            Text(verbatim: valueText(value)).fontWeight(.semibold).foregroundStyle(Palette.ink)
           }
         }
-        .frame(minHeight: 32)
+        .frame(minHeight: 27)
         .accessibilityElement(children: .combine)
       }
     }
     .font(Typography.scaled(13.5, relativeTo: .footnote)).tracking(-0.14).monospacedDigit()
-    .foregroundStyle(Palette.ink2)
-    .padding(.top, 6)
+    .foregroundStyle(Palette.ink2).lineLimit(1).minimumScaleFactor(0.7)
+    .padding(.top, 10)
   }
 
   private func toggle(_ id: String) {
@@ -174,7 +209,7 @@ struct UsageTrendCard: View {
           case .month: UsageFormat.date(bar.from).formatted(.dateTime.month(.abbreviated).year())
           default: UsageFormat.day(bar.from)
           }
-        Text("Busiest \(Text.figure(when)) · \(valueText(plot.totals[best]))")
+        Text("Peak \(when) · \(valueText(plot.totals[best]))", tableName: "Yuyu")
       }
       let begun = trend.bars.count { !$0.later }
       let days = Text.figure(String(localized: "\("\(plot.used)") of \("\(begun)")"))
@@ -226,6 +261,14 @@ struct UsageTrendCard: View {
           : .init(
             index: index, text: UsageFormat.date(bars[index].from).formatted(.dateTime.weekday(.abbreviated)))
       }
+    case .day where bars.count <= 31:
+      return stride(from: 0, to: bars.count, by: 7).map { index in
+        let date = UsageFormat.date(bars[index].from)
+        let month =
+          index == 0 || !calendar.isDate(date, equalTo: UsageFormat.date(bars[index - 7].from), toGranularity: .month)
+        let text = month ? date.formatted(.dateTime.month(.abbreviated).day()) : date.formatted(.dateTime.day())
+        return .init(index: index, text: text, leading: index == 0)
+      }
     default:
       let step = trend.unit == .week ? 13 : trend.unit == .month ? max(1, bars.count / 4) : bars.count > 40 ? 28 : 7
       return stride(from: bars.count - 1, to: 0, by: -step).map { index in
@@ -274,7 +317,6 @@ struct UsagePlot {
   let best: Int?
   let average: Average?
   let top: Double
-  let parts: Int
 
   init(_ trend: UsageBoard.Trend, hidden: Set<String>) {
     self.trend = trend
@@ -294,16 +336,15 @@ struct UsagePlot {
     } else {
       average = nil
     }
-    (top, parts) = Self.scale(most)
+    top = Self.scale(most)
   }
 
-  /// A round top for the axis and the parts it is cut into.
-  static func scale(_ most: Double) -> (top: Double, parts: Int) {
-    guard most.isFinite, most > 0 else { return (1, 2) }
+  /// A round top for the axis, with ticks at zero, half and full height.
+  static func scale(_ most: Double) -> Double {
+    guard most.isFinite, most > 0 else { return 1 }
     let unit = pow(10, floor(log10(most)))
-    let steps: [(Double, Int)] = [(1, 2), (1.5, 3), (2, 2), (3, 3), (4, 2), (5, 2), (6, 3), (8, 2), (10, 2)]
-    let step = steps.first { $0.0 * unit >= most * 0.999 } ?? (10, 2)
-    return (step.0 * unit, step.1)
+    let steps = [1.0, 1.5, 2, 3, 4, 5, 6, 8, 10]
+    return (steps.first { $0 * unit >= most * 0.999 } ?? 10) * unit
   }
 }
 
@@ -318,19 +359,18 @@ struct UsagePlotView: View {
   }
 
   let plot: UsagePlot
-  let picked: Int?
+  @Binding var picked: Int?
   let labels: [Label]
   var currency: String = "USD"
   var currencySymbols: UsageCurrencySymbols
-  let at: (Int, Bool) -> Void
-  @ScaledMetric(relativeTo: .caption2) private var scaledText: CGFloat = 11
+  @ScaledMetric(relativeTo: .caption2) private var scaledText: CGFloat = 11.5
   @State private var width: CGFloat = 0
 
-  private let tall: CGFloat = 150
+  private let tall: CGFloat = 158
   private let head: CGFloat = 8
   private var text: CGFloat { min(scaledText, 17) }
   private var gutter: CGFloat {
-    (plot.trend.kind == .cost && currencySymbols.qualifiedSymbol(currency) != nil ? 56 : 36) * max(1, text / 11)
+    (plot.trend.kind == .cost && currencySymbols.qualifiedSymbol(currency) != nil ? 56 : 34) * max(1, text / 11.5)
   }
 
   var body: some View {
@@ -343,12 +383,19 @@ struct UsagePlotView: View {
       } action: {
         width = $0
       }
-      .usageScrub { point, tapped in
-        let count = plot.trend.bars.count
-        guard count > 0, width > gutter else { return }
-        let index = Int((point.x - gutter) / ((width - gutter) / CGFloat(count)))
-        at(min(count - 1, max(0, index)), tapped)
+      .contentShape(Rectangle())
+      .onTapGesture(coordinateSpace: .local) { point in
+        let next = index(point)
+        picked = picked == next ? nil : next
       }
+      .modifier(UsageReader(read: $picked, part: index))
+  }
+
+  private func index(_ point: CGPoint) -> Int? {
+    let count = plot.trend.bars.count
+    guard count > 0, width > gutter else { return nil }
+    let index = min(count - 1, max(0, Int(point.x / (width - gutter) * CGFloat(count))))
+    return plot.trend.bars[index].later ? nil : index
   }
 
   private func draw(_ context: GraphicsContext, _ size: CGSize, _ unit: TokenUnit) {
@@ -356,25 +403,18 @@ struct UsagePlotView: View {
     let bars = trend.bars
     guard !bars.isEmpty, size.width > gutter else { return }
     let step = (size.width - gutter) / CGFloat(bars.count)
-    let wide = max(1.6, step * (bars.count > 60 ? 0.78 : 0.7))
+    let wide = step - min(3, step * 0.32)
     func y(_ value: Double) -> CGFloat { tall - CGFloat(value / plot.top) * (tall - head) }
     func label(_ text: String, _ color: Color = Palette.ink3) -> GraphicsContext.ResolvedText {
       context.resolve(Text(verbatim: text).font(.system(size: self.text)).foregroundStyle(color))
     }
 
-    if trend.unit == .day, bars.count <= 31 {
-      for (index, bar) in bars.enumerated() where bar.weekend {
-        context.fill(
-          Path(CGRect(x: gutter + CGFloat(index) * step, y: head, width: step, height: tall - head)),
-          with: .color(Palette.ink.opacity(0.035)))
-      }
-    }
-    for part in 0...plot.parts {
-      let value = plot.top * Double(part) / Double(plot.parts)
+    for part in 0...2 {
+      let value = plot.top * Double(part) / 2
       var line = Path()
-      line.move(to: CGPoint(x: gutter, y: y(value)))
-      line.addLine(to: CGPoint(x: size.width, y: y(value)))
-      context.stroke(line, with: .color(part == 0 ? Palette.line : Palette.lineSubtle), lineWidth: 1)
+      line.move(to: CGPoint(x: 0, y: y(value)))
+      line.addLine(to: CGPoint(x: size.width - gutter, y: y(value)))
+      context.stroke(line, with: .color(Palette.line), lineWidth: 0.5)
       let name =
         part == 0
         ? "0"
@@ -382,43 +422,41 @@ struct UsagePlotView: View {
           ? UsageFormat.compactCost(value, currency, symbols: currencySymbols)
           : trend.kind == .tokens
             ? unit.text(value, followingLanguage: UsageFormat.figure) : UsageFormat.figure(value)
-      context.draw(label(name), at: CGPoint(x: gutter - 7, y: y(value)), anchor: .trailing)
+      context.draw(label(name), at: CGPoint(x: size.width, y: y(value)), anchor: .trailing)
     }
 
     for (index, bar) in bars.enumerated() where plot.totals[index] > 0 {
-      let x = gutter + CGFloat(index) * step + (step - wide) / 2
+      let x = CGFloat(index) * step + (step - wide) / 2
       let on = picked == index
-      var its = context
-      if picked == nil, bar.now { its.opacity = 0.55 }
       let segments = plot.shown.filter { bar.values[$0] > 0 }
       var sum = 0.0
       for (order, place) in segments.enumerated() {
         let low = y(sum)
         sum += bar.values[place]
         let last = order == segments.count - 1
-        let height = max(0.6, low - y(sum) - (last ? 0 : 0.8))
+        let height = max(0.6, low - y(sum) - (last ? 0 : 1))
         let rect = CGRect(x: x, y: last ? y(sum) : low - height, width: wide, height: height)
-        let round = last ? min(2.2, height, wide / 2) : 0
-        its.fill(
+        let round = last ? min(2.5, height, wide / 2) : 0
+        context.fill(
           Path(
             roundedRect: rect,
             cornerRadii: RectangleCornerRadii(topLeading: round, topTrailing: round)),
           with: .color(
-            picked == nil || on ? Palette.usageAgent(trend.series[place].color) : Palette.ink.opacity(0.17)))
+            picked == nil || on ? trend.series[place].color : Palette.ink.opacity(0.17)))
       }
     }
 
     switch plot.average {
     case .line(let value)?:
       var line = Path()
-      line.move(to: CGPoint(x: gutter, y: y(value)))
-      line.addLine(to: CGPoint(x: size.width, y: y(value)))
+      line.move(to: CGPoint(x: 0, y: y(value)))
+      line.addLine(to: CGPoint(x: size.width - gutter, y: y(value)))
       context.stroke(
         line, with: .color(Palette.ink.opacity(0.45)), style: StrokeStyle(lineWidth: 1.3, dash: [4, 3]))
     case .steps(let values)?:
       var line = Path()
       for (index, value) in values.enumerated() {
-        let x = gutter + CGFloat(index) * step
+        let x = CGFloat(index) * step
         line.move(to: CGPoint(x: x + 1.5, y: y(value)))
         line.addLine(to: CGPoint(x: x + step - 1.5, y: y(value)))
       }
@@ -432,10 +470,10 @@ struct UsagePlotView: View {
     for each in labels.sorted(by: { $0.index > $1.index }) {
       let words = label(each.text, each.strong ? Palette.ink : Palette.ink3)
       let wide = words.measure(in: size).width
-      let middle = gutter + (CGFloat(each.index) + 0.5) * step
+      let middle = (CGFloat(each.index) + 0.5) * step
       let x =
         each.trailing
-        ? size.width - wide : each.leading ? gutter : min(size.width - wide, max(gutter - 7, middle - wide / 2))
+        ? size.width - gutter - wide : each.leading ? 0 : min(size.width - gutter - wide, max(0, middle - wide / 2))
       guard x + wide + 6 <= room else { continue }
       context.draw(words, at: CGPoint(x: x, y: tall + 7), anchor: .topLeading)
       room = x

@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// Every day of the last 12 months, shaded by its tokens, and what they add up to.
 struct UsageActivityCard: View {
@@ -28,8 +28,6 @@ struct UsageActivityCard: View {
         .accessibilityHidden(true)
       }
     } content: {
-      Text("Last 12 months").font(Typography.facts).foregroundStyle(Palette.ink3).padding(.top, 4)
-        .fixedSize(horizontal: false, vertical: true)
       grid.padding(.top, 12)
       facts.padding(.top, 14).padding(.bottom, 2)
     }
@@ -39,9 +37,9 @@ struct UsageActivityCard: View {
 
   // MARK: The days
 
-  private let pitch: CGFloat = 15.5
-  private let cell: CGFloat = 12.5
-  private let head: CGFloat = 18
+  private let pitch: CGFloat = 13.2
+  private let cell: CGFloat = 10.6
+  private let head: CGFloat = 16
   private let edge: CGFloat = 2
 
   /// The place of the first day in its week, from the calendar's first weekday.
@@ -52,34 +50,24 @@ struct UsageActivityCard: View {
   }
 
   private var grid: some View {
-    HStack(alignment: .top, spacing: 8) {
-      weekdays
-      ScrollView(.horizontal) {
-        Canvas { context, _ in draw(context) }
-          .frame(width: edge * 2 + CGFloat((lead + activity.days.count + 6) / 7) * pitch, height: head + 7 * pitch)
-          .contentShape(Rectangle())
-          .onTapGesture(coordinateSpace: .local) { point in
-            let row = Int((point.y - head) / pitch)
-            let index = Int((point.x - edge) / pitch) * 7 + row - lead
-            guard point.x >= edge, point.y >= head, (0..<7).contains(row), activity.days.indices.contains(index) else {
-              return
-            }
-            picked = picked == index ? nil : index
+    ScrollView(.horizontal) {
+      Canvas { context, _ in draw(context) }
+        .frame(width: edge * 2 + CGFloat((lead + activity.days.count + 6) / 7) * pitch, height: head + 7 * pitch)
+        .contentShape(Rectangle())
+        .onTapGesture(coordinateSpace: .local) { point in
+          let row = Int((point.y - head) / pitch)
+          let index = Int((point.x - edge) / pitch) * 7 + row - lead
+          guard point.x >= edge, point.y >= head, (0..<7).contains(row), activity.days.indices.contains(index) else {
+            return
           }
-          .padding(.trailing, 14).padding(.vertical, 1)
-      }
-      .scrollIndicators(.hidden)
-      .defaultScrollAnchor(.trailing)
-      .mask {
-        HStack(spacing: 0) {
-          LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 22)
-          Color.black
+          picked = picked == index ? nil : index
         }
-      }
+        .padding(.vertical, 1)
     }
-    .padding(.trailing, -14)
+    .scrollIndicators(.hidden)
+    .defaultScrollAnchor(.trailing)
     .accessibilityElement()
-    .accessibilityLabel(Text("Activity"))
+    .accessibilityLabel(Text("Last 12 months"))
     .accessibilityValue(Text(verbatim: spoken))
     .accessibilityAdjustableAction { direction in
       let last = activity.days.count - 1
@@ -97,20 +85,6 @@ struct UsageActivityCard: View {
     }
     return
       "\(UsageFormat.weekdayDay(activity.days[picked])), \(UsageFormat.tokenFigure(Double(activity.tokens[picked])))"
-  }
-
-  private var weekdays: some View {
-    let symbols = ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols
-    let first = board.calendar.firstWeekday
-    return VStack(alignment: .leading, spacing: 0) {
-      ForEach([0, 2, 4], id: \.self) { row in
-        Text(verbatim: symbols[(first + row) % 7]).lineLimit(1).minimumScaleFactor(0.6)
-          .frame(width: 26, height: pitch, alignment: .leading)
-          .padding(.bottom, pitch)
-      }
-    }
-    .font(.system(size: 11)).foregroundStyle(Palette.ink3)
-    .padding(.top, head)
   }
 
   private func draw(_ context: GraphicsContext) {
@@ -172,29 +146,39 @@ struct UsageActivityCard: View {
 
   // MARK: The sums
 
-  private var facts: some View {
-    let columns = Array(
-      repeating: GridItem(.flexible(), spacing: 8, alignment: .topLeading), count: typeSize.isAccessibilitySize ? 1 : 3)
-    let streaks = activity.streaks
-    return LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+  @ViewBuilder private var facts: some View {
+    if typeSize >= .xxxLarge {
+      VStack(alignment: .leading, spacing: 14) {
+        firstFacts
+        lastFacts
+      }
+    } else {
+      Grid(alignment: .topLeading, horizontalSpacing: 6, verticalSpacing: 14) {
+        GridRow { firstFacts }
+        GridRow { lastFacts }
+      }
+    }
+  }
+
+  @ViewBuilder private var firstFacts: some View {
+    fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average), nil)
+    fact(Text("Current streak"), String(localized: "\(activity.streaks.current) days"), nil)
+    if let weekday = activity.weekday {
       fact(
-        Text("Active days"), "\(activity.active)",
-        Text("of \(UsageBoard.activityDays)"))
-      fact(Text("Daily average"), UsageFormat.tokenFigure(activity.average), nil)
-      if let weekday = activity.weekday {
-        fact(
-          Text("Busiest weekday"),
-          ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols[weekday.index],
-          Text(verbatim: UsageFormat.share(weekday.share)))
-      }
-      fact(Text("Current streak"), String(localized: "\(streaks.current) days"), nil)
-      if let longest = streaks.longest {
-        fact(
-          Text("Longest streak"), String(localized: "\(longest.days) days"),
-          Text("since \(UsageFormat.day(longest.from))")
-        )
-        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
-      }
+        Text("Busiest weekday"),
+        ShownLanguage.calendar(board.calendar.calendar).shortStandaloneWeekdaySymbols[weekday.index],
+        Text(verbatim: UsageFormat.share(weekday.share)))
+    }
+  }
+
+  @ViewBuilder private var lastFacts: some View {
+    fact(Text("Active days"), "\(activity.active)", Text("of \(UsageBoard.activityDays)"))
+    if let longest = activity.streaks.longest {
+      fact(
+        Text("Longest streak"), String(localized: "\(longest.days) days"),
+        Text("since \(UsageFormat.day(longest.from))")
+      )
+      .gridCellColumns(2)
     }
   }
 
@@ -202,13 +186,14 @@ struct UsageActivityCard: View {
     VStack(alignment: .leading, spacing: 2) {
       name.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3)
       HStack(alignment: .firstTextBaseline, spacing: 5) {
-        Text(verbatim: value).font(Typography.scaled(16, .semibold, relativeTo: .callout)).tracking(-0.32)
+        Text(verbatim: value).font(Typography.scaled(17, .semibold, relativeTo: .body)).tracking(-0.32)
           .foregroundStyle(Palette.ink)
         if let more { more.font(Typography.facts).tracking(-0.13).foregroundStyle(Palette.ink3) }
       }
       .monospacedDigit()
     }
-    .lineLimit(1).minimumScaleFactor(0.8)
+    .lineLimit(1).minimumScaleFactor(0.7)
+    .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .combine)
   }
 }
@@ -222,31 +207,33 @@ struct UsageHoursCard: View {
   @State private var width: CGFloat = 0
 
   var body: some View {
-    UsageCard(title: Text("Time of day")) {
+    UsageCard(title: Text("When you use it", tableName: "Yuyu")) {
       if let picked {
         UsageRead(
           name: span(picked, 1),
           value: UsageWords.value(
             hours.values[picked], board.kind, currency: board.currency, symbols: board.currencySymbols))
       } else {
-        UsageMeta(text: Text(verbatim: rangeText))
+        UsageMeta(text: Text("Busiest \(span(hours.peak, 1))"))
       }
     } content: {
       Canvas { context, size in draw(context, size) }
-        .frame(height: 118)
+        .frame(height: 64)
         .onGeometryChange(for: CGFloat.self) {
           $0.size.width
         } action: {
           width = $0
         }
-        .usageScrub { point, tapped in
-          guard width > 0 else { return }
-          let hour = min(23, max(0, Int(point.x / width * 24)))
-          picked = tapped && picked == hour ? nil : hour
+        .contentShape(Rectangle())
+        .onTapGesture(coordinateSpace: .local) { point in
+          let next = hour(point)
+          picked = picked == next ? nil : next
         }
-        .padding(.top, 12)
+        .modifier(UsageReader(read: $picked, part: hour))
+        .padding(.top, 14)
         .accessibilityElement()
-        .accessibilityLabel(Text("Time of day"))
+        .accessibilityLabel(Text("When you use it", tableName: "Yuyu"))
+        .accessibilityHint(Text(verbatim: rangeText))
         .accessibilityValue(
           Text(
             verbatim: picked.map {
@@ -271,15 +258,18 @@ struct UsageHoursCard: View {
       .padding(.top, 5)
       .accessibilityHidden(true)
       UsageFoot {
-        Text("Busiest \(Text.figure(UsageFormat.axisHour(hours.peak)))")
         if let busiest = hours.busiest {
           Text("\(Text.figure(span(busiest.from, 9))) holds \(UsageFormat.share(busiest.share))")
         }
         Text("Quietest \(Text.figure(UsageFormat.axisHour(hours.quietest)))")
       }
     }
-    .sensoryFeedback(.selection, trigger: picked)
     .onChange(of: hours.values) { picked = nil }
+  }
+
+  private func hour(_ point: CGPoint) -> Int? {
+    guard width > 0 else { return nil }
+    return min(23, max(0, Int(point.x / width * 24)))
   }
 
   /// Midnight at the end of the day: 24:00 where the clock counts to 24.
@@ -288,22 +278,14 @@ struct UsageHoursCard: View {
   }
 
   private func span(_ hour: Int, _ length: Int) -> String {
-    "\(UsageFormat.axisHour(hour)) – \(UsageFormat.axisHour(hour + length))"
+    let end = hour + length == 24 ? Self.endOfDay : UsageFormat.axisHour(hour + length)
+    return "\(UsageFormat.axisHour(hour))–\(end)"
   }
 
   private func draw(_ context: GraphicsContext, _ size: CGSize) {
     let most = max(hours.values.max() ?? 0, .leastNonzeroMagnitude)
     let step = size.width / 24
-    if let busiest = hours.busiest {
-      for band in UsageChartSafety.hourBands(from: busiest.from) {
-        let rect = CGRect(
-          x: CGFloat(band.from) * step, y: 0, width: CGFloat(band.to - band.from) * step, height: size.height)
-        context.fill(
-          Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: 6, topTrailing: 6)),
-          with: .color(Palette.attDot.opacity(0.08)))
-      }
-    }
-    for (hour, value) in hours.values.enumerated() where value > 0 {
+    for (hour, value) in hours.values.enumerated() {
       let height = size.height * max(0.03, value / most)
       let rect = CGRect(
         x: CGFloat(hour) * step + 1.5, y: size.height - height, width: max(1, step - 3), height: height)
@@ -314,7 +296,7 @@ struct UsageHoursCard: View {
         Path(
           roundedRect: rect,
           cornerRadii: RectangleCornerRadii(topLeading: 2.5, bottomLeading: 1, bottomTrailing: 1, topTrailing: 2.5)),
-        with: .color(strong ? Palette.attDot : Palette.usageHeat(2)))
+        with: .color(strong ? Palette.usageNow : Palette.usageInk))
     }
   }
 }

@@ -189,21 +189,18 @@ struct UsageView: View {
   // MARK: Statistics
 
   @ViewBuilder private func stats(_ hosts: [HostModel], _ quota: QuotaBoard, _ names: UsageNames) -> some View {
-    if !model.neverCounted, model.board != nil || model.error != nil || !hosts.contains(where: \.state.isConnected) {
-      Section {
+    Section {
+      StatsView(model: model, hosts: hosts, names: names)
+    } header: {
+      UsageRangeBar(model: model, dates: { datesShown = true }) {
         UsageTools(
           model: model, hosts: hosts, names: names, accountName: account(quota)?.name,
-          windows: windows(quota)
+          windows: windows(quota), accounts: quota.cards
         ) { export($0, names) }
-        StatsView(model: model, hosts: hosts, names: names)
-      } header: {
-        UsageRangeBar(model: model) { datesShown = true }
-          .padding(.horizontal, 16)
-          .background(Palette.app)
-          .padding(.horizontal, -16)
       }
-    } else {
-      StatsView(model: model, hosts: hosts, names: names)
+      .padding(.horizontal, 16)
+      .background(Palette.desk)
+      .padding(.horizontal, -16)
     }
   }
 

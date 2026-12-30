@@ -9,8 +9,8 @@ struct UsageBoard {
     /// Against the same number of days before, 0.42 for 42% more; nil when there is nothing to
     /// compare with.
     var change: Double?
-    /// The range in at most 60 bars.
-    var spark: [SparkBar]
+    /// Indexed like the trend so a single selection can read all three metrics.
+    var values: [Double]
   }
 
   struct Trend {
@@ -19,7 +19,6 @@ struct UsageBoard {
       var to: Double
       /// A value for each of `series`.
       var values: [Double]
-      var weekend = false
       /// The day, week or hour under way.
       var now = false
       /// Not begun yet.
@@ -28,7 +27,7 @@ struct UsageBoard {
 
     struct Series: Hashable, Identifiable {
       var id: String
-      var color: Int
+      var color: Color
     }
 
     var unit: TrendUnit
@@ -49,8 +48,8 @@ struct UsageBoard {
     var currencyCosts: [UsageCurrencyParts] = []
     /// The amount in the metric, by which the rows are ordered.
     var value = 0.0
-    /// The place of an agent or a kind of token in its colors; nil for one colored by its rank.
-    var color: Int?
+    /// The agent that supplied the row's mark, including for models and projects.
+    var agentId: String?
     var on = false
   }
 
@@ -186,23 +185,25 @@ struct UsageBoard {
       let was = compared.flatMap { each.value($0, scope) } ?? 0
       figures[each] = Figure(
         value: value, change: was > 0 ? value.map { $0 / was - 1 } : nil,
-        spark: Self.squeezed(
-          found.filter { $0.from <= now }.map { SparkBar(from: $0.from, to: $0.to, value: $0.total) }))
+        values: found.map(\.total))
     }
     self.figures = figures
 
-    // The trend, a stack of agents.
+    // Keep the time buckets intact and stack accounts of the same vendor together.
     let ids = UsageCalendar.series(bars, order: names.order)
-    let series = ids.map { id in
-      Trend.Series(id: id, color: names.order.firstIndex(of: id) ?? names.order.count)
+    let byVendor = Dictionary(grouping: ids, by: { UsageWords.vendor($0) })
+    var seen: Set<String> = []
+    let series = ids.map { UsageWords.vendor($0) }.filter { seen.insert($0).inserted }.map { vendor in
+      Trend.Series(id: vendor, color: Palette.usageVendor(vendor, names: names))
     }
-    let weekend = Set([1, 7])
+    let members = series.map { byVendor[$0.id] ?? [] }
     var usual: [[Double]]?
     if hourly, ask.span == nil {
-      usual = ids.map { id in
-        let hours = UsageCalendar.hourValues(page.summary.clock, agent: id, metric: metric, scope: scope)
+      usual = members.map { group in
+        let hours = group.map { UsageCalendar.hourValues(page.summary.clock, agent: $0, metric: metric, scope: scope) }
         return bars.map { bar in
-          hours[calendar.calendar.component(.hour, from: UsageFormat.date(bar.from))] / Double(UsageCalendar.clockDays)
+          let hour = calendar.calendar.component(.hour, from: UsageFormat.date(bar.from))
+          return hours.reduce(0.0) { $0 + $1[hour] } / Double(UsageCalendar.clockDays)
         }
       }
     }
@@ -210,9 +211,8 @@ struct UsageBoard {
       unit: unit, kind: metric.kind(scope), series: series,
       bars: bars.map { bar in
         Trend.Bar(
-          from: bar.from, to: bar.to, values: ids.map { bar.byAgent[$0] ?? 0 },
-          weekend: unit == .day
-            && weekend.contains(calendar.calendar.component(.weekday, from: UsageFormat.date(bar.from))),
+          from: bar.from, to: bar.to,
+          values: members.map { group in group.reduce(0.0) { $0 + (bar.byAgent[$1] ?? 0) } },
           now: bar.from <= now && bar.to > now, later: bar.from > now)
       }, usual: usual)
 
@@ -224,13 +224,13 @@ struct UsageBoard {
     let rawWideSource = rawWide ?? wide
     var rows: [UsageGroup: [Row]] = [:]
     rows[.model] = Self.rows(
-      models.summary.models.map { ($0.model, $0.model.isEmpty ? nil : $0.model, $0.parts) },
+      models.summary.models.map { ($0.model, $0.model.isEmpty ? nil : $0.model, $0.agentId, $0.parts) },
       raw: rawModelSource.summary.models.map { ($0.model, $0.parts) },
       metric, scope, on: ask.model)
     rows[.project] = Self.rows(
       projects.summary.projects.map { row in
         let path = row.scratch ? "" : row.project ?? ""
-        return (path, path.isEmpty ? nil : names.projectName(path), row.parts)
+        return (path, path.isEmpty ? nil : names.projectName(path), row.agentId, row.parts)
       },
       raw: rawProjectSource.summary.projects.map { row in
         let path = row.scratch ? "" : row.project ?? ""
@@ -241,18 +241,17 @@ struct UsageBoard {
     let rawAgents: [DayUsage] = rawWideSource.hours.map(\.summary.days) ?? Self.days(rawWideSource)
     let chosen = focus.map { Set($0.places.values.flatMap(\.self)) }
     rows[.agent] = Self.rows(
-      agents.filter { !$0.agentId.isEmpty }.map { ($0.agentId, nil, $0.parts) },
+      agents.filter { !$0.agentId.isEmpty }.map { ($0.agentId, nil, $0.agentId, $0.parts) },
       raw: rawAgents.map { ($0.agentId, $0.parts) },
       metric, scope, on: nil
     ).map { row in
       var row = row
-      row.color = names.order.firstIndex(of: row.id) ?? names.order.count
       row.on = chosen?.contains(row.id) ?? false
       return row
     }
     let kinds = [parts.cacheRead, parts.cacheWrite, parts.input, parts.output, parts.reasoning]
-    rows[.type] = kinds.enumerated().filter { $0.element > 0 }.map { index, tokens in
-      Row(id: "\(index)", name: UsageWords.part(index), tokens: tokens, value: Double(tokens), color: index)
+    rows[.type] = kinds.enumerated().map { index, tokens in
+      Row(id: "\(index)", name: UsageWords.part(index), tokens: tokens, value: Double(tokens))
     }
     self.rows = rows
 
@@ -302,16 +301,6 @@ struct UsageBoard {
     return starts[2] - starts[1] <= 3_600_000
   }
 
-  /// At most 60 bars, three days to one beyond that.
-  private static func squeezed(_ bars: [SparkBar]) -> [SparkBar] {
-    guard bars.count > 60 else { return bars }
-    let size = max(3, Int((Double(bars.count) / 60).rounded(.up)))
-    return stride(from: bars.count, to: 0, by: -size).reversed().map { end in
-      let part = bars[max(0, end - size)..<end]
-      return SparkBar(from: part[part.startIndex].from, to: bars[end - 1].to, value: part.reduce(0) { $0 + $1.value })
-    }
-  }
-
   private static func days(_ page: UsagePage) -> [DayUsage] {
     page.summary.days.filter { row in
       page.starts.indices.contains(row.day) && page.starts[row.day] >= page.range.from
@@ -320,15 +309,16 @@ struct UsageBoard {
   }
 
   private static func rows(
-    _ list: [(id: String, name: String?, parts: TokenParts)],
+    _ list: [(id: String, name: String?, agentId: String, parts: TokenParts)],
     raw: [(id: String, parts: TokenParts)] = [],
     _ metric: UsageMetric, _ scope: UsageScope, on: String?
   ) -> [Row] {
     var rawTotals: [String: TokenParts] = [:]
     for (id, parts) in raw { rawTotals[id, default: TokenParts()].add(parts) }
     var rows: [String: Row] = [:]
-    for (id, name, parts) in list {
+    for (id, name, agentId, parts) in list {
       var row = rows[id] ?? Row(id: id, name: name, on: id == on)
+      if row.agentId == nil, !agentId.isEmpty { row.agentId = agentId }
       row.tokens += parts.total
       row.requests += scope == .kettu ? parts.turns : parts.requests
       if let cost = parts.cost, cost.isFinite { row.cost = (row.cost ?? 0) + max(0, cost) }
@@ -399,11 +389,18 @@ struct UsageTile {
 
 /// The statistics' own words.
 enum UsageWords {
-  /// What stretch of time a bar is: "14:00 – 15:00", "Thu, Dec 17", "Dec 7 – Dec 13".
-  static func bar(_ bar: SparkBar, _ calendar: UsageCalendar) -> String {
-    if bar.to - bar.from < 20 * 3_600_000 { return "\(UsageFormat.clock(bar.from)) – \(UsageFormat.clock(bar.to))" }
-    if bar.to <= calendar.add(days: 1, to: bar.from) { return UsageFormat.weekdayDay(bar.from) }
-    return span(DayRange(from: bar.from, to: bar.to), calendar)
+  static func vendor(_ agentId: String) -> String {
+    let id = AgentMark.harness(agentId)
+    return id == "gemini" ? "antigravity" : id
+  }
+
+  static func vendorName(_ id: String, names: UsageNames) -> String {
+    switch id {
+    case "codex": "Codex"
+    case "claude-code": "Claude"
+    case "antigravity": "Google"
+    default: names.agentName(id)
+    }
   }
 
   static func part(_ index: Int) -> String {
@@ -487,17 +484,6 @@ enum UsageWords {
     }
     if !items.isEmpty { return items.joined(separator: " · ") }
     return fallback >= 0.01 ? costShort(fallback, "USD", symbols: symbols) : nil
-  }
-
-  /// Sums multiple per-currency cost lists by currency code without mixing currencies.
-  static func mergeCurrencies(_ lists: [[UsageCurrencyParts]]) -> [UsageCurrencyParts] {
-    var summed = TokenParts()
-    for list in lists {
-      var bucket = TokenParts()
-      bucket.currencies = list
-      summed.add(bucket)
-    }
-    return summed.pricedCurrencies
   }
 
   /// "Nov 23 – Dec 22", or one day alone.
