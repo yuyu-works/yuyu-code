@@ -3887,4 +3887,26 @@ describe('MCP notice action button', () => {
     expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: SESSION })
     g2.expectNoCrash('Community MCP listing page back to session')
   })
+
+  it('renders without a button when settings are unread and mcpServer is empty', async () => {
+    useSettingsStore.setState({ settings: DEFAULT_SETTINGS, loaded: false, error: null })
+    const entry = {
+      kind: 'notice' as const,
+      id: 'mcp-malformed',
+      severity: 'warning' as const,
+      title: 'context7 did not connect',
+      description: 'Open its page in the Marketplace.',
+      mcpServer: {} as unknown as NonNullable<
+        Extract<ThreadEntry, { kind: 'notice' }>['mcpServer']
+      >,
+    }
+    const { guard, view } = mountNotice(SESSION, entry)
+    await settle()
+    expect(view.container.textContent).toContain(entry.title)
+    expect(view.container.textContent).toContain(entry.description)
+    expect(view.queryByRole('button')).toBeNull()
+    const alert = view.container.querySelector('[data-slot="alert"]')
+    expect(alert?.className).not.toContain('has-data-[slot=alert-action]:pr-36')
+    guard.expectNoCrash('Malformed mcpServer while settings unread')
+  })
 })

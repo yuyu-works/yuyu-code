@@ -42,6 +42,7 @@ import {
   PENDING_INTER_SESSION_SUMMARY_CHARS,
   insertEntriesBefore,
   prependEntries,
+  readMcpNoticeServer,
   replacePrefixBefore,
   retryableTurn,
   samePendingInterSessionTasks,
@@ -1311,20 +1312,30 @@ describe('isThreadEntry', () => {
 
     const baseNotice = { kind: 'notice', id: 'n:mcp', severity: 'warning', title: 'context7' }
     for (const why of ['held', 'key', 'sign-in', 'failed'] as const) {
-      expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 'manual:context7', why } })).toBe(true)
+      const target = { id: 'manual:context7', why }
+      expect(isThreadEntry({ ...baseNotice, mcpServer: target })).toBe(true)
+      expect(readMcpNoticeServer(target)).toEqual(target)
     }
-    // Forward compatibility: unknown why strings from newer hosts must not reject the notice.
-    expect(
-      isThreadEntry({ ...baseNotice, mcpServer: { id: 'kettu:abcdefgh23', why: 'future-why' } }),
-    ).toBe(true)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: { why: 'held' } })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: '', why: 'held' } })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: '   ', why: 'held' } })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 123, why: 'held' } })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 'manual:x' } })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 'manual:x', why: 42 } })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: null })).toBe(false)
-    expect(isThreadEntry({ ...baseNotice, mcpServer: 'manual:x' })).toBe(false)
+    // Forward compatibility: unknown why strings from newer hosts stay readable.
+    const futureTarget = { id: 'kettu:abcdefgh23', why: 'future-why' }
+    expect(isThreadEntry({ ...baseNotice, mcpServer: futureTarget })).toBe(true)
+    expect(readMcpNoticeServer(futureTarget)).toEqual(futureTarget)
+    // Unreadable mcpServer drops only the action button; the notice entry remains valid.
+    for (const bad of [
+      undefined,
+      {},
+      { why: 'held' },
+      { id: '', why: 'held' },
+      { id: '   ', why: 'held' },
+      { id: 123, why: 'held' },
+      { id: 'manual:x' },
+      { id: 'manual:x', why: 42 },
+      null,
+      'manual:x',
+    ]) {
+      expect(isThreadEntry({ ...baseNotice, mcpServer: bad })).toBe(true)
+      expect(readMcpNoticeServer(bad)).toBeNull()
+    }
     expect(isThreadEntry({ ...mcp, items: [{ kind: 'secret', target: 'x' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, items: [{ kind: 'env' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, files: ['.mcp.json', 3] })).toBe(false)

@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next'
-import type { McpNoticeServer } from '@shared/thread'
 import { AlertAction } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
 import { keptItemKey } from '@renderer/features/marketplace/model'
@@ -18,7 +17,7 @@ export function McpNoticeAction({
   hasDetail,
 }: {
   sessionId: string
-  mcpServer: McpNoticeServer
+  mcpServer: { id: string; why: string }
   hasDetail: boolean
 }) {
   const { t } = useTranslation('session')

@@ -4716,6 +4716,22 @@ function isPendingPermissionMcpTool(value: unknown): boolean {
  * Whether a value has the shape of a thread entry: a known kind, an id, and the fields the
  * renderer reads without checking. Entries read back from disk pass through it.
  */
+/**
+ * Reads a notice's optional `mcpServer` field: returns `{ id, why }` when `id` has non-whitespace
+ * characters and `why` is a string (including unknown future values), otherwise `null`.
+ */
+export function readMcpNoticeServer(value: unknown): { id: string; why: string } | null {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== 'string' ||
+    value.id.trim().length === 0 ||
+    typeof value.why !== 'string'
+  ) {
+    return null
+  }
+  return { id: value.id, why: value.why }
+}
+
 export function isThreadEntry(value: unknown): value is ThreadEntry {
   if (!isRecord(value) || !isValidEntryId(value.id)) return false
   switch (value.kind) {
@@ -4812,12 +4828,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.restarted === undefined || value.restarted === true) &&
         (value.runsOn === undefined ||
           (isRecord(value.runsOn) &&
-            (value.runsOn.providerId === null || typeof value.runsOn.providerId === 'string'))) &&
-        (value.mcpServer === undefined ||
-          (isRecord(value.mcpServer) &&
-            typeof value.mcpServer.id === 'string' &&
-            value.mcpServer.id.trim().length > 0 &&
-            typeof value.mcpServer.why === 'string'))
+            (value.runsOn.providerId === null || typeof value.runsOn.providerId === 'string')))
       )
     case 'compaction':
       return (
