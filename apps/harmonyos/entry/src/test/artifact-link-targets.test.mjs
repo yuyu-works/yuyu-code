@@ -8,8 +8,12 @@ import * as requests from '../main/ets/state/RequestStore.ts';
 import { openApp } from './app-store.mjs';
 import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
 import * as linkText from '../main/ets/yuyu/YuyuArtifactLinkText.ts';
+import * as requestFeedback from '../main/ets/state/RequestAnswerFeedback.ts';
+import * as decisionNote from '../main/ets/state/OverviewDecisionNote.ts';
+import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
 import { botAsksText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
-import { resolvePlanOptionLabel } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { resolvePlanOptionLabel, rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 
 const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
 const markdown = '[See prototype](' + url + ')';
@@ -69,7 +73,13 @@ function interactiveCard() {
   const embedded = ['send', 'flush', 'measure'].filter(name => !(name in globalThis));
   try {
     for (const name of embedded) globalThis[name] = undefined;
-    return load('components/WorkflowGenUiCards.ets', { ...parts, webview: { WebviewController: class {} } }).GenUiCard;
+    return load('components/WorkflowGenUiCards.ets', {
+      ...parts,
+      showAppToast() {},
+      pendingErrorMessage,
+      yuyuUiCopy,
+      webview: { WebviewController: class {} },
+    }).GenUiCard;
   } finally {
     for (const name of embedded) delete globalThis[name];
   }
@@ -1164,4 +1174,431 @@ test('#2387: GenUiCard retries failed saves, keeps offline reset, syncs dual mou
     assert.equal(h.saves.length, 1);
     second.unmount();
   }
+});
+
+
+function terminalSubmitHarness(t) {
+  const GenUiCard = interactiveCard();
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
+  const scope = {
+    ...parts,
+    ...requests,
+    ...requestFeedback,
+    ...decisionNote,
+    botAsksText,
+    pendingErrorMessage,
+    rpcFailureWords,
+    yuyuUiCopy,
+    GenUiCard,
+    ArtifactViewerPage: () => {},
+    showSwitchedTitle: () => {},
+    showAppToast() {},
+    needWords: () => ({}),
+    overviewNoteStrings: () => ({}),
+    discardQuestion: () => {},
+    AgentBubble: () => {},
+    AskedAccessRows: () => {},
+    BotAvatarView: () => {},
+    DecisionCompareSheet: () => {},
+    DiffBlock: () => {},
+    DockActionRow: () => {},
+    ElicitationCard: () => {},
+    OverviewContextSheet: () => {},
+    PermissionTargetBox: () => {},
+    QuestionCard: () => {},
+    ReadOnlyStepScope: () => {},
+    YuyuIcon: () => {},
+    BackArrow: () => {},
+    askWorktreeRemoval: () => {},
+    confirmBotDiscard: () => {},
+    permissionOptionLabel: option => option.label,
+    formatFileCount: n => String(n),
+    botActionFailedLead: () => 'Failed',
+    formatBotActionFailure: () => 'Failed',
+    HOST_FOREGROUND_KEY: 'hostForeground',
+  };
+  for (const file of [
+    'theme/OverviewStrings',
+    'theme/ProjectStrings',
+    'theme/BotStrings',
+    'theme/SessionStrings',
+    'components/RequestCopy',
+    'components/ArtifactLinkHosts',
+    'components/ReviewItemTitle',
+    'components/RequestDock',
+    'components/RequestSheet',
+    'components/OverviewReviewTypes',
+    'pages/OverviewDetailPage',
+  ]) {
+    Object.assign(scope, load(file + '.ets', scope));
+  }
+
+  const saves = [];
+  const submits = [];
+  const dismisses = [];
+  const toasts = [];
+  let nextSaveOk = true;
+  let connected = true;
+  let submitImpl = async () => ({});
+  let dismissImpl = async () => ({});
+
+  const item = {
+    id: 'need',
+    kind: 'session',
+    title: 'Design',
+    sessionId: 'chat/bot',
+    hostId: 'chat',
+    hostName: 'Chat',
+    hostOnline: true,
+    projectName: 'Design',
+    folder: '',
+    askedAt: 0,
+    agentIds: [],
+  };
+
+  const store = Object.assign(openApp(new Map(), requests).store, {
+    textSizeIndex: 2,
+    isHostConnected: () => connected,
+    hostOnline: () => connected,
+    refreshPendingAsks() {},
+    refreshSessionOutputs() {},
+    swarmCoordinatorIdFor: () => null,
+    scheduleNotificationSync() {},
+    overviewResolutionScope: id => id,
+    isCurrentOverviewResolution: () => true,
+    globalNeedItems: () => (store.pendingAsksBySession[item.sessionId]?.requests.length ?? 0) > 0 ? [item] : [],
+    workflowOwner: () => 'owner',
+    showToast: (...args) => { toasts.push(args); },
+    genUiSaveState: async (sid, eid, state) => {
+      saves.push([sid, eid, state, nextSaveOk]);
+      return nextSaveOk;
+    },
+    genUiSubmit: async (sid, eid, action, state, label, summary) => {
+      submits.push([sid, eid, action, state, label, summary]);
+      return await submitImpl(sid, eid, action, state, label, summary);
+    },
+    genUiDismiss: async (sid, eid) => {
+      dismisses.push([sid, eid]);
+      return await dismissImpl(sid, eid);
+    },
+    openArtifactLink() {},
+    dropArtifactLink() {},
+  });
+
+  const blockingForm = (id, stateJson = '{}') => ({
+    id,
+    title: 'Choose',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }, { type: 'input', bind: 'second' }],
+  });
+
+  const mountThread = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
+    const row = { id: `row-${genUi.id}`, revision: 0, entries: [{ id: genUi.id, kind: 'genui', genUi }] };
+    store.threads[sessionId] = { entries: row.entries };
+    const page = open(StoreThreadEntryView, {
+      ...ui,
+      store,
+      hostId: 'chat',
+      sessionId,
+      anchorId: `transcript:${encodeURIComponent(sessionId)}:${row.id}`,
+      online,
+      row,
+    });
+    textOn(page);
+    return {
+      page,
+      card: () => mountedComponent(page, GenUiCard),
+      unmount: () => { mountedComponent(page, GenUiCard).aboutToDisappear(); },
+    };
+  };
+
+  const mountSheet = (genUi, { sessionId = 'chat/bot', online = connected, syncDismiss = false } = {}) => {
+    item.sessionId = sessionId;
+    item.hostOnline = online;
+    [item.request] = kit.waitingOpenRequests([{ id: genUi.id, kind: 'genui', genUi }]);
+    store.setPendingAskState(sessionId, {
+      resolutionScope: item.hostId,
+      requests: [item.request],
+      readKey: 'current',
+      answeredHere: false,
+      loading: false,
+    });
+    let visible = true;
+    let unmounted = false;
+    let page;
+    const teardown = () => {
+      if (unmounted) return;
+      unmounted = true;
+      visible = false;
+      textOn(page);
+      page.aboutToDisappear();
+    };
+    page = open(scope.RequestSheet, {
+      ...ui,
+      store,
+      pagerCurrent: () => true,
+      getUIContext: () => ({}),
+      onDismiss: () => {
+        visible = false;
+        if (syncDismiss) teardown();
+      },
+      onOpenArtifactLink() {},
+      onOpenSession() {},
+      onRevise() {},
+      build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
+    });
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+    textOn(page);
+    return {
+      page,
+      card: () => mountedComponent(page, GenUiCard),
+      unmount: teardown,
+    };
+  };
+
+  const mountOverview = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
+    item.sessionId = sessionId;
+    item.hostOnline = online;
+    [item.request] = kit.waitingOpenRequests([{ id: genUi.id, kind: 'genui', genUi }]);
+    store.setPendingAskState(sessionId, {
+      resolutionScope: item.hostId,
+      requests: [item.request],
+      readKey: 'current',
+      answeredHere: false,
+      loading: false,
+    });
+    const reviewItem = scope.buildUnifiedReviewItems(store, null, 0)[0];
+    assert.ok(reviewItem, 'expected blocking UnifiedReviewItem for GenUiCard');
+    let visible = true;
+    const page = open(scope.OverviewDetailPage, {
+      ...ui,
+      store,
+      rowId: reviewItem.key,
+      lang: 'en',
+      getUIContext: () => ({}),
+      onBack: () => { visible = false; },
+      onOpenSession() {},
+      build() { if (visible) scope.OverviewDetailPage.struct.prototype.build.call(this); },
+    });
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+    textOn(page);
+    page.drawn.id = page.desk.idOf(reviewItem);
+    return {
+      page,
+      card: () => mountedComponent(page, GenUiCard),
+      unmount: () => {
+        visible = false;
+        textOn(page);
+        page.aboutToDisappear();
+      },
+    };
+  };
+
+  return {
+    store,
+    saves,
+    submits,
+    dismisses,
+    toasts,
+    blockingForm,
+    mountThread,
+    mountSheet,
+    mountOverview,
+    setConnected: v => { connected = v; },
+    setNextSaveOk: v => { nextSaveOk = v; },
+    setSubmitImpl: fn => { submitImpl = fn; },
+    setDismissImpl: fn => { dismissImpl = fn; },
+  };
+}
+
+test('#2387: failed GenUiCard submit or dismiss in RequestSheet keeps form editable and retries owed draft', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['rejected', 'offline', 'busy', 'dismiss-rejected']) {
+    const h = terminalSubmitHarness(t);
+    const id = `sheet-fail-${mode}`;
+    if (mode === 'rejected') {
+      h.setSubmitImpl(async () => ({ failure: 'Rejected by host', failureCode: 'rejected' }));
+    } else if (mode === 'offline') {
+      h.setSubmitImpl(async () => ({ failure: 'Computer is offline', failureCode: 'offline' }));
+    } else if (mode === 'dismiss-rejected') {
+      h.setDismissImpl(async () => ({ failure: 'Rejected by host', failureCode: 'rejected' }));
+    }
+
+    const first = h.mountSheet(h.blockingForm(id));
+    all(first.page, 'TextInput')[0].onChange[0]('alpha');
+    assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha' });
+
+    if (mode === 'busy') {
+      first.page.answering = true;
+      await first.card().triggerSubmit('submit');
+      first.page.answering = false;
+      assert.equal(h.submits.length, 0, mode);
+    } else if (mode === 'dismiss-rejected') {
+      await first.card().triggerDismiss();
+      assert.equal(h.dismisses.length, 1, mode);
+    } else {
+      await first.card().triggerSubmit('submit');
+      assert.equal(h.submits.length, 1, mode);
+    }
+
+    // Form must remain editable after a failed submit/dismiss.
+    all(first.page, 'TextInput')[1].onChange[0]('beta');
+    assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
+
+    // Go offline and close: draft stays owed without flushing offline.
+    h.setConnected(false);
+    first.unmount();
+    assert.equal(h.saves.length, 0, mode);
+
+    // Reopen while still offline: draft is preserved.
+    const offlineView = h.mountThread(h.blockingForm(id, '{}'), { online: false });
+    assert.deepEqual(JSON.parse(offlineView.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
+    assert.equal(h.saves.length, 0, mode);
+    offlineView.unmount();
+
+    // Reconnect and reopen sheet: draft is still there and owed save flushes to host.
+    h.setConnected(true);
+    const reopened = h.mountSheet(h.blockingForm(id, '{}'));
+    await Promise.resolve();
+    assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
+    reopened.unmount();
+  }
+});
+
+test('#2387: successful GenUiCard submit or dismiss in RequestSheet clears owed draft without retrying saves', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const variant of ['submit', 'dismiss', 'submit-sync-dismiss']) {
+    const h = terminalSubmitHarness(t);
+    const id = `sheet-ok-${variant}`;
+    h.setNextSaveOk(false);
+    const first = h.mountSheet(h.blockingForm(id), { syncDismiss: variant === 'submit-sync-dismiss' });
+    all(first.page, 'TextInput')[0].onChange[0]('alpha');
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, false]], variant);
+
+    if (variant === 'dismiss') {
+      await first.card().triggerDismiss();
+      assert.equal(h.dismisses.length, 1, variant);
+    } else {
+      await first.card().triggerSubmit('submit');
+      assert.equal(h.submits.length, 1, variant);
+    }
+    first.unmount();
+
+    // Reopening after accepted submit/dismiss must not resurrect or retry the owed draft.
+    h.setNextSaveOk(true);
+    const reopened = h.mountSheet(h.blockingForm(id, '{}'));
+    await Promise.resolve();
+    assert.equal(reopened.card().stateJson, '{}', variant);
+    assert.equal(h.saves.length, 1, variant);
+    reopened.unmount();
+  }
+});
+
+test('#2387: double-tapping GenUiCard submit in RequestSheet sends once and keeps terminal lock in flight', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = terminalSubmitHarness(t);
+  const id = 'sheet-double-tap';
+  let resolveSubmit;
+  h.setSubmitImpl(() => new Promise(resolve => { resolveSubmit = resolve; }));
+
+  const first = h.mountSheet(h.blockingForm(id));
+  all(first.page, 'TextInput')[0].onChange[0]('alpha');
+
+  const tap1 = first.card().triggerSubmit('submit');
+  const tap2 = first.card().triggerSubmit('submit');
+  const tapDismiss = first.card().triggerDismiss();
+  await Promise.all([tap2, tapDismiss]);
+
+  assert.equal(h.submits.length, 1);
+  assert.equal(h.dismisses.length, 0);
+
+  // Deduped taps must not release the terminal lock while tap1 is still in flight.
+  all(first.page, 'TextInput')[1].onChange[0]('during-flight');
+  assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha' });
+  t.mock.timers.tick(350);
+  await Promise.resolve();
+  assert.equal(h.saves.length, 0);
+
+  resolveSubmit({});
+  await tap1;
+  first.unmount();
+
+  const reopened = h.mountSheet(h.blockingForm(id, '{}'));
+  await Promise.resolve();
+  assert.equal(reopened.card().stateJson, '{}');
+  assert.equal(h.saves.length, 0);
+  reopened.unmount();
+});
+
+test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form editable and retries owed draft', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['rejected', 'offline', 'busy', 'dismiss-rejected']) {
+    const h = terminalSubmitHarness(t);
+    const id = `overview-fail-${mode}`;
+    if (mode === 'rejected') {
+      h.setSubmitImpl(async () => ({ failure: 'Rejected by host', failureCode: 'rejected' }));
+    } else if (mode === 'offline') {
+      h.setSubmitImpl(async () => ({ failure: 'Computer is offline', failureCode: 'offline' }));
+    } else if (mode === 'dismiss-rejected') {
+      h.setDismissImpl(async () => ({ failure: 'Rejected by host', failureCode: 'rejected' }));
+    }
+
+    const first = h.mountOverview(h.blockingForm(id));
+    all(first.page, 'TextInput')[0].onChange[0]('alpha');
+
+    if (mode === 'busy') {
+      first.page.submitting = true;
+      await first.card().triggerSubmit('submit');
+      first.page.submitting = false;
+      assert.equal(h.submits.length, 0, mode);
+    } else if (mode === 'dismiss-rejected') {
+      await first.card().triggerDismiss();
+      assert.equal(h.dismisses.length, 1, mode);
+    } else {
+      await first.card().triggerSubmit('submit');
+      assert.equal(h.submits.length, 1, mode);
+    }
+
+    all(first.page, 'TextInput')[1].onChange[0]('beta');
+    assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
+
+    h.setConnected(false);
+    first.unmount();
+    assert.equal(h.saves.length, 0, mode);
+
+    h.setConnected(true);
+    const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+    await Promise.resolve();
+    assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
+    reopened.unmount();
+  }
+
+  // Accepted submit in OverviewDetailPage clears owed draft without retrying saves.
+  const h = terminalSubmitHarness(t);
+  const id = 'overview-ok-submit';
+  h.setNextSaveOk(false);
+  const first = h.mountOverview(h.blockingForm(id));
+  all(first.page, 'TextInput')[0].onChange[0]('alpha');
+  t.mock.timers.tick(350);
+  await Promise.resolve();
+  assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, false]]);
+
+  await first.card().triggerSubmit('submit');
+  assert.equal(h.submits.length, 1);
+  first.unmount();
+
+  h.setNextSaveOk(true);
+  const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+  await Promise.resolve();
+  assert.equal(reopened.card().stateJson, '{}');
+  assert.equal(h.saves.length, 1);
+  reopened.unmount();
 });

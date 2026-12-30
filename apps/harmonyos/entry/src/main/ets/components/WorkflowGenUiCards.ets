@@ -248,8 +248,8 @@ export struct GenUiCard {
   private webController: webview.WebviewController = new webview.WebviewController();
   private hostPort: webview.WebMessagePort | null = null;
   onSaveState: (entryId: string, state: GenUiStateMap) => Promise<boolean | void> = async (): Promise<boolean> => true;
-  onSubmitAction: (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string) => Promise<void> = async () => {};
-  onDismiss: (entryId: string) => Promise<void> = async () => {};
+  onSubmitAction: (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string) => Promise<boolean | void> = async (): Promise<boolean> => true;
+  onDismiss: (entryId: string) => Promise<boolean | void> = async (): Promise<boolean> => true;
   onPromote: (entryId: string) => Promise<string | undefined> = async () => undefined;
   onFieldFocus: (fieldId: string) => void = () => {};
   onFieldBlur: (fieldId: string) => void = () => {};
@@ -608,14 +608,19 @@ export struct GenUiCard {
   }
 
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
-    if (!this.online || this.isSettled()) return;
-    this.draftSession?.beginTerminalAction();
+    if (!this.online || this.isSettled() || this.pendingActions.isGroupPending('genui')) return;
+    const session = this.draftSession;
+    session?.beginTerminalAction();
     let succeeded = false;
-    await this.pendingActions.run(
+    let ended = false;
+    const res = await this.pendingActions.run(
       `genui:submit:${action}`,
       async (): Promise<void> => {
-        await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
-        succeeded = true;
+        const result = await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
+        succeeded = result !== false;
+        if (succeeded && ended) {
+          session?.endTerminalAction(true);
+        }
       },
       {
         groupKey: 'genui',
@@ -624,18 +629,26 @@ export struct GenUiCard {
         },
       },
     );
-    this.draftSession?.endTerminalAction(succeeded);
+    if (res.status !== 'deduped') {
+      ended = true;
+      session?.endTerminalAction(succeeded);
+    }
   }
 
   private async triggerDismiss(): Promise<void> {
-    if (!this.online || this.isSettled()) return;
-    this.draftSession?.beginTerminalAction();
+    if (!this.online || this.isSettled() || this.pendingActions.isGroupPending('genui')) return;
+    const session = this.draftSession;
+    session?.beginTerminalAction();
     let succeeded = false;
-    await this.pendingActions.run(
+    let ended = false;
+    const res = await this.pendingActions.run(
       'genui:dismiss',
       async (): Promise<void> => {
-        await this.onDismiss(this.entry.id);
-        succeeded = true;
+        const result = await this.onDismiss(this.entry.id);
+        succeeded = result !== false;
+        if (succeeded && ended) {
+          session?.endTerminalAction(true);
+        }
       },
       {
         groupKey: 'genui',
@@ -644,7 +657,10 @@ export struct GenUiCard {
         },
       },
     );
-    this.draftSession?.endTerminalAction(succeeded);
+    if (res.status !== 'deduped') {
+      ended = true;
+      session?.endTerminalAction(succeeded);
+    }
   }
 
   private async triggerPromote(): Promise<void> {

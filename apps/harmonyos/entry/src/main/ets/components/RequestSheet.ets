@@ -806,18 +806,32 @@ export struct RequestSheet {
           isDark: this.isDark,
           onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
             this.store.genUiSaveState(item.sessionId!, entryId, state),
-          onSubmitAction: (
+          onSubmitAction: async (
             entryId: string,
             action: string,
             state: GenUiStateMap,
             label?: string,
             summary?: string,
-          ): Promise<void> => this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-            sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
-              this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary))),
-          onDismiss: (entryId: string): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-              sendAnswer(entryId, check, (): Promise<AnswerOutcome> => this.store.genUiDismiss(item.sessionId!, entryId))),
+          ): Promise<boolean> => {
+            let sent = false;
+            await this.answerOnCard(item, async (check: AnswerCheck): Promise<AnswerOutcome> => {
+              const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+                this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary));
+              sent = evaluateAnswerOutcome(outcome, this.lang).leaveRequest;
+              return outcome;
+            });
+            return sent;
+          },
+          onDismiss: async (entryId: string): Promise<boolean> => {
+            let sent = false;
+            await this.answerOnCard(item, async (check: AnswerCheck): Promise<AnswerOutcome> => {
+              const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+                this.store.genUiDismiss(item.sessionId!, entryId));
+              sent = evaluateAnswerOutcome(outcome, this.lang).leaveRequest;
+              return outcome;
+            });
+            return sent;
+          },
           onPromote: (entryId: string): Promise<string | undefined> =>
             this.store.genUiPromote(item.sessionId!, entryId),
         });
