@@ -8,6 +8,7 @@ import { ansiRuns } from '@renderer/features/session/entries/shell'
 import type { SubagentDigest, SubagentStep } from '@renderer/features/session/subagent/progress'
 import { listedSubagents } from '@renderer/features/sidebar/subagents'
 import { childSummaries } from '@renderer/stores/sessions'
+import { exitCodeFromSummary, hostFailureReason } from './command-runs-model'
 
 export interface BoardActivity {
   /** Background tasks, sub-agents and child sessions at work. */
@@ -121,11 +122,15 @@ export function lastLine(output: string): string | null {
 }
 
 /** How an ended task finished in a few words: the exit code its agent reported, else why it failed. */
-export function endedNote(task: BackgroundTaskView, t: TFunction<'board'>): string | null {
+export function endedNote(
+  task: Pick<BackgroundTaskView, 'status' | 'summary'>,
+  t: TFunction<'board'>,
+): string | null {
   if (task.status === 'running') return null
-  const code = /\(exit code (-?\d+)\)/.exec(task.summary ?? '')?.[1]
-  if (code !== undefined) return t('detail.exit', { code })
-  return task.status === 'failed' ? task.summary : null
+  if (task.status === 'stopped') return t('status.stopped')
+  const code = exitCodeFromSummary(task.summary)
+  if (code !== null) return t('detail.exit', { code })
+  return task.status === 'failed' ? (hostFailureReason(task) ?? t('status.failed')) : null
 }
 
 function stepText(

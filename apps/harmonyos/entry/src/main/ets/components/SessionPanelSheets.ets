@@ -28,6 +28,8 @@ import {
   subagentDisplayTitle,
   browserTabDisplayName,
   browserTabSubtitle,
+  exitCodeFromSummary,
+  hostFailureReason,
   boardAgentRunning,
   boardAgentWaiting,
   SessionBoardWork,
@@ -1389,8 +1391,15 @@ struct BoardRows {
   private backgroundStatus(task: BackgroundTask): string {
     switch (task.status) {
       case 'running': return this.zh() ? '运行中' : 'Running';
-      case 'completed': return this.zh() ? '已完成' : 'Completed';
-      case 'failed': return this.zh() ? '失败' : 'Failed';
+      case 'completed':
+      case 'failed': {
+        const copy = sessionStrings(this.strings.language);
+        const status = task.status === 'failed' ? copy.failed : (this.zh() ? '已完成' : 'Completed');
+        const code = exitCodeFromSummary(task.summary);
+        const detail = code === undefined ? hostFailureReason(task) :
+          copy.boardExitCode.replace('{code}', String(code));
+        return detail ? status + ' · ' + detail : status;
+      }
       case 'stopped': return this.zh() ? '已停止' : 'Stopped';
       default: return this.zh() ? '状态未知' : 'Unknown status';
     }
@@ -1537,7 +1546,7 @@ struct BoardRows {
                   .fontColor(this.palette.ink)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis });
-                Text(task.summary || this.backgroundStatus(task))
+                Text(this.backgroundStatus(task))
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3)
                   .maxLines(1)
