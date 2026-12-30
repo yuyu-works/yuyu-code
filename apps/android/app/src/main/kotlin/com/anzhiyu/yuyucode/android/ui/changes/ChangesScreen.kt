@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -71,6 +72,7 @@ import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.failureWords
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -91,6 +93,7 @@ import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.filesText
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.files.GitStatusBadge
@@ -121,7 +124,6 @@ import com.anzhiyu.yuyucode.kit.highlight.CodeLanguage
 import com.anzhiyu.yuyucode.kit.model.BranchInfo
 import com.anzhiyu.yuyucode.kit.model.ChangeStatus
 import com.anzhiyu.yuyucode.kit.model.ChangedFile
-import com.anzhiyu.yuyucode.kit.model.CommitDetails
 import com.anzhiyu.yuyucode.kit.model.CommitSummary
 import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.DIFF_LINE_BATCH_SIZE
@@ -197,8 +199,24 @@ fun ChangesPanelScreen(
     var copiedContinue by remember { mutableStateOf(false) }
 
     var showAllCommits by remember(host, projectPath) { mutableStateOf(false) }
-    val expandedCommits = remember(host, projectPath) { mutableStateMapOf<String, Boolean>() }
-    val commitDetailsMap = remember(host, projectPath) { mutableStateMapOf<String, CommitDetails>() }
+    val onlineEpoch by host.state.collectSliceAsState { it.onlineEpoch }
+    val commitDetails = remember(host, projectPath, scope) {
+        CommitDetailsLoader(
+            scope = scope,
+            fetchCommit = { oid -> host.client.gitCommit(projectPath, oid) },
+            errorMessage = { err ->
+                failureWords(err, host.state.value.name)
+                    .ifBlank { YuyuStrings.t("Couldn't read this commit") }
+            },
+            initialOnlineEpoch = host.state.value.onlineEpoch,
+        )
+    }
+    DisposableEffect(commitDetails) {
+        onDispose { commitDetails.cancelAll() }
+    }
+    LaunchedEffect(commitDetails, onlineEpoch) {
+        commitDetails.onOnlineEpoch(onlineEpoch)
+    }
 
     // Modals & confirmation dialogs
     var commitSheetAndPush by remember { mutableStateOf<Boolean?>(null) }
@@ -637,20 +655,12 @@ fun ChangesPanelScreen(
                                     gh = ghState,
                                     showAll = showAllCommits,
                                     pushing = busyAction == "push" || busyAction == "publish",
-                                    expandedCommits = expandedCommits,
-                                    commitDetailsMap = commitDetailsMap,
+                                    expandedCommits = commitDetails.expanded,
+                                    commitDetailStates = commitDetails.states,
                                     onShowAll = { showAllCommits = true },
                                     onPushAction = ::performStepAction,
-                                    onToggleCommit = { commit ->
-                                        val next = !(expandedCommits[commit.oid] ?: false)
-                                        expandedCommits[commit.oid] = next
-                                        if (next && commitDetailsMap[commit.oid] == null) {
-                                            scope.launch {
-                                                runCatching { host.client.gitCommit(projectPath, commit.oid) }
-                                                    .onSuccess { commitDetailsMap[commit.oid] = it }
-                                            }
-                                        }
-                                    },
+                                    onToggleCommit = { commit -> commitDetails.toggle(commit.oid) },
+                                    onRetryCommit = { commit -> commitDetails.retry(commit.oid) },
                                     onOpenFile = { path ->
                                         onNavigate(AppRoute.FileViewer(host.id, projectPath, path, null))
                                     },
@@ -1846,10 +1856,11 @@ private fun BranchCommitTreeCard(
     showAll: Boolean,
     pushing: Boolean,
     expandedCommits: Map<String, Boolean>,
-    commitDetailsMap: Map<String, CommitDetails>,
+    commitDetailStates: Map<String, CommitDetailState>,
     onShowAll: () -> Unit,
     onPushAction: (GitNextStep.Action) -> Unit,
     onToggleCommit: (CommitSummary) -> Unit,
+    onRetryCommit: (CommitSummary) -> Unit,
     onOpenFile: (String) -> Unit,
 ) {
     val colors = Palette.colors
@@ -1902,8 +1913,9 @@ private fun BranchCommitTreeCard(
                 isFirst = idx == 0 && behind == 0,
                 isLast = false,
                 expanded = expandedCommits[commit.oid] == true,
-                details = commitDetailsMap[commit.oid],
+                detailState = commitDetailStates[commit.oid],
                 onToggle = { onToggleCommit(commit) },
+                onRetry = { onRetryCommit(commit) },
                 onOpenFile = onOpenFile,
             )
         }
@@ -2015,8 +2027,9 @@ private fun BranchCommitTreeCard(
                 isFirst = false,
                 isLast = idx == shownPushed.lastIndex && pushed.size == shownPushed.size && !hasBase,
                 expanded = expandedCommits[commit.oid] == true,
-                details = commitDetailsMap[commit.oid],
+                detailState = commitDetailStates[commit.oid],
                 onToggle = { onToggleCommit(commit) },
+                onRetry = { onRetryCommit(commit) },
                 onOpenFile = onOpenFile,
             )
         }
@@ -2075,8 +2088,9 @@ private fun ExpandableCommitRow(
     isFirst: Boolean,
     isLast: Boolean,
     expanded: Boolean,
-    details: CommitDetails?,
+    detailState: CommitDetailState?,
     onToggle: () -> Unit,
+    onRetry: () -> Unit,
     onOpenFile: (String) -> Unit,
 ) {
     val colors = Palette.colors
@@ -2142,32 +2156,58 @@ private fun ExpandableCommitRow(
                     .padding(start = 40.dp, end = 14.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (details == null) {
-                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
-                } else {
-                    if (!details.body.isNullOrBlank()) {
-                        Text(text = details.body!!, style = YuyuType.facts, color = colors.ink2)
+                when (detailState) {
+                    null,
+                    CommitDetailState.Loading,
+                    -> {
+                        DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                     }
-                    details.files.forEach { ch ->
+                    is CommitDetailState.Failed -> {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onOpenFile(ch.path) }
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            GitStatusBadge(status = ch.status)
                             Text(
-                                text = ch.path,
+                                text = detailState.message,
                                 style = YuyuType.facts,
-                                color = colors.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                color = colors.ink3,
                                 modifier = Modifier.weight(1f),
                             )
-                            DiffCountsView(insertions = ch.insertions ?: 0, deletions = ch.deletions ?: 0)
+                            YuyuButton(
+                                text = YuyuStrings.t("Try again"),
+                                style = YuyuButtonStyle.Subtle,
+                                compact = true,
+                                onClick = onRetry,
+                            )
+                        }
+                    }
+                    is CommitDetailState.Ready -> {
+                        val details = detailState.details
+                        if (details.body.isNotBlank()) {
+                            Text(text = details.body, style = YuyuType.facts, color = colors.ink2)
+                        }
+                        details.files.forEach { ch ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenFile(ch.path) }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GitStatusBadge(status = ch.status)
+                                Text(
+                                    text = ch.path,
+                                    style = YuyuType.facts,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DiffCountsView(insertions = ch.insertions ?: 0, deletions = ch.deletions ?: 0)
+                            }
                         }
                     }
                 }
