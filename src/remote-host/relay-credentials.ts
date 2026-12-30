@@ -2,6 +2,7 @@ import {
   nodeOfToken,
   parseNodeTokens,
   relayTokenGroups,
+  type NodeToken,
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
@@ -79,10 +80,10 @@ export class RelayCredentials {
     this.deadline = { expiresAt, localExpiresAt, monotonicUntil, validUntil }
   }
 
-  get nodes(): NodeTokens {
+  get ordinaryNodes(): NodeTokens {
     const ordinary = this.ordinary?.nodeTokens
-    if (!ordinary) return this.rdNodes
-    const nodes = { ...this.rdNodes }
+    const nodes: Record<string, NodeToken> = {}
+    if (!ordinary) return nodes
     const tick = Number(process.hrtime.bigint()) / 1e6
     for (const [id, node] of Object.entries(ordinary)) {
       if (!this.refused.rejected(id, node.token) && relayValidRemaining(node, Date.now(), tick) > 0)
@@ -114,7 +115,7 @@ export class RelayCredentials {
   }
 
   get hasNodes(): boolean {
-    return Object.keys(this.nodes).length > 0
+    return Object.keys(this.rdNodes).length > 0 || Object.keys(this.ordinaryNodes).length > 0
   }
 
   /** A refused access token still identifies the login but must not be sent to the relay. */

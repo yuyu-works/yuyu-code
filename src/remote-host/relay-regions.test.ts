@@ -625,7 +625,7 @@ describe('a device dialing a node someone shares', () => {
   const hour = 3_600_000
   const day = 24 * hour
 
-  async function dialer(grants?: NodeTokens) {
+  async function dialer(grants?: NodeTokens, short?: NodeTokens) {
     const t = await host()
     const missing = vi.fn()
     const refused = vi.fn()
@@ -639,6 +639,7 @@ describe('a device dialing a node someone shares', () => {
       relayToken: () => state.relayToken,
       nodeTokens: () =>
         grants ?? { [sponsor.id]: { token: 'node-token', expiresAt: Date.now() + 60_000 } },
+      rdCredentials: short && (() => ({ token: null, nodes: short })),
       nodeTokenMissing: missing,
       officialOnly: () => state.officialOnly,
       relayOn: () => true,
@@ -691,6 +692,17 @@ describe('a device dialing a node someone shares', () => {
   }
   const state = { relayToken: 'relay-token' as string | null, officialOnly: false }
   afterEach(() => Object.assign(state, { relayToken: 'relay-token', officialOnly: false }))
+
+  it('falls back to a verified short grant after restarting with a retained node', async () => {
+    const expiresAt = Date.now() + hour
+    const retained = { token: 'old', retained: true, expiresAt }
+    const short = { token: 'short', expiresAt }
+    const t = await dialer({ [sponsor.id]: retained }, { [sponsor.id]: short })
+    expect(t.loaded.tokenFor(NODE)).toBe('short')
+    expect(t.loaded.tokenFor(NODE, { ...sponsor, pin: 'changed' })).toBeNull()
+    short.expiresAt = Date.now() - 1
+    expect(t.loaded.tokenFor(NODE)).toBeNull()
+  })
 
   async function timedDialer(skew: number, extended = false) {
     vi.useFakeTimers({ toFake: ['Date', 'performance', 'hrtime'] })

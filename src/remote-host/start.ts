@@ -2034,7 +2034,7 @@ export function startRemoteHost(
         accessToken: () => credentials.access,
         relayToken: () => credentials.relay,
         unauthorized: reportRelayUnauthorized,
-        nodeTokens: () => credentials.nodes,
+        nodeTokens: () => credentials.ordinaryNodes,
         rdCredentials: () => ({ token: credentials.rdRelay, nodes: credentials.rdNodes }),
         hasNodeTokens: () => credentials.hasNodes,
         nodeTokenMissing: askNodeTokens,

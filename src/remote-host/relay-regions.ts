@@ -212,6 +212,7 @@ function normalizeSelectedRegions(regions: readonly string[] | null | undefined)
 
 export class RemoteRegions {
   private readonly bindings = new NodeBindings()
+  private readonly shortBindings = new NodeBindings()
   readonly source: RegionSource
   readonly times: RegionTimes
   readonly devices: DeviceRegions
@@ -507,10 +508,14 @@ export class RemoteRegions {
     }
     const region = this.source.regionByUrl(url)
     if (!region || region.state !== 'active') return null
-    const own = this.options.nodeTokens?.()[region.id]
-    if (!own || !this.bindings.accept(region, own)) return null
     const tick = Number(process.hrtime.bigint()) / 1e6
-    return relayValidRemaining(own, this.now(), tick) > 0 ? own.token : null
+    const now = this.now()
+    const own = this.options.nodeTokens?.()[region.id]
+    if (own && relayValidRemaining(own, now, tick) > 0 && this.bindings.accept(region, own))
+      return own.token
+    const short = this.options.rdCredentials?.().nodes[region.id]
+    if (!short || !this.shortBindings.accept(region, short)) return null
+    return relayValidRemaining(short, now, tick) > 0 ? short.token : null
   }
 
   /** The relay at `url` has no token, or did not take it: asks for new ones when that may help. */
@@ -686,7 +691,7 @@ export class RemoteRegions {
   update(): void {
     if (this.stopped) return
     const active = this.options.accessToken() !== null
-    this.bindings.update(active ? (this.options.nodeTokens?.() ?? {}) : {}, this.listed())
+    this.bindNodes(active)
     const account = this.options.rdAccount?.() ?? null
     if (account !== this.poolAccount) {
       this.poolAccount = account
@@ -775,8 +780,14 @@ export class RemoteRegions {
     await this.readingFeatures
   }
 
+  private bindNodes(active: boolean): void {
+    const listed = this.listed()
+    this.bindings.update(active ? (this.options.nodeTokens?.() ?? {}) : {}, listed)
+    this.shortBindings.update(active ? (this.options.rdCredentials?.().nodes ?? {}) : {}, listed)
+  }
+
   private listChanged(): void {
-    this.bindings.update(this.options.nodeTokens?.() ?? {}, this.listed())
+    this.bindNodes(this.options.accessToken() !== null)
     for (const region of this.listed()) this.ids.set(region.url, region.id)
     this.replan()
     this.options.hostChanged()
