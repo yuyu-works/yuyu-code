@@ -1,5 +1,8 @@
 package com.anzhiyu.yuyucode.android.ui.files
 
+import com.anzhiyu.yuyucode.kit.model.ChangeStatus
+import com.anzhiyu.yuyucode.kit.model.ChangedFile
+import com.anzhiyu.yuyucode.kit.model.GitStatus
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -64,6 +67,41 @@ class FilePreviewSupportTest {
         assertEquals(
             PreviewSubresourceDecision.PassThrough,
             classifyPreviewSubresource("docs/index.html", "data:image/png;base64,AAAA"),
+        )
+    }
+
+    @Test
+    fun `file preview diff target resolves rename oldPath for root and subdirectory projects`() {
+        val rootStatus = GitStatus(
+            projectPath = "/repo",
+            repo = GitStatus.Repository(root = "/repo", gitDir = "/repo/.git"),
+            head = GitStatus.Head(branch = "main", oid = "abc"),
+        )
+        val rootChanges = listOf(
+            ChangedFile(path = "docs/new-large.txt", oldPath = "docs/old-large.txt", status = ChangeStatus.RENAMED),
+        )
+        assertEquals(
+            FilePreviewDiffTarget(path = "docs/new-large.txt", oldPath = "docs/old-large.txt"),
+            resolveFilePreviewDiffTarget("docs/new-large.txt", rootStatus, rootChanges),
+        )
+
+        val subStatus = GitStatus(
+            projectPath = "/repo/apps/mobile",
+            repo = GitStatus.Repository(root = "/repo", gitDir = "/repo/.git"),
+            head = GitStatus.Head(branch = "main", oid = "abc"),
+        )
+        val subChanges = listOf(
+            ChangedFile(path = "notes.txt", oldPath = "root-old.txt", status = ChangeStatus.RENAMED),
+            ChangedFile(path = "apps/mobile/renamed.txt", oldPath = "apps/legacy/origin.txt", status = ChangeStatus.RENAMED),
+        )
+        assertEquals(
+            FilePreviewDiffTarget(path = "apps/mobile/renamed.txt", oldPath = "apps/legacy/origin.txt"),
+            resolveFilePreviewDiffTarget("renamed.txt", subStatus, subChanges),
+        )
+        // Same-named file at repo root must not collide with an unchanged file inside the project subdirectory.
+        assertEquals(
+            FilePreviewDiffTarget(path = "apps/mobile/notes.txt", oldPath = null),
+            resolveFilePreviewDiffTarget("notes.txt", subStatus, subChanges),
         )
     }
 }

@@ -1697,7 +1697,16 @@ fun FileViewerScreen(
                 }
             }
             if (loaded is FileContent.Text) {
-                val diff = runCatchingActive { host.client.fileDiff(effectiveProjectPath, effectiveFilePath, oldPath = null) }.getOrNull()
+                val gitStatus = runCatchingActive { host.client.gitStatus(effectiveProjectPath) }.getOrNull()
+                val diff = if (gitStatus != null && gitStatus.repo == null) {
+                    null
+                } else {
+                    val gitChanges = runCatchingActive { host.client.gitChanges(effectiveProjectPath) }.getOrDefault(emptyList())
+                    val diffTarget = resolveFilePreviewDiffTarget(effectiveFilePath, gitStatus, gitChanges)
+                    runCatchingActive {
+                        host.client.fileDiff(effectiveProjectPath, diffTarget.path, oldPath = diffTarget.oldPath)
+                    }.getOrNull()
+                }
                 when (val resolved = diff?.resolvePreview()) {
                     is FileDiffPreview.Patch -> {
                         hasGitDiff = resolved.diff.insertions > 0 || resolved.diff.deletions > 0

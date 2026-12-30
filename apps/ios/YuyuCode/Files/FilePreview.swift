@@ -11,6 +11,7 @@ struct FilePreview: View {
   let projectPath: String
   let target: FileTarget
   let change: ChangeStatus?
+  let changedFile: ChangedFile?
   @State private var state: Loaded = .loading
   @State private var text: String?
   /// SHA-256 version from `files.read` / `files.write` for optimistic save conflict detection.
@@ -44,11 +45,15 @@ struct FilePreview: View {
   /// The choice between rendered and source holds for every Markdown file.
   @AppStorage("files.markdownSource") private var markdownSource = false
 
-  init(host: HostModel, projectPath: String, target: FileTarget, change: ChangeStatus?) {
+  init(
+    host: HostModel, projectPath: String, target: FileTarget, change: ChangeStatus?,
+    changedFile: ChangedFile? = nil
+  ) {
     self.host = host
     self.projectPath = projectPath
     self.target = target
     self.change = change
+    self.changedFile = changedFile
     _atLine = State(initialValue: target.line != nil)
   }
 
@@ -163,7 +168,9 @@ struct FilePreview: View {
       }
       .failureAlert($downloadError)
       .navigationDestination(isPresented: $showingChanges) {
-        SingleFileDiffDestination(host: host, projectPath: projectPath, path: target.path, status: change ?? .modified)
+        SingleFileDiffDestination(
+          host: host, projectPath: projectPath, path: target.path,
+          status: change ?? .modified, changedFile: changedFile)
       }
       .navigationDestination(item: $linkedFile) { next in
         FilePreview(host: host, projectPath: projectPath, target: next, change: nil)
@@ -551,7 +558,23 @@ struct FilePreview: View {
     let path = target.path
     var diff: FileDiff?
     if change == nil || change?.isNew == false {
-      diff = try? await host.client.fileDiff(projectPath, path: path, oldPath: nil)
+      let diffTarget: FilePreviewDiffTarget?
+      if let changedFile {
+        diffTarget = FilePreviewDiffTarget(path: changedFile.path, oldPath: changedFile.oldPath)
+      } else if change == .renamed || change == nil {
+        let status = try? await host.client.gitStatus(projectPath)
+        if status != nil && status?.repo == nil {
+          diffTarget = nil
+        } else {
+          let list = (try? await host.client.gitChanges(projectPath)) ?? []
+          diffTarget = FilePreviewDiffTarget.resolve(projectRelativePath: path, status: status, changes: list)
+        }
+      } else {
+        diffTarget = FilePreviewDiffTarget(path: path, oldPath: nil)
+      }
+      if let diffTarget {
+        diff = try? await host.client.fileDiff(projectPath, path: diffTarget.path, oldPath: diffTarget.oldPath)
+      }
     }
     let old = diff?.oldText
     let patch = diff?.tooLarge == true ? diff?.patch : nil
@@ -606,13 +629,16 @@ private struct SingleFileDiffDestination: View {
   let status: ChangeStatus
   @State private var diffSet: DiffSet
 
-  init(host: HostModel, projectPath: String, path: String, status: ChangeStatus) {
+  init(
+    host: HostModel, projectPath: String, path: String, status: ChangeStatus,
+    changedFile: ChangedFile? = nil
+  ) {
     self.host = host
     self.projectPath = projectPath
-    self.path = path
+    self.path = changedFile?.path ?? path
     self.status = status
     let set = DiffSet(host: host, projectPath: projectPath)
-    set.replace([ChangedFile(path: path, status: status, insertions: nil, deletions: nil)])
+    set.replace([changedFile ?? ChangedFile(path: path, status: status, insertions: nil, deletions: nil)])
     _diffSet = State(initialValue: set)
   }
 

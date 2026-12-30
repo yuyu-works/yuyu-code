@@ -198,4 +198,41 @@ struct LargeFileDiffTests {
     #expect(parsed.insertions == 20)
     #expect(parsed.deletions == 20)
   }
+
+  @Test func resolvesPreviewDiffTargetWithRenameOldPath() {
+    let rootChanges = [
+      ChangedFile(path: "docs/new-large.txt", oldPath: "docs/old-large.txt", status: .renamed, insertions: 2, deletions: 1),
+    ]
+    #expect(
+      FilePreviewDiffTarget.resolve(
+        projectRelativePath: "docs/new-large.txt",
+        repoRoot: "/repo",
+        projectPath: "/repo",
+        changes: rootChanges
+      ) == FilePreviewDiffTarget(path: "docs/new-large.txt", oldPath: "docs/old-large.txt")
+    )
+
+    let subChanges = [
+      ChangedFile(path: "notes.txt", oldPath: "root-old.txt", status: .renamed, insertions: 1, deletions: 1),
+      ChangedFile(
+        path: "apps/mobile/renamed.txt", oldPath: "apps/legacy/origin.txt", status: .renamed,
+        insertions: 3, deletions: 2),
+    ]
+    #expect(
+      FilePreviewDiffTarget.resolve(
+        projectRelativePath: "renamed.txt",
+        repoRoot: "/repo",
+        projectPath: "/repo/apps/mobile",
+        changes: subChanges
+      ) == FilePreviewDiffTarget(path: "apps/mobile/renamed.txt", oldPath: "apps/legacy/origin.txt")
+    )
+    #expect(
+      FilePreviewDiffTarget.resolve(
+        projectRelativePath: "notes.txt",
+        repoRoot: "/repo",
+        projectPath: "/repo/apps/mobile",
+        changes: subChanges
+      ) == FilePreviewDiffTarget(path: "apps/mobile/notes.txt", oldPath: nil)
+    )
+  }
 }

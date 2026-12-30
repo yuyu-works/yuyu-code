@@ -6,7 +6,9 @@ import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.ui.common.DISABLE_WEBRTC_INLINE_SCRIPT
 import com.anzhiyu.yuyucode.android.ui.common.injectSandboxedHtmlHead
 import com.anzhiyu.yuyucode.android.ui.common.sandboxSecurityHeaders
+import com.anzhiyu.yuyucode.kit.model.ChangedFile
 import com.anzhiyu.yuyucode.kit.model.FilePath
+import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import java.net.URLEncoder
@@ -387,4 +389,43 @@ private fun Color.toPreviewCssColor(): String {
     val g = (argb shr 8) and 0xFF
     val b = argb and 0xFF
     return String.format(Locale.US, "#%02X%02X%02X", r, g, b)
+}
+
+/** Repo-relative path and optional rename source path for inline diff previews (`git.fileDiff`). */
+internal data class FilePreviewDiffTarget(
+    val path: String,
+    val oldPath: String?,
+)
+
+/**
+ * Resolves the repo-relative `path` and rename `oldPath` for `git.fileDiff` from a project-relative
+ * file path, preserving rename history for large-file patch previews and subdirectory projects.
+ */
+internal fun resolveFilePreviewDiffTarget(
+    projectRelativePath: String,
+    status: GitStatus?,
+    changes: List<ChangedFile>,
+): FilePreviewDiffTarget {
+    val normalized = projectRelativePath.trimStart('/')
+    val hasRepo = status?.repo != null
+    val match = changes.firstOrNull { ch ->
+        if (hasRepo) {
+            status?.projectRelative(ch.path) == normalized
+        } else {
+            ch.path == normalized
+        }
+    }
+    if (match != null) {
+        return FilePreviewDiffTarget(path = match.path, oldPath = match.oldPath)
+    }
+    val repoPath = status?.repo?.root?.let { root ->
+        val cleanRoot = root.replace('\\', '/').trimEnd('/')
+        val cleanProject = status.projectPath.replace('\\', '/').trimEnd('/')
+        when {
+            cleanRoot == cleanProject -> normalized
+            cleanProject.startsWith("$cleanRoot/") -> "${cleanProject.removePrefix("$cleanRoot/")}/$normalized"
+            else -> normalized
+        }
+    } ?: normalized
+    return FilePreviewDiffTarget(path = repoPath, oldPath = null)
 }
