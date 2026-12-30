@@ -2110,7 +2110,13 @@
     },
     "openWorkflow": "打开工作流页",
     "undoWorkflow": "撤销",
-    "workflowRemoved": "已从库里删掉。"
+    "workflowRemoved": "已从库里删掉。",
+    "mcpNotice": {
+      "held": "查看改动",
+      "key": "去填写",
+      "signIn": "去登录",
+      "open": "打开服务器"
+    }
   },
   "routine": {
     "link": "打开定时任务 {{name}}",

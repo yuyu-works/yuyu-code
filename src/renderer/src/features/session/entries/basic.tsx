@@ -26,6 +26,7 @@ import {
   isYuyuDividerEvent,
   kettuEventFrom,
   parseAgyInlineWarning,
+  readMcpNoticeServer,
   sessionReportFrom,
   turnFailedNoticeState,
 } from '@shared/thread'
@@ -77,6 +78,7 @@ import { ExternalAnswerThere, ExternalProactive, ExternalSaid } from './external
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { WorkflowApprovedNotice } from './workflow-approved-notice'
+import { McpNoticeAction } from './mcp-notice-action'
 import { splitLinks } from './text-links'
 import { AttachedNote } from './attached-note'
 import { RewrittenNote } from './plugin-marks'
@@ -668,6 +670,7 @@ export const NoticeEntry = memo(function NoticeEntry({
     const { provider } = entry.answerThere
     return <ExternalAnswerThere title={entry.title} provider={provider} className={animation} />
   }
+  const mcpServer = readMcpNoticeServer(entry.mcpServer)
   const glyph = NOTICE_ICON[entry.severity]
   const notice = (
     <Alert
@@ -680,7 +683,7 @@ export const NoticeEntry = memo(function NoticeEntry({
               ? 'info'
               : 'default'
       }
-      className={cn('ks-notice', animation)}
+      className={cn('ks-notice', mcpServer && 'has-data-[slot=alert-action]:pr-36', animation)}
     >
       <HugeiconsIcon icon={glyph} strokeWidth={1.9} aria-hidden />
       <AlertTitle>{title}</AlertTitle>
@@ -690,6 +693,13 @@ export const NoticeEntry = memo(function NoticeEntry({
             part.type === 'link' ? <ConfirmedLink key={i} url={part.url} /> : part.text,
           )}
         </AlertDescription>
+      )}
+      {mcpServer && (
+        <McpNoticeAction
+          sessionId={sessionId}
+          mcpServer={mcpServer}
+          hasDetail={Boolean(description)}
+        />
       )}
       {entry.severity === 'error' && <LimitContinueLine sessionId={sessionId} entryId={entryId} />}
       {(entry.cause === 'turn_failed' || workCreditFailure) && (

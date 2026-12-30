@@ -170,6 +170,48 @@ describe('the thread database', () => {
     db.close()
   })
 
+  it('still reads a whole page when a stored notice has an unreadable mcpServer', () => {
+    const file = tempFile()
+    const db = open(file)
+    const notice: ThreadEntry = {
+      kind: 'notice',
+      id: 'n0',
+      severity: 'warning',
+      title: 'context7 did not connect',
+      description: 'Check its page in the Marketplace.',
+    }
+    db.write('s1', {
+      head,
+      entries: [
+        { pos: 0, entry: user('u0') },
+        { pos: 1, entry: notice },
+        { pos: 2, entry: agent('a0') },
+      ],
+    })
+    db.close()
+
+    const raw = new DatabaseSync(file)
+    raw
+      .prepare('UPDATE entries SET json = ? WHERE session_id = ? AND entry_id = ?')
+      .run(JSON.stringify({ ...notice, mcpServer: {} }), 's1', 'n0')
+    raw.close()
+
+    const again = open(file)
+    const page = again.page('s1', null)
+    expect(page).not.toBeNull()
+    expect(ids(page!.entries)).toEqual(['u0', 'n0', 'a0'])
+    expect(page!.entries[1]).toMatchObject({
+      kind: 'notice',
+      id: 'n0',
+      title: 'context7 did not connect',
+      description: 'Check its page in the Marketplace.',
+    })
+    const loaded = again.load('s1')
+    expect(loaded).not.toBeNull()
+    expect(ids(loaded!.entries.map((item) => item.entry))).toEqual(['u0', 'n0', 'a0'])
+    again.close()
+  })
+
   it('reads the latest page back to the start of its turn, then the pages before it', () => {
     const db = open()
     const all = turns(40, 5) // 8 entries a turn, 320 in all
