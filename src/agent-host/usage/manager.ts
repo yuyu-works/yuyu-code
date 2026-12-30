@@ -947,10 +947,7 @@ export class UsageManager {
         this.pendingFullScan.add(id)
       } else if (!wasShared && isShared) {
         const owner = result.sharedWith.get(id)
-        if (
-          owner &&
-          (prevKeys !== undefined || this.stats.some((s) => s.agentId === id && s.source === 'log'))
-        ) {
+        if (owner && (prevKeys !== undefined || this.hasLogRows(id))) {
           this.pendingFullScan.add(owner)
         }
       } else if (!isShared && prevKeys !== undefined && !sameStringList(prevKeys, nextKeys)) {
@@ -1249,15 +1246,19 @@ export class UsageManager {
     return this.hasLogRows(agentId)
   }
 
+  /** What the logs of an agent gave, those of every account its reader covers included. */
   private logStats(agentId: AgentId): SourceStats[] {
     const accounts = this.accountsByReader.get(agentId)
     return this.stats.filter(
-      (s) => s.source === 'log' && (s.agentId === agentId || accounts?.includes(s.agentId)),
+      (s) =>
+        s.source === 'log' &&
+        s.rows > 0 &&
+        (s.agentId === agentId || accounts?.includes(s.agentId)),
     )
   }
 
   private hasLogRows(agentId: AgentId): boolean {
-    return this.logStats(agentId).some((s) => s.rows > 0)
+    return this.logStats(agentId).length > 0
   }
 
   async summary(

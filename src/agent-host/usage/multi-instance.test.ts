@@ -10,13 +10,13 @@ import {
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { UsageDb } from './db'
 import { canonicalLocationKey, deduplicateReaderLocations } from './locations'
 import { UsageManager } from './manager'
-import type { LogReader } from './model'
+import type { LogReader, UsageRow } from './model'
 import { claudeReader, projectsFolder } from './readers/claude'
 import { codexHome, codexReader } from './readers/codex'
 import { UsageStore } from './store'
@@ -1514,6 +1514,186 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
       expect(afterSwapByAgent['codex~work']).toBeUndefined()
     } finally {
       await manager.close()
+    }
+  })
+})
+
+describe('Codex sessions no log is left of', () => {
+  const at = '2026-12-10T10:00:00.000Z'
+  const day = Date.UTC(2026, 11, 10)
+  const sid = (n: number) => `0000000${n}-0000-4000-8000-000000000000`
+  const recorded = (agentId: AgentId, session: number, input: number, minute = 1): UsageRow => ({
+    key: `ob:app-${session}:turn-${minute}:gpt-5.4`,
+    source: 'kettu',
+    agentId,
+    sessionId: sid(session),
+    project: '/repo/demo',
+    model: 'gpt-5.4',
+    // A turn ends just after its last request.
+    at: Date.parse(at) + (minute - 1) * 60_000 + 2_000,
+    input,
+    output: 0,
+    reasoning: null,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    turn: 1,
+  })
+  const log = (folder: string, session: number, input: number) =>
+    writeCodexRollout(folder, sid(session), { timestamp: at, model: 'gpt-5.4', input, output: 0 })
+
+  it("counts Kettu's record of a deleted session until a log of it is back", async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const codex = path.join(home, '.codex')
+    log(codex, 1, 100)
+    const deleted = log(codex, 2, 200)
+    const { manager, store } = createHarness({ root, home, envMap: () => ({}) })
+    const total = async () => (await manager.total(day, day + 86_400_000)).total
+    try {
+      await store.ready
+      await store.write([recorded('codex', 1, 90), recorded('codex', 2, 190)])
+      await manager.sync()
+      expect(await total()).toBe(100 + 200)
+
+      rmSync(deleted)
+      await manager.reimport('codex')
+      expect(await total()).toBe(100 + 190)
+      await store.write([recorded('codex', 2, 40, 2)])
+      await manager.sync()
+      await manager.sync()
+      expect(await total()).toBe(100 + 190 + 40)
+
+      log(codex, 2, 200)
+      await manager.sync()
+      expect(await total()).toBe(100 + 200)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.each<{ off: AgentId[] }>([{ off: [] }, { off: ['codex'] }])(
+    'counts a session once whichever account recorded it, with the logs off for $off',
+    async ({ off }) => {
+      const root = tempDir()
+      const work = path.join(root, 'work')
+      // Both run in one folder, whose logs count for the first.
+      const own: AgentId = 'codex~work'
+      const twin: AgentId = 'codex~twin'
+      log(work, 1, 100)
+      const deleted = log(work, 2, 200)
+      const { manager, store } = createHarness({
+        root,
+        home: path.join(root, 'home'),
+        addedAgents: [own, twin],
+        disabledLogAgents: off,
+        envMap: () => ({ [own]: { CODEX_HOME: work }, [twin]: { CODEX_HOME: work } }),
+      })
+      const byAgent = async () => (await manager.total(day, day + 86_400_000)).byAgent
+      try {
+        await store.ready
+        await store.write([recorded(twin, 1, 90), recorded(twin, 2, 190)])
+        await manager.sync()
+        expect(await byAgent()).toEqual({ [own]: 300 })
+
+        rmSync(deleted)
+        await manager.reimport(own)
+        expect(await byAgent()).toEqual({ [own]: 100, [twin]: 190 })
+        await manager.syncAddedAgents([own])
+        await manager.sync()
+        expect(await byAgent()).toEqual({ [own]: 100, [twin]: 190 })
+      } finally {
+        await manager.close()
+      }
+    },
+  )
+
+  it('counts every turn of a session two accounts recorded, one without its logs', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const work: AgentId = 'codex~work'
+    log(path.join(home, '.codex'), 1, 100)
+    const { manager, store } = createHarness({
+      root,
+      home,
+      addedAgents: [work],
+      disabledLogAgents: [work],
+      envMap: () => ({ [work]: { CODEX_HOME: path.join(root, 'work') } }),
+    })
+    try {
+      await store.ready
+      await store.write([recorded(work, 2, 40, 1), recorded('codex', 2, 50, 2)])
+      await manager.sync()
+      expect((await manager.total(day, day + 86_400_000)).byAgent).toEqual({
+        codex: 100 + 50,
+        [work]: 40,
+      })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('keeps the later turns of a handed-off session beside one with no log', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    // Removed by now, with no log of its own.
+    const old: AgentId = 'codex~old'
+    log(path.join(home, '.codex'), 1, 100)
+    const { manager, store } = createHarness({ root, home, envMap: () => ({}) })
+    const byAgent = async () => (await manager.total(day, day + 86_400_000)).byAgent
+    try {
+      await store.ready
+      // Asked while the session went on, whose log never has it.
+      const side = { ...recorded(old, 1, 3, 0), key: 'ob:app-1:side-1:gpt-5.4', turn: 0 }
+      const steps: [UsageRow[], number][] = [
+        [[recorded(old, 1, 90), side], 3],
+        [[recorded(old, 1, 40, 2)], 3 + 40],
+        [[recorded(old, 2, 50)], 3 + 40 + 50],
+      ]
+      for (const [rows, input] of steps) {
+        await store.write(rows)
+        for (let pass = 0; pass < 2; pass++) {
+          await manager.sync()
+          expect(await byAgent()).toEqual({ codex: 100, [old]: input })
+          expect(manager.sources('computer')).toMatchObject({ codex: 'log', [old]: 'kettu' })
+        }
+      }
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('reads a shared folder on from where it was when the app starts again', async () => {
+    const root = tempDir()
+    const work = path.join(root, 'work')
+    const own: AgentId = 'codex~work'
+    const twin: AgentId = 'codex~twin'
+    log(work, 1, 100)
+    const options = {
+      root,
+      home: path.join(root, 'home'),
+      addedAgents: [own, twin],
+      envMap: () => ({ [own]: { CODEX_HOME: work }, [twin]: { CODEX_HOME: work } }),
+    }
+    const { manager, store } = createHarness(options)
+    try {
+      await store.ready
+      await store.write([recorded(twin, 2, 190)])
+      await manager.sync()
+    } finally {
+      await manager.close()
+    }
+    const reopened = createHarness(options)
+    const scan = vi.spyOn(reopened.store, 'scan')
+    try {
+      await reopened.store.ready
+      reopened.manager.rowsChanged()
+      await vi.waitFor(() => expect(reopened.manager.status().recordSince).not.toBeNull())
+      await reopened.manager.sync()
+      expect(scan).toHaveBeenCalledOnce()
+      expect(scan.mock.calls[0]![0].ignoreCursors).toBeUndefined()
+    } finally {
+      await reopened.manager.close()
     }
   })
 })
