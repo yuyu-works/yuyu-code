@@ -3,13 +3,7 @@
     {
       "name": "claude-code: level=unset, no startMode",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": null,
@@ -23,13 +17,7 @@
     {
       "name": "claude-code: level=unset, startMode=bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -43,13 +31,7 @@
     {
       "name": "claude-code: level=read, no startMode",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "read",
@@ -63,13 +45,7 @@
     {
       "name": "claude-code: level=read, startMode=bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "read",
@@ -83,13 +59,7 @@
     {
       "name": "claude-code: level=write, no startMode",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "write",
@@ -103,13 +73,7 @@
     {
       "name": "claude-code: level=write, startMode=bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "write",
@@ -123,13 +87,7 @@
     {
       "name": "claude-code: level=commands, no startMode",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "commands",
@@ -143,13 +101,7 @@
     {
       "name": "claude-code: level=commands, startMode=bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "commands",
@@ -163,13 +115,7 @@
     {
       "name": "claude-code: level=full, no startMode",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "full",
@@ -183,13 +129,7 @@
     {
       "name": "claude-code: level=full, startMode=bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -203,12 +143,7 @@
     {
       "name": "codex: level=unset, no startMode",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": null,
@@ -222,12 +157,7 @@
     {
       "name": "codex: level=unset, startMode=agent-full-access",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": null,
@@ -241,12 +171,7 @@
     {
       "name": "codex: level=read, no startMode",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": "read",
@@ -260,12 +185,7 @@
     {
       "name": "codex: level=read, startMode=agent-full-access",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "read",
@@ -279,12 +199,7 @@
     {
       "name": "codex: level=write, no startMode",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": "write",
@@ -298,12 +213,7 @@
     {
       "name": "codex: level=write, startMode=agent-full-access",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "write",
@@ -317,12 +227,7 @@
     {
       "name": "codex: level=commands, no startMode",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": "commands",
@@ -336,12 +241,7 @@
     {
       "name": "codex: level=commands, startMode=agent-full-access",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "commands",
@@ -355,12 +255,7 @@
     {
       "name": "codex: level=full, no startMode",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": "full",
@@ -374,12 +269,7 @@
     {
       "name": "codex: level=full, startMode=agent-full-access",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "full",
@@ -393,13 +283,7 @@
     {
       "name": "pi: level=unset, no startMode",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": null,
@@ -413,13 +297,7 @@
     {
       "name": "pi: level=unset, startMode=full-access",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -433,13 +311,7 @@
     {
       "name": "pi: level=read, no startMode",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "read",
@@ -453,13 +325,7 @@
     {
       "name": "pi: level=read, startMode=full-access",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "read",
@@ -473,13 +339,7 @@
     {
       "name": "pi: level=write, no startMode",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "write",
@@ -493,13 +353,7 @@
     {
       "name": "pi: level=write, startMode=full-access",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "write",
@@ -513,13 +367,7 @@
     {
       "name": "pi: level=commands, no startMode",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "commands",
@@ -533,13 +381,7 @@
     {
       "name": "pi: level=commands, startMode=full-access",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "commands",
@@ -553,13 +395,7 @@
     {
       "name": "pi: level=full, no startMode",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "full",
@@ -573,13 +409,7 @@
     {
       "name": "pi: level=full, startMode=full-access",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "full",
@@ -593,12 +423,7 @@
     {
       "name": "deepseek: level=unset, no startMode",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": null,
@@ -612,12 +437,7 @@
     {
       "name": "deepseek: level=unset, startMode=danger-full-access",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": null,
@@ -631,12 +451,7 @@
     {
       "name": "deepseek: level=read, no startMode",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": "read",
@@ -650,12 +465,7 @@
     {
       "name": "deepseek: level=read, startMode=danger-full-access",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": "read",
@@ -669,12 +479,7 @@
     {
       "name": "deepseek: level=write, no startMode",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": "write",
@@ -688,12 +493,7 @@
     {
       "name": "deepseek: level=write, startMode=danger-full-access",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": "write",
@@ -707,12 +507,7 @@
     {
       "name": "deepseek: level=commands, no startMode",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": "commands",
@@ -726,12 +521,7 @@
     {
       "name": "deepseek: level=commands, startMode=danger-full-access",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": "commands",
@@ -745,12 +535,7 @@
     {
       "name": "deepseek: level=full, no startMode",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": "full",
@@ -764,12 +549,7 @@
     {
       "name": "deepseek: level=full, startMode=danger-full-access",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": "full",
@@ -783,12 +563,7 @@
     {
       "name": "qoder: level=unset, no startMode",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -802,12 +577,7 @@
     {
       "name": "qoder: level=unset, startMode=yolo",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": null,
@@ -821,12 +591,7 @@
     {
       "name": "qoder: level=read, no startMode",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -840,12 +605,7 @@
     {
       "name": "qoder: level=read, startMode=yolo",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "read",
@@ -859,12 +619,7 @@
     {
       "name": "qoder: level=write, no startMode",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -878,12 +633,7 @@
     {
       "name": "qoder: level=write, startMode=yolo",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "write",
@@ -897,12 +647,7 @@
     {
       "name": "qoder: level=commands, no startMode",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -916,12 +661,7 @@
     {
       "name": "qoder: level=commands, startMode=yolo",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "commands",
@@ -935,12 +675,7 @@
     {
       "name": "qoder: level=full, no startMode",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -954,12 +689,7 @@
     {
       "name": "qoder: level=full, startMode=yolo",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "full",
@@ -973,12 +703,7 @@
     {
       "name": "qoder-cn: level=unset, no startMode",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -992,12 +717,7 @@
     {
       "name": "qoder-cn: level=unset, startMode=acceptEdits",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "acceptEdits",
       "botChatLevel": null,
@@ -1011,12 +731,7 @@
     {
       "name": "qoder-cn: level=read, no startMode",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -1030,12 +745,7 @@
     {
       "name": "qoder-cn: level=read, startMode=acceptEdits",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "acceptEdits",
       "botChatLevel": "read",
@@ -1049,12 +759,7 @@
     {
       "name": "qoder-cn: level=write, no startMode",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -1068,12 +773,7 @@
     {
       "name": "qoder-cn: level=write, startMode=acceptEdits",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "acceptEdits",
       "botChatLevel": "write",
@@ -1087,12 +787,7 @@
     {
       "name": "qoder-cn: level=commands, no startMode",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -1106,12 +801,7 @@
     {
       "name": "qoder-cn: level=commands, startMode=acceptEdits",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "acceptEdits",
       "botChatLevel": "commands",
@@ -1125,12 +815,7 @@
     {
       "name": "qoder-cn: level=full, no startMode",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -1144,12 +829,7 @@
     {
       "name": "qoder-cn: level=full, startMode=acceptEdits",
       "agentId": "qoder-cn",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "acceptEdits",
       "botChatLevel": "full",
@@ -1163,13 +843,7 @@
     {
       "name": "codebuddy: level=unset, no startMode",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -1183,13 +857,7 @@
     {
       "name": "codebuddy: level=unset, startMode=bypassPermissions",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -1203,13 +871,7 @@
     {
       "name": "codebuddy: level=read, no startMode",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -1223,13 +885,7 @@
     {
       "name": "codebuddy: level=read, startMode=bypassPermissions",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "read",
@@ -1243,13 +899,7 @@
     {
       "name": "codebuddy: level=write, no startMode",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -1263,13 +913,7 @@
     {
       "name": "codebuddy: level=write, startMode=bypassPermissions",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "write",
@@ -1283,13 +927,7 @@
     {
       "name": "codebuddy: level=commands, no startMode",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -1303,13 +941,7 @@
     {
       "name": "codebuddy: level=commands, startMode=bypassPermissions",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "commands",
@@ -1323,13 +955,7 @@
     {
       "name": "codebuddy: level=full, no startMode",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -1343,13 +969,7 @@
     {
       "name": "codebuddy: level=full, startMode=bypassPermissions",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -1363,13 +983,7 @@
     {
       "name": "antigravity: level=unset, no startMode",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -1383,13 +997,7 @@
     {
       "name": "antigravity: level=unset, startMode=dangerously-skip-permissions",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": null,
@@ -1403,13 +1011,7 @@
     {
       "name": "antigravity: level=read, no startMode",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -1423,13 +1025,7 @@
     {
       "name": "antigravity: level=read, startMode=dangerously-skip-permissions",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "read",
@@ -1443,13 +1039,7 @@
     {
       "name": "antigravity: level=write, no startMode",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -1463,13 +1053,7 @@
     {
       "name": "antigravity: level=write, startMode=dangerously-skip-permissions",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "write",
@@ -1483,13 +1067,7 @@
     {
       "name": "antigravity: level=commands, no startMode",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -1503,13 +1081,7 @@
     {
       "name": "antigravity: level=commands, startMode=dangerously-skip-permissions",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "commands",
@@ -1523,13 +1095,7 @@
     {
       "name": "antigravity: level=full, no startMode",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -1543,13 +1109,7 @@
     {
       "name": "antigravity: level=full, startMode=dangerously-skip-permissions",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "full",
@@ -1563,12 +1123,7 @@
     {
       "name": "grok: level=unset, no startMode",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -1582,12 +1137,7 @@
     {
       "name": "grok: level=unset, startMode=bypassPermissions",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -1601,12 +1151,7 @@
     {
       "name": "grok: level=read, no startMode",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -1620,12 +1165,7 @@
     {
       "name": "grok: level=read, startMode=bypassPermissions",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "read",
@@ -1639,12 +1179,7 @@
     {
       "name": "grok: level=write, no startMode",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -1658,12 +1193,7 @@
     {
       "name": "grok: level=write, startMode=bypassPermissions",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "write",
@@ -1677,12 +1207,7 @@
     {
       "name": "grok: level=commands, no startMode",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -1696,12 +1221,7 @@
     {
       "name": "grok: level=commands, startMode=bypassPermissions",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "commands",
@@ -1715,12 +1235,7 @@
     {
       "name": "grok: level=full, no startMode",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -1734,12 +1249,7 @@
     {
       "name": "grok: level=full, startMode=bypassPermissions",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "auto", "plan", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -1753,12 +1263,7 @@
     {
       "name": "omp: level=unset, no startMode",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -1772,12 +1277,7 @@
     {
       "name": "omp: level=unset, startMode=full-access",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -1791,12 +1291,7 @@
     {
       "name": "omp: level=read, no startMode",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -1810,12 +1305,7 @@
     {
       "name": "omp: level=read, startMode=full-access",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "read",
@@ -1829,12 +1319,7 @@
     {
       "name": "omp: level=write, no startMode",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -1848,12 +1333,7 @@
     {
       "name": "omp: level=write, startMode=full-access",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "write",
@@ -1867,12 +1347,7 @@
     {
       "name": "omp: level=commands, no startMode",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -1886,12 +1361,7 @@
     {
       "name": "omp: level=commands, startMode=full-access",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "commands",
@@ -1905,12 +1375,7 @@
     {
       "name": "omp: level=full, no startMode",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -1924,12 +1389,7 @@
     {
       "name": "omp: level=full, startMode=full-access",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan",
-        "full-access"
-      ],
+      "choices": ["default", "auto", "plan", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "full",
@@ -1943,10 +1403,7 @@
     {
       "name": "opencode: level=unset, no startMode",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": null,
@@ -1960,10 +1417,7 @@
     {
       "name": "opencode: level=unset, startMode=plan",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": null,
@@ -1977,10 +1431,7 @@
     {
       "name": "opencode: level=read, no startMode",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "read",
@@ -1994,10 +1445,7 @@
     {
       "name": "opencode: level=read, startMode=plan",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "read",
@@ -2011,10 +1459,7 @@
     {
       "name": "opencode: level=write, no startMode",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "write",
@@ -2028,10 +1473,7 @@
     {
       "name": "opencode: level=write, startMode=plan",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "write",
@@ -2045,10 +1487,7 @@
     {
       "name": "opencode: level=commands, no startMode",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "commands",
@@ -2062,10 +1501,7 @@
     {
       "name": "opencode: level=commands, startMode=plan",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "commands",
@@ -2079,10 +1515,7 @@
     {
       "name": "opencode: level=full, no startMode",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "full",
@@ -2096,10 +1529,7 @@
     {
       "name": "opencode: level=full, startMode=plan",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "full",
@@ -2113,12 +1543,7 @@
     {
       "name": "zcode: level=unset, no startMode",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": null,
@@ -2132,12 +1557,7 @@
     {
       "name": "zcode: level=unset, startMode=plan",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": null,
@@ -2151,12 +1571,7 @@
     {
       "name": "zcode: level=read, no startMode",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "read",
@@ -2170,12 +1585,7 @@
     {
       "name": "zcode: level=read, startMode=plan",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "read",
@@ -2189,12 +1599,7 @@
     {
       "name": "zcode: level=write, no startMode",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "write",
@@ -2208,12 +1613,7 @@
     {
       "name": "zcode: level=write, startMode=plan",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "write",
@@ -2227,12 +1627,7 @@
     {
       "name": "zcode: level=commands, no startMode",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "commands",
@@ -2246,12 +1641,7 @@
     {
       "name": "zcode: level=commands, startMode=plan",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "commands",
@@ -2265,12 +1655,7 @@
     {
       "name": "zcode: level=full, no startMode",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "full",
@@ -2284,12 +1669,7 @@
     {
       "name": "zcode: level=full, startMode=plan",
       "agentId": "zcode",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "yolo"
-      ],
+      "choices": ["plan", "edit", "build", "yolo"],
       "fallbackValue": "build",
       "startMode": "plan",
       "botChatLevel": "full",
@@ -2303,11 +1683,7 @@
     {
       "name": "trae: level=unset, no startMode",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -2321,11 +1697,7 @@
     {
       "name": "trae: level=unset, startMode=full-access",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -2339,11 +1711,7 @@
     {
       "name": "trae: level=read, no startMode",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -2357,11 +1725,7 @@
     {
       "name": "trae: level=read, startMode=full-access",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "read",
@@ -2375,11 +1739,7 @@
     {
       "name": "trae: level=write, no startMode",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -2393,11 +1753,7 @@
     {
       "name": "trae: level=write, startMode=full-access",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "write",
@@ -2411,11 +1767,7 @@
     {
       "name": "trae: level=commands, no startMode",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -2429,11 +1781,7 @@
     {
       "name": "trae: level=commands, startMode=full-access",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "commands",
@@ -2447,11 +1795,7 @@
     {
       "name": "trae: level=full, no startMode",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -2465,11 +1809,7 @@
     {
       "name": "trae: level=full, startMode=full-access",
       "agentId": "trae",
-      "choices": [
-        "plan",
-        "default",
-        "full-access"
-      ],
+      "choices": ["plan", "default", "full-access"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": "full",
@@ -2483,10 +1823,7 @@
     {
       "name": "cline: level=unset, no startMode",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": null,
@@ -2500,10 +1837,7 @@
     {
       "name": "cline: level=unset, startMode=plan",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": "plan",
       "botChatLevel": null,
@@ -2517,10 +1851,7 @@
     {
       "name": "cline: level=read, no startMode",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": "read",
@@ -2534,10 +1865,7 @@
     {
       "name": "cline: level=read, startMode=plan",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": "plan",
       "botChatLevel": "read",
@@ -2551,10 +1879,7 @@
     {
       "name": "cline: level=write, no startMode",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": "write",
@@ -2568,10 +1893,7 @@
     {
       "name": "cline: level=write, startMode=plan",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": "plan",
       "botChatLevel": "write",
@@ -2585,10 +1907,7 @@
     {
       "name": "cline: level=commands, no startMode",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": "commands",
@@ -2602,10 +1921,7 @@
     {
       "name": "cline: level=commands, startMode=plan",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": "plan",
       "botChatLevel": "commands",
@@ -2619,10 +1935,7 @@
     {
       "name": "cline: level=full, no startMode",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": "full",
@@ -2636,10 +1949,7 @@
     {
       "name": "cline: level=full, startMode=plan",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": "plan",
       "botChatLevel": "full",
@@ -2653,11 +1963,7 @@
     {
       "name": "fake-agent: level=unset, no startMode",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": null,
@@ -2671,11 +1977,7 @@
     {
       "name": "fake-agent: level=unset, startMode=full-access",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -2689,11 +1991,7 @@
     {
       "name": "fake-agent: level=read, no startMode",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "read",
@@ -2707,11 +2005,7 @@
     {
       "name": "fake-agent: level=read, startMode=full-access",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "read",
@@ -2725,11 +2019,7 @@
     {
       "name": "fake-agent: level=write, no startMode",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "write",
@@ -2743,11 +2033,7 @@
     {
       "name": "fake-agent: level=write, startMode=full-access",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "write",
@@ -2761,11 +2047,7 @@
     {
       "name": "fake-agent: level=commands, no startMode",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "commands",
@@ -2779,11 +2061,7 @@
     {
       "name": "fake-agent: level=commands, startMode=full-access",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "commands",
@@ -2797,11 +2075,7 @@
     {
       "name": "fake-agent: level=full, no startMode",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "full",
@@ -2815,11 +2089,7 @@
     {
       "name": "fake-agent: level=full, startMode=full-access",
       "agentId": "fake-agent",
-      "choices": [
-        "ask",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "auto", "full-access"],
       "fallbackValue": "auto",
       "startMode": "full-access",
       "botChatLevel": "full",
@@ -2833,11 +2103,7 @@
     {
       "name": "kimi: level=unset, no startMode",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -2851,11 +2117,7 @@
     {
       "name": "kimi: level=unset, startMode=yolo",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": null,
@@ -2869,11 +2131,7 @@
     {
       "name": "kimi: level=read, no startMode",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -2887,11 +2145,7 @@
     {
       "name": "kimi: level=read, startMode=yolo",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "read",
@@ -2905,11 +2159,7 @@
     {
       "name": "kimi: level=write, no startMode",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "write",
@@ -2923,11 +2173,7 @@
     {
       "name": "kimi: level=write, startMode=yolo",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "write",
@@ -2941,11 +2187,7 @@
     {
       "name": "kimi: level=commands, no startMode",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "commands",
@@ -2959,11 +2201,7 @@
     {
       "name": "kimi: level=commands, startMode=yolo",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "commands",
@@ -2977,11 +2215,7 @@
     {
       "name": "kimi: level=full, no startMode",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -2995,11 +2229,7 @@
     {
       "name": "kimi: level=full, startMode=yolo",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": "full",
@@ -3013,12 +2243,7 @@
     {
       "name": "cursor: level=unset, no startMode",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": null,
       "botChatLevel": null,
@@ -3032,12 +2257,7 @@
     {
       "name": "cursor: level=unset, startMode=full-access",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -3051,12 +2271,7 @@
     {
       "name": "cursor: level=read, no startMode",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": null,
       "botChatLevel": "read",
@@ -3070,12 +2285,7 @@
     {
       "name": "cursor: level=read, startMode=full-access",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": "full-access",
       "botChatLevel": "read",
@@ -3089,12 +2299,7 @@
     {
       "name": "cursor: level=write, no startMode",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": null,
       "botChatLevel": "write",
@@ -3108,12 +2313,7 @@
     {
       "name": "cursor: level=write, startMode=full-access",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": "full-access",
       "botChatLevel": "write",
@@ -3127,12 +2327,7 @@
     {
       "name": "cursor: level=commands, no startMode",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": null,
       "botChatLevel": "commands",
@@ -3146,12 +2341,7 @@
     {
       "name": "cursor: level=commands, startMode=full-access",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": "full-access",
       "botChatLevel": "commands",
@@ -3165,12 +2355,7 @@
     {
       "name": "cursor: level=full, no startMode",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": null,
       "botChatLevel": "full",
@@ -3184,12 +2369,7 @@
     {
       "name": "cursor: level=full, startMode=full-access",
       "agentId": "cursor",
-      "choices": [
-        "ask",
-        "accept-edits",
-        "auto",
-        "full-access"
-      ],
+      "choices": ["ask", "accept-edits", "auto", "full-access"],
       "fallbackValue": "ask",
       "startMode": "full-access",
       "botChatLevel": "full",
@@ -3203,13 +2383,7 @@
     {
       "name": "claude-code~work: chatLevel=write overrides unset bot + full startMode",
       "agentId": "claude-code~work",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -3223,12 +2397,7 @@
     {
       "name": "codex~team: chatLevel=read overrides botLevel=full",
       "agentId": "codex~team",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "full",
@@ -3242,13 +2411,7 @@
     {
       "name": "antigravity: chatKind=none inherits startMode",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "accept-edits",
       "botChatLevel": null,
@@ -3262,12 +2425,7 @@
     {
       "name": "deepseek: chatLevel=full overrides botLevel=read",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "read-only",
       "botChatLevel": "read",
@@ -3281,10 +2439,7 @@
     {
       "name": "opencode: chatLevel=read overrides fallback build",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": null,
@@ -3298,12 +2453,7 @@
     {
       "name": "claude-code: no full choice + full startMode -> clamp",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -3317,12 +2467,7 @@
     {
       "name": "claude-code: no full choice + botChatLevel=full -> clamp",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3336,11 +2481,7 @@
     {
       "name": "codex: no full choice + full startMode -> clamp",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent"
-      ],
+      "choices": ["read-only", "workspace-write", "agent"],
       "fallbackValue": "read-only",
       "startMode": "agent-full-access",
       "botChatLevel": null,
@@ -3354,11 +2495,7 @@
     {
       "name": "codex: no full choice + botChatLevel=full -> clamp",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent"
-      ],
+      "choices": ["read-only", "workspace-write", "agent"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": "full",
@@ -3372,12 +2509,7 @@
     {
       "name": "pi: no full choice + full startMode -> clamp",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -3391,12 +2523,7 @@
     {
       "name": "pi: no full choice + botChatLevel=full -> clamp",
       "agentId": "pi",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3410,11 +2537,7 @@
     {
       "name": "deepseek: no full choice + full startMode -> clamp",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write"
-      ],
+      "choices": ["plan", "read-only", "workspace-write"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": null,
@@ -3428,11 +2551,7 @@
     {
       "name": "deepseek: no full choice + botChatLevel=full -> clamp",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write"
-      ],
+      "choices": ["plan", "read-only", "workspace-write"],
       "fallbackValue": "read-only",
       "startMode": null,
       "botChatLevel": "full",
@@ -3446,11 +2565,7 @@
     {
       "name": "qoder: no full choice + full startMode -> clamp",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "auto"],
       "fallbackValue": "default",
       "startMode": "yolo",
       "botChatLevel": null,
@@ -3464,11 +2579,7 @@
     {
       "name": "qoder: no full choice + botChatLevel=full -> clamp",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "auto"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3482,12 +2593,7 @@
     {
       "name": "codebuddy: no full choice + full startMode -> clamp",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -3501,12 +2607,7 @@
     {
       "name": "codebuddy: no full choice + botChatLevel=full -> clamp",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3520,12 +2621,7 @@
     {
       "name": "antigravity: no full choice + full startMode -> clamp",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": null,
@@ -3539,12 +2635,7 @@
     {
       "name": "antigravity: no full choice + botChatLevel=full -> clamp",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3558,11 +2649,7 @@
     {
       "name": "grok: no full choice + full startMode -> clamp",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -3576,11 +2663,7 @@
     {
       "name": "grok: no full choice + botChatLevel=full -> clamp",
       "agentId": "grok",
-      "choices": [
-        "default",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3594,11 +2677,7 @@
     {
       "name": "omp: no full choice + full startMode -> clamp",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -3612,11 +2691,7 @@
     {
       "name": "omp: no full choice + botChatLevel=full -> clamp",
       "agentId": "omp",
-      "choices": [
-        "default",
-        "auto",
-        "plan"
-      ],
+      "choices": ["default", "auto", "plan"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",
@@ -3630,10 +2705,7 @@
     {
       "name": "opencode: no full choice + full startMode -> clamp",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -3647,10 +2719,7 @@
     {
       "name": "opencode: no full choice + botChatLevel=full -> clamp",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "full",
@@ -3664,12 +2733,7 @@
     {
       "name": "codex: startMode alias ask -> read-only",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "ask",
       "botChatLevel": null,
@@ -3683,12 +2747,7 @@
     {
       "name": "codex: startMode alias accept-edits -> workspace-write",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "read-only",
       "startMode": "accept-edits",
       "botChatLevel": null,
@@ -3702,13 +2761,7 @@
     {
       "name": "claude-code: startMode alias always-approve -> bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "always-approve",
       "botChatLevel": null,
@@ -3722,13 +2775,7 @@
     {
       "name": "claude-code: startMode alias always_approve -> bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "always_approve",
       "botChatLevel": null,
@@ -3742,12 +2789,7 @@
     {
       "name": "claude-code: no full choice + startMode alias always-approve -> auto",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto"],
       "fallbackValue": "default",
       "startMode": "always-approve",
       "botChatLevel": null,
@@ -3761,13 +2803,7 @@
     {
       "name": "antigravity: startMode alias full-access -> dangerously-skip-permissions",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "full-access",
       "botChatLevel": null,
@@ -3781,12 +2817,7 @@
     {
       "name": "qoder: startMode alias full_access -> yolo",
       "agentId": "qoder",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": "full_access",
       "botChatLevel": null,
@@ -3800,13 +2831,7 @@
     {
       "name": "claude-code: unrecognized startMode containing full does not guess bypassPermissions",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "careful-full-check",
       "botChatLevel": null,
@@ -3820,12 +2845,7 @@
     {
       "name": "codex: unrecognized startMode containing danger falls back to workspace-write",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "custom-danger-label",
       "botChatLevel": null,
@@ -3839,13 +2859,7 @@
     {
       "name": "claude-code: whitespace startMode falls back to default",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "   ",
       "botChatLevel": null,
@@ -3879,13 +2893,7 @@
     {
       "name": "claude-code: explicit acceptEdits overrides bot read and startMode full",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "default",
       "startMode": "bypassPermissions",
       "botChatLevel": "read",
@@ -3899,12 +2907,7 @@
     {
       "name": "codex: explicit alias ask normalizes to read-only",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": "full",
@@ -3918,13 +2921,7 @@
     {
       "name": "claude-code: explicit unlisted mode ignored",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -3938,11 +2935,7 @@
     {
       "name": "kimi~work: keeps fallback auto when unpicked",
       "agentId": "kimi~work",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "auto",
       "startMode": null,
       "botChatLevel": "read",
@@ -3956,11 +2949,7 @@
     {
       "name": "kimi~work: explicit auto wins over fallback default",
       "agentId": "kimi~work",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -3974,11 +2963,7 @@
     {
       "name": "kimi: explicit yolo wins over fallback default",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "read",
@@ -3992,13 +2977,7 @@
     {
       "name": "claude-code: channel DM ignores full startMode and uses gated default",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -4012,12 +2991,7 @@
     {
       "name": "deepseek: channel DM ignores startMode and uses botLevel=commands -> workspace-write",
       "agentId": "deepseek",
-      "choices": [
-        "plan",
-        "read-only",
-        "workspace-write",
-        "danger-full-access"
-      ],
+      "choices": ["plan", "read-only", "workspace-write", "danger-full-access"],
       "fallbackValue": "read-only",
       "startMode": "danger-full-access",
       "botChatLevel": null,
@@ -4031,13 +3005,7 @@
     {
       "name": "claude-code: outside group ceiling=read",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -4051,12 +3019,7 @@
     {
       "name": "codex: outside group ceiling=read",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "full",
@@ -4070,13 +3033,7 @@
     {
       "name": "antigravity: outside group ceiling=read",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "full",
@@ -4090,13 +3047,7 @@
     {
       "name": "claude-code: outside group ceiling=write",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -4110,12 +3061,7 @@
     {
       "name": "codex: outside group ceiling=write",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "full",
@@ -4129,13 +3075,7 @@
     {
       "name": "antigravity: outside group ceiling=write",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "full",
@@ -4149,13 +3089,7 @@
     {
       "name": "claude-code: outside group ceiling=commands",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -4169,12 +3103,7 @@
     {
       "name": "codex: outside group ceiling=commands",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "full",
@@ -4188,13 +3117,7 @@
     {
       "name": "antigravity: outside group ceiling=commands",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "full",
@@ -4208,13 +3131,7 @@
     {
       "name": "claude-code: outside group ceiling=full",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": "full",
@@ -4228,12 +3145,7 @@
     {
       "name": "codex: outside group ceiling=full",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": "agent-full-access",
       "botChatLevel": "full",
@@ -4247,13 +3159,7 @@
     {
       "name": "antigravity: outside group ceiling=full",
       "agentId": "antigravity",
-      "choices": [
-        "default",
-        "accept-edits",
-        "auto",
-        "plan",
-        "dangerously-skip-permissions"
-      ],
+      "choices": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
       "fallbackValue": "default",
       "startMode": "dangerously-skip-permissions",
       "botChatLevel": "full",
@@ -4267,13 +3173,7 @@
     {
       "name": "claude-code: outside group rejects explicit bypassPermissions above write ceiling",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -4287,13 +3187,7 @@
     {
       "name": "claude-code: outside group allows explicit acceptEdits within write ceiling",
       "agentId": "claude-code",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "plan",
-        "auto",
-        "bypassPermissions"
-      ],
+      "choices": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
       "fallbackValue": "auto",
       "startMode": "bypassPermissions",
       "botChatLevel": null,
@@ -4327,12 +3221,7 @@
     {
       "name": "codex: outside group chatLevel=read narrower than ceiling=commands",
       "agentId": "codex",
-      "choices": [
-        "read-only",
-        "workspace-write",
-        "agent",
-        "agent-full-access"
-      ],
+      "choices": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "fallbackValue": "agent",
       "startMode": null,
       "botChatLevel": null,
@@ -4346,11 +3235,7 @@
     {
       "name": "kimi: outside group rejects explicit auto under commands ceiling",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": null,
@@ -4364,11 +3249,7 @@
     {
       "name": "kimi: outside group allows explicit default under read ceiling",
       "agentId": "kimi",
-      "choices": [
-        "default",
-        "auto",
-        "yolo"
-      ],
+      "choices": ["default", "auto", "yolo"],
       "fallbackValue": "yolo",
       "startMode": null,
       "botChatLevel": null,
@@ -4382,10 +3263,7 @@
     {
       "name": "opencode: outside group ceiling=read uses plan",
       "agentId": "opencode",
-      "choices": [
-        "plan",
-        "build"
-      ],
+      "choices": ["plan", "build"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": null,
@@ -4399,10 +3277,7 @@
     {
       "name": "cline: write falls back to fallbackValue act when only plan/act offered",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "act"
-      ],
+      "choices": ["plan", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": "write",
@@ -4416,11 +3291,7 @@
     {
       "name": "cline: write picks edit when offered",
       "agentId": "cline",
-      "choices": [
-        "plan",
-        "edit",
-        "act"
-      ],
+      "choices": ["plan", "edit", "act"],
       "fallbackValue": "act",
       "startMode": null,
       "botChatLevel": "write",
@@ -4434,12 +3305,7 @@
     {
       "name": "hermes: unranked fallback candidates across all levels",
       "agentId": "hermes",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "full-access"
-      ],
+      "choices": ["plan", "edit", "build", "full-access"],
       "fallbackValue": "plan",
       "startMode": null,
       "botChatLevel": "write",
@@ -4453,12 +3319,7 @@
     {
       "name": "hermes: unranked commands fallback picks build",
       "agentId": "hermes",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "full-access"
-      ],
+      "choices": ["plan", "edit", "build", "full-access"],
       "fallbackValue": "plan",
       "startMode": null,
       "botChatLevel": "commands",
@@ -4472,12 +3333,7 @@
     {
       "name": "hermes: unranked read fallback picks plan",
       "agentId": "hermes",
-      "choices": [
-        "plan",
-        "edit",
-        "build",
-        "full-access"
-      ],
+      "choices": ["plan", "edit", "build", "full-access"],
       "fallbackValue": "build",
       "startMode": null,
       "botChatLevel": "read",
@@ -4491,12 +3347,7 @@
     {
       "name": "codebuddy: fullAccess choice recognized when bypassPermissions absent",
       "agentId": "codebuddy",
-      "choices": [
-        "default",
-        "acceptEdits",
-        "auto",
-        "fullAccess"
-      ],
+      "choices": ["default", "acceptEdits", "auto", "fullAccess"],
       "fallbackValue": "default",
       "startMode": null,
       "botChatLevel": "full",

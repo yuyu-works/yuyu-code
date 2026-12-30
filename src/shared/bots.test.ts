@@ -550,7 +550,7 @@ describe('resolveBotEmptyPermissionMode', () => {
                     channel: {
                       channelKey: 'plugin:tg:bot',
                       chatId: 'chat-1',
-                      ...(row.channelDirect === true ? { direct: true } : {}),
+                      ...(row.channelDirect === true ? { direct: true as const } : {}),
                     },
                   }
                 : {}),

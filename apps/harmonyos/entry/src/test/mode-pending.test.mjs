@@ -92,7 +92,8 @@ test('Kimi keeps the host default for every Bot ceiling', () => {
   for (const level of ['read', 'write', 'commands', 'full']) {
     assert.equal(kit.BotPermissionMode.defaultMode(choices, level, 'kimi~work'), undefined);
   }
-  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'claude-code'), 'auto');
+  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'claude-code'), 'default');
+  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'antigravity'), 'auto');
 });
 
 test('a capped Kimi Bot draft keeps auto until the user picks another mode', async () => {
