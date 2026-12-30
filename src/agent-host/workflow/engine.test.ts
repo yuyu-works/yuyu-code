@@ -12382,13 +12382,22 @@ steps:
     })
 
     it('checks queued legacy notes after an accepted launch receipt', async () => {
-      const h = await remoteReview({ start: 'auto' })
+      let queued = false
+      const h = await remoteReview({
+        start: 'auto',
+        storePut: async (task, put) => {
+          queued = !!task.rounds[0]?.remoteMessages?.length
+          put()
+        },
+      })
       const gate = Promise.withResolvers<void>()
       try {
         h.peer.oldPeer = true
-        let reads = 0
+        // The receipt lookup sees no mode. Only the queue can see the higher grant.
+        const mode = h.peer.mode
+        h.peer.mode = undefined
         h.peer.beforeInspect = async () => {
-          if (++reads === 2) await gate.promise
+          if (queued) await gate.promise
         }
         await h.restart((record) => {
           record.permission = { source: 'explicit', level: 'ask' }
@@ -12406,9 +12415,9 @@ steps:
           }
         })
         expect(h.calls.some((c) => c.kind === 'step_receipt')).toBe(true)
-        expect(reads).toBe(2)
         expect(h.record().rounds[0]?.legacyLevel).toBe('ask')
         expect(h.record().rounds[0]?.remoteMessages?.[0]?.text).toContain('Check after launch')
+        h.peer.mode = mode
         gate.resolve()
         await settle()
         expect(h.sentModes).toEqual([])
