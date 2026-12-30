@@ -1,6 +1,6 @@
 // What Kettu recorded of an agent that the agent's logs do not hold. It is shown among them, so the
 // page adds up to everything the agent used: the requests Kettu made for itself, and every session
-// of Antigravity whose conversation is gone, which importing its logs again no longer finds.
+// of Codex and Antigravity no log is left of, which importing the logs again no longer finds.
 
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { harnessOf } from '@shared/agents'
@@ -15,7 +15,7 @@ type Row = Record<string, SQLOutputValue>
  * from one that would count twice. Their accounts can share a folder or pass it on, so they are
  * settled together, and a session is looked for in the logs of them all.
  */
-const EVERY_SESSION: ReadonlySet<HarnessId> = new Set(['antigravity'])
+const EVERY_SESSION: ReadonlySet<HarnessId> = new Set(['antigravity', 'codex'])
 
 /** The agent to settle for `agentId`: one stands for all accounts that are settled together. */
 export function settledWith(agentId: AgentId): AgentId {
