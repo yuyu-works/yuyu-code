@@ -347,10 +347,10 @@ describe('PR merge deleteBranch gating on older computers', () => {
         expect(deleteItem).not.toBeNull()
         const isOlder = remoteVersion === '0.2.17'
         if (isOlder) {
+          const reason = i18n.t('common:errors.hostTooOld', { host: 'Studio' })
           expect(deleteItem!.getAttribute('aria-disabled')).toBe('true')
-          expect(deleteItem!.getAttribute('title')).toContain(
-            i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
-          )
+          expect(deleteItem!.getAttribute('data-multiline')).toBe('')
+          expect(deleteItem!.textContent).toContain(reason)
         } else {
           expect(deleteItem!.getAttribute('aria-disabled')).not.toBe('true')
           fireEvent.click(deleteItem!)
@@ -403,6 +403,11 @@ describe('PR merge deleteBranch gating on older computers', () => {
       expect(mergeRequests).toHaveLength(3)
       expect(mergeRequests[2]!.host).toBe(REMOTE_HOST_ID)
       expect(mergeRequests[2]!.params.deleteBranch).toBe(true)
+
+      await runScenario(REMOTE_APP, '0.0.0')
+      expect(mergeRequests).toHaveLength(4)
+      expect(mergeRequests[3]!.host).toBe(REMOTE_HOST_ID)
+      expect(mergeRequests[3]!.params.deleteBranch).toBe(true)
     } finally {
       Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
       Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })

@@ -8,6 +8,7 @@ import { NO_SHELL, ShellContext } from '@renderer/features/artifacts/viewer-shel
 import { PortRequestError } from '@shared/port-rpc'
 import { errorMessage, forgetHostSessions, learnArtifactHost } from '@renderer/lib/host'
 import { tooOldForTask } from '@renderer/lib/older-host'
+import { hostSupportsSince } from '@renderer/lib/older-host-state'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -290,6 +291,83 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
     await settle()
     expect(newEditBtn.getAttribute('data-active')).toBe('true')
     newer.unmount()
+
+    // 4. Cold start (status: null) with kept 0.2.17 disables Edit on the first frame.
+    const keptOldId = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E4'
+    learnArtifactHost(keptOldId, 'studio')
+    useHostsStore.setState({
+      status: null,
+      kept: [
+        {
+          id: 'studio',
+          name: 'Studio',
+          platform: 'linux',
+          version: '0.2.17',
+          connection: { state: 'online', peer: true },
+          lastOnlineAt: 1,
+        },
+      ],
+    })
+    expect(hostSupportsSince('studio')).toBe(false)
+    useHostsStore.setState({ status: null, kept: [] })
+    expect(hostSupportsSince('studio')).toBe(true)
+
+    // 5. Missing version and dev 0.0.0 count as supported (Edit remains enabled).
+    for (const version of [undefined, '0.0.0'] as const) {
+      const hostStatus = useHostsStore.getState().status
+      const baseHosts = hostStatus?.hosts ?? [
+        {
+          id: 'studio',
+          publicKey: 'key-studio',
+          name: 'Studio',
+          platform: 'linux' as const,
+          addresses: [],
+          deviceName: 'Studio',
+          addedAt: 1,
+          lastOnlineAt: 1,
+          removed: false,
+          connection: { state: 'online' as const, peer: true },
+        },
+      ]
+      useHostsStore.setState({
+        status: {
+          self: { name: 'This Mac', platform: 'darwin', version: '0.2.18', model: 'Mac' },
+          hosts: baseHosts.map((h) =>
+            h.id === 'studio'
+              ? { ...h, version, connection: { state: 'online', peer: true } }
+              : h,
+          ),
+          plainTextKey: false,
+          keyFailed: false,
+        },
+        kept: [],
+      })
+      const flexId =
+        version === undefined
+          ? 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E5'
+          : 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E6'
+      learnArtifactHost(flexId, 'studio')
+      const flex = render(
+        <TooltipProvider delay={0}>
+          <ArtifactViewer
+            where="panel"
+            panel="running"
+            id={flexId}
+            projectPath={null}
+            maximized={false}
+          />
+        </TooltipProvider>,
+      )
+      await waitFor(() => {
+        expect(flex.container.querySelector('[data-mode="edit"]')).not.toBeNull()
+      })
+      await settle()
+      const flexEditBtn = flex.container
+        .querySelector('[data-mode="edit"]')!
+        .closest('button, [role="radio"]') as HTMLElement
+      expect(flexEditBtn.getAttribute('aria-disabled')).toBeNull()
+      flex.unmount()
+    }
   } finally {
     forgetHostSessions('studio')
     Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })

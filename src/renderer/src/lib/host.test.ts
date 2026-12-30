@@ -64,6 +64,7 @@ import { onHost } from './host-paths'
 import { launchTarget } from '@renderer/app/restore'
 import { applyLanguage, currentLocale, i18n } from './i18n'
 import { tooOldForTask } from './older-host'
+import { refused as refusedWebHost } from '@renderer/web/refused-hosts'
 import {
   agentName,
   agentsOn,
@@ -6245,6 +6246,10 @@ describe('errorMessage for unknown_method', () => {
         expect(
           errorMessage(new PortRequestError({ code: 'agent_error', message: 'Disk full' })),
         ).toBe('Disk full')
+
+        // Web-only host refusal keeps its own localized message instead of hostTooOldGeneric.
+        const webRefusal = await refusedWebHost('connect to other hosts').catch((e: unknown) => e)
+        expect(errorMessage(webRefusal)).toBe('The web client cannot connect to other hosts')
       } finally {
         await applyLanguage(prev)
       }

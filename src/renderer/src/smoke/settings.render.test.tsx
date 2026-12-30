@@ -680,7 +680,7 @@ describe('Settings links', () => {
     applyLanguage('en')
     seedStores()
     const studioHostId = 'studio'
-    let remoteVersion = '0.2.17'
+    let remoteVersion: string | undefined = '0.2.17'
     const remotePart = hostSettingsPart(DEFAULT_SETTINGS)
     const remotePatches: unknown[] = []
     const localPatches: unknown[] = []
@@ -733,7 +733,7 @@ describe('Settings links', () => {
       configurable: true,
     })
 
-    const setStudioVersion = (version: string) => {
+    const setStudioVersion = (version: string | undefined) => {
       remoteVersion = version
       const status = useHostsStore.getState().status!
       useHostsStore.setState({
@@ -809,6 +809,58 @@ describe('Settings links', () => {
       })
       await settle()
       expect(remotePatches).toContainEqual({ general: { replyCards: 'off' } })
+
+      // 4. Unknown version and dev 0.0.0 keep Reply Cards editable (never misclassified as old).
+      for (const flexVersion of [undefined, '0.0.0'] as const) {
+        act(() => {
+          setStudioVersion(flexVersion)
+        })
+        await settle()
+        const flexRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+        expect(flexRow).not.toBeNull()
+        expect(flexRow!.querySelector('[data-older-host]')).toBeNull()
+        expect(flexRow!.querySelector('[data-slot="toggle-group"]')).not.toBeNull()
+      }
+
+      // 5. Cold start (status: null) with kept 0.2.17 hides editable control on frame 1.
+      const prevStatus = useHostsStore.getState().status
+      act(() => {
+        remoteVersion = undefined
+        useHostsStore.setState({
+          status: null,
+          kept: [
+            {
+              id: studioHostId,
+              name: 'Studio',
+              platform: 'linux',
+              version: '0.2.17',
+              connection: { state: 'online', peer: true },
+              lastOnlineAt: 1,
+            },
+          ],
+        })
+        hostScopeOpened(studioHostId)
+      })
+      await settle()
+      const keptRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(keptRow).not.toBeNull()
+      expect(keptRow!.querySelector('[data-older-host]')?.textContent).toContain(
+        i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
+      )
+      expect(keptRow!.querySelector('[data-slot="toggle-group"]')).toBeNull()
+
+      // Cold start (status: null) with empty kept keeps Reply Cards editable.
+      act(() => {
+        useHostsStore.setState({ status: null, kept: [] })
+      })
+      await settle()
+      const unknownColdRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
+      expect(unknownColdRow!.querySelector('[data-older-host]')).toBeNull()
+      expect(unknownColdRow!.querySelector('[data-slot="toggle-group"]')).not.toBeNull()
+
+      act(() => {
+        useHostsStore.setState({ status: prevStatus, kept: [] })
+      })
 
       guard.expectNoCrash('Settings › Conversation › Reply cards older-host gating')
     } finally {

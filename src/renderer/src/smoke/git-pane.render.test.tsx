@@ -4,16 +4,26 @@ import type { BranchGraphCommit, ChangedFile, CommitDetails, GitStatus } from '@
 import { SESSION_EXISTING_WORKTREE_FEATURE } from '@shared/remote/protocol'
 import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { DiffPreview } from '@renderer/features/files/diff-preview'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
+import { useFrontGitMenuSnapshot } from '@renderer/features/git/git-menu'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
 import { CommitContextMenuItems } from '@renderer/features/git/history/commit-menu'
+import { HistoryCommitDetails } from '@renderer/features/git/history/history-commit-details'
 import { HistoryDetailsPanel } from '@renderer/features/git/history/history-details-panel'
+import { HistoryMultiCommitDetails } from '@renderer/features/git/history/history-multi-commit-details'
 import GitPane from '@renderer/features/git/pane/git-pane'
+import { CommitSplitButton } from '@renderer/features/git/parts/commit-split-button'
 import { BranchSwitcherPanel } from '@renderer/features/git/switcher/branch-switcher-view'
 import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import { useFilesStore } from '@renderer/stores/files'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import { setCommitAction } from '@renderer/stores/git-commit-action'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { openSession, useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const FILES: ChangedFile[] = [
@@ -306,7 +316,12 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
   ]
 
   function seedRemoteVersion(version: string) {
-    const hostStatus = useHostsStore.getState().status!
+    const hostStatus = useHostsStore.getState().status ?? {
+      self: { name: 'This Mac', platform: 'darwin' as const, version: '0.2.18', model: 'Mac' },
+      hosts: [],
+      plainTextKey: false,
+      keyFailed: false,
+    }
     useHostsStore.setState({
       status: {
         ...hostStatus,
@@ -393,6 +408,11 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
           newText: 'after\n',
           hunks: [],
         })
+      }
+      if (method === 'git.compareCommits' || method === 'git.compareWorkingTree') {
+        return Promise.resolve([
+          { path: 'shared.ts', oldPath: null, status: 'modified', insertions: 2, deletions: 1 },
+        ])
       }
       if (method === 'paths.places') return Promise.resolve({ home: '/home/me' })
       return new Promise(() => {})
@@ -653,7 +673,20 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
           await settle()
           const initBtn = initView.container.querySelector<HTMLButtonElement>('.kettu-branch--init')
           expect(initBtn, `${scenario.label} init git`).not.toBeNull()
-          expect(initBtn!.disabled, `${scenario.label} init git`).toBe(scenario.older)
+          expect(initBtn!.disabled, `${scenario.label} init git native disabled`).toBe(false)
+          expect(
+            initBtn!.getAttribute('aria-disabled') === 'true',
+            `${scenario.label} init git aria-disabled`,
+          ).toBe(scenario.older)
+          if (scenario.older) {
+            expect(initBtn!.getAttribute('aria-description')).toContain(expectedOldReason)
+            fireEvent.focus(initBtn!)
+            await settle()
+            expect(document.body.textContent).toContain(expectedOldReason)
+            fireEvent.click(initBtn!)
+            await settle()
+            expect(useGitStore.getState().dialogs[scenario.projectPath]).toBeUndefined()
+          }
           initView.unmount()
 
           // D. git.cherryPick, git.revert, git.createTag, git.compareWorkingTree, git.compareCommits
@@ -696,6 +729,8 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
               expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).toBe(
                 'true',
               )
+              expect(item!.getAttribute('data-multiline'), `${scenario.label} ${action}`).toBe('')
+              expect(item!.textContent, `${scenario.label} ${action}`).toContain(expectedOldReason)
             } else {
               expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).not.toBe(
                 'true',
@@ -735,7 +770,8 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
           expect(compareRange, `${scenario.label} compare-range`).not.toBeNull()
           if (scenario.older) {
             expect(compareRange!.getAttribute('aria-disabled')).toBe('true')
-            expect(compareRange!.getAttribute('title')).toContain(expectedOldReason)
+            expect(compareRange!.getAttribute('data-multiline')).toBe('')
+            expect(compareRange!.textContent).toContain(expectedOldReason)
           } else {
             expect(compareRange!.getAttribute('aria-disabled')).not.toBe('true')
           }
@@ -780,6 +816,409 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
         }
       }
     } finally {
+      rpc.restore()
+    }
+  })
+
+  it('keeps controls enabled for status: null, missing version, and 0.0.0, while kept 0.2.17 gates on frame 1', async () => {
+    await applyLanguage('en')
+    const rpc = patchGitRpc()
+    const expectedOldReason = i18n.t('common:errors.hostTooOld', { host: 'OldBox' })
+    const repoStatus: GitStatus = {
+      ...status(REMOTE_APP),
+      head: { branch: 'main', oid: OID_1, detached: false },
+    }
+    const guard = mountGuard()
+
+    try {
+      // 1. status: null with empty kept -> enabled on frame 1 (no false gray-out).
+      seedStores()
+      useHostsStore.setState({ status: null, kept: [] })
+      useGitStore.setState({ status: { [REMOTE_APP]: repoStatus } })
+      setGitPaneTab('cold-unknown', 'history')
+      const unknownView = render(
+        <TooltipProvider delay={0}>
+          <GitPane projectPath={REMOTE_APP} panel="cold-unknown" />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      expect(
+        unknownView.container.querySelector<HTMLButtonElement>('[data-history-search-open]')
+          ?.disabled,
+      ).toBe(false)
+      expect(
+        unknownView.container.querySelector<HTMLButtonElement>('[data-history-scope]')?.disabled,
+      ).toBe(false)
+      unknownView.unmount()
+
+      // 2. status: null with kept at 0.2.17 -> gated on frame 1 without flashing enabled.
+      useHostsStore.setState({
+        status: null,
+        kept: [
+          {
+            id: REMOTE_HOST_ID,
+            name: 'OldBox',
+            platform: 'linux',
+            version: '0.2.17',
+            connection: { state: 'online', peer: true },
+            lastOnlineAt: 1,
+          },
+        ],
+      })
+      const keptView = render(
+        <TooltipProvider delay={0}>
+          <GitPane projectPath={REMOTE_APP} panel="cold-kept" />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      setGitPaneTab('cold-kept', 'history')
+      await settle()
+      const keptScope = keptView.container.querySelector<HTMLButtonElement>('[data-history-scope]')
+      expect(keptScope?.disabled).toBe(true)
+      expect(keptScope?.getAttribute('title')).toContain(expectedOldReason)
+      keptView.unmount()
+
+      // 3. status with undefined version and dev 0.0.0 -> enabled.
+      for (const ver of [undefined, '0.0.0'] as const) {
+        seedStores()
+        const hostStatus = useHostsStore.getState().status!
+        useHostsStore.setState({
+          status: {
+            ...hostStatus,
+            hosts: [
+              ...(hostStatus.hosts ?? []).filter((h) => h.id !== REMOTE_HOST_ID),
+              {
+                id: REMOTE_HOST_ID,
+                publicKey: 'key-dev',
+                name: 'OldBox',
+                platform: 'linux',
+                ...(ver !== undefined ? { version: ver } : {}),
+                addresses: [],
+                deviceName: 'OldBox',
+                addedAt: 1,
+                lastOnlineAt: 1,
+                removed: false,
+                connection: {
+                  state: 'online',
+                  peer: true,
+                  features: [SESSION_EXISTING_WORKTREE_FEATURE],
+                },
+              },
+            ],
+          },
+          kept: [],
+        })
+        useGitStore.setState({ status: { [REMOTE_APP]: repoStatus } })
+        setGitPaneTab(`dev-${ver ?? 'none'}`, 'history')
+        const view = render(
+          <TooltipProvider delay={0}>
+            <GitPane projectPath={REMOTE_APP} panel={`dev-${ver ?? 'none'}`} />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        await settle()
+        expect(
+          view.container.querySelector<HTMLButtonElement>('[data-history-search-open]')?.disabled,
+        ).toBe(false)
+        expect(
+          view.container.querySelector<HTMLButtonElement>('[data-history-scope]')?.disabled,
+        ).toBe(false)
+        view.unmount()
+      }
+
+      guard.expectNoCrash('Cold-start and dev version gating')
+    } finally {
+      guard.restore()
+      rpc.restore()
+    }
+  })
+
+  it('preserves remembered commit action on local desktop while loading or conflicted', async () => {
+    await applyLanguage('en')
+    seedStores()
+    setCommitAction(APP, 'push')
+    const guard = mountGuard()
+    const pushOpenLabel = i18n.t('git:commitAction.open.push')
+    const pushExecLabel = i18n.t('git:commitAction.label.push')
+
+    try {
+      // 1. status === null (loading sub-repo in changes card) keeps remembered 'push' label.
+      const loadingView = render(
+        <TooltipProvider delay={0}>
+          <CommitSplitButton
+            projectPath={APP}
+            status={null}
+            pr={null}
+            gh="ready"
+            glab={null}
+            variant="open"
+            onAction={() => {}}
+            onSelect={() => {}}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      expect(loadingView.container.textContent).toContain(pushOpenLabel)
+      loadingView.unmount()
+
+      // 2. Conflicted local repository keeps remembered 'push' label while disabled.
+      const conflictedStatus: GitStatus = {
+        ...status(APP),
+        upstream: { name: 'origin/main', ahead: 0, behind: 0 },
+        remote: { name: 'origin', url: 'https://github.com/me/app.git', github: null },
+        push: {
+          kind: 'remote',
+          remote: 'origin',
+          github: null,
+          branch: 'main',
+          setUpstream: false,
+        },
+        changes: {
+          staged: 0,
+          unstaged: 1,
+          untracked: 0,
+          conflicted: 1,
+          insertions: 1,
+          deletions: 0,
+        },
+      }
+      const conflictedView = render(
+        <TooltipProvider delay={0}>
+          <CommitSplitButton
+            projectPath={APP}
+            status={conflictedStatus}
+            pr={null}
+            gh="ready"
+            glab={null}
+            variant="execute"
+            onAction={() => {}}
+            onSelect={() => {}}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      expect(conflictedView.container.textContent).toContain(pushExecLabel)
+      conflictedView.unmount()
+      guard.expectNoCrash('CommitSplitButton remembered action')
+    } finally {
+      setCommitAction(APP, 'commit')
+      guard.restore()
+    }
+  })
+
+  it('shows inline disabled reasons in file context menus and ignores Cmd+F on older narrow history', async () => {
+    await applyLanguage('en')
+    const rpc = patchGitRpc()
+    const expectedOldReason = i18n.t('common:errors.hostTooOld', { host: 'OldBox' })
+    seedStores()
+    seedRemoteVersion('0.2.17')
+    const repoStatus: GitStatus = {
+      ...status(REMOTE_APP),
+      head: { branch: 'main', oid: OID_1, detached: false },
+    }
+    useGitStore.setState({ status: { [REMOTE_APP]: repoStatus } })
+    const guard = mountGuard()
+
+    try {
+      // 1. Narrow history on 0.2.17: Cmd+F is neither prevented nor opens search state.
+      setGitPaneTab('cmdf-old', 'history')
+      const narrow = render(
+        <TooltipProvider delay={0}>
+          <GitPane projectPath={REMOTE_APP} panel="cmdf-old" />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      const listEl = narrow.container.querySelector<HTMLElement>('[role="listbox"]')
+      expect(listEl).not.toBeNull()
+      const ev = new KeyboardEvent('keydown', { key: 'f', metaKey: true, cancelable: true, bubbles: true })
+      listEl!.dispatchEvent(ev)
+      await settle()
+      expect(ev.defaultPrevented).toBe(false)
+      expect(narrow.container.querySelector('[data-git-history-filter]')).toBeNull()
+      narrow.unmount()
+
+      // 2. HistoryCommitDetails file context menu shows inline reason on Compare with working tree.
+      const singleDetails = render(
+        <TooltipProvider delay={0}>
+          <HistoryCommitDetails
+            projectPath={REMOTE_APP}
+            status={repoStatus}
+            commit={MULTI_COMMITS[0]!}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await waitFor(() => {
+        expect(singleDetails.container.querySelector('[data-history-file="shared.ts"]')).not.toBeNull()
+      })
+      fireEvent.contextMenu(
+        singleDetails.container.querySelector('[data-history-file="shared.ts"]')!,
+        { clientX: 20, clientY: 20 },
+      )
+      await settle()
+      const wtItem = document.querySelector<HTMLElement>('[data-file-action="compare-working-tree"]')
+      expect(wtItem).not.toBeNull()
+      expect(wtItem!.getAttribute('aria-disabled')).toBe('true')
+      expect(wtItem!.getAttribute('data-multiline')).toBe('')
+      expect(wtItem!.textContent).toContain(expectedOldReason)
+      singleDetails.unmount()
+
+      // 3. HistoryMultiCommitDetails file context menu shows inline reason on Open diff.
+      const multiDetails = render(
+        <TooltipProvider delay={0}>
+          <HistoryMultiCommitDetails
+            projectPath={REMOTE_APP}
+            status={repoStatus}
+            commits={MULTI_COMMITS}
+          />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await waitFor(() => {
+        expect(multiDetails.container.querySelector('[data-history-file="shared.ts"]')).not.toBeNull()
+      })
+      fireEvent.contextMenu(
+        multiDetails.container.querySelector('[data-history-file="shared.ts"]')!,
+        { clientX: 20, clientY: 20 },
+      )
+      await settle()
+      const openDiffItem = document.querySelector<HTMLElement>('[data-file-action="open-diff"]')
+      expect(openDiffItem).not.toBeNull()
+      expect(openDiffItem!.getAttribute('aria-disabled')).toBe('true')
+      expect(openDiffItem!.getAttribute('data-multiline')).toBe('')
+      expect(openDiffItem!.textContent).toContain(expectedOldReason)
+      multiDetails.unmount()
+
+      guard.expectNoCrash('File context menus and Cmd+F on older host')
+    } finally {
+      guard.restore()
+      rpc.restore()
+    }
+  })
+
+  it('refreshes Git init menu snapshot and reloads DiffPreview + diff stepper when host version upgrades', async () => {
+    await applyLanguage('en')
+    const rpc = patchGitRpc()
+    const expectedOldReason = i18n.t('common:errors.hostTooOld', { host: 'OldBox' })
+    seedStores()
+    const guard = mountGuard()
+
+    function MenuProbe() {
+      const snap = useFrontGitMenuSnapshot()
+      return <span data-menu-init={String(snap.state.init)} />
+    }
+
+    try {
+      // 1. git-menu init state refreshes reactively when useHostsStore updates from 0.2.17 -> 0.2.18.
+      seedRemoteVersion('0.2.17')
+      const nonRepoStatus: GitStatus = { ...status(REMOTE_APP), repo: null }
+      useProjectsStore.setState({
+        projects: [
+          {
+            path: REMOTE_APP,
+            name: 'app',
+            missing: false,
+            lastOpenedAt: 1,
+            pinnedAt: null,
+            archivedAt: null,
+            order: null,
+          },
+        ],
+      })
+      const remoteSessionId = `kettu-host:${REMOTE_HOST_ID}:remote-init-sess`
+      useSessionsStore.getState().setAll([
+        {
+          ...useSessionsStore.getState().byId.running!,
+          id: remoteSessionId,
+          projectPath: REMOTE_APP,
+        },
+      ])
+      useGitStore.setState({ status: { [REMOTE_APP]: nonRepoStatus } })
+      useViewStore.setState((s) => ({ ...s, settings: { ...s.settings, open: false } }))
+      openSession(remoteSessionId, REMOTE_APP)
+
+      const menuView = render(<MenuProbe />, guard.rootOptions)
+      await settle()
+      expect(menuView.container.querySelector('[data-menu-init]')?.getAttribute('data-menu-init')).toBe(
+        'false',
+      )
+
+      act(() => seedRemoteVersion('0.2.18'))
+      await waitFor(() => {
+        expect(
+          menuView.container.querySelector('[data-menu-init]')?.getAttribute('data-menu-init'),
+        ).toBe('true')
+      })
+      menuView.unmount()
+
+      // 2. DiffPreview + useDiffFiles: kept 0.2.17 -> stays 0.2.17 (no re-read) -> becomes 0.2.18 (re-reads once).
+      rpc.calls.length = 0
+      useFilesStore.setState({ diffs: {} })
+      useHostsStore.setState({
+        status: null,
+        kept: [
+          {
+            id: REMOTE_HOST_ID,
+            name: 'OldBox',
+            platform: 'linux',
+            version: '0.2.17',
+            connection: { state: 'online', peer: true },
+            lastOnlineAt: 1,
+          },
+        ],
+      })
+      const repoStatus: GitStatus = {
+        ...status(REMOTE_APP),
+        head: { branch: 'main', oid: OID_1, detached: false },
+      }
+      useGitStore.setState({ status: { [REMOTE_APP]: repoStatus } })
+
+      const diffTab = {
+        kind: 'diff' as const,
+        id: `diff:${OID_2}:${OID_1}:shared.ts`,
+        path: 'shared.ts',
+        oldPath: null,
+        ref: OID_1,
+        baseRef: OID_2,
+        projectFile: 'shared.ts',
+        repoPath: REMOTE_APP,
+        preview: false,
+      }
+
+      const preview = render(
+        <TooltipProvider delay={0}>
+          <DiffPreview projectPath={REMOTE_APP} tab={diffTab} />
+        </TooltipProvider>,
+        guard.rootOptions,
+      )
+      await settle()
+      expect(preview.container.textContent).toContain(expectedOldReason)
+      expect(rpc.calls.filter((c) => c.method === 'git.fileDiff')).toHaveLength(0)
+      expect(rpc.calls.filter((c) => c.method === 'git.compareCommits')).toHaveLength(0)
+
+      // Host status arrives still at 0.2.17: stays unsupported without re-reading.
+      act(() => seedRemoteVersion('0.2.17'))
+      await settle()
+      expect(rpc.calls.filter((c) => c.method === 'git.fileDiff')).toHaveLength(0)
+      expect(rpc.calls.filter((c) => c.method === 'git.compareCommits')).toHaveLength(0)
+
+      // Host upgrades to 0.2.18: DiffPreview re-reads git.fileDiff and diff-stepper runs git.compareCommits.
+      act(() => seedRemoteVersion('0.2.18'))
+      await waitFor(() => {
+        expect(
+          rpc.calls.filter((c) => c.method === 'git.fileDiff' && c.params.baseRef === OID_2).length,
+        ).toBe(1)
+        expect(rpc.calls.filter((c) => c.method === 'git.compareCommits').length).toBe(1)
+      })
+      preview.unmount()
+
+      guard.expectNoCrash('Reactive git-menu and DiffPreview recovery')
+    } finally {
+      guard.restore()
       rpc.restore()
     }
   })
