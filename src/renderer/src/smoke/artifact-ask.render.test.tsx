@@ -216,7 +216,6 @@ describe('Ask about an artifact beside a session', () => {
   }
 })
 
-
 describe('older-host comment spot and area fallback', () => {
   const OLD_HOST_ID = 'b'.repeat(32)
   const CANVAS_SHOWN: ShownVersion = {
@@ -321,7 +320,9 @@ describe('older-host comment spot and area fallback', () => {
         ref={area}
         data-supports-extras={String(tools.commentSurface.supportsAnchorExtras)}
         data-draft-has-spot={String(
-          Boolean(tools.commentSurface.draftAnchor?.point || tools.commentSurface.draftAnchor?.area),
+          Boolean(
+            tools.commentSurface.draftAnchor?.point || tools.commentSurface.draftAnchor?.area,
+          ),
         )}
       >
         {areaDraft && (
@@ -480,7 +481,7 @@ describe('older-host comment spot and area fallback', () => {
           missing: false,
           area: { x: 0.1, y: 0.2, w: 0.3, h: 0.4 },
         }
-        render(
+        const { container } = render(
           <TooltipProvider>
             <CommentToolsHarness
               id={artId}
@@ -493,6 +494,9 @@ describe('older-host comment spot and area fallback', () => {
         )
         fireEvent.click(screen.getByRole('button', { name: 'Trigger canvas area' }))
         await settle()
+        expect(container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe(
+          scenario.old ? 'false' : 'true',
+        )
         const dialog = screen.getByRole('dialog', { name: i18n.t('artifacts:comments.new') })
         const label = dialog.querySelector('.k-vt-draft__on')?.textContent ?? ''
         const note = i18n.t('artifacts:comments.olderHostSpot', { host: 'Studio' })
@@ -549,7 +553,7 @@ describe('older-host comment spot and area fallback', () => {
             box: null,
           },
         }
-        render(
+        const { container } = render(
           <TooltipProvider>
             <CommentToolsHarness
               id={artId}
@@ -560,6 +564,9 @@ describe('older-host comment spot and area fallback', () => {
           </TooltipProvider>,
         )
         await settle()
+        expect(container.firstElementChild?.getAttribute('data-draft-has-spot')).toBe(
+          scenario.old ? 'false' : 'true',
+        )
         const dialog = screen.getByRole('dialog', { name: i18n.t('artifacts:comments.new') })
         const label = dialog.querySelector('.k-vt-draft__on')?.textContent ?? ''
         const note = i18n.t('artifacts:comments.olderHostSpot', { host: 'Studio' })
@@ -701,7 +708,10 @@ describe('older-host comment spot and area fallback', () => {
       )
 
       // Unnamed / not-yet-listed remote host uses the generic wording without a host name.
-      useHostsStore.setState({ status: { ...useHostsStore.getState().status!, hosts: [] }, kept: [] })
+      useHostsStore.setState({
+        status: { ...useHostsStore.getState().status!, hosts: [] },
+        kept: [],
+      })
       await applyLanguage('en')
       await settle()
       expect(webDialog.textContent).toContain(i18n.t('artifacts:comments.olderHostSpotGeneric'))

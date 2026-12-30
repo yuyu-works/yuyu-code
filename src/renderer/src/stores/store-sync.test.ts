@@ -25853,7 +25853,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       it('warns without sending a stop when an older host omits remoteCancelByRequest', async () => {
         const { fleet, request } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined } },
+          hostInfos: {
+            pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined },
+          },
         })
         request.mockResolvedValueOnce(transfer('B', 'stage'))
         await fleet.startFleetUpdateAll()
@@ -25911,7 +25913,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       it('warns without sending a delayed stop when the host omits remoteCancelByRequest', async () => {
         const { fleet, request, changed } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined } },
+          hostInfos: {
+            pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined },
+          },
         })
         const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
         request.mockReturnValueOnce(pending.promise)

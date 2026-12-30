@@ -427,7 +427,6 @@ describe('PR merge deleteBranch gating on older computers', () => {
   })
 })
 
-
 describe('PR changed files older-host hint', () => {
   const REMOTE_HOST_ID = 'c'.repeat(32)
   const REMOTE_APP = onHost(REMOTE_HOST_ID, '/work/pr-files')

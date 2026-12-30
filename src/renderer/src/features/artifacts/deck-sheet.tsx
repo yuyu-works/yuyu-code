@@ -1175,21 +1175,21 @@ export function DeckSheet({
                 draft &&
                 draft.slide === current &&
                 (draft.point || draft.area) && (
-                <span
-                  aria-hidden
-                  className="k-cpin"
-                  data-active=""
-                  style={{
-                    left:
-                      (draft.area
-                        ? (draft.area.x + draft.area.w) * shownW
-                        : draft.point!.x * shownW) - 3,
-                    top: (draft.area ? draft.area.y * shownH : draft.point!.y * shownH) - PIN + 2,
-                  }}
-                >
-                  {(comments.threads?.length ?? 0) + 1}
-                </span>
-              )}
+                  <span
+                    aria-hidden
+                    className="k-cpin"
+                    data-active=""
+                    style={{
+                      left:
+                        (draft.area
+                          ? (draft.area.x + draft.area.w) * shownW
+                          : draft.point!.x * shownW) - 3,
+                      top: (draft.area ? draft.area.y * shownH : draft.point!.y * shownH) - PIN + 2,
+                    }}
+                  >
+                    {(comments.threads?.length ?? 0) + 1}
+                  </span>
+                )}
               {pins.map(({ thread, n }, i) => {
                 // Normalized area/point takes precedence, else matched element box, else top-right corner.
                 const area = thread.anchor.area
