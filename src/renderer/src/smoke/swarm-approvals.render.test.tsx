@@ -967,4 +967,38 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
     expect(afterFreshTitles).toHaveLength(2)
     expect(afterFreshTitles.some((text) => text?.includes('git log -1'))).toBe(true)
   })
+
+  it('falls back to a stale worker replica when sessions.requests fails', async () => {
+    const keepTool = makeTool({ id: 'tool-keep', rawInput: 'git diff' })
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.reject(new Error('Request timed out'))
+      }
+      if (method === 'sessions.watch') return Promise.resolve(undefined)
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+
+    seedSwarm({ [WORKER_ID]: [keepTool] })
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        [WORKER_ID]: { ...s.replicas[WORKER_ID]!, stale: true },
+      },
+    }))
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const titles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(titles).toHaveLength(1)
+    expect(titles[0]).toContain('git diff')
+  })
 })

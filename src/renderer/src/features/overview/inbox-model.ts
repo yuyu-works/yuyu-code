@@ -225,6 +225,13 @@ export function pickFresherRequestEntry(
   return replicaEntry
 }
 
+export interface WaitingRequestsBucketLike {
+  entries: readonly ThreadEntry[]
+  loaded: boolean
+  error: string | null
+  version?: number
+}
+
 export interface WaitingReplicaLike {
   state: ThreadState | null
   status: 'loading' | 'ready' | 'error'
@@ -243,16 +250,49 @@ export function isReplicaFresh(
 }
 
 /**
+ * Whether the host's `sessions.requests` bucket loaded cleanly for `currentVersion` and can
+ * authoritatively suppress waiting cards that exist only in a non-fresh local replica.
+ */
+export function isHostRequestsBucketFresh(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  currentVersion = 0,
+): boolean {
+  return Boolean(
+    bucket &&
+      bucket.loaded &&
+      bucket.error === null &&
+      (bucket.version ?? 0) === currentVersion,
+  )
+}
+
+/**
+ * Whether waiting entries present only in the local replica (absent from the host's
+ * `sessions.requests` list) should be supplemented. Fresh live replicas always supplement so
+ * real-time cards show immediately; non-fresh replicas are suppressed only once the host's
+ * `sessions.requests` loaded cleanly for `currentVersion` so RPC errors, timeouts, legacy hosts,
+ * and pending reads still fall back to the replica.
+ */
+export function shouldIncludeReplicaOnlyWaiting(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  replicaFresh: boolean,
+  currentVersion = 0,
+): boolean {
+  return replicaFresh || !isHostRequestsBucketFresh(bucket, currentVersion)
+}
+
+/**
  * Reconciles host `sessions.requests` entries with a local thread replica so neither a stale
  * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
- * Replica-only waiting entries are supplemented only when `replica` is fresh (`status === 'ready'`
- * and neither `kept` nor `stale`).
+ * Replica-only waiting entries are skipped only when the host bucket loaded cleanly for
+ * `currentVersion` and the local replica is not fresh.
  */
 export function reconcileWaitingEntries(
-  bucketEntries: readonly ThreadEntry[] | null | undefined,
-  replica: WaitingReplicaLike | null | undefined,
+  bucket: WaitingRequestsBucketLike | null | undefined,
+  replicaState: ThreadState | null | undefined,
+  replicaFresh: boolean,
+  currentVersion = 0,
 ): ThreadEntry[] {
-  const replicaState = replica?.state
+  const bucketEntries = bucket?.entries
   const out: ThreadEntry[] = []
   const seen = new Set<string>()
   if (bucketEntries) {
@@ -264,7 +304,7 @@ export function reconcileWaitingEntries(
       out.push(entry)
     }
   }
-  if (replicaState && isReplicaFresh(replica)) {
+  if (replicaState && shouldIncludeReplicaOnlyWaiting(bucket, replicaFresh, currentVersion)) {
     for (const entryId of replicaState.order) {
       if (seen.has(entryId)) continue
       const entry = replicaState.byId[entryId]

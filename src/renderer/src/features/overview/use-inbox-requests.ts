@@ -19,6 +19,8 @@ import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import {
   entryToInboxItem,
   hasOwnTaskNeed,
+  isHostRequestsBucketFresh,
+  isReplicaFresh,
   pickFresherRequestEntry,
   reconcileWaitingEntries,
   sortInboxItems,
@@ -30,6 +32,7 @@ import type { OverviewRow } from './model'
 
 interface SessionRequestsBucket {
   signature: string
+  version?: number
   entries: ThreadEntry[]
   askedAt: Record<string, number>
   suggestions: WorkflowSuggestion[]
@@ -172,7 +175,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
 }))
 
-function fetchSessionRequests(sessionId: string, signature: string): void {
+function fetchSessionRequests(sessionId: string, signature: string, version: number): void {
   if (inFlight.get(sessionId) === signature) return
   inFlight.set(sessionId, signature)
   void requestQueue.enqueue(
@@ -185,6 +188,7 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
         for (const suggestion of suggestions) receive(suggestion)
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
+          version,
           entries: result.entries,
           askedAt: result.askedAt ?? {},
           suggestions,
@@ -195,6 +199,7 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
         if (inFlight.get(sessionId) !== signature) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
+          version,
           entries: [],
           askedAt: {},
           suggestions: [],
@@ -376,7 +381,13 @@ export function useInboxRequests(
       const summaryHost = hostOfSession(summary)
       const bucket = buckets[summary.id]
       const replica = waitingReplicas[i]
-      for (const entry of reconcileWaitingEntries(bucket?.entries, replica)) {
+      const version = versions[summary.id] ?? 0
+      for (const entry of reconcileWaitingEntries(
+        bucket,
+        replica?.state,
+        isReplicaFresh(replica),
+        version,
+      )) {
         if (entry.kind === 'bot_work_request') {
           const workId = sessionKeyForHost(
             entry.workSessionId,
@@ -387,7 +398,7 @@ export function useInboxRequests(
       }
     }
     return [...ids]
-  }, [rows, waitingSessions, buckets, waitingReplicas])
+  }, [rows, waitingSessions, buckets, versions, waitingReplicas])
 
   const referencedSessions = useSessionsStore(
     useShallow((s) => {
@@ -410,6 +421,7 @@ export function useInboxRequests(
         return {
           sessionId: summary.id,
           away: hostKey === 'away',
+          version,
           signature: `${userWaitingCount(summary)}:${hostKey}:${version}:${mountId}`,
         }
       }),
@@ -425,10 +437,10 @@ export function useInboxRequests(
       useInboxRequestsStore.getState().removeSessions(keep)
     }
     const current = useInboxRequestsStore.getState().bySession
-    for (const { sessionId, signature, away } of fetchPlan) {
+    for (const { sessionId, signature, away, version } of fetchPlan) {
       if (away) continue
       if (current[sessionId]?.signature === signature) continue
-      fetchSessionRequests(sessionId, signature)
+      fetchSessionRequests(sessionId, signature, version)
     }
   }, [planKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -440,9 +452,15 @@ export function useInboxRequests(
       const summary = waitingSessions[i]!
       const bucket = buckets[summary.id]
       const replica = waitingReplicas[i]
+      const version = versions[summary.id] ?? 0
       let addedForSession = 0
 
-      for (const entry of reconcileWaitingEntries(bucket?.entries, replica)) {
+      for (const entry of reconcileWaitingEntries(
+        bucket,
+        replica?.state,
+        isReplicaFresh(replica),
+        version,
+      )) {
         // bot_work tool permissions are handled by the owning Bot or escalated to bot_main;
         // keep only direct non-tool waits (site/app/device/control asks) here.
         if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
@@ -472,8 +490,9 @@ export function useInboxRequests(
         }
       }
 
-      // A scoped reader can still link to the waiting session if the card lookup fails.
-      if (addedForSession === 0 && (!bucket?.loaded || (scoped && bucket.error))) {
+      // Keep a placeholder row while the host read is pending or failed so waiting sessions stay
+      // visible in both Overview and scoped readers.
+      if (addedForSession === 0 && !isHostRequestsBucketFresh(bucket, version)) {
         const hostId = hostOfSession(summary)
         items.push({
           source: 'loading',
@@ -526,10 +545,10 @@ export function useInboxRequests(
   }, [
     waitingSessions,
     buckets,
+    versions,
     waitingReplicas,
     suggestionsById,
     referencedSessions,
-    scoped,
     rows,
     language,
   ])

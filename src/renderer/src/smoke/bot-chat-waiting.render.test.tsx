@@ -1176,4 +1176,30 @@ describe('ChatWaitingRow', () => {
       'dec-live',
     ])
   })
+
+  it('keeps a loading placeholder in Overview when sessions.requests fails with no local replica', async () => {
+    installRequestsMock(async () => {
+      throw new Error('Request timed out')
+    })
+
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
+    await settle()
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'loading',
+      key: `loading:${SESSION_ID}`,
+      sessionId: SESSION_ID,
+    })
+  })
 })
