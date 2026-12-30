@@ -18,7 +18,7 @@
   },
   "viewer": {
     "back": "Back",
-    "backToHubHint": "Return to Remote Desktop hub (keeps connection paused for 5 min)",
+    "backToHubHint": "Back (keeps connection paused for 5 min)",
     "connecting": "Connecting to {{host}}…",
     "connectingP2p": "Establishing direct P2P connection to {{host}}…",
     "reconnecting": "Reconnecting…",
@@ -27,12 +27,19 @@
     "reconnect": "Reconnect",
     "disconnect": "Disconnect",
     "readOnly": "Read-only",
+    "readOnlyHint": "Read-only: watch without sending input",
     "privacyScreen": "Privacy screen",
+    "coverScreen": "Cover screen",
+    "uncoverScreen": "Uncover screen",
+    "showToolbar": "Show Remote Desktop toolbar",
     "privacyScreenHint": "Cover {{host}}’s screen so people nearby can’t see it",
     "privacyScreenRestricted": "Only the device in control can uncover it",
     "privacyScreenFailed": "Couldn’t cover {{host}}’s screen. People nearby can still see it.",
     "controlling": "Controlling",
     "captureShortcuts": "Capture shortcuts",
+    "captureShortcutsMac": "Capture shortcuts: send ⌘W, Tab, Esc, etc. to the remote computer",
+    "captureShortcutsOther": "Capture shortcuts: send Ctrl+W, Tab, Esc, etc. to the remote computer",
+    "captureShortcutsFullscreen": "All shortcuts go to the remote computer in full screen",
     "captureShortcutsHint": "Forward system shortcuts such as Cmd/Ctrl+W, Tab, and Escape to the remote computer",
     "shortcutAccess": "Allow Accessibility access in System Settings to send shortcuts like ⌘Tab to the remote computer.",
     "more": "More",
@@ -40,9 +47,10 @@
     "exitFullscreen": "Exit full screen",
     "ownWindow": {
       "open": "Open in its own window",
-      "back": "Bring back to the main window",
-      "show": "Show the window",
-      "title": "This screen is in its own window",
+      "opening": "Opening in its own window…",
+      "back": "Bring back to main window",
+      "show": "Show window",
+      "title": "Screen is in its own window",
       "summary": "{{host}} stays connected there. Closing that window disconnects."
     },
     "display": "Display",
@@ -58,9 +66,10 @@
       "lan-direct": "LAN Direct",
       "direct": "Direct",
       "p2p": "P2P Direct",
-      "own-relay": "Self-Hosted Relay",
+      "own-relay": "Self-hosted relay",
       "ssh": "SSH",
       "relay": "Relay",
+      "qualityRelay": "Quality relay",
       "rd-relay": "Remote Desktop relay",
       "local": "Local"
     },
@@ -90,10 +99,13 @@
     "hud": {
       "buttonTitle": "Stream diagnostics",
       "title": "Stream diagnostics",
+      "dedicatedRoute": "Dedicated route",
+      "measure": "Speed test",
       "transport": "Transport",
       "rtt": "E2E RTT",
       "decode": "Decode",
       "encode": "Encode",
+      "encodeValue": "{{ms}}, {{mode}}",
       "fps": "Frame rate",
       "bitrate": "Bitrate",
       "bwe": "Est. bandwidth",
@@ -110,7 +122,7 @@
     },
     "p2p": {
       "restrictedTitle": "Direct, P2P, or Supported Relay Path Required",
-      "restrictedSummary": "The Sponsor Relay Pool and main fallback relay do not carry Remote Desktop video traffic. Use Direct/LAN, P2P, the Quality Relay Pool (unlocked via points redemption or promoted quality sponsor nodes), or a self-hosted relay.",
+      "restrictedSummary": "This route cannot carry video. Use a direct connection, P2P, a relay node that supports Remote Desktop, or a self-hosted relay.",
       "symmetricNat": "Symmetric NAT detected on this network (external port mappings vary across STUN servers), preventing direct P2P hole-punching.",
       "udpBlocked": "UDP traffic appears to be blocked by a firewall or network policy (no STUN responses were received).",
       "timeout": "Direct P2P connection timed out before both sides could reach each other.",
@@ -120,7 +132,7 @@
       "guidanceTitle": "How to connect:",
       "guidanceLan": "Connect on the same LAN or over a VPN for direct access.",
       "guidanceIpv6": "Enable IPv6 direct connectivity if supported by your networks.",
-      "guidanceOwnRelay": "Enable the Quality Relay Pool (unlocked via points redemption or promoted quality sponsor nodes) or a self-hosted kettu-relay for cross-network Remote Desktop streaming."
+      "guidanceOwnRelay": "Use a relay node that supports Remote Desktop or a self-hosted relay."
     },
     "takeOverBanner": "{{device}} is currently controlling this computer. You are in read-only view.",
     "takeOverAction": "Take over",
@@ -139,6 +151,7 @@
     },
     "displayAsleep": {
       "title": "The other computer’s display is asleep",
+      "waking": "Waiting for the screen to wake…",
       "wakeHint": "Move the mouse or press any key to wake it."
     },
     "locked": {
@@ -189,6 +202,36 @@
     "subtitle": "Manage paired remote desktops, suspended keep-alive sessions, and host access.",
     "refresh": "Refresh",
     "addComputer": "Add computer",
+    "metaSeparator": ", ",
+    "displays_one": "{{count}} display",
+    "displays_other": "{{count}} displays",
+    "p2pRouteNote": "This route doesn’t carry video; will try direct",
+    "pausedOverlay": "Paused, disconnecting in {{time}}",
+    "lastConnection": "Last {{time}}, {{duration}}",
+    "duration": {
+      "seconds_one": "{{count}}s",
+      "seconds_other": "{{count}}s",
+      "minutes_one": "{{count}}m",
+      "minutes_other": "{{count}}m",
+      "minutesSeconds": "{{minutes}}m {{seconds}}s",
+      "hours_one": "{{count}}h",
+      "hours_other": "{{count}}h",
+      "hoursMinutes": "{{hours}}h {{minutes}}m"
+    },
+    "screenAria": {
+      "connect": "Connect to {{host}}",
+      "resume": "Resume {{host}}",
+      "retry": "Retry connecting to {{host}}",
+      "showWindow": "Show {{host}} window"
+    },
+    "empty": {
+      "title": "Connect your other computer",
+      "summary": "Install {{product}} on another Mac or Windows computer and pair it to see and use its screen here."
+    },
+    "out": {
+      "enableLocal": "Turn on Remote Desktop on that computer first",
+      "unknown": "Couldn’t read Remote Desktop status"
+    },
     "nav": {
       "liveCount_one": "{{count}} active remote desktop",
       "liveCount_other": "{{count}} active remote desktops",
@@ -196,6 +239,52 @@
       "pausedCount_other": "{{count}} paused remote desktops (click to resume)",
       "agentActive_one": "Agent operating {{count}} remote computer",
       "agentActive_other": "Agent operating {{count}} remote computers"
+    },
+    "own": {
+      "dialogLabel": {
+        "mac": "This Mac",
+        "pc": "This PC"
+      },
+      "on": {
+        "mac": "This Mac can be connected to",
+        "pc": "This PC can be connected to"
+      },
+      "off": {
+        "mac": "This Mac can’t be connected to",
+        "pc": "This PC can’t be connected to"
+      },
+      "missingPermissions": {
+        "mac": "Permissions needed on this Mac",
+        "pc": "Permissions needed on this PC"
+      },
+      "controlling": {
+        "mac": "{{device}} is controlling this Mac",
+        "pc": "{{device}} is controlling this PC"
+      },
+      "connectedCount": {
+        "mac_one": "{{count}} device connected to this Mac",
+        "mac_other": "{{count}} devices connected to this Mac",
+        "pc_one": "{{count}} device connected to this PC",
+        "pc_other": "{{count}} devices connected to this PC"
+      },
+      "guestControlling": "{{device}} is controlling",
+      "guestConnected_one": "{{count}} device connected",
+      "guestConnected_other": "{{count}} devices connected",
+      "otherViewers_one": "{{count}} other device watching",
+      "otherViewers_other": "{{count}} other devices watching",
+      "allow": "Allow remote access",
+      "allowOnDesc": "Your paired devices can connect here",
+      "allowOffDesc": "Other devices can’t connect right now",
+      "missingScreenDesc": "Screen Recording permission is still needed",
+      "missingAccessibilityDesc": "Accessibility permission is still needed",
+      "missingBothDesc": "Screen Recording and Accessibility permissions are still needed",
+      "allowAgent": "Allow agent control",
+      "allowAgentDesc": "Agents on other computers; a top-bar banner stays visible while active",
+      "quality": "Incoming quality",
+      "screenRecording": "Screen Recording permission",
+      "accessibility": "Accessibility permission",
+      "grant": "Grant",
+      "granted": "Granted"
     },
     "active": {
       "title": "Active and suspended",
@@ -205,8 +294,8 @@
     },
     "hosts": {
       "title": "Computers",
-      "headlessOmitted_one": "{{count}} headless daemon omitted",
-      "headlessOmitted_other": "{{count}} headless daemons omitted",
+      "headlessOmitted_one": "{{count}} computer without Remote Desktop hidden",
+      "headlessOmitted_other": "{{count}} computers without Remote Desktop hidden",
       "displays_one": "{{count}} display",
       "displays_other": "{{count}} displays",
       "p2pHint": "Sponsor Relay Pool does not carry video; connecting attempts direct P2P",
@@ -235,18 +324,22 @@
       "live": "Live",
       "paused": "Paused",
       "connecting": "Connecting",
+      "connectingP2p": "Connecting via P2P",
+      "reconnectingP2p": "Reconnecting P2P",
       "ready": "Ready",
       "p2pNeeded": "Direct P2P required",
       "offline": "Offline",
       "agentActive": "{{agent}} operating",
-      "remoteAgentActive": "{{agent}} from {{host}} operating",
+      "remoteAgentActive": "{{agent}} on {{host}} operating",
       "ownWindow": "In its own window"
     },
     "actions": {
       "open": "Open",
       "resume": "Resume",
+      "cancel": "Cancel",
       "return": "Return",
       "connect": "Connect",
+      "connectDirect": "Try direct",
       "connectP2p": "Connect via P2P"
     },
     "activity": {

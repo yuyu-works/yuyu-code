@@ -479,7 +479,8 @@ describe('what carries on the current work', () => {
   })
 
   it.each([301, 299, undefined])('checks file access on reopen for a card dated %s', async (at) => {
-    const h = await setup([record('own', { ownSince: 300 })])
+    // yuyu: The last turn must precede the reopen marker. Older cards lack a date, not an id.
+    const h = await setup([record('own', { ownSince: 300 })], { now: () => 350 })
     await h.turn('own', () => h.say('own', 'user'))
     const item = {
       sessionId: 'own',
@@ -488,23 +489,22 @@ describe('what carries on the current work', () => {
       access: 'read',
       source: 'fallback',
     } as const
-    if (at !== undefined)
-      h.patch('own', {
-        op: 'entry.add',
-        entry: {
-          id: item.entryId,
-          kind: 'file_access',
-          at,
-          requestId: 0,
-          paths: [...item.paths],
-          access: 'read',
-          source: 'fallback',
-          reason: '',
-          after: null,
-          hasDirectory: false,
-          outcome: null,
-        },
-      })
+    h.patch('own', {
+      op: 'entry.add',
+      entry: {
+        id: item.entryId,
+        kind: 'file_access',
+        ...(at !== undefined ? { at } : {}),
+        requestId: 0,
+        paths: [...item.paths],
+        access: 'read',
+        source: 'fallback',
+        reason: '',
+        after: null,
+        hasDirectory: false,
+        outcome: null,
+      },
+    })
     await h.turn('own', () =>
       h.sessions.reconcileFileAccessReopenOnStartup(
         {

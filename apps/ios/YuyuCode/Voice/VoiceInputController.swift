@@ -72,27 +72,35 @@ final class VoiceInputController {
   private(set) var backend: VoiceActiveBackend = .onDeviceSystem
   @ObservationIgnored private var pausedTranscript = PausedVoiceTranscript()
   private(set) var transcript = "" {
-    didSet { pausedTranscript.observe(transcript) }
+    didSet {
+      pausedTranscript.observe(transcript)
+      recording?.recognized(transcript)
+    }
   }
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
   private(set) var statusNote: LocalizedStringResource?
-  struct AppleConsent {
+  struct AppleConsent: Equatable {
     let locale: Locale
+    let generation: Int
     let owner: PairingAccount
     let draft: DraftStore.VoiceDraft?
+    let recording: VoiceDraftRecording?
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.generation == rhs.generation }
   }
   private(set) var pendingAppleServerConsent: AppleConsent?
 
   static let barCount = 22
   static let maxDurationSeconds = VoiceInputPreferences.maxRecordingDurationSeconds
 
-  @ObservationIgnored var onAutoFinish: ((String) -> Void)?
+  @ObservationIgnored var onAutoFinish: (@MainActor (String) -> Void)?
   @ObservationIgnored var isCoveredByModal: (() -> Bool)?
   @ObservationIgnored private weak var app: AppModel?
   @ObservationIgnored private weak var account: AccountModel?
   @ObservationIgnored private var owner: PairingAccount?
   @ObservationIgnored private var draft: DraftStore.VoiceDraft?
+  @ObservationIgnored private(set) var recording: VoiceDraftRecording?
   private let accountObserver = UUID()
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var pendingLanguage: AppLanguage = .system
@@ -146,9 +154,10 @@ final class VoiceInputController {
     appLanguage: AppLanguage,
     engineOverride: VoiceInputEngine? = nil,
     isSample: Bool = false,
-    draft: DraftStore.VoiceDraft? = nil
+    draft: DraftStore.VoiceDraft? = nil,
+    recording: VoiceDraftRecording? = nil
   ) {
-    guard !phase.isActive else { return }
+    guard !phase.isActive, recording?.isCurrent != false else { return }
     let engine = engineOverride ?? VoiceInputPreferences.engine()
     guard !isSample || engine != .volcengine else {
       phase = .error(.sampleModeBlocked)
@@ -164,6 +173,7 @@ final class VoiceInputController {
     self.owner = owner
     self.draft = draft
     if app.teamInstancesEnabled { app.voiceInputs.add(self) }
+    self.recording = recording
     pendingLanguage = appLanguage
     pendingAppleServerConsent = nil
     statusNote = nil
@@ -180,10 +190,12 @@ final class VoiceInputController {
   }
 
   func confirmAppleServerConsentAndStart(for request: AppleConsent) {
-    guard request.owner === app?.account.pairingAccount else { return dismissAppleServerConsent() }
+    guard request.generation == generation, request.owner === account?.pairingAccount, request.owner.isCurrent,
+      request.recording?.isCurrent != false
+    else { return }
     guard request.owner.allowsCloudVoice else { return fail(.cloudVoiceBlocked) }
     VoiceInputPreferences.grantAppleServerConsent(for: request.locale.identifier)
-    start(appLanguage: pendingLanguage, engineOverride: .system, draft: request.draft)
+    start(appLanguage: pendingLanguage, engineOverride: .system, draft: request.draft, recording: request.recording)
   }
 
   func dismissAppleServerConsent() {
@@ -194,8 +206,16 @@ final class VoiceInputController {
     if case .error = phase { phase = .idle }
   }
 
+  /// A tap queued by a disappearing bar cannot finish the next recording.
+  func finishDraft(_ attempt: VoiceDraftRecording, using action: @escaping @MainActor (String) -> Void) {
+    Task { @MainActor [weak self] in
+      guard let self, self.recording === attempt else { return }
+      _ = await finish(using: action)
+    }
+  }
+
   /// Only the first caller can consume the final text. A cancelled attempt never returns a draft.
-  func finish(keepingPartial: Bool = false) async -> String {
+  func finish(keepingPartial: Bool = false, using action: (@MainActor (String) -> Void)? = nil) async -> String {
     guard phase == .recording, let finishRecognition else { return "" }
     guard canContinue else {
       interrupt()
@@ -218,7 +238,7 @@ final class VoiceInputController {
         return ""
       }
       if isCoveredByModal?() == true {
-        cancel()
+        leavePage()
         return ""
       }
       generation += 1
@@ -231,6 +251,13 @@ final class VoiceInputController {
       let preview = pausedTranscript.take()
       transcript = final.isEmpty ? (preview ?? "") : final
       phase = .idle
+      if let recording {
+        self.recording = nil
+        // The account-bound pause handler owns this result, including any fallback to the live editor.
+        if keepingPartial && !transcript.isEmpty { return transcript }
+        recording.finish(transcript, using: action)
+        return ""
+      }
       return transcript
     } catch {
       if generation == id { failRecognition(error) }
@@ -246,12 +273,6 @@ final class VoiceInputController {
     draft = nil
   }
 
-  /// Disappearance can beat the account observer to the main actor. A Cancel button, in
-  /// contrast, always discards the words even when that observer is already queued.
-  func leavePage() {
-    if phase.isActive && !canContinue { interrupt() } else { cancel() }
-  }
-
   func interrupt(switching: Bool = false, discarding: Bool = false) {
     let words = pausedTranscript.take() ?? transcript.trimmingCharacters(in: .whitespacesAndNewlines)
     let destination = draft
@@ -262,12 +283,24 @@ final class VoiceInputController {
     keepInterrupted(words, in: discarding ? nil : destination, switching: switching)
   }
 
-  private func keepInterrupted(_ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool) {
+  private func keepInterrupted(
+    _ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool, attempt: VoiceDraftRecording? = nil
+  ) {
     guard let app else { return }
     let editing =
-      !switching && onAutoFinish != nil && destination?.belongs(to: app.account.pairingAccount) == true
+      !switching && onAutoFinish != nil && attempt?.isCurrent != false
+      && destination?.belongs(to: app.account.pairingAccount) == true
       && app.account.pairingAccount.isCurrent
     let receipt = destination?.keep(words, editing: editing)
+    // An upload can advance the draft while the same editor is dictating. Only that live
+    // recording may use its normal insertion path, never an editor after an account change.
+    if receipt == nil, editing, let attempt, attempt.isCurrent,
+      destination?.belongs(to: app.account.pairingAccount) == true, app.account.pairingAccount.isCurrent
+    {
+      attempt.interrupt(words)
+      return
+    }
+    attempt?.cancel()
     if editing, receipt != nil, destination?.belongs(to: app.account.pairingAccount) == true,
       app.account.pairingAccount.isCurrent
     {
@@ -290,9 +323,28 @@ final class VoiceInputController {
     ) {}
   }
 
+  /// Return the partial text before the editor changes, even during finalization.
+  func leavePage() {
+    guard phase != .idle || pendingAppleServerConsent != nil else { return }
+    // The account observer may still be queued when the outgoing editor disappears.
+    if phase.isActive && !canContinue { return interrupt() }
+    let attempt = recording
+    let words = transcript
+    let canKeep = phase.isActive && owner?.isCurrent == true
+    if canKeep { recording = nil }
+    cancel()
+    if canKeep { attempt?.interrupt(words) }
+  }
+
+  func cancel(_ attempt: VoiceDraftRecording) {
+    if recording === attempt { cancel() }
+  }
+
   func cancel() {
     generation += 1
     pausedTranscript.cancel()
+    recording?.cancel()
+    recording = nil
     stopObservingAccount()
     stopCapture()
     cancelRecognition?()
@@ -336,7 +388,8 @@ final class VoiceInputController {
       transcript = partial
       return interrupt()
     }
-    cancel()
+    // Keep words from an active editor, but clear preparation and consent state on early failures.
+    if phase.isActive { leavePage() } else { cancel() }
     phase = .error(issue)
   }
 
@@ -349,11 +402,13 @@ final class VoiceInputController {
     guard phase == .recording else { return }
     // The app can go to the background before it learns that the speaker has changed.
     let destination = pausing ? draft : nil
+    let attempt = recording
+    // A separate prompt or an unconfirmed first send cannot use the ordinary draft on pause.
     let keep = destination != nil || (pausing && requiresDraft && app?.isSample == false)
-    let text = await finish(keepingPartial: keep)
+    let text = await finish(keepingPartial: keep, using: onAutoFinish)
     guard !text.isEmpty else { return }
     if keep {
-      keepInterrupted(text, in: destination, switching: false)
+      keepInterrupted(text, in: destination, switching: false, attempt: attempt)
     } else {
       onAutoFinish?(text)
     }
@@ -553,9 +608,12 @@ final class VoiceInputController {
     }
     if !local && !VoiceInputPreferences.hasAppleServerConsent(for: locale.identifier) {
       guard let owner else { return cancel() }
-      let request = AppleConsent(locale: locale, owner: owner, draft: draft)
+      let destination = draft
+      let attempt = recording
+      recording = nil
       cancel()
-      pendingAppleServerConsent = request
+      pendingAppleServerConsent = AppleConsent(
+        locale: locale, generation: generation, owner: owner, draft: destination, recording: attempt)
       return
     }
 

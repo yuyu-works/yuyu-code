@@ -39,14 +39,8 @@ import {
   grantLevelRank,
   normalizeBotGrants,
 } from '@shared/bot-grants'
-import { toHostTargetProject } from '@shared/host-dispatch'
-import {
-  APP_PAUSED,
-  hostReachable,
-  hostsUnansweredText,
-  staleHost,
-  unreachableText,
-} from '@shared/host-reach'
+import { toHostTargetProject, type HostTargetProject } from '@shared/host-dispatch'
+import { hostReachable, hostsUnansweredText, staleHost, unreachableText } from '@shared/host-reach'
 import type { Platform } from '@shared/platform'
 import { HostError, ProjectRegistrationWriteError, invalidParams, notFound } from '../errors'
 import { tYuyu } from '../i18n'
@@ -61,17 +55,14 @@ import { targetPolicy } from './grants'
 import { projectGrantChange, type ResolvedProjectGrant } from './project-registration'
 import { botChangeError } from './agent-checks'
 import { requireBotPatch, saveBotPatch } from './bot-write'
+import {
+  applyRemoteTargetProjects,
+  mergeOfflineRemoteTargets,
+  projectListToTargetProjects,
+  targetProjectsSignature,
+} from './target-cache'
 
-/** Why work waits on: its computer is offline, or gave no answer, which does not say it is. */
-export function stillAway(hostName: string, message: string): HostError {
-  if (message.includes(APP_PAUSED)) {
-    return new HostError('conflict', `${hostName} cannot be asked. ${APP_PAUSED}`)
-  }
-  const reason = /timed out/i.test(message)
-    ? 'did not answer. It may still be online; try again in a moment.'
-    : 'is still offline.'
-  return new HostError('conflict', `${hostName} ${reason}`)
-}
+export { stillAway } from './target-cache'
 
 export interface ProjectGrantPlan {
   snapshot: Pick<
@@ -130,17 +121,42 @@ export class BotTargets {
   private readonly probes = new TargetProbes()
   /** Monotonic invalidation epoch bumped on remote host lifecycle/rename events so stale probes never poison freshness. */
   private remoteTargetsEpoch = 0
+  private projectsChangedEpoch = -1
   /** The epoch in which the last list got no answer; null once one did. */
   private unansweredEpoch: number | null = null
   /** Whether it got none because macOS paused the app. */
   private appPaused = false
+  private localProjectsSignature: string | null = null
 
   constructor(private readonly host: BotTargetsHost) {}
 
+  /** Invalidates cached remote targets and any in-flight probe so the next read fetches fresh data. */
   invalidateRemoteTargets(): void {
-    this.remoteTargetsEpoch++
+    this.remoteTargetsEpoch += 1
     this.probes.invalidate()
     this.remoteTargetsCacheAt = 0
+  }
+
+  /** Dirties Bot contexts and notifies clients when target-relevant local project metadata changes. */
+  onLocalProjectsChanged(projects: readonly Project[]): boolean {
+    const next = targetProjectsSignature(
+      projectListToTargetProjects(projects, this.host.deps.platform),
+    )
+    if (this.localProjectsSignature === next) return false
+    this.localProjectsSignature = next
+    this.host.targetsChanged()
+    return true
+  }
+
+  /** Applies a remote project-list change, invalidating stale cache entries when target metadata changed. */
+  onRemoteProjectsChanged(hostId: string, projects?: readonly HostTargetProject[]): boolean {
+    const update = applyRemoteTargetProjects(this.remoteTargetsCache, hostId, projects)
+    if (!update.changed) return false
+    this.remoteTargetsCache = update.nextCache
+    this.invalidateRemoteTargets()
+    this.projectsChangedEpoch = this.remoteTargetsEpoch
+    this.host.targetsChanged()
+    return true
   }
 
   /** Waiting work needs just the current connections. Its launch still checks the full target. */
@@ -170,16 +186,7 @@ export class BotTargets {
     detail: 'full' | 'projects' = 'full',
     skipWaitingTrigger = false,
   ): BotHostTarget[] {
-    const prevById = new Map(this.remoteTargetsCache.map((t) => [t.hostId, t]))
-    const remotes = rawRemotes.map((remote) => {
-      if (!remote.online && remote.projects.length === 0) {
-        const cached = prevById.get(remote.hostId)
-        if (cached && cached.projects.length > 0) {
-          return { ...remote, projects: cached.projects }
-        }
-      }
-      return remote
-    })
+    const remotes = mergeOfflineRemoteTargets(rawRemotes, this.remoteTargetsCache)
     this.remoteTargetsCache = remotes
     this.projectsOnly = detail === 'projects'
     this.remoteTargetsCacheAt = this.host.now()
@@ -238,9 +245,11 @@ export class BotTargets {
 
   async discoverAllTargetsWithStatus(
     options?: TargetOptions,
+    retryProjects = true,
   ): Promise<{ targets: BotHostTarget[]; remoteOk: boolean }> {
     await this.host.load()
     const selfTarget = await localTarget(this.host)
+    this.localProjectsSignature = targetProjectsSignature(selfTarget.projects)
     if (options?.skipRemote) {
       return { targets: [selfTarget], remoteOk: true }
     }
@@ -252,6 +261,7 @@ export class BotTargets {
     ) {
       return { targets: [selfTarget, ...this.remoteTargetsCache], remoteOk: true }
     }
+    const epoch = this.remoteTargetsEpoch
     const probe = this.probes.start(this.host, options?.detail)
     const remoteCall = probe.promise
     let remoteRes: BotRemoteAnswer | null
@@ -289,6 +299,18 @@ export class BotTargets {
       return { targets: [selfTarget, ...remotes], remoteOk: false }
     }
     if (!current) {
+      // A project change can arrive during the first lookup, before there is a host to
+      // update. Ask once for a current list. Never extend a timed preamble or undo unpairing.
+      if (
+        retryProjects &&
+        epoch !== this.remoteTargetsEpoch &&
+        this.projectsChangedEpoch === this.remoteTargetsEpoch &&
+        !this.remoteTargetsCacheAt &&
+        !options?.remoteTimeoutMs &&
+        !this.host.disposed()
+      ) {
+        return this.discoverAllTargetsWithStatus(options, false)
+      }
       // A newer list can be empty after unpairing. Never bring a removed host back with
       // an earlier reply, even for callers that were still waiting for the project names.
       const complete = !this.projectsOnly || options?.detail === 'projects'

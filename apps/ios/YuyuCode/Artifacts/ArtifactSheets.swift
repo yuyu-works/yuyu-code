@@ -168,6 +168,18 @@ private struct SheetNote: ViewModifier {
 
 // MARK: Comments
 
+/// Use the Bot's name for its main chat unless the user renamed it.
+@MainActor func commentTargetTitle(_ session: SessionSummary, on host: HostModel) -> String {
+  if session.origin == .botMain {
+    for bot in host.bots {
+      guard let chat = bot.chat(forSessionId: session.id), chat.isDefaultCandidate else { continue }
+      if bot.isDefaultChat(chat), chat.titleManuallySet != true { return bot.name }
+      return BotDisplay.chatTitle(chat, bot: bot, on: host)
+    }
+  }
+  return session.title ?? String(localized: "New session")
+}
+
 /// The comments at about half height, so their pins show on the page above: each
 /// thread under its number with who wrote what, Reply and Mark resolved; the resolved ones behind
 /// Show resolved; a new comment on the page shown at the list's end; and every open one sent to an
@@ -421,14 +433,14 @@ struct CommentsSheet: View {
         PopButton {
           targets.map { candidate in
             .row(
-              candidate.title ?? String(localized: "New session"), art: AgentMark(candidate.agentId, size: 18),
+              commentTargetTitle(candidate, on: host), art: AgentMark(candidate.agentId, size: 18),
               on: candidate.id == session.id
             ) { target = candidate.id }
           }
         } label: {
           HStack(spacing: 8) {
             AgentMark(session.agentId, size: 16)
-            Text(session.title ?? String(localized: "New session"))
+            Text(commentTargetTitle(session, on: host))
               .font(Typography.scaled(15, .medium, relativeTo: .subheadline))
               .foregroundStyle(Palette.ink)
               .lineLimit(1)
@@ -443,7 +455,7 @@ struct CommentsSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Session"))
-        .accessibilityValue(Text(session.title ?? String(localized: "New session")))
+        .accessibilityValue(Text(commentTargetTitle(session, on: host)))
         Button(action: send) {
           HStack(spacing: 6) {
             Image(icon: .send).font(Typography.icon(16))
@@ -472,7 +484,8 @@ struct CommentsSheet: View {
     guard let artifact = model.summary else { return [] }
     return Comments.sendTargets(
       Array(host.summaries.values), project: artifact.project,
-      editing: model.sessions?.filter(\.editing).map(\.sessionId) ?? [], author: artifact.sessionId)
+      editing: model.sessions?.filter(\.editing).map(\.sessionId) ?? [], author: artifact.sessionId,
+      bots: host.bots)
   }
 
   private var targetSession: SessionSummary? {

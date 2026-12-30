@@ -71,12 +71,27 @@ export function resolvePreviewChatSession(
   return panelSession(panel)
 }
 
+export interface PreviewChatSendError {
+  key: string
+  message: string
+}
+
+export interface DiffAskSentReceipt {
+  key: string
+  seq: number
+}
+
 interface PreviewChatState {
   modeByPanel: Record<string, PreviewChatMode>
   lastVisibleModeByPanel: Record<string, 'collapsed' | 'expanded'>
   heightByPanel: Record<string, number>
   draftBySession: Record<string, string>
+  draftRevisionBySession: Record<string, number>
+  errorBySession: Record<string, PreviewChatSendError>
   diffAskDraftByKey: Record<string, string>
+  diffAskRevisionByKey: Record<string, number>
+  diffAskErrorByKey: Record<string, PreviewChatSendError>
+  diffAskSentByKey: Record<string, DiffAskSentReceipt>
   contextsBySession: Record<string, PreviewChatContext[]>
   focusTickBySession: Record<string, number>
 }
@@ -86,12 +101,31 @@ export const usePreviewChatStore = create<PreviewChatState>(() => ({
   lastVisibleModeByPanel: {},
   heightByPanel: {},
   draftBySession: {},
+  draftRevisionBySession: {},
+  errorBySession: {},
   diffAskDraftByKey: {},
+  diffAskRevisionByKey: {},
+  diffAskErrorByKey: {},
+  diffAskSentByKey: {},
   contextsBySession: {},
   focusTickBySession: {},
 }))
 
 let nextContextId = 1
+// A receipt can outlive both the editor and its draft, even when the user retypes the same text.
+let nextDraftRevision = 1
+let nextDiffAskSentSeq = 1
+
+function edited(revisions: Record<string, number>, key: string): Record<string, number> {
+  return { ...revisions, [key]: nextDraftRevision++ }
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
 
 function sameContext(a: PreviewChatContext, b: PreviewChatContextInput): boolean {
   return (
@@ -135,12 +169,43 @@ export function setPreviewChatHeight(panel: string, height: number): void {
 export function setPreviewChatDraft(sessionId: string, draft: string): void {
   usePreviewChatStore.setState((s) => ({
     draftBySession: { ...s.draftBySession, [sessionId]: draft },
+    draftRevisionBySession: edited(s.draftRevisionBySession, sessionId),
+    errorBySession: withoutKey(s.errorBySession, sessionId),
+  }))
+}
+
+export function setPreviewChatError(sessionId: string, error: PreviewChatSendError | null): void {
+  usePreviewChatStore.setState((s) => ({
+    errorBySession:
+      error === null
+        ? withoutKey(s.errorBySession, sessionId)
+        : { ...s.errorBySession, [sessionId]: error },
   }))
 }
 
 export function setDiffAskDraft(key: string, draft: string): void {
   usePreviewChatStore.setState((s) => ({
     diffAskDraftByKey: { ...s.diffAskDraftByKey, [key]: draft },
+    diffAskRevisionByKey: edited(s.diffAskRevisionByKey, key),
+    diffAskErrorByKey: withoutKey(s.diffAskErrorByKey, key),
+  }))
+}
+
+export function setDiffAskError(key: string, error: PreviewChatSendError | null): void {
+  usePreviewChatStore.setState((s) => ({
+    diffAskErrorByKey:
+      error === null
+        ? withoutKey(s.diffAskErrorByKey, key)
+        : { ...s.diffAskErrorByKey, [key]: error },
+  }))
+}
+
+export function markDiffAskSent(key: string, requestKey: string): void {
+  usePreviewChatStore.setState((s) => ({
+    diffAskSentByKey: {
+      ...s.diffAskSentByKey,
+      [key]: { key: requestKey, seq: nextDiffAskSentSeq++ },
+    },
   }))
 }
 
@@ -205,6 +270,10 @@ export function addPreviewChatContext(
     contextsBySession: added
       ? { ...state.contextsBySession, [sessionId]: nextContexts }
       : state.contextsBySession,
+    draftRevisionBySession: added
+      ? edited(state.draftRevisionBySession, sessionId)
+      : state.draftRevisionBySession,
+    errorBySession: added ? withoutKey(state.errorBySession, sessionId) : state.errorBySession,
     modeByPanel: panel ? nextModeByPanel : state.modeByPanel,
     lastVisibleModeByPanel: panel ? nextVisibleByPanel : state.lastVisibleModeByPanel,
     focusTickBySession: shouldFocus
@@ -223,8 +292,11 @@ export function removePreviewChatContext(sessionId: string, id: string): void {
     const existing = s.contextsBySession[sessionId]
     if (!existing) return s
     const filtered = existing.filter((item) => item.id !== id)
+    if (filtered.length === existing.length) return s
     return {
       contextsBySession: { ...s.contextsBySession, [sessionId]: filtered },
+      draftRevisionBySession: edited(s.draftRevisionBySession, sessionId),
+      errorBySession: withoutKey(s.errorBySession, sessionId),
     }
   })
 }
@@ -234,18 +306,26 @@ export function clearPreviewChatContexts(sessionId: string): void {
     if (!s.contextsBySession[sessionId]?.length) return s
     return {
       contextsBySession: { ...s.contextsBySession, [sessionId]: [] },
+      draftRevisionBySession: edited(s.draftRevisionBySession, sessionId),
+      errorBySession: withoutKey(s.errorBySession, sessionId),
     }
   })
 }
 
 export function resetPreviewChatStore(): void {
   nextContextId = 1
+  nextDiffAskSentSeq = 1
   usePreviewChatStore.setState({
     modeByPanel: {},
     lastVisibleModeByPanel: {},
     heightByPanel: {},
     draftBySession: {},
+    draftRevisionBySession: {},
+    errorBySession: {},
     diffAskDraftByKey: {},
+    diffAskRevisionByKey: {},
+    diffAskErrorByKey: {},
+    diffAskSentByKey: {},
     contextsBySession: {},
     focusTickBySession: {},
   })

@@ -40,6 +40,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface CommentChange {
   id: string;
@@ -211,7 +212,7 @@ export struct TaskDocumentScreen {
       const text = await this.store.readArtifactDocumentMarkdown(host, id, version);
       if (!this.sameDocument(page)) return;
       this.markdown = text ?? '';
-      this.blocks = parseMarkdown(this.markdown, { trackSource: true });
+      this.blocks = parseMarkdown(this.markdown, { trackSource: true, allowReplyCards: false });
       if (version > 1) {
         const prev = await this.store.readArtifactDocumentMarkdown(host, id, version - 1);
         if (!this.sameDocument(page)) return;
@@ -372,7 +373,8 @@ export struct TaskDocumentScreen {
   private async postComment(): Promise<void> {
     const anchor = this.passage;
     const page = this.pageId;
-    const body = this.commentText.trim();
+    const draft = this.commentText;
+    const body = draft.trim();
     if (!anchor || !body || !this.canComment() || this.showComments || this.showDiff) return;
     this.commentError = '';
     this.commentBusy = true;
@@ -380,9 +382,11 @@ export struct TaskDocumentScreen {
       const write = this.writeTarget(page);
       await postDocumentComment(this.store, write, anchor, this.markdown, body);
       if (!this.sameDocument(page)) return;
-      this.passage = null;
-      this.commentText = '';
-      this.showComments = true;
+      if (this.passage === anchor && this.commentText === draft) {
+        this.passage = null;
+        this.commentText = '';
+        this.showComments = true;
+      }
       await this.reloadComments(page, write.hostId, write.head.id);
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, false);
@@ -734,7 +738,8 @@ export struct TaskDocumentScreen {
                     else this.replyDrafts.delete(thr.id);
                   });
                 Button(documentWords(this.lang).sendReply)
-                  .height(36).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                  .responseRegion(minTouchRegion(40)).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
                   .onClick((): void => { void this.threadAction([thr], 'reply'); });
               }.width('100%');
@@ -806,7 +811,8 @@ export struct TaskDocumentScreen {
           .enabled(!this.commentBusy)
           .onChange((value: string): void => { this.commentText = value; });
         Button(documentWords(this.lang).add)
-          .height(38).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+          .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .responseRegion(minTouchRegion(40)).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.canComment() && this.commentText.trim().length > 0)
           .onClick((): void => { void this.postComment(); });
       }.width('100%');

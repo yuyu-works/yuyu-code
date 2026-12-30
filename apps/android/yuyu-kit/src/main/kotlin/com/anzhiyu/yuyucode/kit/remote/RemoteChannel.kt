@@ -55,7 +55,10 @@ import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.primOrNull
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
+import com.anzhiyu.yuyucode.kit.model.BotGrant
+import com.anzhiyu.yuyucode.kit.model.BotGrantSerializer
 import com.anzhiyu.yuyucode.kit.model.ComputerLiveStatus
+import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
 import com.anzhiyu.yuyucode.kit.push.PushException
@@ -896,6 +899,9 @@ class RemoteChannel private constructor(
             if (!canAccept) {
                 throw offlineError()
             }
+            if (session == null || holdsRequestsLocked()) {
+                reconfirmationError(method, params)?.let { throw it }
+            }
             callId = nextCallId++
             call = PendingCall(
                 id = callId,
@@ -1618,6 +1624,7 @@ class RemoteChannel private constructor(
             compareTimerJob = null
             compareAgainJob?.cancel()
             compareAgainJob = null
+            clearPutOffLocked()
             failbackTimerJob?.cancel()
             failbackTimerJob = null
             movedTransport = movedTarget?.session?.transport
@@ -3660,6 +3667,7 @@ class RemoteChannel private constructor(
                 }
             }
             if (candidates.isEmpty() && keptStandby == null) {
+                clearPutOffLocked()
                 if (attemptedHigherFailback) {
                     lastFailbackCheckMs = nowMonotonicMs()
                     scheduleFailbackCheckLocked()
@@ -3899,6 +3907,7 @@ class RemoteChannel private constructor(
                 if (waits) {
                     putOffCompareLocked()
                 } else if (chosenIdx < 0 && !takesOver) {
+                    clearPutOffLocked()
                     times.settled(currentPath.key)
                 } else if (!effectiveFailing && preferredOrigin == null && currentTier == null) {
                     times.moved(currentPath.key, next.key, backlogMs > 0)
@@ -5349,6 +5358,11 @@ class RemoteChannel private constructor(
                 finishCallLocked(id, Result.failure(CancellationException("Request cancelled")))
                 continue
             }
+            val stale = reconfirmationError(call.method, call.params)
+            if (stale != null) {
+                finishCallLocked(id, Result.failure(stale))
+                continue
+            }
             again.add(id)
         }
         return again
@@ -6664,6 +6678,50 @@ class RemoteChannel private constructor(
         private const val MAX_UPLOAD_DEPTH: Int = 64
 
         private const val BINARY_REF_PREFIX = "\$kettu_binary:"
+
+        // A grant or switch may have changed and returned to its original value while offline.
+        private fun reconfirmationError(method: String, params: JsonElement): HostRpcException? {
+            when (method) {
+                "bots.update" -> {
+                    val base = params.arr("baseGrants") ?: return null
+                    val next = params.obj("changes").arr("grants") ?: return null
+                    if (!widensGrants(base, next)) return null
+                    return HostRpcException("stale", "This request changed. Review it and confirm again.")
+                }
+                "settings.update" -> {
+                    val targets = params.arr("disabledAgentIds") ?: return null
+                    val disabled = params.obj("patch").arr("disabledAgents") ?: return null
+                    if (targets.all { it in disabled }) return null
+                }
+                "settings.removeAgent" -> Unit
+                else -> return null
+            }
+            return HostRpcException("stale", "The account list changed. Check the account and confirm again.")
+        }
+
+        private fun widensGrants(base: JsonArray, next: JsonArray): Boolean {
+            fun permission(raw: JsonElement): Pair<String, Int>? {
+                val grant = runCatching { ModelJson.decodeFromJsonElement(BotGrantSerializer, raw) }.getOrNull()
+                    ?: return null
+                val (level, rank) = when (grant) {
+                    is BotGrant.Project -> grant.level.rawValue to grant.level.rank
+                    is BotGrant.Folder -> grant.level.rawValue to grant.level.rank
+                    is BotGrant.Computer -> grant.level.rawValue to grant.level.rank
+                    is BotGrant.Ssh -> grant.level.rawValue to grant.level.rank
+                    is BotGrant.McpTool -> null to 0
+                }
+                // The display decoder falls back to read for an unknown level.
+                return if (raw.str("level") == level) grant.id to rank else null
+            }
+            val unchanged = base.toHashSet()
+            if (next.all { it in unchanged }) return false
+            val before = base.mapNotNull(::permission).toMap()
+            return next.any { raw ->
+                if (raw in unchanged) return@any false
+                val (id, rank) = permission(raw) ?: return@any true
+                rank > (before[id] ?: -1)
+            }
+        }
 
         private fun offlineError(): HostRpcException = HostRpcException(
             "offline",

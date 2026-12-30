@@ -13,7 +13,10 @@ import {
   type GitMenuPushKind,
   type GitMenuState,
 } from '@shared/git-menu'
-import { activeDiffStepper, subscribeDiffStepper } from '@renderer/features/files/diff-stepper'
+import {
+  activeDiffStepper,
+  subscribeDiffStepper,
+} from '@renderer/features/files/diff-stepper-registry'
 import { focusedPane } from '@renderer/features/split/layout'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
@@ -35,13 +38,16 @@ import {
   resolveActiveRepository,
   sameRepoPath,
 } from '@renderer/stores/project-repos'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { paneProjectPath, panelOf, sessionsShown, useViewStore } from '@renderer/stores/view'
 import { openGitPane } from './pane/open-pane'
 import { branchName } from './popover-keys'
 import { pushNow, runStep } from './steps'
-import { planSync } from './sync'
+import { planSync } from './sync-plan'
+import { hostSupportsGit } from './sync'
 
 export interface FrontGitTarget {
   /** Active repository root (or non-repo folder) whose status lives in `useGitStore.status`. */
@@ -197,7 +203,13 @@ export function computeGitMenuSnapshot(options?: { ignoreSearch?: boolean }): Gi
 
   if (!status.repo) {
     const gitFound = tools?.git.found ?? true
-    const init = !target.scratch && !status.stale && gitFound && !target.hasSubRepos && !busy
+    const init =
+      !target.scratch &&
+      !status.stale &&
+      gitFound &&
+      !target.hasSubRepos &&
+      !busy &&
+      hostSupportsGit(target.repoRoot)
     return {
       state: { ...DISABLED_GIT_MENU_STATE, init },
       target,
@@ -330,6 +342,8 @@ function subscribeGitMenuSources(onChange: () => void): () => void {
     useSessionsStore.subscribe(onChange),
     useProjectsStore.subscribe(onChange),
     useGitStore.subscribe(onChange),
+    useHostsStore.subscribe(onChange),
+    useWebHostStore.subscribe(onChange),
     useCommitActionStore.subscribe(onChange),
     subscribeDiffStepper(onChange),
   ]

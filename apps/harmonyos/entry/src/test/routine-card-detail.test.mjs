@@ -803,7 +803,11 @@ test('the run button fades from the same desk RGB, replacing any existing alpha'
   for (const desk of ['#F6F6F7', '#A0112233']) {
     page.palette = { ...page.palette, desk };
     const fade = all(page, 'Column').find(row => row.linearGradient);
-    assert.deepEqual(fade.linearGradient[0].colors, [['#00' + desk.slice(-6), 0], [desk, 1]]);
+    const colors = fade.linearGradient[0].colors;
+    assert.deepEqual(colors[0], ['#00' + desk.slice(-6), 0]);
+    assert.equal(colors[1][0], desk);
+    assert.ok(colors[1][1] > 0 && colors[1][1] < 0.5);
+    assert.deepEqual(colors[2], [desk, 1]);
   }
 });
 
@@ -1375,7 +1379,7 @@ test('detail repair writes account identity for real NewSessionPage and delegate
     await store.refreshHostAgents('h1');
     if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
     Object.assign(store, {
-      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
       restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
     });
 
@@ -1408,4 +1412,73 @@ test('detail repair writes account identity for real NewSessionPage and delegate
     if (mode === 'loggedIn') assert.equal(created[1].agentId, 'codex');
     assert.equal(created[1].projectPath, '/work/app');
   }
+});
+
+test('standalone preset shows preset name and red warning, clears on any level including same level, keeps web, and rejects stale or un-cleared receipts', async t => {
+  // 1. Standalone full-access routine: Settings shows Full access + red warning without "Anything else needs your approval".
+  const first = await detail(t, {
+    row: { botId: undefined, scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+  });
+  first.page.settings = true;
+  const settingsText = textOn(first.page);
+  assert.match(settingsText, /Full access/);
+  assert.match(settingsText, /Scheduled runs and Run now can use Full access/);
+  assert.match(settingsText, /A run stops at its time limit/);
+  assert.doesNotMatch(settingsText, /Anything else needs your approval/);
+
+  // Keeping the preset row dismisses without sending routines.update.
+  first.level('preset');
+  await tick();
+  assert.deepEqual(first.writes, []);
+
+  // Toggling web does NOT clear permissionMode.
+  first.page.changeWeb(first.page.grantRevision, true);
+  await tick();
+  assert.deepEqual(first.writes, [{ scope: { level: 'commands', web: true } }]);
+  assert.equal('permissionMode' in first.writes[0], false);
+
+  // Picking the SAME scope level ('commands') still sends permissionMode: null.
+  first.level('commands');
+  await tick();
+  assert.deepEqual(first.writes[1], { scope: { level: 'commands', web: true }, permissionMode: null });
+
+  // Once cleared (no preset), picking a new level omits permissionMode completely.
+  first.page.routineListChanged();
+  first.level('read');
+  await tick();
+  assert.deepEqual(first.writes[2], { scope: { level: 'read', web: true } });
+  assert.equal('permissionMode' in first.writes[2], false);
+
+  // 2. Stale preset changed remotely while the level sheet is open is rejected.
+  for (const remoteMode of ['auto', undefined]) {
+    const stale = await detail(t, {
+      row: { botId: undefined, scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+    });
+    stale.edit('level');
+    await stale.refresh({ permissionMode: remoteMode }, false);
+    stale.page.applyLevel('read');
+    await tick();
+    assert.deepEqual(stale.writes, []);
+    assert.equal(stale.page.errorText, words.yuyuRoutineText('en').routineChangedReconfirm);
+  }
+
+  // 3. Receipt still carrying permissionMode after requesting a clear triggers reviewChanges.
+  const stuck = await detail(t, {
+    row: { botId: undefined, scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+    save: async () => ({ permissionMode: 'full-access' }),
+  });
+  stuck.level('read');
+  await tick();
+  assert.equal(stuck.writes.length, 1);
+  assert.equal(stuck.writes[0].permissionMode, null);
+  assert.equal(stuck.page.errorText, words.yuyuRoutineText('en').routineChangedReconfirm);
+
+  // 4. Bot routines ignore permissionMode completely and never send permissionMode: null.
+  const botCase = await detail(t, {
+    row: { botId: 'bot', scope: { level: 'commands', web: false }, permissionMode: 'full-access' },
+  });
+  botCase.level('read');
+  await tick();
+  assert.deepEqual(botCase.writes, [{ scope: { level: 'read', web: false }, botFullAccess: false }]);
+  assert.equal('permissionMode' in botCase.writes[0], false);
 });

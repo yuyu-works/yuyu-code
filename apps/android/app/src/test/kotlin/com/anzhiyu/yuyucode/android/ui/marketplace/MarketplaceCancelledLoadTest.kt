@@ -2,22 +2,31 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
+import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
+import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 /** Leaving Marketplace while it loads stores nothing, so the next visit loads it. */
@@ -61,6 +70,346 @@ class MarketplaceCancelledLoadTest {
             pausedMethod = null
             holder.loadAll(host, refreshRemote = false) {}
             assertTrue(holder.state.value.hasLoadedOnce, method)
+        }
+    }
+
+    private val firstSkill = """{"id":"one","name":"Demo","source":"catalog"}"""
+    private val secondSkill = """{"id":"two","name":"Demo copy","source":"catalog"}"""
+    private val oneInstalled = """{"marketplace":{"skills":[$firstSkill]}}"""
+    private val bothInstalled = """{"marketplace":{"skills":[$firstSkill,$secondSkill]}}"""
+
+    private suspend fun MarketplaceStateHolder.refresh(
+        routes: MarketRouteCache,
+        full: Boolean,
+        afterRead: suspend () -> Unit,
+    ) {
+        if (full) loadAll(host, refreshRemote = true, routes = routes, refreshThemes = afterRead)
+        else loadInstalled(host, routes, afterRead)
+    }
+
+    @Test
+    fun `overlapping refreshes publish both imports in order`() = runTest {
+        for ((firstFull, secondFull) in listOf(false to false, true to false, true to true)) {
+            val routes = MarketRouteCache()
+            val holder = MarketplaceStateHolder()
+            holder.keepFor(routes)
+            holder.markInstalledDirty()
+            val firstRead = CompletableDeferred<Unit>()
+            val finishFirst = CompletableDeferred<Unit>()
+            val secondRead = CompletableDeferred<Unit>()
+            val finishSecond = CompletableDeferred<Unit>()
+            channel.respondJson("settings.get", oneInstalled)
+            val first = launch {
+                holder.refresh(routes, firstFull) {
+                    firstRead.complete(Unit)
+                    finishFirst.await()
+                }
+            }
+            firstRead.await()
+            channel.respondJson("settings.get", bothInstalled)
+            val second = launch(start = CoroutineStart.UNDISPATCHED) {
+                holder.refresh(routes, secondFull) {
+                    secondRead.complete(Unit)
+                    finishSecond.await()
+                }
+            }
+            assertFalse(secondRead.isCompleted)
+            finishFirst.complete(Unit)
+            first.join()
+            secondRead.await()
+            assertEquals("one", holder.state.value.settings.skills.single().id)
+            finishSecond.complete(Unit)
+            second.join()
+            val after = holder.state.value
+            assertEquals(setOf("one", "two"), after.settings.skills.map { it.id }.toSet())
+            assertFalse(after.installedDirty)
+        }
+    }
+
+    @Test
+    fun `a skill installed while the next refresh waits stays visible throughout`() = runTest {
+        val routes = MarketRouteCache()
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        channel.respondJson("settings.get", oneInstalled)
+        val finishFirst = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, routes) { finishFirst.await() }
+        }
+        val finishSecond = CompletableDeferred<Unit>()
+        val second = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadAll(host, refreshRemote = true, routes = routes) { finishSecond.await() }
+        }
+        assertTrue(holder.state.value.refreshing)
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.update", bothInstalled)
+        val (settings, saved) = MarketSkillInstall(host.client).install(SkillSource.Catalog("two")) { true }
+        holder.updateFor(routes) { it.copy(settings = settings, error = "New notice") }
+        channel.respondJson("settings.get", bothInstalled)
+        finishFirst.complete(Unit)
+        first.join()
+        assertEquals(saved, holder.state.value.settings.skills.single { it.id == saved.id })
+        finishSecond.complete(Unit)
+        second.join()
+        assertEquals(saved, holder.state.value.settings.skills.single { it.id == saved.id })
+        assertEquals("New notice", holder.state.value.error)
+    }
+
+    @Test
+    fun `cancelling a refresh releases the waiting refresh`() = runTest {
+        val routes = MarketRouteCache()
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        channel.respondJson("settings.get", oneInstalled)
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, routes) { awaitCancellation() }
+        }
+        channel.respondJson("settings.get", bothInstalled)
+        val second = launch(start = CoroutineStart.UNDISPATCHED) { holder.loadInstalled(host, routes) {} }
+        assertFalse(second.isCompleted)
+        first.cancelAndJoin()
+        withTimeout(1_000) { second.join() }
+        assertEquals(2, holder.state.value.settings.skills.size)
+    }
+
+    @Test
+    fun `a new route can finish while the previous route is still refreshing`() = runTest {
+        val old = MarketRouteCache()
+        val current = MarketRouteCache()
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(old)
+        channel.respondJson("settings.get", oneInstalled)
+        val finishOld = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, old) { finishOld.await() }
+        }
+        var waitingRefreshRan = false
+        val waiting = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, old) { waitingRefreshRan = true }
+        }
+        holder.keepFor(current)
+        channel.respondJson("settings.get", bothInstalled)
+        withTimeout(1_000) { holder.loadInstalled(host, current) {} }
+        assertTrue(first.isActive)
+        assertEquals(2, holder.state.value.settings.skills.size)
+        finishOld.complete(Unit)
+        first.join()
+        waiting.join()
+        assertFalse(waitingRefreshRan)
+        assertEquals(2, holder.state.value.settings.skills.size)
+    }
+
+    @Test
+    fun `leaving during a skill download finishes registration without touching the closed page`() = runTest {
+        val routes = host.state.value.marketRoutes
+        for (fromDetail in listOf(false, true)) {
+            val holder = MarketplaceStateHolder()
+            holder.keepFor(routes)
+            val download = CompletableDeferred<Unit>()
+            channel.handle("market.addSkill") {
+                download.await()
+                Json.parseToJsonElement(secondSkill)
+            }.respondJson("settings.get", oneInstalled).respondJson("settings.update", bothInstalled)
+            var showedNotice = false
+            val page = launch(start = CoroutineStart.UNDISPATCHED) {
+                holder.installPageSkill(host, routes, SkillSource.Catalog("two"), "skill:two", fromDetail) { true }
+                    ?.onSuccess { showedNotice = true }
+            }
+            assertTrue("skill:two" in holder.state.value.installingKeys)
+            page.cancel()
+            download.complete(Unit)
+            page.join()
+
+            assertFalse(showedNotice)
+            assertNull(holder.state.value.error)
+            holder.onEnter(MarketTabKind.Discover, initialFilter = null, isReturningFromChild = true)
+            assertEquals(listOf("one", "two"), holder.state.value.settings.skills.map { it.id })
+            assertTrue(holder.state.value.installingKeys.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a failed registration after leaving is visible on return and the card can retry`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        val reply = CompletableDeferred<Unit>()
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", oneInstalled)
+            .handle("settings.update") {
+                reply.await()
+                error("Registration rejected")
+            }
+        suspend fun install() = holder.installPageSkill(host, routes, SkillSource.Catalog("two"), "skill:two") { true }
+        val page = launch(start = CoroutineStart.UNDISPATCHED) { install() }
+        page.cancel()
+        reply.complete(Unit)
+        page.join()
+
+        holder.onEnter(MarketTabKind.Discover, initialFilter = null, isReturningFromChild = false)
+        assertEquals(skillInstallError(SkillSaveFailed()), holder.state.value.error)
+        assertTrue(holder.state.value.installingKeys.isEmpty())
+        channel.respondJson("settings.update", bothInstalled)
+        assertTrue(install()?.isSuccess == true)
+        assertNull(holder.state.value.error)
+        assertTrue(holder.state.value.installingKeys.isEmpty())
+    }
+
+    @Test
+    fun `only a successful reinstall publishes a new result even with equal settings`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        val key = "skill:two"
+        suspend fun install() = holder.installPageSkill(host, routes, SkillSource.Catalog("two"), key, fromDetail = true) { true }
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", bothInstalled)
+        assertTrue(install()?.isSuccess == true)
+        val cached = holder.state.value
+        assertTrue(cached.installedDirty)
+        assertTrue(cached.settings.skills.any { it.id == "two" })
+        val previous = checkNotNull(cached.lastSkillInstall)
+
+        channel.fail("market.addSkill", "download_failed")
+        assertTrue(install()?.isFailure == true)
+        assertSame(previous, holder.state.value.lastSkillInstall)
+
+        channel.respondJson("market.addSkill", secondSkill)
+        assertTrue(install()?.isSuccess == true)
+        val installed = checkNotNull(holder.state.value.lastSkillInstall)
+        assertNotSame(previous, installed)
+        assertEquals(key, installed.cardKey)
+        assertEquals(cached.settings, installed.settings)
+
+        holder.keepFor(MarketRouteCache())
+        assertNull(holder.state.value.lastSkillInstall)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a stalled skill install times out ten minutes after it starts and can retry`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        val key = "skill:two"
+        suspend fun install() = holder.installPageSkill(host, routes, SkillSource.Catalog("two"), key) { true }
+        val stalled = CompletableDeferred<Nothing>()
+        channel.handle("market.addSkill") { stalled.await() }
+        val page = launch(start = CoroutineStart.UNDISPATCHED) { install() }
+        page.cancel()
+        try {
+            testScheduler.advanceTimeBy(599_999L)
+            assertTrue(key in holder.state.value.installingKeys)
+            testScheduler.advanceTimeBy(1L)
+            testScheduler.runCurrent()
+            assertTrue(page.isCompleted)
+        } finally {
+            stalled.cancel()
+        }
+        assertFalse(key in holder.state.value.installingKeys)
+        assertEquals(
+            YuyuStrings.t("Could not install skill") + " · " + YuyuStrings.t("Try again"),
+            holder.state.value.error,
+        )
+
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", bothInstalled)
+        assertTrue(install()?.isSuccess == true)
+        assertNull(holder.state.value.error)
+    }
+
+    @Test
+    fun `a detail install keeps the card busy and owns its marker after leaving`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        val source = SkillSource.Yuyu("two")
+        val key = discoverEntryKey("community", "two")
+        val download = CompletableDeferred<Unit>()
+        channel.handle("market.addSkill") {
+            download.await()
+            Json.parseToJsonElement(secondSkill)
+        }.respondJson("settings.get", oneInstalled).respondJson("settings.update", bothInstalled)
+        val detail = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.installPageSkill(host, routes, source, key, fromDetail = true) { true }
+        }
+        detail.cancel()
+        var repeated = false
+        channel.handle("market.addSkill") {
+            repeated = true
+            Json.parseToJsonElement(secondSkill)
+        }
+        try {
+            assertTrue("community:two" in holder.state.value.installingKeys)
+            assertNull(holder.installPageSkill(host, routes, source, "community:two") { true })
+            assertFalse(repeated)
+            assertTrue(key in holder.state.value.installingKeys)
+            assertNull(holder.state.value.error)
+        } finally {
+            download.complete(Unit)
+        }
+        detail.join()
+        assertFalse(key in holder.state.value.installingKeys)
+        assertTrue(holder.state.value.installedDirty)
+    }
+
+    @Test
+    fun `switching computers during a skill download stops registration without a failure`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        var selected = true
+        var registered = false
+        channel.handle("market.addSkill") {
+            selected = false
+            Json.parseToJsonElement(secondSkill)
+        }.respondJson("settings.get", oneInstalled).handle("settings.update") {
+            registered = true
+            Json.parseToJsonElement(bothInstalled)
+        }
+        launch {
+            holder.installPageSkill(host, routes, SkillSource.Catalog("two"), "skill:two") { selected }
+        }.join()
+        assertFalse(selected)
+        assertFalse(registered)
+        assertNull(holder.state.value.error)
+        assertTrue(holder.state.value.installingKeys.isEmpty())
+    }
+
+    @Test
+    fun `a late refresh keeps the installed skill by id and the newer notice`() = runTest {
+        for (full in listOf(false, true)) {
+            val holder = MarketplaceStateHolder()
+            holder.markInstalledDirty()
+            val read = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            channel.respondJson("settings.get", """{"marketplace":{"skills":[]}}""")
+            val load = launch {
+                val pause: suspend () -> Unit = {
+                    read.complete(Unit)
+                    resume.await()
+                }
+                if (full) holder.loadAll(host, refreshRemote = true, refreshThemes = pause)
+                else holder.loadInstalled(host, refreshThemes = pause)
+            }
+            read.await()
+            val row = """{"id":"saved","name":"Demo","source":"catalog"}"""
+            channel.respondJson("market.addSkill", row)
+                .respondJson("settings.update", """{"marketplace":{"skills":[$row]}}""")
+            val (settings, added) = MarketSkillInstall(host.client).install(SkillSource.Catalog("demo")) { true }
+            holder.update { it.copy(settings = settings, error = "New notice") }
+            resume.complete(Unit)
+            load.join()
+
+            val after = holder.state.value
+            assertEquals(added, after.settings.skills.single { it.id == added.id })
+            assertEquals("New notice", after.error)
+            assertTrue(after.installedDirty)
+        }
+    }
+
+    @Test
+    fun `an uninterrupted refresh publishes the host settings and clears the dirty flag`() = runTest {
+        channel.respondJson("settings.get", """{"marketplace":{"skills":[{"id":"saved","name":"Demo"}]}}""")
+        for (full in listOf(false, true)) {
+            val holder = MarketplaceStateHolder()
+            holder.markInstalledDirty()
+            if (full) holder.loadAll(host, refreshRemote = true) {} else holder.loadInstalled(host) {}
+            assertEquals("saved", holder.state.value.settings.skills.single().id)
+            assertFalse(holder.state.value.installedDirty)
         }
     }
 

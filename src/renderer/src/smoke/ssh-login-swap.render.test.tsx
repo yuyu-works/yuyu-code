@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import { sshLoginUsage, type ManagedSshServer, type SshCredentialMeta } from '@shared/ssh-vault'
 import { SshEditDialog } from '@renderer/features/settings/ssh-servers/ssh-edit-dialog'
+import { SavedLoginMenu } from '@renderer/features/settings/ssh-servers/ssh-login-fields'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 
@@ -27,6 +28,29 @@ const server: ManagedSshServer = {
 }
 
 afterEach(cleanup)
+
+it('shows a failed saved login deletion in the menu and clears it on retry', async () => {
+  await applyLanguage('en')
+  const onDelete = vi
+    .fn<(id: string) => Promise<void>>()
+    .mockRejectedValueOnce(new Error('Secret write failed, password=private'))
+    .mockResolvedValueOnce(undefined)
+  const onPick = vi.fn()
+  render(
+    <SavedLoginMenu options={[{ cred: login, users: [] }]} onDelete={onDelete} onPick={onPick} />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Use a saved one' }))
+  const remove = await screen.findByRole('button', { name: 'Delete Build login' })
+  fireEvent.click(remove)
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toContain('Couldn’t delete this login')
+  expect(alert.textContent).toContain('Secret write failed')
+  expect(alert.textContent).not.toContain('private')
+  fireEvent.click(remove)
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+  expect(onDelete.mock.calls).toEqual([[login.id], [login.id]])
+  expect(onPick).not.toHaveBeenCalled()
+})
 
 async function edit(original: SshCredentialMeta) {
   await applyLanguage('en')

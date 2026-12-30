@@ -2,6 +2,7 @@
 // the user, and what a dropped event stream leaves to catch up on. The server here is scripted,
 // and sends the events OpenCode 2.3.2 sent for the same work.
 
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import type { Platform } from '@shared/platform'
@@ -303,6 +304,37 @@ describe('starting', () => {
     await expect(skipped.initialize('0.0.0', preAborted.signal)).rejects.toThrow('already aborted')
     expect(start).not.toHaveBeenCalled()
     expect(skipped.isClosed).toBe(true)
+  })
+
+  it('keeps the server when server.connected is queued at the stream startup deadline', async () => {
+    const listening = Promise.withResolvers<(event: ServerEvent) => void>()
+    const stop = vi.fn()
+    const api: ServerApi = {
+      request: async () => undefined as never,
+      events: (onEvent, signal) =>
+        new Promise<void>((resolve) => {
+          listening.resolve(onEvent)
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        }),
+    }
+    const connection = new OpenCodeConnection(
+      { hooks: {} } as unknown as HostedContext,
+      async () => ({ api, version: '2.3.2', exited: new Promise(() => {}), stop }),
+    )
+    open.push(connection)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const starting = connection.initialize('0.0.0').catch((error: unknown) => error)
+      const send = await listening.promise
+      const input = nextTurn().then(() => send({ type: 'server.connected', data: {} }))
+      vi.advanceTimersByTime(30_000)
+      await input
+      expect(stop).not.toHaveBeenCalled()
+      expect(await starting).toMatchObject({ version: '2.3.2' })
+      expect(connection.isClosed).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('rejects initialize on stream startup timeout and stops the hung server', async () => {

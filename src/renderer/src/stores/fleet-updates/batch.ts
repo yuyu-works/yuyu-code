@@ -103,7 +103,7 @@ export function stopErrorApplies(
 
 /** An unscoped cancel can reach the host after another download has taken over. */
 function scopedStopId(node: FleetNodeSnapshot, requestId: string | null): string | undefined {
-  if (requestId && node.hostInfo?.remoteCancelByRequest !== false) return requestId
+  if (requestId && node.hostInfo?.remoteCancelByRequest === true) return requestId
   toast(i18n.t('updates:fleet.batchStopUnavailable', { host: node.name }), undefined, {
     tone: 'warning',
   })

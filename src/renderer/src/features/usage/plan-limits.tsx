@@ -3,8 +3,10 @@
 import {
   Fragment,
   useCallback,
+  useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -120,11 +122,14 @@ const CARD_DRAG_SENSORS = [
 const canSpendReset = (resets: UsageCard['resets']): boolean =>
   Boolean(resets?.each?.length) && (resets!.error === null || resets!.error === 'failed')
 
+const GOOGLE_VERIFY_FALLBACK_URL = 'https://myaccount.google.com/security'
+
 interface CardFailureSummary {
   kind: QuotaReadErrorKind | null
   summary: string
   title: string | null
   verifyUrl: string | null
+  verifyFallback: boolean
   learnMoreUrl: string | null
 }
 
@@ -139,6 +144,7 @@ function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureS
       summary: t('limits.failedNote'),
       title: null,
       verifyUrl: null,
+      verifyFallback: false,
       learnMoreUrl: null,
     }
   }
@@ -161,11 +167,21 @@ function formatCardFailure(card: UsageCard, t: TFunction<'usage'>): CardFailureS
         : t('limits.failedNote')
       break
   }
+  const isAntigravity = card.harnessId === 'antigravity'
+  const verifyUrl =
+    classified.kind === 'verify-account'
+      ? (classified.verifyUrl ?? (isAntigravity ? GOOGLE_VERIFY_FALLBACK_URL : null))
+      : null
+  const verifyFallback =
+    classified.kind === 'verify-account' &&
+    isAntigravity &&
+    verifyUrl === GOOGLE_VERIFY_FALLBACK_URL
   return {
     kind: classified.kind,
     summary,
     title: classified.detail,
-    verifyUrl: classified.verifyUrl,
+    verifyUrl,
+    verifyFallback,
     learnMoreUrl: classified.learnMoreUrl,
   }
 }
@@ -478,10 +494,10 @@ function AccountRing({
   onRead: () => void
 }) {
   const { t } = useTranslation('usage')
-  const { card, windows } = model
+  const { card, main } = model
   const blocked =
     model.attention === 'stopped' || model.attention === 'login' ? model.attention : null
-  const circles = useMemo(() => accountCircles(windows), [windows])
+  const circles = useMemo(() => accountCircles(main), [main])
   return (
     <span
       className="k-u-ring"
@@ -735,13 +751,53 @@ function SortTrigger({
 }
 
 /** Quota view body: empty state card, or 2-column grid of bar account cards + bottom info line. */
-export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+export function QuotaView({
+  quota,
+  away,
+  scrollRoot,
+}: {
+  quota: PlanQuotaState
+  away: boolean
+  scrollRoot?: RefObject<HTMLDivElement | null>
+}) {
   const { t } = useTranslation('usage')
   const locale = currentLocale()
   const [draggedCards, setDraggedCards] = useState<QuotaCardModel[] | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const sortHintId = useId()
+  const cardsContainerRef = useRef<HTMLDivElement>(null)
   const shown = draggedCards ?? quota.cards
+  const shownKeySig = shown.map((c) => c.key).join('\0')
+  const reportVisible = quota.setVisibleKeys
+
+  useEffect(() => {
+    const container = cardsContainerRef.current
+    if (!container || !reportVisible || typeof IntersectionObserver === 'undefined') return
+    const visible = new Set<string>()
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false
+        for (const entry of entries) {
+          const key = (entry.target as HTMLElement).dataset.quotaCard
+          if (!key) continue
+          if (entry.isIntersecting) {
+            if (!visible.has(key)) {
+              visible.add(key)
+              changed = true
+            }
+          } else if (visible.delete(key)) {
+            changed = true
+          }
+        }
+        if (changed) reportVisible(new Set(visible))
+      },
+      { root: scrollRoot?.current ?? null, threshold: 0 },
+    )
+    for (const el of container.querySelectorAll<HTMLElement>('[data-quota-card]')) {
+      observer.observe(el)
+    }
+    return () => observer.disconnect()
+  }, [reportVisible, scrollRoot, shownKeySig])
   const sortable = !away && quota.sort === 'custom' && shown.length > 1
 
   const handleMove = useCallback(
@@ -863,7 +919,7 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
   )
 
   return (
-    <div className="k-u-qview">
+    <div ref={cardsContainerRef} className="k-u-qview">
       {sortable && (
         <span id={sortHintId} className="sr-only">
           {t(SUBSCRIPTION_ACCOUNTS ? 'subscription.customHint' : 'quota.reorderHint')}
@@ -1330,6 +1386,7 @@ function QuotaAccountCard({
         {dialog}
         <article
           ref={sortable ? sortableRef : undefined}
+          data-quota-card={card.key}
           className="k-plan-row"
           tabIndex={0}
           aria-label={cardLabel}
@@ -1485,6 +1542,7 @@ function QuotaAccountCard({
         <article
           ref={sortable ? sortableRef : undefined}
           data-kettu-slot="card"
+          data-quota-card={card.key}
           tabIndex={0}
           aria-label={cardLabel}
           aria-describedby={sortHintId}
@@ -1653,6 +1711,16 @@ function failureHelp(
           <a href={failure.verifyUrl} target="_blank" rel="noreferrer" className="k-u-qfoot__link">
             {t('quota.failure.verifyAction')}
           </a>
+          {failure.verifyFallback && (
+            <>
+              {' · '}
+              <Trans
+                t={t}
+                i18nKey="quota.failure.verifyFallbackHint"
+                components={{ code: <code className="k-code" /> }}
+              />
+            </>
+          )}
           {SUBSCRIPTION_ACCOUNTS && failure.learnMoreUrl && (
             <>
               {' '}

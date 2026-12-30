@@ -471,6 +471,7 @@ export class RemoteServer {
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
   readonly expiryEvents = new ExpiryEvents(this.sessions)
+  private readonly renames = new Set<Promise<PairedDevice | null>>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -489,6 +490,7 @@ export class RemoteServer {
   private directAddresses: DirectAddress[] = []
   private terminalAllowed: boolean
   private stopped = false
+  private stopping: Promise<void> | null = null
   private sweeper: ReturnType<typeof setInterval> | null = null
   private prober: ReturnType<typeof setInterval> | null = null
   private timedTimer: ReturnType<typeof setTimeout> | null = null
@@ -565,10 +567,7 @@ export class RemoteServer {
     return this.options.peers?.() ?? null
   }
 
-  /**
-   * The host signed in to another account, or out: devices last seen with another account than
-   * the new one are turned away, their sessions closed, and the next welcomes carry it.
-   */
+  /** Close sessions tied to another account and refresh what devices see on their next welcome. */
   accountChanged(): void {
     this.expiryEvents.accountChanged()
     this.resetRdRelay()
@@ -764,19 +763,18 @@ export class RemoteServer {
     return 'closing'
   }
 
+  /** A resumed session would reuse the agent port and its old pairing identity. */
+  refreshDevicePorts(id: string): void {
+    for (const peer of [...this.connections, ...this.sessions]) {
+      if (peer.device?.id === id) void peer.close('unavailable')
+    }
+  }
+
   /** Tells a device why and ends all it has open here: sessions, standbys and data lanes. */
   private closeDevice(id: string, reason: ClosingReason): Promise<void>[] {
-    return [
-      ...[...this.connections]
-        .filter((connection) => connection.device?.id === id)
-        .map((connection) => connection.close(reason)),
-      ...[...this.sessions]
-        .filter((session) => session.device.id === id)
-        .map((session) => session.close(reason)),
-      ...[...this.dataLanes]
-        .filter((lane) => lane.device.id === id)
-        .map((lane) => lane.close(reason)),
-    ]
+    return [...this.connections, ...this.sessions, ...this.dataLanes]
+      .filter((peer) => peer.device?.id === id)
+      .map((peer) => peer.close(reason))
   }
 
   /**
@@ -849,11 +847,15 @@ export class RemoteServer {
     return removed
   }
 
-  /**
-   * Renames a device and tells its open sessions; null when there is no such device or nothing
-   * of the name is left once it is cleaned up.
-   */
-  async renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+  /** Tell open sessions of a rename. A missing device or empty normalized name yields null. */
+  renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+    if (this.stopped) return Promise.resolve(null)
+    const rename = this.rename(id, name, by)
+    this.renames.add(rename)
+    return rename.finally(() => this.renames.delete(rename))
+  }
+
+  private async rename(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
     const kept = normalizeDeviceName(name)
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
@@ -883,11 +885,7 @@ export class RemoteServer {
     return Promise.all([...this.sessions].map((session) => session.flush())).then(() => {})
   }
 
-  /**
-   * The host is about to move to another relay, or to none: every device connected hears it.
-   * Settles once the devices reached through the relay have everything sent them so far, so the
-   * host can leave it then.
-   */
+  /** Notify every device of the move and flush relayed sessions before leaving the old relay. */
   relayMoved(relay: HostRelay | null): Promise<void> {
     const flushed: Promise<void>[] = []
     for (const session of this.sessions) {
@@ -949,25 +947,27 @@ export class RemoteServer {
   }
 
   /** Tells every device why, ends every connection and writes the devices' last connections. */
-  async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
+  stop(reason: 'remote_off' | 'stopping'): Promise<void> {
+    return (this.stopping ??= this.finishStop(reason))
+  }
+
+  private async finishStop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
-    this.resetRdRelay(undefined, `by this computer (${reason})`)
-    if (this.refusedTimer) clearTimeout(this.refusedTimer)
-    this.refusedTimer = null
-    if (this.sweeper) clearInterval(this.sweeper)
-    this.sweeper = null
-    if (this.prober) clearInterval(this.prober)
-    this.prober = null
-    if (this.timedTimer) clearTimeout(this.timedTimer)
-    this.timedTimer = null
-    this.options.pairing.stop()
-    this.options.discovery?.stop()
-    await Promise.all([
-      ...[...this.connections].map((connection) => connection.close(reason)),
-      ...[...this.sessions].map((session) => session.close(reason)),
-      ...[...this.dataLanes].map((lane) => lane.close(reason)),
-    ])
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    try {
+      await this.options.activity.flushAfter(async () => {
+        this.resetRdRelay(undefined, `by this computer (${reason})`)
+        for (const t of [this.refusedTimer, this.timedTimer]) if (t) clearTimeout(t)
+        for (const t of [this.sweeper, this.prober]) if (t) clearInterval(t)
+        this.refusedTimer = this.timedTimer = this.sweeper = this.prober = null
+        this.options.pairing.stop()
+        this.options.discovery?.stop()
+        const peers = [...this.connections, ...this.sessions, ...this.dataLanes]
+        await Promise.all(peers.map((peer) => peer.close(reason)))
+      }, this.renames)
+    } finally {
+      await Promise.allSettled(this.renames)
+      await Promise.all([this.options.devices.flush(), this.options.activity.release()])
+    }
   }
 
   note(id: string, event: NewActivity): void {

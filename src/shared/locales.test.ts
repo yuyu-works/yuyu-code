@@ -556,6 +556,73 @@ describe('locale catalogs (en vs zh-CN)', () => {
     expect(issues).toEqual([])
   })
 
+  it('spaces the Bot prompt according to the name in Chinese', () => {
+    const t = createTestI18n('zh-CN', ['bots'])
+    expect(t('bots:page.placeholder', { name: '发布助手' })).toBe(
+      '给发布助手交代一件事，或问它手上的活…',
+    )
+    expect(t('bots:delivery.hint', { name: '发布助手' })).toBe(
+      '想以后都一样？跟发布助手说一句，或者写进 ROLE.md。',
+    )
+    expect(t('bots:page.placeholder', { name: 'Release Bot' })).toBe(
+      '给 Release Bot 交代一件事，或问它手上的活…',
+    )
+  })
+
+  it('names the same marketplace in Dynamic Island installation text and action labels', () => {
+    const t = createTestI18n('zh-CN', ['settings'])
+    expect(t('settings:notifications.island.status.notInstalled')).toBe(
+      '未安装，可前往市场 › 发现 › 插件安装',
+    )
+    expect(t('settings:notifications.island.installAria')).toBe('前往市场安装灵动岛')
+    expect(t('settings:notifications.island.openAria')).toBe('在市场中管理灵动岛')
+  })
+
+  it('uses the Chinese prompt cache term in the notification title', () => {
+    const t = createTestI18n('zh-CN', ['settings'])
+    expect(t('settings:general.promptCacheDropNotice.name')).toBe('提示词缓存命中下降提醒')
+  })
+
+  it('joins Chinese names to their surrounding words in accessible labels', () => {
+    const t = createTestI18n('zh-CN', ['sidebar', 'overview', 'bots'])
+    expect(t('sidebar:row.moreFor', { title: '本机' })).toBe('本机的更多操作')
+    expect(t('overview:inbox.reply.ariaLabel', { name: '运行登录页回归测试' })).toBe(
+      '回复运行登录页回归测试',
+    )
+    expect(t('bots:sidebar.newChatIn', { name: '发布助手' })).toBe('在发布助手中新建对话')
+    expect(t('bots:sidebar.newChatIn', { name: 'Release Bot' })).toBe('在 Release Bot 中新建对话')
+  })
+
+  it('keeps short step hints independent of the selected step name', () => {
+    const zh = createTestI18n('zh-CN', ['yuyu'])
+    const en = createTestI18n('en', ['yuyu'])
+    expect(zh('yuyu:overview.detail.stepNoteShort')).toBe('补充说明…')
+    expect(en('yuyu:overview.detail.stepNoteShort')).toBe('Add a note…')
+    expect(zh('yuyu:overview.detail.stepRetriggerShort')).toBe('补充重跑要求…')
+    expect(en('yuyu:overview.detail.stepRetriggerShort')).toBe('Add instructions…')
+  })
+
+  it('distinguishes the workflow computer from the step computer', () => {
+    const zh = createTestI18n('zh-CN', ['yuyu'])
+    const en = createTestI18n('en', ['yuyu'])
+    expect(zh('yuyu:overview.detail.propWorkflowHost')).toBe('工作流所在电脑')
+    expect(en('yuyu:overview.detail.propWorkflowHost')).toBe('Workflow computer')
+    expect(zh('yuyu:overview.detail.propStepHost')).toBe('步骤所在电脑')
+    expect(en('yuyu:overview.detail.propStepHost')).toBe('Step computer')
+  })
+
+  it('uses the localized notice count in the overview archive toast', () => {
+    const enT = createTestI18n('en', ['overview'])
+    const zhT = createTestI18n('zh-CN', ['overview'])
+    const archived = (count: number) => enT('overview:overview.toast.archiveDone', { count })
+    expect(archived(0)).toBe('Archived 0 notices.')
+    expect(archived(1)).toBe('Archived 1 notice.')
+    expect(archived(2)).toBe('Archived 2 notices.')
+    for (const count of [0, 1, 2]) {
+      expect(zhT('overview:overview.toast.archiveDone', { count })).toBe(`已归档 ${count} 条通知。`)
+    }
+  })
+
   it('localizes DevEco, workflow pace, Claude auto, and fixed plural keys in zh-CN', () => {
     const testNamespaces = ['common', 'host', 'marketplace', 'session', 'settings', 'sidebar']
     const enT = createTestI18n('en', testNamespaces)

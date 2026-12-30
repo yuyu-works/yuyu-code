@@ -37,6 +37,11 @@ import { receiveBotGroups } from '@renderer/stores/bot-groups'
 import { forgetHostBotCommands } from '@renderer/stores/bot-commands'
 import { forgetHostCommandRefs } from '@renderer/stores/command-refs'
 import { clearHostFileClipboard } from '@renderer/stores/files'
+import {
+  flushHostGenUiDrafts,
+  forgetHostGenUiDrafts,
+  markHostGenUiDraftsOffline,
+} from '@renderer/stores/genui-drafts'
 import { forgetHostGit } from '@renderer/stores/git'
 import {
   applyHostSessionsSnapshot,
@@ -44,7 +49,7 @@ import {
   fetchHostSessions,
   forgetArchivedHost,
 } from '@renderer/stores/archived-sessions'
-import { useHostsStore } from '@renderer/stores/hosts'
+import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-tabs'
 import {
@@ -174,6 +179,7 @@ function forget(hostId: string): void {
   receiveBotGroups(hostId, undefined)
   forgetHostBotPrepared(hostId)
   forgetHostGit(hostId)
+  forgetHostGenUiDrafts(hostId)
   clearHostSessionBrowserTabs(hostId)
   clearHostFileClipboard(hostId)
   markHostsDirty([hostId])
@@ -649,10 +655,12 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
           },
           failed: () => notifyHostListsChanged(hostId),
         })
-        void reattachTerminals(hostId)
+        void reattachTerminals(hostId, { allowSync: allowsTerminal(hostId) })
+        flushHostGenUiDrafts(hostId)
         break
       case 'closed':
         stopLists(hostId)
+        markHostGenUiDraftsOffline(hostId)
         invalidateHostAgents(hostId)
         openHosts.delete(hostId)
         notifyHostListsChanged(hostId)

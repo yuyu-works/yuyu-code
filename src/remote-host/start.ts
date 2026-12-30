@@ -104,8 +104,9 @@ import {
 } from '@shared/settings'
 import { isValidForwardPort } from '@shared/remote/user-forwards'
 import type { LogFn } from '../agent-host/storage'
-import { ActivityLog } from './activity'
+import { ActivityLog, type PendingActivity } from './activity'
 import { HostClient } from './client'
+import { onNetworkChange } from './network-print'
 import { DataLaneRouter, type OpenDataStreamOptions } from './data-lane'
 import {
   bridgeRemoteDesktopDataLane,
@@ -405,8 +406,11 @@ export function startRemoteHost(
   let init: Init | null = null
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
+  let pendingActivity: PendingActivity = []
   let client: HostClient | null = null
   let clientDeviceId: string | null = null
+  let openingClient = false
+  let stopping = false
   let rtcFactory: RtcFactory | null = null
   let mediaPeers: MediaConnection['peers'] | null = null
   const peersReady = Promise.all([loadPeers(log), loadMediaPeers(log)]).then(([factory, media]) => {
@@ -448,6 +452,9 @@ export function startRemoteHost(
   let relayRegions: string[] | null = null
   let relayPreference = 'auto'
   let relayToken: string | null = null
+  const stopNetworkChanges = onNetworkChange(() => {
+    if (relayToken) send({ type: 'remote-host:network-changed' })
+  })
   let relayOnlyToken: string | null = null
   let nodeTokens: NodeTokens = {}
   let officialOnly = false
@@ -1023,6 +1030,8 @@ export function startRemoteHost(
       // What a run before was sent and nobody claimed.
       clearUploads(uploads),
     ])
+    activity.resume(pendingActivity)
+    pendingActivity = []
     const publicKey = Buffer.from(staticKey.publicKey).toString('base64')
     const relayKey = options.relayKey
       ? await importRelayKey(Buffer.from(options.relayKey, 'base64'))
@@ -1804,18 +1813,33 @@ export function startRemoteHost(
     current.direct.stop()
     current.loopback?.stop()
     await Promise.all([current.server.stop(reason), current.relayMoves])
+    pendingActivity = current.server.options.activity.pending
     notifyRelayNodes()
     return null
   }
 
+  async function openClient(): Promise<(() => void) | undefined> {
+    if (!init?.device || client || openingClient || stopping) return
+    openingClient = true
+    try {
+      return await connectOut(init.device)
+    } catch (error) {
+      log('error', `Cannot connect to other hosts: ${(error as Error).message}`)
+      if (!stopping && init.sshPort === undefined) send({ type: 'remote-host:hosts-read-failed' })
+    } finally {
+      openingClient = false
+    }
+  }
+
   async function connectOut(
     device: NonNullable<Init['device']>,
-  ): Promise<{ client: HostClient; deviceId: string; report(): void }> {
+  ): Promise<(() => void) | undefined> {
     const { userDataPath, appVersion } = init!
     await peersReady
     const key = await importKeyPair(Buffer.from(device.privateKey, 'base64'))
     const ownDeviceId = await deviceId(key.publicKey)
     const hosts = await HostStore.load(userDataPath, log)
+    if (stopping) return
     let ready = false
     const started: HostClient = new HostClient({
       key,
@@ -1851,15 +1875,7 @@ export function startRemoteHost(
           }
         : {}),
       changed: () => {
-        if (ready) {
-          const relayNodes = started.relayNodes()
-          lastRelayNodesKey = JSON.stringify(relayNodes)
-          send({
-            type: 'remote-host:hosts',
-            hosts: started.list(),
-            relayNodes,
-          })
-        }
+        if (ready) report()
       },
       pairing: (pairId, pairing) => send({ type: 'remote-host:host-pairing', pairId, pairing }),
       ...(init?.twoWay ? { twoWay } : {}),
@@ -1900,17 +1916,17 @@ export function startRemoteHost(
     })
     if (clientPaceMs > 0) started.setPace(clientPaceMs)
     started.start()
-    const report = (): void => {
+    client = started
+    clientDeviceId = ownDeviceId
+    if (live) live.server.options.host.deviceId = ownDeviceId
+    function report(): void {
+      if (stopping) return
       ready = true
       const relayNodes = started.relayNodes()
       lastRelayNodesKey = JSON.stringify(relayNodes)
-      send({
-        type: 'remote-host:hosts',
-        hosts: started.list(),
-        relayNodes,
-      })
+      send({ type: 'remote-host:hosts', hosts: started.list(), relayNodes })
     }
-    return { client: started, deviceId: ownDeviceId, report }
+    return report
   }
 
   async function begin(message: Init): Promise<void> {
@@ -1994,17 +2010,7 @@ export function startRemoteHost(
       if (regions && SPONSOR_NODES) rdRelay = new RdRelay(regions)
     }
     // Without its own key the app still serves devices, and the other way round.
-    let reportHosts: (() => void) | null = null
-    if (message.device) {
-      try {
-        const out = await connectOut(message.device)
-        client = out.client
-        clientDeviceId = out.deviceId
-        reportHosts = out.report
-      } catch (error) {
-        log('error', `Cannot connect to other hosts: ${(error as Error).message}`)
-      }
-    }
+    const reportHosts = await openClient()
     const { privateKey, plainTextKey, direct } = message
     const relayKey = typeof message.relay?.key === 'string' ? message.relay.key : undefined
     const started = privateKey ? serve({ privateKey, plainTextKey, direct, relayKey }) : null
@@ -2723,7 +2729,10 @@ export function startRemoteHost(
           communitySwitch.current?.resume()
           for (const active of ownSwitches.values()) active.switch.current?.resume()
         })
-        withRunning(() => (message.retry ? client?.retryOffline() : client?.resume()))
+        withRunning(async () => {
+          if (client) return message.retry ? client.retryOffline() : client.resume()
+          if (message.retry === true) (await openClient())?.()
+        })
         break
       case 'remote-host:rename-device': {
         const { requestId, id, name } = message
@@ -3137,6 +3146,8 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:shutdown': {
+        stopping = true
+        stopNetworkChanges()
         daemonEpoch = null
         for (const grant of grants.values()) grant.finish({ ok: false, reason: 'failed' })
         const reason = message.reason === 'remote_off' ? 'remote_off' : 'stopping'
@@ -3154,7 +3165,15 @@ export function startRemoteHost(
           remoteBridge.dispose()
           finishNodeRefresh?.()
           const kept = regions?.stop()
-          const stopped = serving.then((current) => stopServing(current, reason))
+          const stopped = serving.then(async (current) => {
+            if (!current && pendingActivity.length) {
+              // Main has released the files. Try once more before the process exits.
+              const last = await ActivityLog.load(init!.userDataPath, log).catch(() => null)
+              last?.resume(pendingActivity)
+              await last?.release()
+            }
+            return stopServing(current, reason)
+          })
           serving = stopped
           await Promise.all([transferJobs.stop(), fileTransfer.close()])
           await Promise.all([stopped, client?.stop(), kept, pluginStreamBus.dispose()])

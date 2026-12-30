@@ -21,7 +21,7 @@ function store() {
   return {
     rows: [user, plugin], writes: [], loads: 0, roleDrafts: new Map(), textSizeIndex: 2, agentOptionsByHost: {}, preparedConfigsByKey: {},
     onHostEvent(fn) { this.event = fn; return () => { this.event = null; }; },
-    hostConnectionGeneration: () => 1, refreshAgentOptions: async () => {}, availableAgents: async () => [],
+    hostConnectionGeneration: () => 1, refreshAgentOptions: async () => true, availableAgents: async () => [],
     hostAgentsByHost: {}, isHostLoadSupported: () => false, loadHostAdminCore: () => {},
     probeHostFiles: async () => true,
     async requestHost(host, method, params) {
@@ -313,7 +313,7 @@ test('computer role entry distinguishes missing methods from connection failures
 function newSession() {
   const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
   const app = Object.assign(store(), {
-    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
+    hostOnline: () => true, newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
     setDraftOptions(_, options) { this.savedOptions = options; },
     restoreAttachments(_, hostId) { this.attachmentHost = hostId; },
     isOfficialDisabled: () => false, defaultProviderView: () => null,
@@ -321,7 +321,9 @@ function newSession() {
     needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
     hostRichAgent: (_, id) => ({ account: { id: 'login-' + id } }), hostAccountGuard: () => () => true,
     hostAgentsByHost: {}, sessionAgentCurrent: () => true, sessionAgentUnavailable: () => false,
-    hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {}, async createSession(...params) { this.created = params; return 's'; },
+    hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {},
+    sendOnce(_h, _p, _t, _s, send) { return send('req-role-test'); }, sendFailureWords: () => 'Failed',
+    async createSession(...params) { this.created = params; return 's'; },
   });
   const page = open(NewSessionPage, { store: app, palette: {}, strings: { language: 'en' } });
   Object.assign(page, { hostId: 'mac', hosts: [{ id: 'mac', connection: 'direct' }], prompt: 'go',
@@ -359,7 +361,7 @@ function rolePage(draft, owner = 'alice') {
   Object.assign(page.store, {
     workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined,
     closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
-    listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
     refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
   });
   return page;
@@ -514,4 +516,61 @@ test('changing computers clears the role before the next computer responds', asy
   assert.equal(page.store.attachmentHost, 'offline');
   assert.equal(page.selectedRole, null);
   assert.deepEqual(page.roles, []);
+});
+
+test('creating with an unqualified plugin role sends the plugin qualifier and survives a same-named personal role', async () => {
+  const barePlugin = {
+    ref: 'inspect',
+    title: 'Inspect',
+    description: '',
+    suggests: {},
+    origin: { kind: 'plugin', id: 'p1', name: 'kit', title: 'Kit' },
+  };
+  const page = newSession();
+  page.store.rows = [barePlugin];
+  await page.loadRoles();
+  page.chooseRole(page.roles[0]);
+
+  // Even before refreshing roles, sending qualifies the plugin role so a newly added personal role cannot hijack it.
+  await page.start();
+  assert.equal(page.store.created[8], 'kit:inspect');
+
+  // After a same-named personal role appears on the computer, reloading keeps the plugin role selected.
+  page.store.created = undefined;
+  page.store.rows = [
+    { ref: 'user:inspect', title: 'Personal Inspect', description: '', suggests: {}, origin: { kind: 'user' } },
+    { ...barePlugin, ref: 'kit:inspect' },
+  ];
+  await page.loadRoles();
+  assert.equal(page.selectedRole?.role.origin.kind, 'plugin');
+  assert.equal(page.selectedRole?.role.ref, 'kit:inspect');
+  await page.start();
+  assert.equal(page.store.created[8], 'kit:inspect');
+});
+
+test('a host error reply without a message falls back to localized save and delete wording', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  page.strings = { language: 'zh-CN' };
+  const client = new HostSessions('one', 'Mac', async () => {}, () => {});
+  let errorPayload = { code: 'invalid_params', message: '' };
+  page.store.requestHost = async (_, method) => {
+    if (method === 'roles.listEditable') return { roles: [user], rolesDir: '/roles' };
+    const request = client.wire.request(method);
+    const reply = client.call(request);
+    client.receive({ type: 'error', id: request.id, error: errorPayload });
+    return await reply;
+  };
+  press(page, '保存');
+  await settle();
+  assert.match(textOn(page), /没存成，修改还在这里/);
+  assert.ok(!textOn(page).includes('Host request failed'), textOn(page));
+
+  errorPayload = { code: 'internal' };
+  press(page, '删除');
+  press(page, '删除');
+  await settle();
+  assert.match(textOn(page), /未能删除这个角色/);
+  assert.ok(!textOn(page).includes('Host request failed'), textOn(page));
 });

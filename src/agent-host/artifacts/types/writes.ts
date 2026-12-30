@@ -4,6 +4,7 @@
 import { isImagePath } from '@shared/artifact-document'
 import { INLINE_FILE_BYTES, VERSION_BYTES } from '@shared/artifact-files'
 import { compareDecks, compareDocuments } from '@shared/artifact-changes'
+import { compatibleWorkbookText } from '@shared/artifact-sheet'
 import type { ArtifactPiece } from '@shared/artifacts'
 import { parseDeck } from '@shared/artifact-slides'
 import { compareDiagrams } from '@shared/diagram/changes'
@@ -63,7 +64,8 @@ export async function writeContent(
     })
   }
   const entry = CONTENT_ENTRIES[type.name]
-  const bytes = Buffer.from(input.text, 'utf8')
+  const text = type.name === 'sheet' ? compatibleWorkbookText(input.text) : input.text
+  const bytes = Buffer.from(text, 'utf8')
   if (bytes.length > INLINE_FILE_BYTES) {
     throw new ContentWriteError('too_large', `${entry} may be at most 5 MiB`)
   }
@@ -91,7 +93,7 @@ export async function writeContent(
     throw new ContentWriteError('too_large', 'The version would be too large')
   types.check(type, {
     paths: new Set([...existing, entry, ...seen]),
-    entry: input.text,
+    entry: text,
     changed: new Map<string, Uint8Array>([
       [entry, bytes],
       ...added.map((file) => [file.path, file.data] as const),
@@ -100,7 +102,7 @@ export async function writeContent(
   if (store.held(input.id).length > 0) {
     const file = base.files.find((f) => f.path === entry)
     const before = file ? (await store.bytes(base, file)).toString('utf8') : ''
-    store.refuseHeld(input.id, base.artifact.head, touches(type.name, before, input.text))
+    store.refuseHeld(input.id, base.artifact.head, touches(type.name, before, text))
   }
   return store.write({
     id: input.id,

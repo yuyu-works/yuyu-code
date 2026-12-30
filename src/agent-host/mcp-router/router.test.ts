@@ -19,6 +19,7 @@ import { FIGMA_LOCAL_MCP_URL, FIGMA_MCP_ID, type MarketServer } from '@shared/ma
 import type { Platform } from '@shared/platform'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from '../artifacts/service'
+import { McpCheckTracker } from '../host/mcp-checks'
 import { createPublicFetch } from '../marketplace/mcp-fetch'
 import { serverHeaders } from '../marketplace/servers'
 import { publicLookup } from '../plugin-runtime/network'
@@ -169,7 +170,9 @@ async function setup(
   given: readonly MarketServer[] = servers,
   tools?: ToolChanges,
   answers: Answers = new Answers(null),
-  own: Partial<Pick<RouterDeps, 'headers' | 'mask' | 'log'>> = {},
+  own: Partial<
+    Pick<RouterDeps, 'headers' | 'mask' | 'log' | 'command' | 'startFailed' | 'started' | 'listed'>
+  > = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
   closers.push(() => rm(dir, { recursive: true, force: true }))
@@ -193,11 +196,13 @@ async function setup(
     ...deps,
     servers: () => servers,
     called: (call: RouterCall) => void calls.push(call),
-    command: (): ServerCommand => ({
-      command: process.execPath,
-      args: [script],
-      env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
-    }),
+    command:
+      own.command ??
+      ((): ServerCommand => ({
+        command: process.execPath,
+        args: [script],
+        env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
+      })),
     answers,
     ...(tools ? { tools } : {}),
     appVersion: '0.0.0',
@@ -1960,5 +1965,381 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
     expect(tools.map((t) => t.name)).toEqual(['visible'])
     expect(remote.calls()).toBe(2)
     expect(logs).toEqual([])
+  })
+})
+
+describe('startFailed, started and listed router callbacks', () => {
+  it('reports startFailed, missingCommand, started and listed', async () => {
+    const startFailed: Array<{ serverId: string; sessionId: string | null }> = []
+    const started: Array<{ serverId: string; startMs: number }> = []
+    const listed: Array<{ serverId: string; tools: number }> = []
+    const commandPath = '/nonexistent/mcp-bin-secret-val'
+    const server: MarketServer = {
+      ...echo,
+      id: 'manual:rea',
+      name: 'rea',
+      spec: { type: 'stdio', command: commandPath, args: [], env: [] },
+    }
+    const { router, dir } = await setup([server], {}, [server], undefined, undefined, {
+      command: () => ({ command: commandPath, args: [], env: { PATH: '' } }),
+      mask: () => (text) => text.replaceAll('secret-val', '[redacted]'),
+      startFailed: (info) => startFailed.push(info),
+      started: (info) => started.push(info),
+      listed: (info) => listed.push(info),
+    })
+
+    const caller = { key: 'k1', sessionId: 's1', folder: dir, servers: new Set([server.id]) }
+    await expect(router.tools(server, caller)).rejects.toThrow(/Command not found/)
+    expect(startFailed).toEqual([{ serverId: server.id, sessionId: 's1' }])
+    expect(router.state(server)).toMatchObject({
+      state: 'error',
+      missingCommand: '/nonexistent/mcp-bin-[redacted]',
+    })
+
+    // Shared (mode: all) server reports sessionId: null.
+    const shared: MarketServer = {
+      ...server,
+      id: 'manual:shared-missing',
+      name: 'shared-missing',
+      run: { mode: 'all' },
+    }
+    const sharedSetup = await setup([shared], {}, [shared], undefined, undefined, {
+      command: () => ({ command: '/nonexistent/shared-bin', args: [], env: { PATH: '' } }),
+      startFailed: (info) => startFailed.push(info),
+    })
+    await expect(
+      sharedSetup.router.tools(shared, {
+        key: 'k-all',
+        sessionId: 's9',
+        folder: sharedSetup.dir,
+        servers: new Set([shared.id]),
+      }),
+    ).rejects.toThrow(/Command not found/)
+    expect(startFailed.at(-1)).toEqual({ serverId: shared.id, sessionId: null })
+
+    // Working server reports started and listed on first tools/list page.
+    const okSetup = await setup([echo], {}, [echo], undefined, undefined, {
+      started: (info) => started.push(info),
+      listed: (info) => listed.push(info),
+    })
+    const tools = await okSetup.router.tools(echo, {
+      key: 'k2',
+      sessionId: 's2',
+      folder: okSetup.dir,
+      servers: new Set([echo.id]),
+    })
+    expect(tools).toHaveLength(2)
+    expect(started).toEqual([{ serverId: echo.id, startMs: expect.any(Number) }])
+    expect(listed).toEqual([{ serverId: echo.id, tools: 2 }])
+  })
+
+  it('suppresses startFailed on stop, change, disable, close, by-agent, other instance, or exit', async () => {
+    // 1. Another running instance and post-start exit suppress startFailed.
+    const failedEvents: Array<{ serverId: string; sessionId: string | null }> = []
+    let failNext = false
+    const perSession: MarketServer = {
+      ...echo,
+      id: 'manual:multi',
+      name: 'multi',
+      run: { mode: 'session' },
+    }
+    const multi = await setup([perSession], {}, [perSession], undefined, undefined, {
+      command: (): ServerCommand =>
+        failNext
+          ? { command: '/nonexistent/second-session', args: [], env: { PATH: '' } }
+          : {
+              command: process.execPath,
+              args: [path.join(multi.dir, 'echo.cjs')],
+              env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
+            },
+      startFailed: (info) => failedEvents.push(info),
+    })
+    const c1 = {
+      key: 'c1',
+      sessionId: 's1',
+      folder: multi.dir,
+      servers: new Set([perSession.id]),
+    }
+    const c2 = {
+      key: 'c2',
+      sessionId: 's2',
+      folder: multi.dir,
+      servers: new Set([perSession.id]),
+    }
+    await multi.router.tools(perSession, c1)
+    expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
+
+    failNext = true
+    await expect(multi.router.call(perSession, c2, 'where', {})).rejects.toThrow(
+      /Command not found/,
+    )
+    expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
+    expect(failedEvents).toEqual([])
+
+    // Process exits on its own after starting cleanly.
+    await expect(multi.router.call(perSession, c1, 'erase', { exit: true })).rejects.toThrow()
+    expect(failedEvents).toEqual([])
+
+    // 2. by-agent server never reports startFailed.
+    const byAgent: MarketServer = {
+      ...echo,
+      id: 'manual:by-agent',
+      name: 'by-agent',
+      run: { mode: 'agent' },
+    }
+    const byAgentSetup = await setup([byAgent], {}, [byAgent], undefined, undefined, {
+      command: () => ({ command: '/nonexistent/by-agent', args: [], env: { PATH: '' } }),
+      startFailed: (info) => failedEvents.push(info),
+    })
+    await expect(
+      byAgentSetup.router.tools(byAgent, {
+        key: 'ca',
+        sessionId: 'sa',
+        folder: byAgentSetup.dir,
+        servers: new Set([byAgent.id]),
+      }),
+    ).rejects.toThrow(/Command not found/)
+    expect(failedEvents).toEqual([])
+
+    // 3. Stopping, changing settings, disabling, or closing while starting suppresses startFailed.
+    for (const action of ['stop', 'settings', 'disable', 'close'] as const) {
+      let enteredResolve!: () => void
+      const entered = new Promise<void>((resolve) => {
+        enteredResolve = resolve
+      })
+      let gateResolve!: () => void
+      const gate = new Promise<void>((resolve) => {
+        gateResolve = resolve
+      })
+      const srv: MarketServer = {
+        ...echo,
+        id: `manual:abort-${action}`,
+        name: `abort-${action}`,
+      }
+      const list = [srv]
+      const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-abort-'))
+      closers.push(() => rm(dir, { recursive: true, force: true }))
+      const aborts: Array<{ serverId: string; sessionId: string | null }> = []
+      const router = new McpRouter({
+        servers: () => list,
+        ready: () => {
+          enteredResolve()
+          return gate
+        },
+        command: () => ({ command: '/nonexistent/never', args: [], env: { PATH: '' } }),
+        headers: () => ({}),
+        signsIn: () => false,
+        token: async () => null,
+        refused: async () => null,
+        answers: new Answers(null),
+        startFailed: (info) => aborts.push(info),
+        appVersion: '0.0.0',
+        home: dir,
+        log: () => {},
+        processes: { platform: process.platform as Platform },
+      })
+      closers.push(() => router.close())
+      const caller = {
+        key: `k-${action}`,
+        sessionId: 's1',
+        folder: dir,
+        servers: new Set([srv.id]),
+      }
+      const pending = router.tools(srv, caller)
+      pending.catch(() => undefined)
+      await entered
+      let stopping: Promise<void> | undefined
+      if (action === 'stop') {
+        stopping = router.reconnect('s1', srv.id)
+      } else if (action === 'settings') {
+        list[0] = { ...srv, spec: { type: 'stdio', command: '/other', args: [], env: [] } }
+        router.serversChanged(new Set([srv.id]))
+      } else if (action === 'disable') {
+        list[0] = { ...srv, on: false }
+        router.serversChanged(new Set([srv.id]))
+      } else {
+        stopping = router.close()
+      }
+      gateResolve()
+      if (stopping) await stopping
+      await expect(pending).rejects.toThrow()
+      expect(aborts).toEqual([])
+    }
+  })
+
+  it('reports [] from knownTools after handshake without tools capability and recovers without tools/list (#2414)', async () => {
+    const resourcesOnly: MarketServer = {
+      ...echo,
+      id: 'manual:resources-only',
+      name: 'resources-only',
+      spec: { type: 'stdio', command: 'resources-only-mcp', args: [], env: [] },
+    }
+    const withTools: MarketServer = {
+      ...echo,
+      id: 'manual:with-tools',
+      name: 'with-tools',
+      spec: { type: 'stdio', command: 'with-tools-mcp', args: [], env: [] },
+    }
+    const brokenInit: MarketServer = {
+      ...echo,
+      id: 'manual:broken-init',
+      name: 'broken-init',
+      spec: { type: 'stdio', command: 'broken-init-mcp', args: [], env: [] },
+    }
+
+    const resourcesScript = `
+const readline = require('node:readline')
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: message.id, result: {
+      protocolVersion: message.params.protocolVersion,
+      capabilities: { resources: {} },
+      serverInfo: { name: 'resources-only', version: '1.0.0' },
+    } })
+  } else {
+    send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'method not found' } })
+  }
+})
+`
+    const brokenScript = `
+const readline = require('node:readline')
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'handshake failed' } })
+})
+`
+
+    const servers = [resourcesOnly, withTools, brokenInit]
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-toolless-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const resourcesPath = path.join(dir, 'resources.cjs')
+    const toolsPath = path.join(dir, 'tools.cjs')
+    const brokenPath = path.join(dir, 'broken.cjs')
+    await Promise.all([
+      writeFile(resourcesPath, resourcesScript),
+      writeFile(toolsPath, COMMAND_SERVER),
+      writeFile(brokenPath, brokenScript),
+    ])
+
+    const trackerRef: { current?: McpCheckTracker } = {}
+    let heldServerIds = new Set<string>()
+    const router = new McpRouter({
+      servers: () => servers,
+      command: (server) => ({
+        command: process.execPath,
+        args: [
+          server.id === resourcesOnly.id
+            ? resourcesPath
+            : server.id === brokenInit.id
+              ? brokenPath
+              : toolsPath,
+        ],
+        env: { PATH: process.env.PATH ?? '', ECHO_KEY: 'k-secret' },
+      }),
+      headers: () => ({}),
+      signsIn: () => false,
+      token: async () => null,
+      refused: async () => null,
+      answers: new Answers(null),
+      started: ({ serverId, startMs }) => trackerRef.current?.started(serverId, startMs),
+      appVersion: '0.0.0',
+      home: dir,
+      log: () => {},
+      processes: { platform: process.platform as Platform },
+    })
+    closers.push(() => router.close())
+
+    const tracker = new McpCheckTracker({
+      servers: () => servers,
+      heldCheck: () => null,
+      hasHeldKeys: (serverId) => heldServerIds.has(serverId),
+      sessionFolder: () => null,
+      routerState: (server) => router.state(server),
+      knownTools: (server) => router.knownTools(server),
+      check: async () => ({ state: 'error', reason: 'cannot-connect' }),
+      changed: () => {},
+    })
+    trackerRef.current = tracker
+
+    // Before handshake: all servers report unknown (null).
+    expect(router.knownTools(resourcesOnly)).toBeNull()
+    expect(router.knownTools(withTools)).toBeNull()
+    expect(router.knownTools(brokenInit)).toBeNull()
+
+    // Failed handshake leaves knownTools null.
+    await expect(
+      router.client(brokenInit, {
+        key: 'c-broken',
+        sessionId: 's-broken',
+        folder: dir,
+        servers: new Set([brokenInit.id]),
+      }),
+    ).rejects.toThrow(/handshake failed/)
+    expect(router.knownTools(brokenInit)).toBeNull()
+
+    // Seed prior cannot-connect errors on both servers before connecting without tools/list.
+    tracker.set(resourcesOnly.id, { state: 'error', reason: 'cannot-connect' })
+    tracker.set(withTools.id, { state: 'error', reason: 'cannot-connect' })
+
+    // Server declaring only resources recovers to connected (0 tools) right after initialize.
+    await router.client(resourcesOnly, {
+      key: 'c-res',
+      sessionId: 's-res',
+      folder: dir,
+      servers: new Set([resourcesOnly.id]),
+    })
+    expect(router.knownTools(resourcesOnly)).toEqual([])
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({
+      state: 'connected',
+      tools: 0,
+      startMs: expect.any(Number),
+      initializeMs: 0,
+      toolsMs: 0,
+    })
+
+    // Needs-sign-in and held-keys states are never turned into connected even when knownTools is [].
+    tracker.set(resourcesOnly.id, { state: 'needs-sign-in' })
+    tracker.started(resourcesOnly.id, 10)
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({ state: 'needs-sign-in' })
+
+    heldServerIds = new Set([resourcesOnly.id])
+    tracker.set(resourcesOnly.id, { state: 'error', reason: 'cannot-connect' })
+    tracker.started(resourcesOnly.id, 10)
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({ state: 'error', reason: 'cannot-connect' })
+
+    heldServerIds = new Set()
+    tracker.set(resourcesOnly.id, {
+      state: 'error',
+      reason: 'missing-variable',
+      detail: 'TOKEN',
+      held: true,
+    })
+    tracker.started(resourcesOnly.id, 10)
+    await Promise.resolve()
+    expect(tracker.last(resourcesOnly.id)).toEqual({
+      state: 'error',
+      reason: 'missing-variable',
+      detail: 'TOKEN',
+      held: true,
+    })
+
+    // Control: server declaring capabilities.tools without tools/list still reports null and waits.
+    await router.client(withTools, {
+      key: 'c-tools',
+      sessionId: 's-tools',
+      folder: dir,
+      servers: new Set([withTools.id]),
+    })
+    expect(router.knownTools(withTools)).toBeNull()
+    await Promise.resolve()
+    expect(tracker.last(withTools.id)).toEqual({ state: 'error', reason: 'cannot-connect' })
   })
 })

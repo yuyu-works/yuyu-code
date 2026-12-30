@@ -27,7 +27,7 @@ import {
   type SettingRecord,
   type SettleEntry,
 } from './settings-merge'
-import { splitSetting } from './split-settings'
+import { noteSendChange, splitSetting } from './split-settings'
 
 /**
  * The mode each agent starts sessions with, which says what it may do without asking. The one
@@ -366,6 +366,7 @@ function mergeGroup(input: GroupMergeInput): GroupMerge {
   const parts = (fields: SettingFields): SettingFields =>
     Object.fromEntries(Object.entries(fields).filter(([key]) => isMerged(key)))
   const single = mergeScalarFields(input.local, remote, input.lamport)
+  noteSendChange(input.local, single)
   const theirs = parts(remote)
   const mine = withChosen(input, parts(input.local), theirs)
   const start: SettingFields = { ...input.base }

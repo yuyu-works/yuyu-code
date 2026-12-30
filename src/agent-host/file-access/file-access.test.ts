@@ -22,7 +22,7 @@ import {
   sessionAttachmentsDir,
 } from './copy'
 import { PRIMARY_FDA_PROBE_PATH, probeFullDiskAccess } from './probe'
-import { consumeFileAccessReopen, saveFileAccessReopen } from './reopen'
+import { addFileAccessReopen, consumeFileAccessReopen, saveFileAccessReopen } from './reopen'
 import { FileAccessTools } from './service'
 import { startAccessRecovery } from './start-recovery'
 
@@ -1122,6 +1122,65 @@ describe('Full Disk Access probe and reopen manifest', () => {
     expect(denied).toBe('denied')
     expect(fallbackCalls.some((p) => p.includes('/Containers'))).toBe(false)
     expect(fallbackCalls).toContain(`${HOME}/Library/Mail`)
+  })
+
+  it('does not restore a tool card declined elsewhere while confirming restart', async () => {
+    const tools = new FileAccessTools({
+      platform: 'darwin',
+      isDesktopApp: true,
+      homeDir: HOME,
+      probeFullDiskAccess: async () => 'denied' as const,
+      isDirectory: async () => false,
+      asked: (_, id) => `fa-${id}`,
+      settled: () => {},
+    })
+    const ask = (sessionId: string) =>
+      tools.call({ ...CALLER, sessionId }, FILE_ACCESS_TOOL, {
+        paths: [`${HOME}/Library/Mail/${sessionId}.eml`],
+        access: 'read',
+        reason: 'Read mail',
+      })
+    const first = ask('requested')
+    try {
+      await vi.waitFor(() => expect(tools.pendingReopenItems()).toHaveLength(1))
+      const requested = tools.pendingReopenItems()[0]!
+      const since = Date.now()
+      const second = ask('waiting')
+      await vi.waitFor(() => expect(tools.pendingReopenItems()).toHaveLength(2))
+      expect(tools.decline(1)).toBe(true)
+      expect((await first).structuredContent).toMatchObject({ status: 'declined' })
+      const pending = tools.pendingReopenItems()
+      tools.shutdown()
+      await second
+      expect(pending.map((item) => item.sessionId)).toEqual(['waiting'])
+      await saveFileAccessReopen(tmpRoot, pending)
+      await addFileAccessReopen(tmpRoot, requested, since)
+      expect((await consumeFileAccessReopen(tmpRoot))?.items).toEqual(pending)
+    } finally {
+      tools.shutdown()
+    }
+  })
+
+  it('keeps the requested fallback alongside the other session waiting at shutdown', async () => {
+    const tool = {
+      sessionId: 'waiting',
+      entryId: 'tool',
+      paths: [`${HOME}/Library/Mail/b.eml`],
+      access: 'read' as const,
+      source: 'tool' as const,
+    }
+    const fallback = {
+      ...tool,
+      sessionId: 'requested',
+      entryId: 'fallback',
+      paths: [`${HOME}/Library/Mail/a.eml`],
+      source: 'fallback' as const,
+    }
+    const since = Date.now()
+    await saveFileAccessReopen(tmpRoot, [tool])
+    await addFileAccessReopen(tmpRoot, fallback, since)
+    expect((await consumeFileAccessReopen(tmpRoot))?.items).toEqual([tool, fallback])
+    expect(await consumeFileAccessReopen(tmpRoot)).toBeNull()
   })
 
   it('atomically saves, consumes once, and rejects expired reopen records', async () => {

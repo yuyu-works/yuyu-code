@@ -163,7 +163,7 @@ fun McpServerDetailScreen(
     var showActivitySheet by remember { mutableStateOf(false) }
     var showLogsSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showKeysSheet by remember { mutableStateOf(false) }
+    var keyForm by remember(host, serverId) { mutableStateOf<MarketSettings?>(null) }
     var showTerminalAppsSheet by remember { mutableStateOf(false) }
     var terminalAction by remember { mutableStateOf<TerminalSheetAction?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
@@ -358,7 +358,7 @@ fun McpServerDetailScreen(
                                 text = { Text(YuyuStrings.t("Keys & secrets"), color = colors.ink) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    showKeysSheet = true
+                                    keyForm = settings
                                 },
                             )
                         }
@@ -623,7 +623,7 @@ fun McpServerDetailScreen(
                                 text = YuyuStrings.t("Set up keys"),
                                 variant = MarketPillButtonVariant.Primary,
                                 modifier = Modifier.fillMaxWidth(),
-                                onClick = { showKeysSheet = true },
+                                onClick = { keyForm = settings },
                             )
                         }
                     }
@@ -1260,6 +1260,8 @@ fun McpServerDetailScreen(
     // OAuth reconnect flow sheet
     reconnectStage?.let { stage ->
         MarketMcpInstallFlowSheet(
+            pageScope = scope,
+            onKeysNeeded = { error = it },
             app = app,
             hosts = listOf(host),
             activeHost = host,
@@ -1376,20 +1378,27 @@ fun McpServerDetailScreen(
         )
     }
 
-    if (showKeysSheet && server != null) {
+    keyForm?.let { opened ->
+        val target = opened.mcp.firstOrNull { it.id == serverId } ?: return@let
         ServerKeysSheet(
             host = host,
-            server = server,
-            setKeys = keyNames[server.id].orEmpty().toSet(),
-            heldKeys = heldKeys[server.id].orEmpty().toSet(),
-            onDismiss = { showKeysSheet = false },
+            server = target,
+            expectedTargetVersion = opened.mcpKeyTargetVersions[serverId],
+            setKeys = keyNames[serverId].orEmpty().toSet(),
+            heldKeys = heldKeys[serverId].orEmpty().toSet(),
+            onDismiss = { keyForm = null },
+            onTargetChanged = { latest ->
+                settings = latest
+                host.marketplaceState.markInstalledDirty()
+                scope.launch { reloadKeys() }
+            },
             onSaved = { updatedKeys ->
                 keyNames = updatedKeys
-                showKeysSheet = false
+                keyForm = null
                 app.showToast(YuyuStrings.t("Keys saved"))
                 scope.launch {
                     reloadKeys()
-                    runCatching { host.client.checkMcp(server.id) }
+                    runCatching { host.client.checkMcp(serverId) }
                 }
             },
         )

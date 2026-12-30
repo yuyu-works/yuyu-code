@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +27,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
@@ -46,16 +47,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -72,6 +74,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestFoldsScope
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addMcp
 import com.anzhiyu.yuyucode.kit.client.addSkill
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.addWorkflow
 import com.anzhiyu.yuyucode.kit.client.bundleCommit
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
@@ -95,6 +98,7 @@ import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
+import com.anzhiyu.yuyucode.kit.model.BundleInput
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -107,11 +111,11 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketShownText
 import com.anzhiyu.yuyucode.kit.model.McpDiscoveryRow
 import com.anzhiyu.yuyucode.kit.model.McpImportPick
 import com.anzhiyu.yuyucode.kit.model.McpImportPlan
-import com.anzhiyu.yuyucode.kit.model.McpSpec
 import com.anzhiyu.yuyucode.kit.model.McpTerminalApps
 import com.anzhiyu.yuyucode.kit.model.McpTerminalBackup
 import com.anzhiyu.yuyucode.kit.model.McpTerminalDrift
@@ -183,12 +187,20 @@ internal fun MarketDetailSheet(
     var communityDetail by remember(target) { mutableStateOf<CommunityListing?>(null) }
     var workflowPreview by remember(target) { mutableStateOf<CommunityWorkflow?>(null) }
     var loadingDetail by remember(target) { mutableStateOf(target is MarketDetailTarget.Community) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val install = remember(host, routes, target) {
+        (target as? MarketDetailTarget.Server)?.let { MarketServerInstall(host.client, it.server.id) }
+    }
+    var open by remember(install) { mutableStateOf(true) }
+    DisposableEffect(install) { onDispose { open = false } }
+    fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
+    var busy by remember(install) { mutableStateOf(false) }
+    var error by remember(install) { mutableStateOf<String?>(null) }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportText by remember { mutableStateOf("") }
     var reporting by remember { mutableStateOf(false) }
-    val keyInputs = remember(target) { mutableStateMapOf<String, String>() }
+    val keyInputs = remember(install) { mutableStateMapOf<String, String>() }
 
     LaunchedEffect(target) {
         if (target is MarketDetailTarget.Community) {
@@ -202,7 +214,10 @@ internal fun MarketDetailSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            open = false
+            onDismiss()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.card,
     ) {
@@ -219,7 +234,8 @@ internal fun MarketDetailSheet(
             when (target) {
                 is MarketDetailTarget.Server -> {
                     val srv = target.server
-                    val installed = findInstalledServerMatch(srv, settings.mcp)
+                    val form = checkNotNull(install)
+                    val installed = findInstalledServerMatch(srv, settings.mcp).takeUnless { busy || form.registered }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -263,7 +279,8 @@ internal fun MarketDetailSheet(
                         srv.spec.inputs.forEach { inp ->
                             MarketTextField(
                                 value = keyInputs[inp.name].orEmpty(),
-                                onValueChange = { keyInputs[inp.name] = it },
+                                enabled = !busy,
+                                onValueChange = { if (!busy) keyInputs[inp.name] = it },
                                 placeholder = inp.description ?: inp.name,
                                 mono = true,
                                 secret = inp.secret,
@@ -297,31 +314,33 @@ internal fun MarketDetailSheet(
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
+                                    if (busy) return@YuyuButton
                                     busy = true
                                     error = null
                                     scope.launch {
-                                        runCatching {
-                                            if (keyInputs.isNotEmpty()) {
-                                                host.client.setMarketKeys(srv.id, keyInputs.mapValues { it.value.trim().ifBlank { null } })
+                                        runCatchingActive {
+                                            val saved = form.install(keyInputs.toMap(), onSettingsUpdated, ::current) {
+                                                MarketServer(
+                                                    id = srv.id,
+                                                    name = form.nameFor(settings.mcp),
+                                                    title = srv.title,
+                                                    source = "registry",
+                                                    version = srv.version.ifBlank { null },
+                                                    spec = srv.spec,
+                                                )
                                             }
-                                            val added = MarketServer(
-                                                id = srv.id,
-                                                name = MarketServer.nameFor(srv.id, settings.mcp),
-                                                title = srv.title,
-                                                source = "registry",
-                                                version = srv.version.ifBlank { null },
-                                                spec = srv.spec,
-                                            )
-                                            val updated = host.client.editMarketServers(put = listOf(added))
-                                            onSettingsUpdated(updated)
+                                            if (!saved) {
+                                                error = installKeysError(srv.title)
+                                                return@runCatchingActive
+                                            }
                                             app.showToast(YuyuStrings.tf("%@ installed", srv.title))
                                             if (srv.spec.oauthFlow != null) {
                                                 onStartOAuth(srv.id, srv.title)
                                             } else {
                                                 onDismiss()
                                             }
-                                        }.onFailure { error = it.message }
-                                        busy = false
+                                        }.onFailure { if (current()) error = it.message }
+                                        if (current()) busy = false
                                     }
                                 },
                             )
@@ -790,27 +809,46 @@ private fun CommunityWorkflowPreviewCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BundleConfigSheet(
+    app: AppModel,
+    pageScope: CoroutineScope,
+    onKeysNeeded: (String) -> Unit,
     host: HostModel,
     item: CommunityItem,
     plan: BundlePlan,
     currentServers: List<MarketServer>,
     onDismiss: () -> Unit,
     onInstalled: (MarketSettings) -> Unit,
+    onComplete: () -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val values = remember(plan.token) {
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val id = CommunityIds.kept(item.id)
+    val install = remember(host, routes, id, plan.token) {
+        MarketServerInstall(host.client, id, pageScope) {
+            app.hostById(host.id) === host && host.state.value.marketRoutes === routes
+        }
+    }
+    var open by remember(install) { mutableStateOf(true) }
+    DisposableEffect(install) { onDispose { open = false } }
+    fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
+    var committed by remember(install) { mutableStateOf<CatalogServer?>(null) }
+    val values = remember(install) {
         mutableStateMapOf<String, String>().apply {
             plan.inputs.forEach { inp ->
                 put(inp.key, plan.previous?.get(inp.key) ?: inp.default.orEmpty())
             }
         }
     }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember(install) { mutableStateOf(false) }
+    var error by remember(install) { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            open = false
+            onDismiss()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.card,
     ) {
@@ -830,7 +868,11 @@ internal fun BundleConfigSheet(
                     Text(text = visibleRequestText(plan.runs), style = YuyuType.code, color = colors.ink2)
                 }
             }
+            val fields = McpInstallFields(install, { busy }, { committed != null })
             plan.inputs.forEach { inp ->
+                fun change(value: String) {
+                    if (fields.canEdit(inp)) values[inp.key] = value
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = if (inp.required) "${inp.title} *" else inp.title,
@@ -844,13 +886,15 @@ internal fun BundleConfigSheet(
                         val boolVal = values[inp.key].equals("true", ignoreCase = true)
                         YuyuSwitch(
                             checked = boolVal,
-                            onCheckedChange = { values[inp.key] = it.toString() },
+                            enabled = fields.canEdit(inp),
+                            onCheckedChange = { change(it.toString()) },
                             label = inp.title,
                         )
                     } else {
                         MarketTextField(
                             value = values[inp.key].orEmpty(),
-                            onValueChange = { values[inp.key] = it },
+                            enabled = fields.canEdit(inp),
+                            onValueChange = ::change,
                             placeholder = inp.default ?: inp.key,
                             mono = inp.type == "directory" || inp.type == "file" || inp.secret,
                             secret = inp.secret,
@@ -864,6 +908,7 @@ internal fun BundleConfigSheet(
                 enabled = !busy && plan.blocked == null && plan.token != null,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    if (busy) return@YuyuButton
                     val missing = plan.inputs.firstOrNull { it.required && values[it.key].isNullOrBlank() }
                     if (missing != null) {
                         error = YuyuStrings.tf("Please fill in %@", missing.title)
@@ -872,24 +917,27 @@ internal fun BundleConfigSheet(
                     busy = true
                     error = null
                     scope.launch {
-                        runCatching {
+                        runCatchingActive {
                             val split = plan.split(values.toMap())
-                            val server = host.client.bundleCommit(plan.token!!, split.args)
-                            if (split.env.isNotEmpty()) {
-                                host.client.setMarketKeys(CommunityIds.kept(item.id), split.env)
+                            val saved = install.install(
+                                split.env, onInstalled, ::current,
+                                onKeysNeeded = { onKeysNeeded(installKeysNotice(plan.name)) },
+                            ) {
+                                val server = committed ?: host.client.bundleCommit(plan.token!!, split.args).also {
+                                    if (current()) committed = it
+                                }
+                                MarketServer(
+                                    id = id,
+                                    name = install.nameFor(currentServers, server.id),
+                                    title = server.title,
+                                    source = "registry",
+                                    version = plan.version.ifBlank { null },
+                                    spec = server.spec,
+                                )
                             }
-                            val added = MarketServer(
-                                id = CommunityIds.kept(item.id),
-                                name = MarketServer.nameFor(server.id, currentServers),
-                                title = server.title,
-                                source = "registry",
-                                version = plan.version.ifBlank { null },
-                                spec = server.spec,
-                            )
-                            val updated = host.client.editMarketServers(put = listOf(added))
-                            onInstalled(updated)
-                        }.onFailure { error = it.message }
-                        busy = false
+                            if (saved) onComplete() else error = installKeysError(plan.name)
+                        }.onFailure { if (current()) error = it.message }
+                        if (current()) busy = false
                     }
                 },
             )
@@ -1177,16 +1225,17 @@ internal fun PluginInstallPlanSheet(
 internal fun ServerKeysSheet(
     host: HostModel,
     server: MarketServer,
+    expectedTargetVersion: String?,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
+    onTargetChanged: (MarketSettings) -> Unit,
     onSaved: (Map<String, List<String>>) -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
-    val drafts = remember(server.id) { mutableStateMapOf<String, String>() }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val hostName by host.state.collectSliceAsState { it.name }
+    val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1197,10 +1246,19 @@ internal fun ServerKeysSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(text = YuyuStrings.tf("%@ keys", server.title.ifBlank { server.name }), style = YuyuType.navTitle, color = colors.ink)
+            Text(
+                text = YuyuStrings.tf(
+                    "Sent to %@ over the encrypted channel and kept in its keychain. Leave a field empty to keep what is there.",
+                    hostName,
+                ),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
             server.spec.inputs.forEach { inp ->
                 val state = when (inp.name) {
                     in heldKeys -> " (${YuyuStrings.t("not confirmed")})"
@@ -1213,26 +1271,38 @@ internal fun ServerKeysSheet(
                     color = colors.ink,
                 )
                 MarketTextField(
-                    value = drafts[inp.name].orEmpty(),
-                    onValueChange = { drafts[inp.name] = it },
+                    value = form.drafts[inp.name].orEmpty(),
+                    onValueChange = { form.drafts[inp.name] = it },
                     placeholder = inp.description ?: inp.name,
                     mono = true,
                     secret = inp.secret,
                 )
             }
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
+            form.error?.let { MarketBanner(text = it, tone = "danger") }
+            form.review?.let { review ->
+                val notice = YuyuStrings.t("The key destination changed. Check it before saving again.")
+                val instructions = if (review.checkOnComputer || review.nextVersion == null) {
+                    YuyuStrings.t("Check the destination on your computer.")
+                } else null
+                MarketBanner(text = listOfNotNull(notice, review.origin, instructions).joinToString("\n"), tone = "warn")
+                if (review.nextVersion != null) {
+                    YuyuButton(
+                        text = YuyuStrings.t("I've checked"),
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = form::confirm,
+                    )
+                }
+            }
             YuyuButton(
-                text = if (busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
-                enabled = !busy && drafts.isNotEmpty(),
+                text = if (form.busy) YuyuStrings.t("Saving…") else YuyuStrings.t("Save keys"),
+                enabled = form.canSave,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    busy = true
                     scope.launch {
-                        runCatching {
-                            val updated = host.client.setMarketKeys(server.id, drafts.mapValues { it.value.trim().ifBlank { null } })
-                            onSaved(updated)
-                        }.onFailure { error = it.message }
-                        busy = false
+                        form.save(
+                            send = { values, version -> host.client.setMarketKeys(server.id, values, version) },
+                            refresh = { host.client.marketplace().also(onTargetChanged) },
+                        )?.let(onSaved)
                     }
                 },
             )
@@ -1247,6 +1317,7 @@ internal fun ServerKeysSheet(
 internal fun AddMarketItemSheet(
     host: HostModel,
     defaultMode: String,
+    onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     currentServers: List<MarketServer>,
     onDismiss: () -> Unit,
     onWorkflowAdded: (WorkflowEntry) -> Unit,
@@ -1256,6 +1327,9 @@ internal fun AddMarketItemSheet(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val hostUi by host.state.collectAsState()
+    val routes = hostUi.marketRoutes
+    val skillInstall = remember(host, routes) { MarketSkillInstall(host.client) }
     var mode by remember(defaultMode) { mutableStateOf(defaultMode) }
     var workflowInputMode by remember { mutableStateOf("url") }
     var urlOrPath by remember { mutableStateOf("") }
@@ -1368,6 +1442,7 @@ internal fun AddMarketItemSheet(
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
+                    if (busy) return@YuyuButton
                     busy = true
                     error = null
                     scope.launch {
@@ -1376,32 +1451,21 @@ internal fun AddMarketItemSheet(
                                 "mcp" -> {
                                     val pasted = rawBody.trim()
                                     require(pasted.isNotEmpty()) { YuyuStrings.t("Paste a server URL, command, or JSON first.") }
-                                    val preview = runCatching { host.client.previewMcp(pasted) }.getOrNull()
-                                    if (!preview.isNullOrEmpty()) {
-                                        onMcpPreviewReady(preview)
-                                    } else if (pasted.startsWith("https://") || pasted.startsWith("http://")) {
-                                        // 兼容旧版主机：无 previewMcp 时回退手动 HTTP 添加
-                                        val oauthFlow = runCatching { host.client.detectSignIn(pasted, emptyList()) }.getOrNull()
-                                        val specJson = buildJsonObject {
-                                            put("type", "http")
-                                            put("url", pasted)
-                                            put("transport", "streamable-http")
-                                            if (oauthFlow != null) {
-                                                put("oauth", buildJsonObject { put("flow", oauthFlow) })
-                                            }
-                                        }
-                                        val label = Uri.parse(pasted).host ?: YuyuStrings.t("Custom MCP")
-                                        val srv = MarketServer(
-                                            id = "manual:${System.currentTimeMillis()}",
-                                            name = MarketServer.nameFor(label, currentServers),
-                                            title = label,
-                                            source = "manual",
-                                            spec = McpSpec(specJson),
+                                    when (
+                                        val outcome = addPastedMcp(
+                                            rawInput = pasted,
+                                            currentServers = currentServers,
+                                            fallbackLabel = YuyuStrings.t("Custom MCP"),
+                                            previewMcp = { host.client.previewMcp(it) },
+                                            detectSignIn = { host.client.detectSignIn(it, emptyList()) },
+                                            editMarketServers = { host.client.editMarketServers(put = listOf(it)) },
                                         )
-                                        val updated = host.client.editMarketServers(put = listOf(srv))
-                                        onSettingsUpdated(updated)
-                                    } else {
-                                        error = YuyuStrings.t("Could not parse any MCP server from this text.")
+                                    ) {
+                                        is PastedMcpAddResult.Preview -> onMcpPreviewReady(outcome.rows)
+                                        is PastedMcpAddResult.LegacyAdded -> onSettingsUpdated(outcome.settings)
+                                        PastedMcpAddResult.Empty -> {
+                                            error = YuyuStrings.t("Could not parse any MCP server from this text.")
+                                        }
                                     }
                                 }
                                 "workflow" -> {
@@ -1422,9 +1486,10 @@ internal fun AddMarketItemSheet(
                                     } else {
                                         SkillSource.Local(raw)
                                     }
-                                    host.client.addSkill(src)
-                                    val updated = host.client.marketplace()
-                                    onSettingsUpdated(updated)
+                                    val (updated, saved) = skillInstall.install(src) {
+                                        host.state.value.marketRoutes === routes
+                                    }
+                                    onSkillAdded(updated, saved)
                                 }
                                 "plugin" -> {
                                     val raw = urlOrPath.trim()
@@ -1437,7 +1502,11 @@ internal fun AddMarketItemSheet(
                                     onInspectPlugin(plan)
                                 }
                             }
-                        }.onFailure { error = it.message ?: YuyuStrings.t("Could not add item") }
+                        }.onFailure {
+                            if (host.state.value.marketRoutes === routes) {
+                                error = if (mode == "skill") skillInstallError(it) else it.message ?: YuyuStrings.t("Could not add item")
+                            }
+                        }
                         busy = false
                     }
                 },
@@ -1470,8 +1539,8 @@ internal fun McpImportSheet(
     var error by remember { mutableStateOf<String?>(null) }
 
     val rowById = remember(rows) { rows.associateBy { it.id } }
-    val validChoices = remember(picks, isAddMode, keptNames) {
-        McpImportPlan.choices(picks, add = isAddMode, keptNames = keptNames)
+    val validChoices = remember(picks, isAddMode, keptNames, rows) {
+        McpImportPlan.choices(picks, add = isAddMode, keptNames = keptNames, rows = rows)
     }
 
     ModalBottomSheet(
@@ -1558,6 +1627,7 @@ internal fun McpImportSheet(
                                 MarketFilterChip(
                                     label = label,
                                     selected = pick.sourceId == src.id,
+                                    enabled = !disabled,
                                     onClick = {
                                         if (!disabled) {
                                             picks = picks.toMutableList().also {
@@ -1570,9 +1640,9 @@ internal fun McpImportSheet(
                         }
                     }
 
-                    if (McpImportPlan.needsNameField(row, pick)) {
+                    val nameInUse = McpImportPlan.nameInUse(pick, picks, isAddMode, keptNames)
+                    if (nameInUse || McpImportPlan.needsNameField(row, pick, keptNames)) {
                         val reservedName = McpImportPlan.isReservedName(pick.name)
-                        val nameInUse = pick.name in keptNames
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = when {
@@ -1587,7 +1657,7 @@ internal fun McpImportSheet(
                         MarketTextField(
                             value = pick.name,
                             onValueChange = { nextName ->
-                                picks = picks.toMutableList().also { it[idx] = pick.copy(name = nextName.lowercase(Locale.ROOT)) }
+                                picks = picks.toMutableList().also { it[idx] = pick.rename(nextName.lowercase(Locale.ROOT)) }
                             },
                             placeholder = "server-name",
                             mono = true,
@@ -2000,4 +2070,25 @@ internal fun CoroutineScope.terminalPlanClick(
         val result = runCatching { send() }.onFailure { applying.value = false }
         onResult(result)
     }
+}
+
+internal fun installKeysError(title: String): String =
+    YuyuStrings.tf("%@ is installed, but its keys weren't saved: %@", title, YuyuStrings.t("Try again"))
+
+internal fun installKeysNotice(title: String): String =
+    YuyuStrings.tf(
+        "%@ is installed, but its keys weren't saved: %@",
+        title,
+        YuyuStrings.t("Manage server") + " → " + YuyuStrings.t("Set up keys"),
+    )
+
+internal class McpInstallFields(
+    private val install: MarketServerInstall,
+    private val busy: () -> Boolean,
+    private val committed: () -> Boolean = { false },
+) {
+    val canChooseAgents: Boolean get() = !busy() && !install.registered
+
+    fun canEdit(input: BundleInput): Boolean =
+        !busy() && ((!committed() && !install.registered) || (!input.args && input.env != null))
 }

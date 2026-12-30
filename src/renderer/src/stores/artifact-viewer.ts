@@ -17,6 +17,38 @@ export type RightCard = 'comments' | 'history' | 'tweaks' | 'mermaid' | 'props'
 /** What a canvas's Pages card lists: every frame, the changed ones, or those with comments. */
 export type PagesFilter = 'all' | 'changed' | 'comments'
 
+export interface OpenArtifactOptions {
+  history?: boolean
+  page?: string
+  slide?: number
+  /** Omit to keep the viewer's version, or pass null to show the latest. */
+  version?: number | null
+}
+
+/** A canvas page the artifact pane brings into view once it has laid it out. */
+export interface ArtifactPageRequest {
+  artifactId: string
+  /** A canvas page's id; empty for a deck's slide. */
+  pageId: string
+  /** A deck's slide, from 1. */
+  slide?: number
+  /** Tells a repeated request for the same page from one already handled. */
+  seq: number
+}
+
+let pageRequests = 0
+
+/** The main viewer and side panels share one sequence. A canvas page takes priority over a slide. */
+export function artifactPageRequest(
+  artifactId: string,
+  pageId = '',
+  slide?: number,
+): ArtifactPageRequest {
+  const seq = ++pageRequests
+  if (!pageId && slide) return { artifactId, pageId: '', slide, seq }
+  return { artifactId, pageId, seq }
+}
+
 /**
  * How an opened frame or a presented one is sized: the reading size, the whole frame on screen,
  * its width filling the room, or its own size.

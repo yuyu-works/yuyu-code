@@ -37,9 +37,9 @@ import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { isOptimisticSendingId } from '@shared/thread'
 import { useFindStore } from '@renderer/stores/find'
-import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { pageIsKept } from '@renderer/stores/kept-page'
+import { registerThreadViewport } from '@renderer/stores/thread-refresh'
 import { isThreadWidthDragging, onThreadWidthDragEnd } from '@renderer/stores/thread-width'
 import {
   collapseHistoryGap,
@@ -66,6 +66,8 @@ import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { entryFrom, findRenderedItem, firstEntryOf, useKeptPageScroll } from './kept-page-scroll'
 import { LimitReachedNotice } from './limit-reached-part'
+import { hasPendingReveal, useHistoryViewport } from './live-history-guard'
+import { AutoArchivedThreadBar } from './session-states'
 import { useSideChat } from '@renderer/features/side-window/side-context'
 import { SideMarks } from '@renderer/features/side-window/side-marks'
 import { MessageOutline } from './outline/message-outline'
@@ -489,13 +491,6 @@ function computeReturnGap(
   if (at < 0 || tailAnchor <= at + FIRST_ITEMS) return null
   const start = windowEnd(items, at, tailAnchor, byId)
   return start < tailAnchor ? { start: items[start]!.key, end: items[tailAnchor]!.key } : null
-}
-
-function hasPendingReveal(sessionId: string): boolean {
-  const target = useRevealStore.getState().target
-  return (
-    target !== null && target.sessionId === sessionId && Date.now() - target.at <= REVEAL_TTL_MS
-  )
 }
 
 /** What a jump in the outline needs of the thread. */
@@ -1205,6 +1200,24 @@ export const Thread = memo(function Thread({
     },
     [sessionId],
   )
+  const visibleRange = useCallback(
+    (view: HTMLElement, column: HTMLElement) =>
+      findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
+        allowHitTest: true,
+        heightAt,
+      }),
+    [keyToIndex, shownFrom, items.length, heightAt],
+  )
+  useLayoutEffect(() => {
+    const read = () => {
+      const view = viewport.current
+      const column = content.current
+      if (!view || !column || view.clientHeight <= 0) return []
+      const range = visibleRange(view, column)
+      return range ? items.slice(range.start, range.end + 1) : []
+    }
+    return registerThreadViewport(sessionId, read, viewport.current)
+  }, [sessionId, items, visibleRange])
   useLayoutEffect(() => {
     itemsRef.current = items
     shownFromRef.current = shownFrom
@@ -1546,10 +1559,7 @@ export const Thread = memo(function Thread({
     if (!view || !column || view.clientHeight <= 0) return
     if (isThreadWidthDragging() || isShellResizing(column)) return
 
-    const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-      allowHitTest: true,
-      heightAt,
-    })
+    const visible = visibleRange(view, column)
     if (!visible) return
 
     const next = computeIdleWindow(
@@ -1600,9 +1610,8 @@ export const Thread = memo(function Thread({
     selected,
     returnPending,
     held,
-    keyToIndex,
+    visibleRange,
     windowConfig,
-    heightAt,
     measureBeforeEvict,
     captureScrollAnchor,
   ])
@@ -1678,10 +1687,7 @@ export const Thread = memo(function Thread({
     if (gapOpenRef.current && returnPositioned && !held && revealing.current === null) {
       const { gap: curGap, start: gStart, end: gEnd } = gapBoundsRef.current
       if (curGap && gStart >= 0 && gStart < gEnd) {
-        const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-          allowHitTest: true,
-          heightAt,
-        })
+        const visible = visibleRange(view, column)
         if (visible) {
           const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
           const decision = advanceGapForViewport(
@@ -1733,10 +1739,7 @@ export const Thread = memo(function Thread({
 
     const prev = windowStateRef.current
     if (prev === null && !gapOpenRef.current && renderedCount > windowConfig.hardCapMounted) {
-      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-        allowHitTest: true,
-        heightAt,
-      })
+      const visible = visibleRange(view, column)
       const next =
         visible && expandWindowForScroll(null, visible, shownFrom, items.length, windowConfig)
       if (next) {
@@ -1751,10 +1754,7 @@ export const Thread = memo(function Thread({
       }
     }
     if (prev !== null) {
-      const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length, {
-        allowHitTest: true,
-        heightAt,
-      })
+      const visible = visibleRange(view, column)
       if (visible) {
         const tailCutoff = items.length - windowConfig.pinTail
         const hasUnpinnedVisible = visible.start < tailCutoff
@@ -1818,9 +1818,8 @@ export const Thread = memo(function Thread({
     selected,
     returnPending,
     held,
-    keyToIndex,
+    visibleRange,
     windowConfig,
-    heightAt,
     measureBeforeEvict,
     captureScrollAnchor,
     scheduleIdleEvict,
@@ -2223,6 +2222,17 @@ export const Thread = memo(function Thread({
     [],
   )
   const isReturning = useCallback(() => returnToRef.current !== null, [])
+  const restingAtEnd = useCallback(
+    () =>
+      isFollowing() &&
+      !isReturning() &&
+      !heldRef.current &&
+      !gapOpenRef.current &&
+      !revealing.current &&
+      holdsRef.current.size === 0,
+    [isFollowing, isReturning],
+  )
+  useHistoryViewport(sessionId, viewport, content, restingAtEnd)
   const onViewportScroll = useCallback(() => {
     steady.current?.scrolled()
     if (scaleHold.current?.scrolled()) return
@@ -2417,6 +2427,7 @@ export const Thread = memo(function Thread({
               <SwarmThreadApprovals sessionId={sessionId} />
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
+              <AutoArchivedThreadBar sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}
                 viewport={viewport}

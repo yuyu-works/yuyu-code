@@ -429,7 +429,7 @@ describe('flushBeforeExit', () => {
   })
 })
 
-describe('UTF-8 BOM JSON reading', () => {
+describe('UTF-8 BOM JSON reading (#13436)', () => {
   const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
 
   it('readJsonFile parses valid JSON prefixed with a UTF-8 BOM and rejects corrupt or double-BOM JSON', async () => {

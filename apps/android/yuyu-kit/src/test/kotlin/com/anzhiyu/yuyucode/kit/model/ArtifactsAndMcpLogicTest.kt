@@ -320,6 +320,45 @@ class ArtifactsAndMcpLogicTest {
     }
 
     @Test
+    fun pastedServersWithEqualShortNamesCanBeRenamedBeforeAdding() {
+        val row = McpDiscoveryRow(id = "one", name = "builder", spec = McpSpec(JsonObject(emptyMap())))
+        val picks = McpImportPlan.picks(listOf(row, row.copy(id = "two")), add = true)
+        assertNull(McpImportPlan.choices(picks, add = true, keptNames = emptyList()))
+        assertTrue(picks.all { McpImportPlan.nameInUse(it, picks, add = true, keptNames = emptyList()) })
+        val renamed = listOf(picks.first(), picks.last().rename("builder2"))
+        assertFalse(McpImportPlan.nameInUse(renamed.first(), renamed, true, emptyList()))
+        assertTrue(McpImportPlan.nameInUse(renamed.first(), renamed, true, listOf("builder")))
+        assertEquals(2, McpImportPlan.choices(renamed, add = true, keptNames = emptyList())?.size)
+        val partlySelected = listOf(picks.first().copy(checked = true), picks.last().copy(checked = false))
+        assertFalse(McpImportPlan.nameInUse(partlySelected.first(), partlySelected, false, emptyList()))
+    }
+
+    @Test
+    fun mcpImportKeepsEditedNamesVisibleAcrossSources() {
+        val row = McpDiscoveryRow(
+            id = "builder", name = "builder", spec = McpSpec(JsonObject(emptyMap())),
+            differentKeys = listOf("config"),
+            sources = listOf(
+                McpDiscoverySource("a", "builder", "/a"),
+                McpDiscoverySource("b", "Build Tool", "/b"),
+            ),
+        )
+        val first = McpImportPlan.choose("b", row, McpImportPick.from(row, checked = true))
+        assertTrue(McpImportPlan.needsNameField(row, first))
+        val back = McpImportPlan.choose("a", row, first.rename(""))
+        assertTrue(McpImportPlan.needsNameField(row, back))
+        assertNull(McpImportPlan.choices(listOf(back), add = true, keptNames = emptyList()))
+        var edited = back
+        for (letter in "builder2") {
+            edited = edited.rename(edited.name + letter)
+            assertTrue(McpImportPlan.needsNameField(row, edited))
+            assertEquals(edited.name, McpImportPlan.choose("b", row, edited).name)
+        }
+        assertTrue(McpImportPlan.needsNameField(row, edited))
+        assertEquals("builder2", McpImportPlan.choices(listOf(edited), add = true, keptNames = emptyList())?.single()?.name)
+    }
+
+    @Test
     fun mcpImportPlanAndMarketServerReserveAllAppNames() {
         val reservedNames = listOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
         for (reserved in reservedNames) {
@@ -345,5 +384,87 @@ class ArtifactsAndMcpLogicTest {
         assertEquals("yuyu-code-2", MarketServer.nameFor("org/mcp-yuyu-code", emptyList()))
         assertTrue(McpImportPlan.validName("github"))
         assertFalse(McpImportPlan.isReservedName("github"))
+    }
+
+    @Test
+    fun mcpImportPlanResolvesMixedBatchWithTwoNormalOneConflictAndOneDifferentKeys() {
+        val spec = McpSpec(JsonObject(emptyMap()))
+        val normal1 = McpDiscoveryRow(id = "row-linear", name = "linear", spec = spec)
+        val normal2 = McpDiscoveryRow(id = "row-notion", name = "notion", spec = spec)
+        val conflict = McpDiscoveryRow(id = "row-github", name = "github", spec = spec, nameConflict = true)
+        val diffSrcA = McpDiscoverySource(id = "src-claude", name = "stripe", path = "~/.claude.json", agentId = "claude")
+        val diffSrcB = McpDiscoverySource(id = "src-cursor", name = "stripe", path = "~/.cursor/mcp.json", app = "cursor")
+        val diff = McpDiscoveryRow(
+            id = "row-stripe",
+            name = "stripe",
+            spec = spec,
+            sources = listOf(diffSrcA, diffSrcB),
+            differentKeys = listOf("STRIPE_API_KEY"),
+        )
+        val rows = listOf(normal1, normal2, conflict, diff)
+        val keptNames = listOf("github")
+
+        val initialPicks = rows.map { McpImportPlan.pickForCandidate(it, keptNames) }
+        assertTrue(initialPicks[0].checked)
+        assertTrue(initialPicks[1].checked)
+        assertFalse(initialPicks[2].checked)
+        assertEquals("", initialPicks[2].name)
+        assertFalse(initialPicks[3].checked)
+        assertNull(initialPicks[3].sourceId)
+
+        // Normal rows can import immediately on their own.
+        val normalOnly = McpImportPlan.choices(initialPicks, add = false, keptNames = keptNames, rows = rows)
+        assertEquals(listOf("row-linear", "row-notion"), normalOnly?.map { it.id })
+
+        // Checking the differentKeys row without choosing a source is rejected.
+        val checkedWithoutSource = initialPicks.toMutableList().also { it[3] = it[3].copy(checked = true) }
+        assertNull(McpImportPlan.choices(checkedWithoutSource, add = false, keptNames = keptNames, rows = rows))
+
+        // Resolve conflict name + pick source for differentKeys row -> all four emit exact host choices.
+        val resolved = initialPicks.toMutableList().also {
+            it[2] = it[2].copy(name = "github-work", checked = true)
+            it[3] = McpImportPlan.choose("src-cursor", diff, it[3]).copy(checked = true)
+        }
+        val choices = McpImportPlan.choices(resolved, add = false, keptNames = keptNames, rows = rows)
+        assertEquals(4, choices?.size)
+        assertEquals(McpImportChoice(id = "row-linear", sourceId = null, name = "linear", another = null), choices!![0])
+        assertEquals(McpImportChoice(id = "row-notion", sourceId = null, name = "notion", another = null), choices[1])
+        assertEquals(McpImportChoice(id = "row-github", sourceId = null, name = "github-work", another = null), choices[2])
+        assertEquals(McpImportChoice(id = "row-stripe", sourceId = "src-cursor", name = "stripe", another = null), choices[3])
+
+        // Existing row with differentKeys requires an un-imported source + unique name + another = true.
+        val importedSrc = McpDiscoverySource(id = "src-old", name = "slack", path = "~/.claude.json", imported = true)
+        val freshSrc = McpDiscoverySource(id = "src-new", name = "slack", path = "~/.cursor/mcp.json", imported = false)
+        val existingRow = McpDiscoveryRow(
+            id = "row-slack",
+            name = "slack",
+            spec = spec,
+            sources = listOf(importedSrc, freshSrc),
+            differentKeys = listOf("SLACK_TOKEN"),
+            existing = listOf("manual:existing-id"),
+        )
+        val existingPick = McpImportPlan.pickForCandidate(existingRow, listOf("slack"))
+        assertTrue(existingPick.copy)
+        assertTrue(existingPick.another)
+        assertTrue(McpImportPlan.blocked(importedSrc, existingPick, listOf(existingPick)))
+        assertFalse(McpImportPlan.blocked(freshSrc, existingPick, listOf(existingPick)))
+        assertNull(
+            McpImportPlan.choices(
+                listOf(existingPick.copy(sourceId = "src-old", name = "slack-2", checked = true)),
+                add = false,
+                keptNames = listOf("slack"),
+                rows = listOf(existingRow),
+            ),
+        )
+        val existingChoice = McpImportPlan.choices(
+            listOf(existingPick.copy(sourceId = "src-new", name = "slack-2", checked = true)),
+            add = false,
+            keptNames = listOf("slack"),
+            rows = listOf(existingRow),
+        )?.single()
+        assertEquals(
+            McpImportChoice(id = "row-slack", sourceId = "src-new", name = "slack-2", another = true),
+            existingChoice,
+        )
     }
 }

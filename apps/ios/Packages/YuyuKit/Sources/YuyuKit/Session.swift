@@ -168,6 +168,26 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+extension BackgroundTask {
+  /// A failure description to show verbatim when no exit code can replace it.
+  public var hostFailureReason: String? {
+    guard status == .failed, let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      exitCode == nil
+    else { return nil }
+    return summary
+  }
+
+  /// The exit code reported at the end of the summary, never one quoted in the command.
+  public var exitCode: Int? {
+    guard
+      let match = summary?.firstMatch(
+        of: /(?:\(exit code (-?[0-9]+)\)|(?:^|\s)(?:exit code|exited with code) (-?[0-9]+))\.?\s*$/),
+      let digits = match.1 ?? match.2
+    else { return nil }
+    return Int(digits)
+  }
+}
+
 /// A session's hold on the computer, which the label on its composer shows.
 public struct ComputerUse: Codable, Hashable, Sendable {
   /// The app it last read or drove; nil before its first.
@@ -190,6 +210,13 @@ public struct ComputerUse: Codable, Hashable, Sendable {
 public struct SessionError: Codable, Hashable, Sendable {
   public var message: String
   public var detail: String?
+  public var canStartOver: Bool?
+
+  public init(message: String, detail: String? = nil, canStartOver: Bool? = nil) {
+    self.message = message
+    self.detail = detail
+    self.canStartOver = canStartOver
+  }
 }
 
 public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {

@@ -17,6 +17,7 @@ import { harnessOf } from '@shared/agents'
 import { ownMcpLimit } from '@shared/own-mcp'
 import { piPermissionModesEnabled } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,6 +30,8 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { signInTerminal } from '@renderer/features/agents/sign-in-terminal'
 import { usePluginName } from '@renderer/features/marketplace/plugin-hooks'
+import { MODE_GLYPH, modeLook } from '@renderer/features/session/composer/modes'
+import { Glyph } from '@renderer/features/shell/glyph'
 import {
   optionsFailed,
   optionsLoaded,
@@ -86,7 +89,10 @@ export function EnableGroup({ status, compact }: { status: AgentStatus; compact?
   const off = stored ? stored.includes(status.id) : status.disabled
   const set = (disabled: boolean) => {
     const others = (stored ?? []).filter((id) => id !== status.id)
-    apply({ disabledAgents: disabled ? [...others, status.id] : others })
+    apply({
+      disabledAgents: disabled ? [...others, status.id] : others,
+      disabledAgentIds: [status.id],
+    })
     if (
       hostId !== null &&
       startingAgent(useSettingsStore.getState().settings.general) === status.id
@@ -426,16 +432,32 @@ function StartModeRow({ status }: { status: AgentStatus }) {
                   status.harnessId === 'omp'
                     ? t(`agents.startMode.follow.${status.harnessId}`)
                     : t('agentSettings.agent.followAgent'),
+                icon: <AgentMark agent={status.id} size={14} hostId={hostId} />,
               },
-              ...view.choices.map((choice) => ({
-                value: choice.value,
-                label: choice.offered
-                  ? choice.name
-                  : t('agents.startMode.unoffered', { mode: choice.name }),
-                danger:
+              ...view.choices.map((choice, index) => {
+                const danger =
                   isFullAccessMode(choice.value, status.id) ||
-                  isUnrestrictedSandboxMode(choice.value),
-              })),
+                  isUnrestrictedSandboxMode(choice.value)
+                const prev = view.choices[index - 1]
+                const prevDanger =
+                  prev !== undefined &&
+                  (isFullAccessMode(prev.value, status.id) || isUnrestrictedSandboxMode(prev.value))
+                return {
+                  value: choice.value,
+                  label: choice.offered
+                    ? choice.name
+                    : t('agents.startMode.unoffered', { mode: choice.name }),
+                  icon: (
+                    <Glyph
+                      icon={MODE_GLYPH[modeLook(choice.value, status.id)]}
+                      size={14}
+                      className={danger ? undefined : 'text-icon'}
+                    />
+                  ),
+                  ...(index === 0 || (danger && !prevDanger) ? { divider: true } : {}),
+                  danger,
+                }
+              }),
             ]}
             onChange={(next) =>
               apply({ startModes: { [status.id]: next === FOLLOW_AGENT ? null : next } })

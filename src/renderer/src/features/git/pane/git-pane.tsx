@@ -26,6 +26,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { useFilesStore } from '@renderer/stores/files'
 import { getCommitAction } from '@renderer/stores/git-commit-action'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -43,7 +44,10 @@ import {
   useGitStore,
   type GitPaneTab,
 } from '@renderer/stores/git'
-import { prunePartialSelections } from '@renderer/stores/git-partial-selection'
+import {
+  prunePartialSelections,
+  reconcilePartialSelections,
+} from '@renderer/stores/git-partial-selection'
 import {
   findProjectForRepoPath,
   formatRepoLocation,
@@ -79,7 +83,7 @@ import { GitBar, GitNotice } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
 import { cappedCount } from '../parts/capped-count'
 import { EMPTY_LIST_SELECTION, type ListSelectionState } from '../parts/list-selection'
-import { pushRefused } from '../sync'
+import { pushRefused, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { useBranches, useChanges, useStashes } from '../use-git-data'
 import { ChangesMoreItems } from './changes-more-menu'
 import { ChangesPage } from './changes-page'
@@ -417,21 +421,35 @@ export default function GitPane({
     }
   }, [historyScope, historySelection.selected.size, maximized, setHistoryScope, tab])
 
+  const supportsHistoryQuery = useHostSupportsGit(changesPath)
+  const olderHostReason = useGitOlderHostReason(changesPath)
+  const effectiveHistoryScope = supportsHistoryQuery ? historyScope : 'all'
   const headBranch = status?.head.branch ?? null
   const effectiveHistorySource = useMemo<HistorySource>(() => {
     if (maximized && customHistorySource && customHistorySource.repo === changesPath) {
-      return customHistorySource.source
+      const src = customHistorySource.source
+      if (supportsHistoryQuery || src.kind === 'all' || src.kind === 'stash') return src
+      return { kind: 'all' }
     }
-    if (historyScope === 'branch' && headBranch) {
+    if (effectiveHistoryScope === 'branch' && headBranch) {
       return { kind: 'local', name: headBranch }
     }
     return { kind: 'all' }
-  }, [changesPath, customHistorySource, headBranch, historyScope, maximized])
+  }, [
+    changesPath,
+    customHistorySource,
+    effectiveHistoryScope,
+    headBranch,
+    maximized,
+    supportsHistoryQuery,
+  ])
 
   const graphTarget = useMemo(() => {
-    if (!maximized || !status) return { scope: historyScope, ref: null as string | null }
-    return historySourceGraphTarget(effectiveHistorySource, status, historyScope)
-  }, [effectiveHistorySource, historyScope, maximized, status])
+    if (!maximized || !status) {
+      return { scope: effectiveHistoryScope, ref: null as string | null }
+    }
+    return historySourceGraphTarget(effectiveHistorySource, status, effectiveHistoryScope)
+  }, [effectiveHistoryScope, effectiveHistorySource, maximized, status])
 
   // Keep stats stable across maximize <-> restore so toggling layout never drops loaded commits.
   const wantsCommitStats = maximizedPrefs.visibleColumns.includes('changes')
@@ -446,7 +464,7 @@ export default function GitPane({
     enabled: repo && tab === 'history',
   })
   const historyFilter = useHistoryFilter(changesPath, baseHistoryGraph.commits)
-  const activeFilterKey = branchGraphFilterKey(historyFilter.filter)
+  const activeFilterKey = supportsHistoryQuery ? branchGraphFilterKey(historyFilter.filter) : ''
   const filteredHistoryGraph = useHistoryGraph({
     projectPath: changesPath,
     scope: graphTarget.scope,
@@ -455,7 +473,7 @@ export default function GitPane({
     stats: wantsCommitStats,
     status,
     filter: historyFilter.filter,
-    enabled: repo && tab === 'history' && historyFilter.filter !== null,
+    enabled: repo && tab === 'history' && supportsHistoryQuery && historyFilter.filter !== null,
   })
 
   const isGitHubRepo = Boolean(
@@ -463,16 +481,17 @@ export default function GitPane({
   )
   const historyEmpty =
     status?.head.oid === null ||
-    (!historyFilter.hasActiveFilter &&
+    ((!supportsHistoryQuery || !historyFilter.hasActiveFilter) &&
       baseHistoryGraph.loaded &&
       baseHistoryGraph.commits.length === 0)
   const historySearchOpen =
+    supportsHistoryQuery &&
     !maximized &&
     tab === 'history' &&
     !historyEmpty &&
     (historyFilter.open || historyFilter.hasActiveFilter)
 
-  const sideFilterActive = !maximized && historyFilter.filter !== null
+  const sideFilterActive = supportsHistoryQuery && !maximized && historyFilter.filter !== null
   const sideMatchStepper = useHistoryMatchStepper(
     baseHistoryGraph.commits,
     filteredHistoryGraph.commits,
@@ -534,6 +553,7 @@ export default function GitPane({
     [historyScrollKey],
   )
 
+  const filesRefreshTick = useFilesStore((s) => s.refreshTick[changesPath] ?? 0)
   // Files left out of the commit stay left out while they are staged, unstaged or renamed.
   useEffect(() => {
     if (!changes.data || changes.error !== null) return
@@ -541,7 +561,8 @@ export default function GitPane({
     const next = current ? followChanges(changes.data, current) : []
     if (current && next !== current) setLeftOut(changesPath, [...next])
     prunePartialSelections(changesPath, changes.data, next)
-  }, [changes, changesPath])
+    void reconcilePartialSelections(changesPath, changes.data)
+  }, [changes, changesPath, filesRefreshTick])
 
   // Load multi-repo summaries on demand when opening a task-folder worktree or multi-repo project.
   const shouldLoadSummaries =
@@ -601,6 +622,7 @@ export default function GitPane({
   )
   const handleSelectHistorySource = useCallback(
     (source: HistorySource) => {
+      if (!supportsHistoryQuery && source.kind !== 'all' && source.kind !== 'stash') return
       if (source.kind === 'all') {
         setCustomHistorySource(null)
         setHistoryScope('all')
@@ -614,9 +636,10 @@ export default function GitPane({
       setCustomHistorySource({ repo: changesPath, source })
       if (historyScope !== 'all') setHistoryScope('all')
     },
-    [changesPath, headBranch, historyScope, setHistoryScope],
+    [changesPath, headBranch, historyScope, setHistoryScope, supportsHistoryQuery],
   )
   const handleFocusMaximizedSearch = useCallback(() => {
+    if (!supportsHistoryQuery) return
     const input = maxSearchInputRef.current
     if (input) {
       input.focus()
@@ -625,7 +648,7 @@ export default function GitPane({
     }
     const trigger = document.querySelector<HTMLButtonElement>('[data-git-maximized-search-btn]')
     trigger?.click()
-  }, [])
+  }, [supportsHistoryQuery])
   const handleCompareAll = (): void => {
     if (!status || !files || files.length === 0) return
     const current = selectedFileRef.current
@@ -917,15 +940,19 @@ export default function GitPane({
                 }
                 trailingTools={
                   tab === 'history' && !historyEmpty ? (
-                    <HistoryFilterField
-                      projectPath={changesPath}
-                      isGitHubRepo={isGitHubRepo}
-                      filter={historyFilter}
-                      variant="toolbar"
-                      compact={historyCompactSearch}
-                      searching={filteredHistoryGraph.loading || filteredHistoryGraph.loadingMore}
-                      inputRef={maxSearchInputRef}
-                    />
+                    supportsHistoryQuery ? (
+                      <HistoryFilterField
+                        projectPath={changesPath}
+                        isGitHubRepo={isGitHubRepo}
+                        filter={historyFilter}
+                        variant="toolbar"
+                        compact={historyCompactSearch}
+                        searching={filteredHistoryGraph.loading || filteredHistoryGraph.loadingMore}
+                        inputRef={maxSearchInputRef}
+                      />
+                    ) : (
+                      <HistorySearchButton disabled disabledReason={olderHostReason} />
+                    )
                   ) : tab === 'pr' ? (
                     <PrHeaderTools status={status} pr={pr} gh={gh} />
                   ) : null
@@ -1009,8 +1036,17 @@ export default function GitPane({
                     )
                   ) : tab === 'history' && !historySearchOpen && !historyEmpty ? (
                     <div className="flex h-(--control-height) items-center gap-0.5">
-                      <HistoryScopePicker scope={historyScope} onScopeChange={setHistoryScope} />
-                      <HistorySearchButton onClick={historyFilter.openSearch} />
+                      <HistoryScopePicker
+                        scope={effectiveHistoryScope}
+                        onScopeChange={setHistoryScope}
+                        disabled={!supportsHistoryQuery}
+                        disabledReason={olderHostReason}
+                      />
+                      <HistorySearchButton
+                        onClick={historyFilter.openSearch}
+                        disabled={!supportsHistoryQuery}
+                        disabledReason={olderHostReason}
+                      />
                     </div>
                   ) : tab === 'pr' ? (
                     <PrHeaderTools status={status} pr={pr} gh={gh} />
@@ -1099,10 +1135,10 @@ export default function GitPane({
                   <HistoryPage
                     status={status}
                     panelProjectPath={projectPath}
-                    scope={historyScope}
+                    scope={effectiveHistoryScope}
                     graph={sideHistoryGraph}
                     searchOpen={historySearchOpen}
-                    onOpenSearch={historyFilter.openSearch}
+                    onOpenSearch={supportsHistoryQuery ? historyFilter.openSearch : undefined}
                     onCloseSearch={historyFilter.closeSearch}
                     fadeMatchOids={sideFadeMatchOids}
                     activeMatchOid={sideFadeMatchOids ? sideMatchStepper.activeCommitOid : null}

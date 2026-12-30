@@ -16,6 +16,7 @@ import { mapLimit } from '../map-limit'
 import type { WorktreeRecord } from '../storage'
 import type { RemoveWorktreeOptions, RemoveWorktreeResult } from '../worktrees/api'
 import { worktreeHeld, worktreeHolds } from '../worktrees/held-work'
+import { parallelTargets } from '../worktrees/retained-branches'
 import type { LaneRecord, TaskRecord } from './model'
 
 const MAIN = 'main'
@@ -48,6 +49,8 @@ export interface TaskWorktreeRemoval {
   ): Promise<BranchRemoval>
   /** Whether the folder is certainly still there and still the task's. */
   onDisk?(record: WorktreeRecord, taskId: string): Promise<boolean>
+  /** Whether the worktree folder still exists on disk (ignoring whether other sessions reference it). */
+  folderExists?(record: WorktreeRecord): Promise<boolean>
   /** How many sessions outside the task work in it. */
   others?(record: WorktreeRecord, taskId: string): number
   /** Ends what its sessions run. */
@@ -63,11 +66,6 @@ interface FolderSessions {
 
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error)
-
-function basedOn(record: WorktreeRecord, base: string): WorktreeRecord {
-  const repositories = record.repositories?.map((entry) => ({ ...entry, base }))
-  return { ...record, base, ...(repositories ? { repositories } : {}) }
-}
 
 async function isWorktreeFolder(folder: string): Promise<boolean> {
   return stat(path.join(folder, '.git')).then(
@@ -96,14 +94,8 @@ export function taskWorktreeRemoval(
     record,
     into,
   }: BranchWorktree): Promise<{ record: WorktreeRecord; state: WorktreeInspection }> => {
-    const own = { record, state: await manager.inspect(projectPath, record) }
-    if (own.state.merged || own.state.unreachable) return own
-    for (const branch of into) {
-      const against = basedOn(record, branch)
-      const state = await manager.inspect(projectPath, against)
-      if (state.merged) return { record: against, state }
-    }
-    return own
+    const checked = into.length ? { ...record, [parallelTargets]: into } : record
+    return { record: checked, state: await manager.inspect(projectPath, checked) }
   }
 
   return {
@@ -161,6 +153,21 @@ export function taskWorktreeRemoval(
       for (const folder of folders) if (await isWorktreeFolder(folder)) return true
       return false
     },
+    folderExists: async (record) => {
+      const folders = record.repositories?.length
+        ? record.repositories.map((entry: WorktreeRepositoryRecord) => entry.path)
+        : [record.path]
+      for (const folder of folders) {
+        try {
+          await stat(path.join(folder, '.git'))
+          return true
+        } catch (error) {
+          // A failed probe is not evidence that the step lost its worktree.
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true
+        }
+      }
+      return false
+    },
     others: (record, taskId) => sessions.usersBesideTask(record.path, taskId).length,
     release: (record) => sessions.closeUsers(record.path),
   }
@@ -199,8 +206,12 @@ export class BranchWorktrees {
   constructor(private readonly host: BranchWorktreesHost) {}
 
   private target(task: TaskRecord, lane: LaneRecord, record: WorktreeRecord): BranchWorktree {
+    return { projectPath: task.projectPath, record, into: this.targets(task, lane) }
+  }
+
+  targets(task: TaskRecord, lane: LaneRecord): string[] {
     // What only a parallel branch has is not safe there: that branch may go as well.
-    if (lane.id === MAIN) return { projectPath: task.projectPath, record, into: [] }
+    if (lane.id === MAIN) return []
     const into: string[] = []
     const main = task.lanes.find((other) => other.id === MAIN)
     // Usually the task's own branch has the work, so it is asked first.
@@ -214,7 +225,7 @@ export class BranchWorktrees {
       if (parent.worktree) into.push(parent.worktree.branch)
       parentId = parent.parent
     }
-    return { projectPath: task.projectPath, record, into: [...new Set(into)] }
+    return [...new Set(into)]
   }
 
   /**

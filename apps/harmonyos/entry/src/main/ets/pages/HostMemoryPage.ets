@@ -1085,9 +1085,9 @@ export struct HostMemoryPage {
                       ? hostAdminStrings(this.strings.language).memorySemanticSearchPlaceholder
                       : hostAdminStrings(this.strings.language).memorySearchPlaceholder,
                   })
-                    .height(36)
+                    .constraintSize({ minHeight: 38 })
                     .backgroundColor(Color.Transparent)
-                    .padding(0)
+                    .padding({ top: 6, bottom: 6 })
                     .fontSize(scaledFont(14, this.store.textSizeIndex))
                     .fontColor(this.palette.ink)
                     .placeholderColor(this.palette.faint)

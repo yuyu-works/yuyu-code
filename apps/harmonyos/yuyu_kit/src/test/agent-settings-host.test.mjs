@@ -57,6 +57,14 @@ test('turning an agent off and on keeps the others that are off', async (t) => {
   assert.deepEqual(settings.get().disabledAgents, ['claude-code']);
 });
 
+test('two switches from the same host snapshot keep both accounts off', async (t) => {
+  const { settings, send } = await computer(t);
+  const read = parseHostSettings(await send(wire.getHostSettings()));
+  const disable = (id) => send(wire.updateHostSettings({ disabledAgents: disabledAgentsWith(read, id, false) }));
+  await Promise.all([disable('codex'), disable('claude-code')]);
+  assert.deepEqual([...settings.get().disabledAgents].sort(), ['claude-code', 'codex']);
+});
+
 test('a list the host did not send is not replaced', () => {
   assert.throws(() => disabledAgentsWith(undefined, 'codex', false));
   assert.throws(() => disabledAgentsWith(parseHostSettings({ general: {} }), 'codex', false));

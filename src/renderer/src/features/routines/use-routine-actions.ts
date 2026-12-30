@@ -19,6 +19,7 @@ export interface RoutineActions {
   duplicate: () => void
   /** The session of the run at work is being opened. */
   opening: boolean
+  starting: boolean
   /** The run at work is being stopped. */
   stopping: boolean
 }
@@ -28,6 +29,7 @@ export function useRoutineActions(
   onError: (message: string | null) => void,
 ): RoutineActions {
   const [opening, setOpening] = useState(false)
+  const [starting, setStarting] = useState(false)
   const [marking, setMarking] = useState(false)
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
   const active = routine.activeRun
@@ -43,9 +45,14 @@ export function useRoutineActions(
 
   return {
     opening,
+    starting,
     stopping,
     toggle: (enabled) => void attempt(useRoutinesStore.getState().update(routine.id, { enabled })),
-    runNow: () => void attempt(useRoutinesStore.getState().runNow(routine.id)),
+    runNow: () => {
+      if (starting) return
+      setStarting(true)
+      void attempt(useRoutinesStore.getState().runNow(routine.id)).finally(() => setStarting(false))
+    },
     viewActive: () => {
       if (!active?.sessionId || opening) return
       setOpening(true)

@@ -27,12 +27,41 @@ import {
 import { TurnDots } from '../components/TurnDots';
 import { MarketplaceListingManagePage } from './MarketplaceListingManagePage';
 import type { AppStore } from '../state/AppStore';
+import type { ListingChangePayload } from '../state/MarketplaceProtocol';
 import { MarketplaceStrings, marketplaceStrings } from '../theme/MarketplaceStrings';
 import { DARK_PALETTE, ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
+
+interface SavedListingGuard {
+  id: string;
+  updatedAt: string;
+  patch: ListingChangePayload;
+}
+
+function listingMatchesPatch(item: MarketplacePublishedItem, patch: ListingChangePayload): boolean {
+  if (patch.name !== undefined && item.name.trim() !== patch.name) return false;
+  if (patch.description !== undefined && item.description.trim() !== patch.description) return false;
+  if (patch.about !== undefined && (item.about ?? '').trim() !== patch.about) return false;
+  if (patch.visibility !== undefined && item.visibility !== patch.visibility) return false;
+  return true;
+}
+
+function isFreshListStale(fresh: MarketplacePublishedItem, guard: SavedListingGuard): boolean {
+  if (guard.updatedAt.length > 0 && fresh.updatedAt.length > 0) {
+    const freshMs = Date.parse(fresh.updatedAt);
+    const savedMs = Date.parse(guard.updatedAt);
+    if (!Number.isNaN(freshMs) && !Number.isNaN(savedMs)) {
+      if (freshMs < savedMs) return true;
+      if (freshMs > savedMs) return false;
+    } else if (fresh.updatedAt !== guard.updatedAt) {
+      return !listingMatchesPatch(fresh, guard.patch);
+    }
+  }
+  return !listingMatchesPatch(fresh, guard.patch);
+}
 
 @Component
 export struct MarketplaceYouPage {
@@ -41,7 +70,7 @@ export struct MarketplaceYouPage {
   @Prop hostId: string = '';
   @Prop hostName: string = '';
   @Prop windows: boolean = false;
-  @Prop publishedResult: MarketplacePublishedResult | null = null;
+  @Prop @Watch('syncSelectedListing') publishedResult: MarketplacePublishedResult | null = null;
   @Prop @Watch('clearPublisher') publisherRevision: number = 0;
   @Prop publishingState: string = 'failed';
   verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
@@ -57,6 +86,7 @@ export struct MarketplaceYouPage {
   onStartNewSession: (hostId: string, prompt: string, projectPath?: string) => void = () => {};
 
   @State private selectedListing: MarketplacePublishedItem | null = null;
+  private pendingSavedListing: SavedListingGuard | null = null;
   @State private publishSheetOpen: boolean = false;
   @State private publishInitialPath: string = '';
   @State private publishDraftId: string = '';
@@ -134,6 +164,59 @@ export struct MarketplaceYouPage {
     this.editHandleOpen = false;
     this.handleDraft = '';
     this.selectedListing = null;
+    this.pendingSavedListing = null;
+  }
+
+  private selectListing(item: MarketplacePublishedItem): void {
+    if (this.pendingSavedListing !== null && this.pendingSavedListing.id !== item.id) {
+      this.pendingSavedListing = null;
+    }
+    this.selectedListing = item;
+  }
+
+  private recordListingUpdate(
+    updated: MarketplacePublishedItem,
+    patch: ListingChangePayload,
+    savedAt: string,
+  ): void {
+    this.selectedListing = updated;
+    const prev = this.pendingSavedListing;
+    const merged: ListingChangePayload = {};
+    if (prev !== null && prev.id === updated.id) {
+      if (prev.patch.name !== undefined) merged.name = prev.patch.name;
+      if (prev.patch.description !== undefined) merged.description = prev.patch.description;
+      if (prev.patch.about !== undefined) merged.about = prev.patch.about;
+      if (prev.patch.visibility !== undefined) merged.visibility = prev.patch.visibility;
+    }
+    if (patch.name !== undefined) merged.name = patch.name;
+    if (patch.description !== undefined) merged.description = patch.description;
+    if (patch.about !== undefined) merged.about = patch.about;
+    if (patch.visibility !== undefined) merged.visibility = patch.visibility;
+    this.pendingSavedListing = {
+      id: updated.id,
+      updatedAt: savedAt,
+      patch: merged,
+    };
+  }
+
+  private syncSelectedListing(): void {
+    if (this.selectedListing === null || this.publishedResult === null) return;
+    const targetId = this.selectedListing.id;
+    const items = this.publishedResult.items;
+    let fresh: MarketplacePublishedItem | null = null;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].id === targetId) {
+        fresh = items[i];
+        break;
+      }
+    }
+    if (fresh === null) return;
+    const guard = this.pendingSavedListing;
+    if (guard !== null && guard.id === targetId) {
+      if (isFreshListStale(fresh, guard)) return;
+      this.pendingSavedListing = null;
+    }
+    this.selectedListing = fresh;
   }
 
   private async openPublishFlow(path: string = '', draftId: string = ''): Promise<void> {
@@ -223,6 +306,8 @@ export struct MarketplaceYouPage {
         .width(34)
         .height(34)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+        .accessibilityText(this.ms().detailClose)
         .onClick((): void => {
           this.editHandleOpen = false;
         });
@@ -292,16 +377,22 @@ export struct MarketplaceYouPage {
         textSizeIndex: this.textSizeIndex,
         onBack: (): void => {
           this.selectedListing = null;
+          this.pendingSavedListing = null;
+        },
+        onListingUpdated: (updated: MarketplacePublishedItem, patch: ListingChangePayload, savedAt: string): void => {
+          this.recordListingUpdate(updated, patch, savedAt);
         },
         onChanged: (): void => {
           void this.onReload();
         },
         onPublishNewVersion: (originPath: string): void => {
           this.selectedListing = null;
+          this.pendingSavedListing = null;
           void this.openPublishFlow(originPath, '');
         },
         onFixInSession: (hId: string, prompt: string, projectPath?: string): void => {
           this.selectedListing = null;
+          this.pendingSavedListing = null;
           this.onStartNewSession(hId, prompt, projectPath);
         },
       });
@@ -630,7 +721,7 @@ export struct MarketplaceYouPage {
                         }
                         .width('100%')
                         .onClick((): void => {
-                          this.selectedListing = item;
+                          this.selectListing(item);
                         });
 
                         Button(this.ms().youFixInSession)
@@ -800,7 +891,7 @@ export struct MarketplaceYouPage {
                       .alignItems(VerticalAlign.Center)
                       .opacity(pub.visibility === 'unlisted' ? 0.72 : 1)
                       .onClick((): void => {
-                        this.selectedListing = pub;
+                        this.selectListing(pub);
                       });
                     }, (pub: MarketplacePublishedItem): string => pub.id);
                   }

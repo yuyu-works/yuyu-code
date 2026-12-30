@@ -83,6 +83,7 @@ export interface TerminalPageText {
   noSession: string;
   offline: string;
   nothingOpen: string;
+  revokeFailed: string;
   notSent: string;
   unconfirmed: string;
   retry: string;
@@ -104,6 +105,7 @@ const EN: TerminalPageText = {
   noSession: 'New terminals here are not tied to a session.',
   offline: 'Waiting for the computer to reconnect…',
   nothingOpen: 'No terminals open',
+  revokeFailed: 'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
   notSent: 'The terminal request was not sent. Check the connection and try again.',
   unconfirmed: 'Could not confirm whether the action ran. Check the terminals and their output before retrying.',
   retry: 'Retry',
@@ -125,6 +127,7 @@ const ZH: TerminalPageText = {
   noSession: '在此新建的终端不属于任何会话。',
   offline: '正在等待电脑重新连接…',
   nothingOpen: '没有打开的终端',
+  revokeFailed: '未能收回智能体的终端权限，请到运行终端的那台电脑上收回。',
   notSent: '终端请求未发出，请检查连接后重试。',
   unconfirmed: '连接中断，不确定有没有执行。请查看终端列表和输出，再决定是否重试。',
   retry: '重试',

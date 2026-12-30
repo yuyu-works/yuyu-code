@@ -284,6 +284,13 @@ test('an ordinary account card still opens its own limits through the shell', as
   assert.doesNotMatch(detail, /23%|315 credits|No plan limits/);
 });
 
+test('a place opened from the usage list goes to its agent even on the original computer', async () => {
+  const visits = [];
+  const view = await usageCardRoute(visits)(card(), [card()]);
+  controls(view).find(c => c.label.includes(host.hostName)).press();
+  assert.deepEqual(visits, [[host.hostId, 'agents', host.agentId]]);
+});
+
 test('choosing another account from a usage card opens the original agent instead of backing out to usage', async () => {
   const visits = [];
   const stopped = card({ subscription: { renews: false, stoppedAt: now, routines: 1 }, stoppedPlaces: [host] });

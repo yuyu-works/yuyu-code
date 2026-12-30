@@ -47,6 +47,8 @@ import com.anzhiyu.yuyucode.kit.model.HomeListState
 import com.anzhiyu.yuyucode.kit.model.ProjectSessionGroup.Kind
 import com.anzhiyu.yuyucode.kit.model.SessionListSection
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
+import com.anzhiyu.yuyucode.kit.model.defaultExpandedSection
+import com.anzhiyu.yuyucode.kit.model.isFoldable
 import com.anzhiyu.yuyucode.kit.model.sessionSectionCount
 import kotlinx.coroutines.delay
 
@@ -266,6 +268,29 @@ internal fun LazyListScope.cardInsetItem(key: String, content: @Composable () ->
     item(key = key) { CardListInset(content) }
 }
 
+internal fun sessionSectionId(section: SessionListSection): String = "section/$section"
+
+internal data class SectionExpansionState(
+    val expanded: List<String> = emptyList(),
+    val settled: Boolean = false,
+) {
+    /**
+     * Decides the initial expanded section once when the list first receives content while not
+     * searching. Later arrivals and user collapses never re-trigger default expansion.
+     */
+    fun resolveDefault(sections: List<SessionListSection>, searching: Boolean): SectionExpansionState {
+        if (settled || searching || sections.isEmpty()) return this
+        val picked = defaultExpandedSection(sections)?.let(::sessionSectionId)
+        val next = if (picked != null && picked !in expanded) expanded + picked else expanded
+        return SectionExpansionState(expanded = next, settled = true)
+    }
+
+    fun withExpanded(next: List<String>): SectionExpansionState =
+        SectionExpansionState(expanded = next, settled = true)
+
+    fun reset(): SectionExpansionState = SectionExpansionState()
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 internal fun <T> LazyListScope.cardSections(
     sections: Map<SessionListSection, List<T>>,
@@ -309,16 +334,15 @@ internal fun <T> LazyListScope.cardSections(
                     SectionLabel(
                         title(section, entries), sessionSectionCount(section, entries, batchStates),
                         expanded = false, grouped = true,
-                    ) { onExpand(expanded + "section/$section") }
+                    ) { onExpand(expanded + sessionSectionId(section)) }
                 }
             }
         }
     }
 
     for ((section, entries) in sections) {
-        val id = "section/$section"
-        val kind = (section as? SessionListSection.Group)?.kind
-        val foldable = !searching && (kind == Kind.ThisWeek || kind is Kind.Month || section is SessionListSection.Project)
+        val id = sessionSectionId(section)
+        val foldable = !searching && section.isFoldable
         if (foldable && id !in expanded) {
             closed.add(section)
             continue

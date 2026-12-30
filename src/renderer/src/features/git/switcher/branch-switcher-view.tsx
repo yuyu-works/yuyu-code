@@ -27,6 +27,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { chooseWhere } from '@renderer/stores/worktree-choice'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { currentRepoKey, useBranches } from '../use-git-data'
 import { performBranchSwitch, type SwitchRequestTarget } from './switcher-actions'
 import { SwitcherListView } from './switcher-list'
@@ -134,6 +135,8 @@ export function BranchSwitcherPanel({
   const loading = list === null && loadError === null
   const hostId = hostOfPath(projectPath)
   const hostSupportsExistingWorktree = useHostSupportsExistingWorktree(hostId)
+  const supportsGitWrite = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
   const currentBranch = status.head.detached ? null : status.head.branch
   const hasChanges = status.changes.staged + status.changes.unstaged + status.changes.untracked > 0
   const unborn = status.head.oid === null
@@ -382,7 +385,8 @@ export function BranchSwitcherPanel({
           cancelLabel={activeStep.standalone ? t('common:actions.cancel') : undefined}
           hasChanges={hasChanges}
           unborn={unborn}
-          canCreateWorktree={hostSupportsExistingWorktree}
+          canCreateWorktree={hostSupportsExistingWorktree && supportsGitWrite}
+          worktreeDisabledReason={!supportsGitWrite ? olderHostReason : null}
           busy={busy}
           error={error}
           onBack={activeStep.standalone ? onClose : goBackToList}

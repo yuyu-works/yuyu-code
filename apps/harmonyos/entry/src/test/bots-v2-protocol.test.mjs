@@ -16,6 +16,7 @@ import {
   encodeBotDraft,
   encodeBotWebhookInput,
   parseBotChannelView,
+  parseBotTargetAccessEntry,
   parseBotView,
 } from '../main/ets/state/BotProtocol.ts';
 import { collectWaitingBotWork, extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
@@ -1577,4 +1578,290 @@ test('session snapshots and opens calibrate only this computer and connection', 
   check(120000);
   read(wire.snapshotSession('s'), 100);
   check(0);
+});
+
+test('legacy unchecked project access receipts stay unknown while checked and covered receipts resolve exact levels', () => {
+  const outcome = {
+    decision: 'allow_permanent',
+    projectMode: 'selected_projects',
+    projectPaths: ['/project'],
+    level: 'read',
+  };
+  const decode = (overrides = {}, outcomeOverrides = {}) =>
+    parseBotTargetAccessEntry({
+      id: 'ta-legacy',
+      botId: 'b1',
+      botName: 'Dev',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'Mac',
+      requestedProjectPath: '/project',
+      requestedProjectName: 'project',
+      level: 'read',
+      ...overrides,
+      outcome: { ...outcome, ...outcomeOverrides },
+    });
+
+  for (const register of [true, false]) {
+    const base = register
+      ? { registerProjectOnly: true, existingFolderGrantLevel: 'write' }
+      : { existingFolderGrantLevel: 'write' };
+
+    const unchecked = decode(base);
+    assert.equal(unchecked.grantsChecked, undefined);
+    assert.equal(unchecked.existingFolderGrantLevel, 'write');
+    assert.equal(unchecked.existingComputerGrantLevel, undefined);
+    assert.deepEqual(kit.botTargetAccessReceipt(unchecked, unchecked.outcome), {
+      registered: register,
+      migrated: !register,
+      level: undefined,
+    });
+
+    const checked = decode({ ...base, grantsChecked: true });
+    assert.equal(checked.grantsChecked, true);
+    assert.deepEqual(kit.botTargetAccessReceipt(checked, checked.outcome), {
+      registered: register,
+      migrated: !register,
+      level: 'read',
+    });
+
+    const full = decode({ ...base, existingFolderGrantLevel: 'full' });
+    assert.equal(kit.botTargetAccessReceipt(full, full.outcome).level, 'full');
+
+    const withComputer = decode({ ...base, existingComputerGrantLevel: 'commands' });
+    assert.equal(withComputer.existingComputerGrantLevel, 'commands');
+    assert.equal(kit.botTargetAccessReceipt(withComputer, withComputer.outcome).level, 'commands');
+  }
+
+  // Plain folder allow that was not promoted keeps the recorded level; promoting makes an unchecked receipt unknown.
+  const folderOnly = decode({ requestedFolder: true, existingFolderGrantLevel: 'write' });
+  assert.equal(kit.botTargetAccessReceipt(folderOnly, folderOnly.outcome).level, 'read');
+  const promoted = decode(
+    { requestedFolder: true, existingFolderGrantLevel: 'write' },
+    { promotedProject: true },
+  );
+  assert.deepEqual(kit.botTargetAccessReceipt(promoted, promoted.outcome), {
+    registered: true,
+    migrated: false,
+    level: undefined,
+  });
+
+  // Missing outcome.level stays unknown when known existing grant is below the card's requested level.
+  const missingOutcomeLower = decode(
+    { registerProjectOnly: true, level: 'commands', existingComputerGrantLevel: 'write' },
+    { level: undefined },
+  );
+  assert.equal(kit.botTargetAccessReceipt(missingOutcomeLower, missingOutcomeLower.outcome).level, undefined);
+  const missingOutcomeCovered = decode(
+    { registerProjectOnly: true, level: 'commands', existingComputerGrantLevel: 'commands' },
+    { level: undefined },
+  );
+  assert.equal(kit.botTargetAccessReceipt(missingOutcomeCovered, missingOutcomeCovered.outcome).level, 'commands');
+
+  // Invalid wire values are ignored rather than coerced to checked or read.
+  const malformed = decode({
+    registerProjectOnly: true,
+    grantsChecked: 'true',
+    existingFolderGrantLevel: 'admin',
+    existingComputerGrantLevel: 'admin',
+  });
+  assert.equal(malformed.grantsChecked, undefined);
+  assert.equal(malformed.existingFolderGrantLevel, undefined);
+  assert.equal(malformed.existingComputerGrantLevel, undefined);
+  assert.equal(kit.botTargetAccessReceipt(malformed, malformed.outcome).level, undefined);
+
+  // Unknown-level receipt copy only says allowed without claiming read-only or edit access.
+  const zhUnknown = kit.botTargetAccessAllowedUnknownText('project', 'zh-CN');
+  assert.match(zhUnknown, /已允许/);
+  assert.doesNotMatch(zhUnknown, /只读|读写|修改|命令|完全/);
+  const enUnknown = kit.botTargetAccessAllowedUnknownText('project', 'en');
+  assert.match(enUnknown, /Allowed/);
+  assert.doesNotMatch(enUnknown, /Read|Edit|Write|Commands|Full/i);
+
+  // BotThreadCardsV2 settledText uses botTargetAccessReceipt instead of reading outcome.level directly.
+  const cardSrc = readFileSync(new URL('../main/ets/components/BotThreadCardsV2.ets', import.meta.url), 'utf8');
+  assert.match(cardSrc, /botTargetAccessReceipt\(this\.entry,\s*out\)/);
+  assert.match(cardSrc, /botTargetAccessAllowedUnknownText/);
+});
+
+test('HarmonyOS Bot chat mode footer separates personal chats from uncapped outside group chats', () => {
+  const stringsSrc = readFileSync(new URL('../main/ets/theme/BotV2Strings.ets', import.meta.url), 'utf8');
+  assert.ok(stringsSrc.includes("botChatModeFooter: 'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.'"));
+  assert.ok(stringsSrc.includes("botChatModeFooter: '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。'"));
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('en'),
+    'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.',
+  );
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('zh-CN'),
+    '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。',
+  );
+  const chatPage = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  assert.match(chatPage, /if \(this\.isOutsideGroup\(\)\)\s*\{\s*return botOutsideUncappedModeFooter\(this\.lang\(\)\);/);
+});
+
+test('HarmonyOS bot_target_access incomplete registration receipts cover all four desktop cases and tolerate bad fields', () => {
+  const decode = (outcomeOverrides, entryOverrides = {}) =>
+    parseBotTargetAccessEntry({
+      id: 'ta-inc',
+      botId: 'b1',
+      botName: 'Dev',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'Mac',
+      platform: 'darwin',
+      requestedProjectPath: '/work/demo',
+      requestedProjectName: 'demo',
+      registerProjectOnly: true,
+      grantsChecked: true,
+      level: 'write',
+      ...entryOverrides,
+      outcome: {
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/work/demo'],
+        level: 'write',
+        ...outcomeOverrides,
+      },
+    });
+
+  // 1. registrationStatus.archived
+  const archived = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: null, archived: true },
+  });
+  assert.equal(archived.outcome.registrationIncomplete, true);
+  assert.deepEqual(archived.outcome.registrationStatus, { availableLevel: null, archived: true });
+  assert.deepEqual(kit.botTargetAccessReceipt(archived, archived.outcome), {
+    registered: false,
+    migrated: false,
+    level: 'write',
+  });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(archived, archived.outcome, 'en'),
+    '“demo” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(archived, archived.outcome, 'zh-CN'),
+    '“demo”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。',
+  );
+
+  // 2. registrationStatus.availableLevel
+  const available = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: 'commands' },
+  });
+  assert.deepEqual(available.outcome.registrationStatus, { availableLevel: 'commands' });
+  assert.equal(kit.botTargetAccessReceipt(available, available.outcome).registered, false);
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(available, available.outcome, 'en'),
+    'Couldn’t confirm project registration. The Bot can still access demo (Read-write + commands). Try adding the project again.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(available, available.outcome, 'zh-CN'),
+    '未能确认项目已添加。Bot 仍可访问“demo”（读写 + 命令），请重试添加项目。',
+  );
+
+  // 3. registrationStatus with availableLevel: null
+  const unavailable = decode({
+    registrationIncomplete: true,
+    registrationStatus: { availableLevel: null },
+  });
+  assert.deepEqual(unavailable.outcome.registrationStatus, { availableLevel: null });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unavailable, unavailable.outcome, 'en'),
+    'Couldn’t confirm project registration. The Bot can’t access demo yet. Try adding the project again.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unavailable, unavailable.outcome, 'zh-CN'),
+    '未能确认项目已添加。Bot 暂时无法访问“demo”，请重试添加项目。',
+  );
+
+  // 4. registrationIncomplete only (hidden char + multi-path comma join)
+  const incomplete = decode(
+    {
+      projectPaths: ['/work/a', '/work/b'],
+      registrationIncomplete: true,
+    },
+    {
+      availableProjects: [
+        { path: '/work/a', name: 'Alpha\u202E' },
+        { path: '/work/b', name: 'Beta' },
+      ],
+    },
+  );
+  assert.equal(incomplete.outcome.registrationIncomplete, true);
+  assert.equal(incomplete.outcome.registrationStatus, undefined);
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(incomplete, incomplete.outcome, 'en'),
+    'The grant for Alpha[U+202E], Beta (Read-write files) was saved. Project registration and current folder access are unconfirmed.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(incomplete, incomplete.outcome, 'zh-CN'),
+    '已保存“Alpha[U+202E], Beta”的授权记录（读写文件）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+  );
+
+  // 4b. registrationIncomplete without saved level uses unknown-level wording
+  const unknownLevel = decode({ level: undefined, registrationIncomplete: true }, { level: undefined });
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unknownLevel, unknownLevel.outcome, 'en'),
+    'The grant for demo (Access level unknown. Check on that computer.) was saved. Project registration and current folder access are unconfirmed.',
+  );
+  assert.equal(
+    kit.botTargetAccessRegistrationReceiptText(unknownLevel, unknownLevel.outcome, 'zh-CN'),
+    '已保存“demo”的授权记录（档位未知，请到那台电脑上看）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+  );
+
+  // 5. Missing registrationIncomplete keeps normal receipt intact
+  const normal = decode({});
+  assert.equal(normal.outcome.registrationIncomplete, undefined);
+  assert.equal(normal.outcome.registrationStatus, undefined);
+  assert.equal(kit.botTargetAccessRegistrationReceiptText(normal, normal.outcome, 'en'), undefined);
+  assert.deepEqual(kit.botTargetAccessReceipt(normal, normal.outcome), {
+    registered: true,
+    migrated: false,
+    level: 'write',
+  });
+
+  // 6. Malformed field types never drop the card and fall back safely
+  for (const badFlag of ['true', 1, null, {}, [], false]) {
+    const entry = decode({
+      registrationIncomplete: badFlag,
+      registrationStatus: { availableLevel: 'read' },
+    });
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome.registrationIncomplete, undefined);
+    assert.equal(entry.outcome.registrationStatus, undefined);
+    assert.equal(kit.botTargetAccessRegistrationReceiptText(entry, entry.outcome, 'en'), undefined);
+  }
+  for (const badStatus of [
+    'bad',
+    123,
+    null,
+    [],
+    {},
+    { availableLevel: 'admin' },
+    { availableLevel: 123 },
+    { availableLevel: null, archived: 'true' },
+    { availableLevel: null, archived: 1 },
+  ]) {
+    const entry = decode({
+      registrationIncomplete: true,
+      registrationStatus: badStatus,
+    });
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome.registrationIncomplete, true);
+    assert.equal(entry.outcome.registrationStatus, undefined);
+    assert.equal(
+      kit.botTargetAccessRegistrationReceiptText(entry, entry.outcome, 'en'),
+      'The grant for demo (Read-write files) was saved. Project registration and current folder access are unconfirmed.',
+    );
+  }
+
+  // 7. BotThreadCardsV2 wires incomplete registration receipt with error icon, danger tint, and top alignment
+  const cardSrc = readFileSync(new URL('../main/ets/components/BotThreadCardsV2.ets', import.meta.url), 'utf8');
+  assert.match(cardSrc, /botTargetAccessRegistrationReceiptText\(this\.entry,\s*out,\s*this\.lang\)/);
+  assert.match(cardSrc, /icon:\s*this\.isRegistrationIncomplete\(\)\s*\?\s*'x-circle'\s*:\s*'shield'/);
+  assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*this\.palette\.danger\s*:\s*this\.palette\.ink3/);
+  assert.match(cardSrc, /this\.isRegistrationIncomplete\(\)\s*\?\s*VerticalAlign\.Top\s*:\s*VerticalAlign\.Center/);
 });

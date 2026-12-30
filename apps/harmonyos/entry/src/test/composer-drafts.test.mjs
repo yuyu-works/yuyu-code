@@ -786,3 +786,72 @@ test('draft recovery: an explicit reread after a failed autosave still leaves th
   await settle();
   assert.equal(start().load('id').text, 'today\n\nyesterday');
 });
+
+
+test('#2334: reopening an unread session or bot first draft retries disk read and restores text', () => {
+  const phone = device();
+  const original = { text: 'yesterday', held: [{ id: 'h', text: 'queued' }], attachments: [file], attachmentHost: 'h', refs: [page] };
+  phone.saved.set('h/a', JSON.stringify(original));
+  const realRead = phone.storage.read;
+  phone.storage.read = () => { throw new Error('unavailable'); };
+  const drafts = phone.start();
+
+  const first = drafts.open('h/a');
+  assert.equal(first.text, '');
+  assert.equal(drafts.isUnread('h/a'), true);
+  drafts.close();
+
+  phone.storage.read = realRead;
+  const reopened = drafts.open('h/a');
+  assert.equal(drafts.isUnread('h/a'), false);
+  assert.equal(reopened.text, 'yesterday');
+  assert.equal(reopened.held.length, 1);
+  assert.deepEqual(reopened.attachments, [file]);
+  assert.deepEqual(reopened.refs, [page]);
+
+  // Bot first-message draft also retries when reopened via firstDraftKey.
+  phone.saved.set('h/bot/main', JSON.stringify({ text: 'bot draft', held: [] }));
+  phone.storage.read = (key) => {
+    if (key === 'h/bot/main') throw new Error('unavailable');
+    return realRead(key);
+  };
+  const key1 = drafts.firstDraftKey('h/bot/main', 'owner-a');
+  assert.equal(key1, 'h/bot/main');
+  assert.equal(drafts.isUnread('h/bot/main'), true);
+  phone.storage.read = realRead;
+  const key2 = drafts.firstDraftKey('h/bot/main', 'owner-a');
+  assert.equal(key2, 'h/bot/main');
+  assert.equal(drafts.isUnread('h/bot/main'), false);
+  assert.equal(drafts.load('h/bot/main').text, 'bot draft');
+});
+
+test('#2417: forgetting a host strips its shareSends from new-session share drafts stored in DraftStore', async () => {
+  const host = pairedDevice();
+  host.blocked = false;
+  const coldKey = 'new-session:share-stored';
+  const loadedKey = 'new-session:share-loaded';
+  host.disk.set(coldKey, JSON.stringify({
+    text: 'cold',
+    held: [],
+    sharedFileIds: [],
+    shareSends: [
+      { hostId: 'h1', projectPath: '/p', message: '["cold",[]]', requestId: 'r-h1' },
+      { hostId: 'h2', projectPath: '/q', message: '["cold",[]]', requestId: 'r-h2' },
+    ],
+  }));
+  host.disk.set(loadedKey, JSON.stringify({
+    text: 'loaded',
+    held: [],
+    sharedFileIds: [],
+    shareSends: [{ hostId: 'h1', projectPath: '/p', message: '["loaded",[]]', requestId: 'r-only' }],
+  }));
+  const store = host.start();
+  store.savedHosts.set('h1', { id: 'h1', name: 'Mac' });
+  assert.equal(store.draftText(loadedKey), 'loaded');
+  await store.removeHost('h1');
+  assert.deepEqual(host.forgotten, ['h1']);
+  assert.deepEqual(JSON.parse(host.disk.get(coldKey)).shareSends, [
+    { hostId: 'h2', projectPath: '/q', message: '["cold",[]]', requestId: 'r-h2' },
+  ]);
+  assert.equal(JSON.parse(host.disk.get(loadedKey)).shareSends, undefined);
+});

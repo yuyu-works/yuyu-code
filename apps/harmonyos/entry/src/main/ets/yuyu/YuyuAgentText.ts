@@ -38,6 +38,7 @@ export interface YuyuAgentText {
   nextSession: string;
   changeFailed: string;
   methodNotFound: string;
+  cantRun: string;
 }
 
 const EN: YuyuAgentText = {
@@ -77,6 +78,7 @@ const EN: YuyuAgentText = {
   nextSession: 'Sessions opened later use the change.',
   changeFailed: 'Could not save the change.',
   methodNotFound: 'Not found',
+  cantRun: 'Can’t run',
 };
 
 const ZH: YuyuAgentText = {
@@ -116,6 +118,7 @@ const ZH: YuyuAgentText = {
   nextSession: '之后打开的会话会按新设置运行。',
   changeFailed: '没有保存成功。',
   methodNotFound: '未找到',
+  cantRun: '无法运行',
 };
 
 export function yuyuAgentText(language: string): YuyuAgentText {

@@ -8,7 +8,6 @@ import { markHidden } from '@shared/hidden-text'
 import { markHiddenLines } from './approval-text'
 import type { ToolContent } from '@shared/thread'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { isPathInsideProject } from '@renderer/features/overview/home-helpers'
 import { basename, dirname } from '@renderer/lib/format'
 import { toolText } from '@renderer/lib/host-words'
 import { Clamp } from '../clamp'
@@ -19,6 +18,7 @@ import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { LocalMedia } from '../media/local-media'
 import { DiffBlock } from './diff-block'
 import type { toolLabel } from './helpers'
+import { isPathInsideProject } from './raw-params'
 
 /** Paths keep their file name visible: only the folder part truncates. */
 export function Target({ label }: { label: ReturnType<typeof toolLabel> }) {
@@ -66,7 +66,7 @@ export function UnlistedAccess() {
 }
 
 /** Warning banner shown when the host truncated a request's input at 64 KiB. */
-export function TruncatedInputNotice() {
+export function TruncatedInputNotice({ args = false }: { args?: boolean }) {
   const { t } = useTranslation('session')
   return (
     <p
@@ -80,7 +80,9 @@ export function TruncatedInputNotice() {
         aria-hidden
         className="mt-0.5 shrink-0 text-warning"
       />
-      <span className="min-w-0">{t('permission.card.truncated')}</span>
+      <span className="min-w-0">
+        {t(args ? 'permission.card.truncatedArgs' : 'permission.card.truncated')}
+      </span>
     </p>
   )
 }

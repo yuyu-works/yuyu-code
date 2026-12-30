@@ -713,8 +713,8 @@ test('the relay picker and route badges use one official relay in both languages
 });
 
 test('relay copy including release history omits paid and community relay offers', () => {
-  const settings = readFileSync(new URL('../main/ets/pages/SettingsPage.ets', import.meta.url), 'utf8');
-  const history = settings.match(/const HARMONY_RELEASES[^=]*= (\[[\s\S]*?\n\]);/);
+  const releaseData = readFileSync(new URL('../../../yuyu_kit/src/main/ets/yuyu/ReleaseNotesData.ts', import.meta.url), 'utf8');
+  const history = releaseData.match(/export const HARMONY_RELEASE_NOTES[^=]*= (\[[\s\S]*?\n\]);/);
   assert.ok(history);
   const stale = /Community (?:Sponsored )?(?:Pool|relay|nodes)|Upgrade to Pro|Official Relay \(Pro\)|社区(?:赞助|公益)|公益节点|三层中继|升级\s*Pro|官方中继（Pro）/i;
   for (const line of history[1].split('\n')) assert.doesNotMatch(line, stale);
@@ -4000,4 +4000,84 @@ test('preferredRegions suppresses stale local lists after a newer host serial un
   await f.store.tick();
   assert.ok(stateChanges > 0);
   assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+});
+
+test('tick republishes preferred regions once a 15-minute repeated-failure cooldown expires', async () => {
+  const make = async () => {
+    const f = setup();
+    const hk = region('hk-1');
+    const sh = region('sh-1');
+    const sg = region('sg-1');
+    const primary = region('primary', { origin: main });
+    f.answer = f.signed(1, [hk, sh, sg, primary]);
+    const rttByOrigin = { [hk.origin]: 10, [sh.origin]: 20, [sg.origin]: 90, [main]: 120 };
+    f.store.ping = async origin => rttByOrigin[origin] ?? null;
+    await f.start();
+    assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+    return { f, hk };
+  };
+
+  // 1. Foreground tick republishes once when 15-minute repeated-failure cooldown expires.
+  {
+    const { f, hk } = await make();
+    f.store.failed(hk.origin);
+    f.now += 60000;
+    f.store.failed(hk.origin);
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), true);
+    assert.deepEqual(f.store.preferredRegions(), ['sh-1', 'sg-1']);
+
+    let stateChanges = 0;
+    f.store.onStateChange = () => { stateChanges++; };
+
+    // At 14m: still cooling down, tick does not republish.
+    f.now += 14 * 60000;
+    await f.store.tick();
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), true);
+    assert.deepEqual(f.store.preferredRegions(), ['sh-1', 'sg-1']);
+    assert.equal(stateChanges, 0);
+
+    // At 15m: cooldown expires well before the 4-hour measure interval; tick republishes once.
+    f.now += 60000;
+    await f.store.tick();
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), false);
+    assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+    assert.equal(stateChanges, 1);
+
+    // Subsequent ticks do not republish redundantly.
+    f.now += 60000;
+    await f.store.tick();
+    assert.equal(stateChanges, 1);
+  }
+
+  // 2. Returning to foreground after cooldown expired while backgrounded republishes once.
+  {
+    const { f, hk } = await make();
+    f.store.failed(hk.origin);
+    f.now += 60000;
+    f.store.failed(hk.origin);
+    assert.equal(f.store.isRepeatedFailureCoolingDown(hk.origin), true);
+    let stateChanges = 0;
+    f.store.onStateChange = () => { stateChanges++; };
+    f.store.setForeground(false);
+    f.now += 15 * 60000;
+    f.store.setForeground(true);
+    await f.store.tick();
+    assert.deepEqual(f.store.preferredRegions(), ['hk-1', 'sh-1']);
+    assert.equal(stateChanges, 1);
+  }
+
+  // 3. A network change clears cooldown tracking so a later tick does not double-publish.
+  {
+    const { f, hk } = await make();
+    f.store.failed(hk.origin);
+    f.now += 60000;
+    f.store.failed(hk.origin);
+    let stateChanges = 0;
+    f.store.onStateChange = () => { stateChanges++; };
+    f.store.networkChanged();
+    const afterNet = stateChanges;
+    f.now += 15 * 60000;
+    await f.store.tick();
+    assert.equal(stateChanges, afterNet);
+  }
 });

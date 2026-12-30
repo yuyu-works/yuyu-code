@@ -1,7 +1,7 @@
 // @ts-check
 /// <reference types="@kettuai/plugin-api" />
 
-// The script runs in a sandbox with one global, `kettu`: `kettu.call` asks Kettu for something and
+// The script runs in a sandbox with one global, `kettu`: `kettu.call` asks Yuyu Code for something and
 // `kettu.on` listens. There is no Node.js, no DOM and no import. It loads when something the
 // manifest declares needs it, so register every listener at the top level.
 

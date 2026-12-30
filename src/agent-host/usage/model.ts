@@ -9,6 +9,8 @@ import prices from './prices.json'
 
 export type { UsageSource }
 
+export { addTokenParts as addUsageParts } from '@shared/usage'
+
 /** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
 export const QUARTER_MS = 900_000
 
@@ -49,6 +51,8 @@ export interface UsageRow {
   saved?: number | null
   /** On a row of Kettu's own, what the turn's requests in the agent's log are billed at too. */
   billing?: TurnBilling
+  /** True when the reported token counts are unknown or gateway-estimated and excluded from totals. */
+  usageUnknown?: boolean
   /** Read from a line a fork copied; the session it was copied from keeps the row. Not stored. */
   copied?: boolean
 }
@@ -138,7 +142,14 @@ export interface ScanContext {
   readonly excludePaths?: readonly string[]
   /** Log folders of the harness that shares this one's format, whose files are split by owner. */
   readonly peerPaths?: readonly string[]
+  /** Whether a real directory or file belongs to this reader when Codex locations overlap. */
+  ownsPath?(file: string): Promise<boolean>
+  codexOwner?(sessionId: string): AgentId | undefined
   cursor(id: string): FileCursor | null
+  /** The saved cursor as stored, even when a full rescan hides `cursor()` from the reader. */
+  stored?(id: string): FileCursor | null
+  /** All saved cursors of this reader's harness, used only when a folder cannot be listed. */
+  storedCursors?(): readonly Pick<FileCursor, 'id' | 'agentId' | 'state'>[]
   /** Stores a file's new rows, its running totals and its cursor in one transaction. */
   commit(rows: UsageRow[], cursor: FileCursor, totals?: SessionTotals): void
   /** Announces how much this scan will read, once the files are listed. */
@@ -158,6 +169,10 @@ export interface LogReader {
     extraPaths?: readonly string[],
     excludePaths?: readonly string[],
   ): string[]
+  /** Folders a shared reader can scan, by account. An empty list permits refresh only. */
+  readableDirectories?(
+    context: Pick<ScanContext, 'env' | 'home' | 'platform' | 'extraPaths'>,
+  ): Promise<ReadonlyMap<AgentId, readonly string[]>>
   /** Reads what changed since the cursors; resolves false when the agent's logs were not found. */
   scan(context: ScanContext): Promise<boolean>
   /** Creates an independent reader bound to an added instance of this harness. */

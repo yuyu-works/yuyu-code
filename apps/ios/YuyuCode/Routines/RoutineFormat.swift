@@ -68,14 +68,15 @@ enum RoutineFormat {
     }
     let room = String(localized: "Runs once when the plan has room again.")
     guard let pause else { return room }
+    let fallback =
+      host.agents.first { $0.id == pause.agentId }?.limits.first { $0.window == pause.window }?.label
+      ?? pause.window
     let window: String =
       switch pause.window {
       case "five_hour": String(localized: "5-hour")
       case "seven_day", "weekly": String(localized: "weekly")
       case "monthly": String(localized: "monthly")
-      default:
-        host.agents.first { $0.id == pause.agentId }?.limits.first { $0.window == pause.window }?.label
-          ?? pause.window
+      default: PlanLimit.localizedLengthWindowName(window: pause.window, label: fallback) ?? fallback
       }
     let use =
       if let used = pause.usedPercent, let percent = GeometrySafety.finiteInt(used, rounding: .toNearestOrAwayFromZero),
@@ -201,6 +202,16 @@ enum RoutineFormat {
     case .read: String(localized: "Read only")
     case .edit: String(localized: "Edit the project")
     case .commands: String(localized: "Edit and run commands")
+    }
+  }
+
+  static func permissionModeName(_ mode: String) -> String {
+    switch mode {
+    case "ask": String(localized: "Ask each time")
+    case "accept-edits": String(localized: "Accept edits")
+    case "auto": String(localized: "Auto")
+    case "full-access": String(localized: "Full access")
+    default: mode
     }
   }
 

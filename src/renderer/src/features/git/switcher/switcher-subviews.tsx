@@ -49,6 +49,7 @@ export function CreateBranchSubView({
   hasChanges,
   unborn,
   canCreateWorktree,
+  worktreeDisabledReason = null,
   busy,
   error,
   onBack,
@@ -63,6 +64,7 @@ export function CreateBranchSubView({
   hasChanges: boolean
   unborn: boolean
   canCreateWorktree: boolean
+  worktreeDisabledReason?: string | null
   busy: boolean
   error: string | null
   onBack: () => void
@@ -181,7 +183,13 @@ export function CreateBranchSubView({
             id={worktreeId}
             checked={!worktreeDisabled && newWorktree}
             disabled={worktreeDisabled}
-            reason={unborn ? t('switcher.worktreeNeedsCommit') : null}
+            reason={
+              unborn && !fromCommit
+                ? t('switcher.worktreeNeedsCommit')
+                : !canCreateWorktree
+                  ? worktreeDisabledReason
+                  : null
+            }
             label={t('switcher.putInNewWorktree')}
             onCheckedChange={setNewWorktree}
           />

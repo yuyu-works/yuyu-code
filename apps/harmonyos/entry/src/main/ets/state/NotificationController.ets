@@ -211,6 +211,7 @@ class NotificationController implements SubscriptionDelivery {
   private waitingSync: Promise<void> = Promise.resolve();
   private rev: number = 0;
   private publishedWaitingIds: Map<string, number> = new Map();
+  private publishedDigests: Map<string, string> = new Map();
   /** The same across restarts, so that what an earlier run left in the shade can be taken away. */
   private notices: PublishedNotices = new PublishedNotices((text: string): void => this.writePref(KEY_PUBLISHED, text));
   private publishedSessionKeys: Map<string, Set<string>> = new Map();
@@ -402,6 +403,7 @@ class NotificationController implements SubscriptionDelivery {
     language: AppLanguage,
     activeSessionId: string | null = null,
     known: (notice: PublishedNotice) => boolean = (): boolean => false,
+    contentOf: (item: NeedItem) => string = (): string => '',
   ): Promise<void> {
     const totalWaiting = unifiedWaitingCount(items.length, pendingPairingCount);
     if (totalWaiting !== this.activeWaitingCount) {
@@ -419,19 +421,21 @@ class NotificationController implements SubscriptionDelivery {
       activeKeys.add(items[i].id);
     }
     const leftBehind = this.notices.gone(activeKeys, known);
+    // Capture the posting account and both pairings before a queued publication can change owners.
+    const content = items.map(contentOf);
 
     // A new account can arrive while the system is still accepting the previous notification.
     // Reconcile in order so the next pass can withdraw every completed publication.
     const revision = ++this.waitingRevision;
     const sync = this.waitingSync.then((): Promise<void> =>
-      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind));
+      this.reconcileWaiting(revision, items, totalWaiting, isForeground, language, activeSessionId, activeKeys, leftBehind, content));
     this.waitingSync = sync.catch((): void => {});
     await sync;
   }
 
   private async reconcileWaiting(revision: number, items: NeedItem[], totalWaiting: number,
     isForeground: boolean, language: AppLanguage, activeSessionId: string | null,
-    activeKeys: Set<string>, leftBehind: PublishedNotice[]): Promise<void> {
+    activeKeys: Set<string>, leftBehind: PublishedNotice[], content: string[]): Promise<void> {
     if (revision !== this.waitingRevision) return;
     await this.syncBadgeNumber(totalWaiting);
 
@@ -450,6 +454,7 @@ class NotificationController implements SubscriptionDelivery {
       const notifId = existingEntries[i][1];
       if (!activeKeys.has(key)) {
         this.publishedWaitingIds.delete(key);
+        this.publishedDigests.delete(key);
         this.notices.remove(key);
         this.untrackSessionNotification(key);
         await this.cancelById(notifId);
@@ -468,14 +473,14 @@ class NotificationController implements SubscriptionDelivery {
         if (revision !== this.waitingRevision) return;
         const item = items[i];
         const alreadyPublished = this.publishedWaitingIds.has(item.id);
-        if (alreadyPublished && !languageChanged) {
-          continue;
-        }
+        const digest = await NoticeSubjects.digest(content[i]);
+        if (revision !== this.waitingRevision) return;
+        if (alreadyPublished && !languageChanged && this.publishedDigests.get(item.id) === digest) continue;
         // Skip local alert while the user is actively viewing this exact session in the foreground.
         if (isForeground && activeSessionId !== null && item.sessionId === activeSessionId) {
           continue;
         }
-        await this.publishWaitingItem(item, language, copy, alreadyPublished);
+        await this.publishWaitingItem(item, language, copy, digest, alreadyPublished);
       }
     }
     if (revision !== this.waitingRevision) return;
@@ -1025,6 +1030,7 @@ class NotificationController implements SubscriptionDelivery {
       const id = this.publishedWaitingIds.get(list[i]);
       if (id !== undefined) {
         this.publishedWaitingIds.delete(list[i]);
+        this.publishedDigests.delete(list[i]);
         this.notices.remove(list[i]);
         await this.cancelById(id);
       }
@@ -1054,7 +1060,7 @@ class NotificationController implements SubscriptionDelivery {
       action,
       sessionId: subject.sessionId,
       requestId: subject.requestId,
-      entryId: subject.entryId,
+      entryId: subject.entryId, itemId: subject.itemId, digest: subject.digest,
       replyText: typedReply(params, NOTIFICATION_INLINE_REPLY_KEY),
       optionIndex,
       optionLabel,
@@ -1063,6 +1069,7 @@ class NotificationController implements SubscriptionDelivery {
 
   async cancelAll(): Promise<void> {
     this.publishedWaitingIds.clear();
+    this.publishedDigests.clear();
     this.notices.clear();
     this.publishedSessionKeys.clear();
     this.subjects.clear();
@@ -1087,6 +1094,7 @@ class NotificationController implements SubscriptionDelivery {
     item: NeedItem,
     language: AppLanguage,
     copy: SystemTabletStrings,
+    digest: string,
     silent: boolean = false,
   ): Promise<void> {
     const revision = this.waitingRevision;
@@ -1097,7 +1105,8 @@ class NotificationController implements SubscriptionDelivery {
     const question = openReq?.entry?.question;
     const isPermission = openReq?.kind === 'permission' && permission !== undefined;
     const isQuestion = openReq?.kind === 'questions' && question !== undefined;
-    const isSecretQuestion = isQuestion && question !== undefined && question.secret === true;
+    const isSecretQuestion = isQuestion && question !== undefined &&
+      (question.secret === true || question.prompts?.some(prompt => prompt.secret === true) === true);
 
     const showDetails = this.prefs.showDetails;
     const title = showDetails ? item.title : item.hostName;
@@ -1132,22 +1141,25 @@ class NotificationController implements SubscriptionDelivery {
       }
     }
 
-    const tapParams = this.deepLinkForNeedItem(item);
+    // Before requests arrive, a session id can also match an unrelated report in the inbox.
+    const summary = !item.request && item.hostId.length > 0 && item.id === item.sessionId &&
+      item.id.startsWith(item.hostId + '/') && item.id.length > item.hostId.length + 1;
+    const tapParams: NotificationDeepLinkParams = summary
+      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId }
+      : { kind: 'overview', inbox: true, hostId: item.hostId, itemId: item.id,
+          sessionId: item.sessionId, entryId: openReq?.entryId };
     const tapAgent = await this.createWantAgent(tapParams, notifId);
     if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
-    const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
-      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
-      : tapParams;
     const subject = (
       requestId: string,
       actions: NotificationActionKind[],
       options?: string[],
     ): NoticeSubject => ({
-      id: notifId, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
+      id: notifId, itemId: item.id, digest, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
     });
 
-    if (isPermission && permission !== undefined) {
+    if (digest && isPermission && permission !== undefined) {
       const isDestructive = permissionRiskOf(permission) === 'destructive';
       // Destructive commands, redacted notifications, auth-before-allow, requests asking for extra access,
       // missing/truncated/multi-step commands, or requests without a one-time allow option omit Allow once.
@@ -1162,14 +1174,14 @@ class NotificationController implements SubscriptionDelivery {
         : '';
       // System order per g13-system & harmonyos#64: Deny FIRST, then Allow once.
       if (canDenyFromShade) {
-        const denyAgent = await this.createWantAgent(sessionPage, notifId + 1, { notice, action: 'deny' });
+        const denyAgent = await this.createWantAgent(tapParams, notifId + 1, { notice, action: 'deny' });
         if (denyAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionDeny, wantAgent: denyAgent });
         }
       }
 
       if (canAllowFromShade) {
-        const allowAgent = await this.createWantAgent(sessionPage, notifId + 2, { notice, action: 'allow' });
+        const allowAgent = await this.createWantAgent(tapParams, notifId + 2, { notice, action: 'allow' });
         if (allowAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionAllowOnce, wantAgent: allowAgent });
         }
@@ -1177,9 +1189,8 @@ class NotificationController implements SubscriptionDelivery {
         actionButtons.push({ title: copy.notifActionOpen, wantAgent: tapAgent });
       }
     } else if (isQuestion && question !== undefined) {
-      const canInlineReply = showDetails &&
-        !isSecretQuestion &&
-        !question.multiSelect &&
+      const canInlineReply = digest.length > 0 && showDetails && !question.submitted && !question.questionEnd &&
+        !isSecretQuestion && !question.multiSelect && !question.prompts?.[0]?.multiSelect &&
         (question.prompts === undefined || question.prompts.length <= 1);
       if (canInlineReply) {
         // Offer up to 2 short option buttons alongside Reply when concise choices exist.
@@ -1195,7 +1206,7 @@ class NotificationController implements SubscriptionDelivery {
           ['reply'],
           offeredOptions.some((label: string): boolean => label.length > 0) ? offeredOptions : undefined,
         ));
-        const replyAgent = await this.createWantAgent(sessionPage, notifId + 3, { notice, action: 'reply' });
+        const replyAgent = await this.createWantAgent(tapParams, notifId + 3, { notice, action: 'reply' });
         if (replyAgent !== undefined) {
           const userInput: notificationManager.NotificationUserInput = {
             inputKey: NOTIFICATION_INLINE_REPLY_KEY,
@@ -1209,7 +1220,7 @@ class NotificationController implements SubscriptionDelivery {
         for (let c = 0; c < offeredOptions.length && actionButtons.length < 3; c++) {
           const choiceLabel = offeredOptions[c];
           if (choiceLabel.length === 0) continue;
-          const choiceAgent = await this.createWantAgent(sessionPage, notifId + 4 + c, {
+          const choiceAgent = await this.createWantAgent(tapParams, notifId + 4 + c, {
             notice, action: 'reply', optionIndex: c,
           });
           if (choiceAgent !== undefined) {
@@ -1265,6 +1276,7 @@ class NotificationController implements SubscriptionDelivery {
     const ok = await this.publishWithSound(request, scenario, silent);
     if (ok) {
       this.publishedWaitingIds.set(item.id, notifId);
+      this.publishedDigests.set(item.id, digest);
       const hostIds: string[] = [item.hostId];
       if (item.botHomeHostId !== undefined && item.botHomeHostId !== item.hostId) hostIds.push(item.botHomeHostId);
       this.notices.add({ key: item.id, id: notifId, hostIds, sessionId: item.sessionId ?? '' });
@@ -1299,7 +1311,7 @@ class NotificationController implements SubscriptionDelivery {
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
     const revision = this.waitingRevision;
-    const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    const overviewAgent = await this.createWantAgent({ kind: 'overview', inbox: true }, SUMMARY_NOTIFICATION_ID);
     if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
@@ -1329,36 +1341,6 @@ class NotificationController implements SubscriptionDelivery {
     if (ok) {
       this.summaryPublished = true;
     }
-  }
-
-  private deepLinkForNeedItem(item: NeedItem): NotificationDeepLinkParams {
-    if (item.kind === 'task' && item.task !== undefined) {
-      return { kind: 'task', hostId: item.hostId, taskId: item.task.id };
-    }
-    if (item.kind === 'routine_run') {
-      return {
-        kind: 'routine',
-        hostId: item.hostId,
-        routineId: item.routine?.id,
-        sessionId: item.sessionId,
-      };
-    }
-    if (item.kind === 'bot_work' && item.sessionId === undefined && item.botId !== undefined) {
-      return {
-        kind: 'bot',
-        hostId: item.botHomeHostId ?? item.hostId,
-        botId: item.botId,
-      };
-    }
-    if (item.sessionId !== undefined && item.sessionId.length > 0) {
-      return {
-        kind: 'session',
-        hostId: item.hostId,
-        sessionId: item.sessionId,
-        entryId: item.request?.entryId,
-      };
-    }
-    return { kind: 'overview' };
   }
 
   private async createWantAgent(

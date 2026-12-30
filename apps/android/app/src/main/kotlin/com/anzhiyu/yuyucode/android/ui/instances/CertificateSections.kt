@@ -151,6 +151,9 @@ internal fun ServerReviewScaffold(
             val groupsPerLine = if (fontScale <= 1.3f && maxWidth >= if (useTwoColumns) 900.dp else 560.dp) 8 else 4
             val maxContentWidth = if (useTwoColumns) 960.dp else 680.dp
             val notesScroll = fontScale > 1.15f || maxHeight < 600.dp
+            // A clipped server name or invitation expiry loses its most important part.
+            val subtitleInPage = !subtitle.isNullOrBlank() && (fontScale > 1.15f || maxWidth <= 360.dp)
+            val barSubtitle = subtitle.takeUnless { subtitleInPage }
             val showsSecondary = secondaryLabel != null && maxHeight >= 380.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
@@ -169,18 +172,21 @@ internal fun ServerReviewScaffold(
                                 .padding(
                                     start = 16.dp,
                                     end = 16.dp,
-                                    top = statusTop + settingsTopBarHeightDp(!subtitle.isNullOrBlank()) + 12.dp,
+                                    top = statusTop + settingsTopBarHeightDp(!barSubtitle.isNullOrBlank()) + 12.dp,
                                     bottom = 24.dp,
                                 ),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
+                            if (subtitleInPage && subtitle != null) {
+                                Text(text = subtitle, style = YuyuType.facts, color = colors.ink3)
+                            }
                             content(useTwoColumns, groupsPerLine)
                             if (notesScroll) ServerNotes(notes)
                         }
                     }
                     SettingsTopBar(
                         title = title,
-                        subtitle = subtitle,
+                        subtitle = barSubtitle,
                         onBack = onBack,
                         scrolled = scrollState.value > 6,
                         overlaid = true,

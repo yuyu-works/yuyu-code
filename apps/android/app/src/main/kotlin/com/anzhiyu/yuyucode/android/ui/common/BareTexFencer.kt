@@ -74,6 +74,10 @@ internal object BareTexFencer {
         "array", "subarray", "CD",
     )
 
+    private val NON_AMPERSAND_ENVIRONMENTS = setOf(
+        "equation", "equation*", "subarray",
+    )
+
     private val ENV_WITH_EXTRA_ARG = setOf(
         "array", "alignedat", "alignat", "alignat*", "subarray",
     )
@@ -98,7 +102,7 @@ internal object BareTexFencer {
 
     private val PLAIN_TEXT_ARG_COMMANDS = setOf(
         "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
-        "mbox", "hbox", "tag",
+        "hbox", "tag", "llap", "rlap",
     )
 
     private val STRUCTURAL_MATH_COMMANDS = setOf(
@@ -170,23 +174,29 @@ internal object BareTexFencer {
         "print", "printf", "echo", "grep", "sed", "awk", "curl", "sudo", "chmod", "mkdir",
     )
 
-    private val KNOWN_KATEX_COMMANDS = MATH_COMMANDS + TEXT_ARG_COMMANDS + setOf(
+    private val KNOWN_KATEX_COMMANDS = (MATH_COMMANDS + TEXT_ARG_COMMANDS - "mbox") + setOf(
         "begin", "end", "middle", "big", "Big", "bigg", "Bigg", "bigm", "Bigm", "biggm", "Biggm",
-        "rm", "bf", "it", "sf", "tt", "cal", "scr", "frak", "Bbb", "bold",
+        "rm", "bf", "it", "sf", "tt", "cal", "frak", "Bbb", "bold",
         "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
         "scriptscriptstyle", "mod", "dotsb", "dotsc", "dotsi", "dotsm", "dotso",
-        "Uparrow", "Downarrow", "Updownarrow", "backslash", "slash",
+        "Uparrow", "Downarrow", "Updownarrow", "backslash",
         "lgroup", "rgroup", "lmoustache", "rmoustache", "ulcorner", "urcorner", "llcorner", "lrcorner",
-        "arrowvert", "Arrowvert", "bracevert", "imath", "jmath", "complement", "square", "blacksquare",
+        "imath", "jmath", "complement", "square", "blacksquare",
         "prec", "succ", "preceq", "succeq", "sqsubset", "sqsupset", "sqsubseteq", "sqsupseteq",
         "nparallel", "dashv", "vDash", "Vdash", "nvdash", "nvDash", "bowtie", "Join", "smile", "frown",
         "hookrightarrow", "hookleftarrow", "rightharpoonup", "rightharpoondown", "leftharpoonup", "leftharpoondown",
         "rightleftharpoons", "leftrightharpoons", "xrightarrow", "xleftarrow", "xleftrightarrow",
-        "genfrac", "atop", "over", "above", "brace", "brack", "iiiint", "idotsint", "oiiint", "intop", "smallint",
+        "genfrac", "atop", "over", "above", "brace", "brack", "oiiint", "intop", "smallint",
         "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow", "mathring",
-        "sideset", "hline", "hdashline", "cr", "newline", "kern", "mkern", "mskip", "smash", "mathclap",
+        "hline", "hdashline", "cr", "newline", "kern", "mkern", "mskip", "smash", "mathclap",
         "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
-        "strut", "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
+        "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
+        "lbrace", "rbrace", "lbrack", "rbrack",
+        "colon", "leqslant", "geqslant", "nless", "lesssim", "gtrsim", "nsubseteq", "nmid",
+        "xhookrightarrow", "xRightarrow", "xmapsto", "leadsto", "twoheadrightarrow",
+        "llap", "rlap", "mathllap", "sout", "overbracket", "underbracket", "widecheck",
+        "boxplus", "ltimes", "rtimes", "varpropto", "diagup", "blacktriangle", "lozenge", "hslash",
+        "R", "N", "Z", "varlimsup", "bigtriangledown", "amalg", "intercal", "backprime", "thicksim", "nRightarrow",
     )
 
     private val TWO_ARG_COMMANDS = setOf(
@@ -196,18 +206,54 @@ internal object BareTexFencer {
     private val ONE_ARG_COMMANDS = setOf(
         "sqrt", "hat", "widehat", "tilde", "widetilde", "bar", "overline", "underline",
         "vec", "overrightarrow", "overleftarrow", "dot", "ddot", "dddot",
-        "overbrace", "underbrace", "boxed", "cancel", "bcancel", "xcancel", "substack",
-        "phantom", "vphantom", "hphantom",
+        "overbrace", "underbrace", "overbracket", "underbracket", "widecheck", "sout",
+        "boxed", "cancel", "bcancel", "xcancel", "substack",
+        "phantom", "vphantom", "hphantom", "smash", "mathclap", "mathllap",
+        "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
         "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
-        "boldsymbol", "bm", "operatorname",
+        "bold", "Bbb", "frak", "boldsymbol", "bm", "operatorname",
+    )
+
+    private val BARE_SCRIPT_ONE_ARG_COMMANDS = setOf(
+        "mathrm", "mathbf", "mathsf", "mathtt", "mathit", "mathcal", "mathbb", "mathfrak", "mathscr",
+        "bold", "Bbb", "frak", "dddot",
+    )
+
+    private val BARE_SCRIPT_TWO_ARG_COMMANDS = setOf(
+        "frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom",
+    )
+
+    private val BARE_SCRIPT_TEXT_COMMANDS = setOf(
+        "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
+    )
+
+    private val NON_BARE_SCRIPT_COMMANDS = setOf(
+        "acute", "grave", "breve", "check", "mathring",
+        "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow",
+        "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
+        "varlimsup",
+        "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
+        "hspace", "kern", "mkern", "mskip", "genfrac",
+        "rm", "bf", "it", "sf", "tt", "cal",
+        "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
+        "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
+        "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+        "bigm", "Bigm", "biggm", "Biggm", "middle", "hline", "hdashline", "cr", "newline", "notag", "nonumber",
+        "qquad", "quad", "enspace", "thickspace", "medspace", "thinspace", "negthinspace", "negmedspace", "negthickspace",
+        "choose", "atop", "over", "above", "brace", "brack",
+    )
+
+    private val OPT_BRACKET_ARG_COMMANDS = setOf(
+        "sqrt", "smash", "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
     )
 
     private val DELIMITER_COMMANDS = setOf(
         "langle", "rangle", "lfloor", "rfloor", "lceil", "rceil",
+        "lbrace", "rbrace", "lbrack", "rbrack",
         "lvert", "rvert", "lVert", "rVert", "vert", "Vert",
         "uparrow", "downarrow", "updownarrow", "Uparrow", "Downarrow", "Updownarrow",
         "backslash", "lgroup", "rgroup", "lmoustache", "rmoustache",
-        "ulcorner", "urcorner", "llcorner", "lrcorner", "arrowvert", "Arrowvert", "bracevert",
+        "ulcorner", "urcorner", "llcorner", "lrcorner",
     )
 
     internal val DEFAULT_VALIDATOR: (String) -> Boolean = ::validateDisplayTex
@@ -310,6 +356,7 @@ internal object BareTexFencer {
                 cp in 0x3400..0x4DBF ||
                 cp in 0xF900..0xFAFF ||
                 cp in 0x20000..0x2FA1F ||
+                cp in 0x30000..0x3347F ||
                 cp in 0x3040..0x309F ||
                 cp in 0x30A0..0x30FF ||
                 cp in 0x31F0..0x31FF ||
@@ -319,12 +366,14 @@ internal object BareTexFencer {
                 cp in 0x2018..0x201F ||
                 cp == 0x3001 ||
                 cp == 0x3002 ||
+                cp == 0x3005 ||
+                cp == 0x3007 ||
                 cp in 0x3008..0x3011 ||
                 cp in 0x3014..0x301B ||
                 cp in 0xFF01..0xFF0F ||
                 cp in 0xFF1A..0xFF20 ||
                 cp in 0xFF3B..0xFF40 ||
-                cp in 0xFF5B..0xFF65
+                cp in 0xFF5B..0xFF9F
             ) {
                 return true
             }
@@ -332,16 +381,66 @@ internal object BareTexFencer {
         return false
     }
 
+    private fun codePointStep(text: String, index: Int): Int =
+        if (index >= text.length) 0 else Character.charCount(text.codePointAt(index))
+
+    private fun skipPercentComment(text: String, start: Int, end: Int): Int {
+        var i = start + 1
+        while (i < end && text[i] != '\n') i += 1
+        if (i < end && text[i] == '\n') i += 1
+        return i
+    }
+
+    private fun skipWsAndComments(text: String, start: Int): Int {
+        var i = start
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                i += 1
+            } else if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
+            } else {
+                break
+            }
+        }
+        return i
+    }
+
     private fun hasUnescapedHash(text: String, start: Int, end: Int): Boolean {
         var i = start
         while (i < end) {
             val ch = text[i]
             if (ch == '\\') {
-                i += 2
+                i += if (i + 1 < end) 1 + codePointStep(text, i + 1) else 1
                 continue
             }
-            if (ch == '#') return true
-            i += 1
+            if (ch == '%') {
+                i = skipPercentComment(text, i, end)
+                continue
+            }
+            if (ch == '#' || ch == '&') return true
+            i += codePointStep(text, i)
+        }
+        return false
+    }
+
+    private fun hasDisallowedTextLapContent(text: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            val ch = text[i]
+            if (ch == '\\') {
+                if (i + 1 >= end) return true
+                val next = text[i + 1]
+                if (next == '\\' || isAsciiLetter(next)) return true
+                i += 1 + codePointStep(text, i + 1)
+                continue
+            }
+            if (ch == '%') {
+                i = skipPercentComment(text, i, end)
+                continue
+            }
+            if (ch == '#' || ch == '&' || ch == '$' || ch == '^' || ch == '_') return true
+            i += codePointStep(text, i)
         }
         return false
     }
@@ -353,46 +452,59 @@ internal object BareTexFencer {
         while (i < text.length) {
             val ch = text[i]
             if (ch == '\\') {
-                i += 2
+                i += if (i + 1 < text.length) 1 + codePointStep(text, i + 1) else 1
+                continue
+            }
+            if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
                 continue
             }
             if (ch == '{') {
                 depth += 1
+                i += 1
             } else if (ch == '}') {
                 depth -= 1
                 if (depth == 0) return i + 1
+                i += 1
+            } else {
+                i += codePointStep(text, i)
             }
-            i += 1
         }
         return -1
     }
 
     private fun skipOptionalBracketArg(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) i++
+        val i = skipWsAndComments(text, start)
         if (i >= text.length || text[i] != '[') return start
-        var depth = 0
-        var j = i
+        var braceDepth = 0
+        var j = i + 1
         while (j < text.length) {
             val ch = text[j]
             if (ch == '\\') {
-                j += 2
+                j += if (j + 1 < text.length) 1 + codePointStep(text, j + 1) else 1
                 continue
             }
-            if (ch == '[') {
-                depth += 1
-            } else if (ch == ']') {
-                depth -= 1
-                if (depth == 0) return j + 1
+            if (ch == '%') {
+                j = skipPercentComment(text, j, text.length)
+                continue
             }
-            j += 1
+            if (ch == '{') {
+                braceDepth += 1
+                j += 1
+            } else if (ch == '}') {
+                if (braceDepth > 0) braceDepth -= 1
+                j += 1
+            } else if (ch == ']' && braceDepth == 0) {
+                return j + 1
+            } else {
+                j += codePointStep(text, j)
+            }
         }
         return -1
     }
 
     private fun readTexArgEnd(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) i++
+        val i = skipWsAndComments(text, start)
         if (i >= text.length) return -1
         val ch = text[i]
         if (ch == '}' || ch == '&') return -1
@@ -406,14 +518,13 @@ internal object BareTexFencer {
                 while (j < text.length && isAsciiLetter(text[j])) j++
                 return j
             }
-            return i + 2
+            return i + 1 + codePointStep(text, i + 1)
         }
-        return i + 1
+        return i + codePointStep(text, i)
     }
 
     private fun readDelimiterEnd(text: String, start: Int): Int {
-        var i = start
-        while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+        val i = skipWsAndComments(text, start)
         if (i >= text.length) return -1
         val ch = text[i]
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '.' || ch == '|' || ch == '/' || ch == '<' || ch == '>') {
@@ -443,7 +554,7 @@ internal object BareTexFencer {
                 while (j < tex.length && isAsciiLetter(tex[j])) j++
                 if (j == i + 1) {
                     out.append(' ')
-                    i += minOf(2, tex.length - i)
+                    i += if (i + 1 < tex.length) 1 + codePointStep(tex, i + 1) else 1
                     continue
                 }
                 val cmd = tex.substring(i + 1, j)
@@ -482,8 +593,9 @@ internal object BareTexFencer {
                     }
                 }
             }
-            out.append(ch)
-            i++
+            val step = codePointStep(tex, i)
+            out.append(tex, i, i + step)
+            i += step
         }
         return out.toString()
     }
@@ -507,6 +619,41 @@ internal object BareTexFencer {
         return if (matched > 0) EnvState.MATCHED else EnvState.NONE
     }
 
+    private class EnvFrame(
+        val allowsAmp: Boolean,
+        val braceDepth: Int,
+        val leftRightDepth: Int,
+        val optArgDepth: Int,
+    )
+
+    private class ScriptFrame(
+        var hasSup: Boolean = false,
+        var hasSub: Boolean = false,
+        var primeRun: Boolean = false,
+        var pendingScriptArgs: Int = 0,
+        var inBareScriptCmd: Boolean = false,
+        val isScriptGroup: Boolean = false,
+    )
+
+    private fun resetScript(frame: ScriptFrame) {
+        frame.hasSup = false
+        frame.hasSub = false
+        frame.primeRun = false
+        frame.inBareScriptCmd = false
+    }
+
+    private fun finishAtom(frame: ScriptFrame) {
+        if (frame.pendingScriptArgs > 0) {
+            frame.pendingScriptArgs -= 1
+            if (frame.pendingScriptArgs == 0) frame.inBareScriptCmd = false
+        } else {
+            resetScript(frame)
+        }
+    }
+
+    private fun isAllowedBareScriptEscape(ch: Char): Boolean =
+        ch == ' ' || ch == '{' || ch == '}' || ch == '&' || ch == '%' || ch == '#' || ch == '_' || ch == '|' || ch == '$'
+
     /**
      * Synchronous structural validator for bare display TeX when KaTeX is not run synchronously:
      * checks brace balance, `\left`/`\right` balance, environment matching, required argument counts
@@ -519,110 +666,215 @@ internal object BareTexFencer {
 
         var braceDepth = 0
         val leftRightBraceDepths = ArrayList<Int>()
+        val optArgEnds = ArrayList<Int>()
+        val envStack = ArrayList<EnvFrame>()
+        val scriptStack = ArrayList<ScriptFrame>()
+        scriptStack.add(ScriptFrame())
         var i = 0
         while (i < trimmed.length) {
             val ch = trimmed[i]
+            val frame = scriptStack[scriptStack.lastIndex]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                frame.primeRun = false
+                i += 1
+                continue
+            }
+            if (ch == '%') {
+                i = skipPercentComment(trimmed, i, trimmed.length)
+                continue
+            }
             if (ch == '{') {
+                val isScriptGroup = frame.pendingScriptArgs > 0
+                finishAtom(frame)
+                scriptStack.add(ScriptFrame(isScriptGroup = isScriptGroup))
                 braceDepth += 1
                 i += 1
                 continue
             }
             if (ch == '}') {
+                if (frame.pendingScriptArgs > 0) return false
                 if (leftRightBraceDepths.isNotEmpty() && leftRightBraceDepths[leftRightBraceDepths.lastIndex] == braceDepth) {
                     return false
                 }
                 braceDepth -= 1
                 if (braceDepth < 0) return false
+                val popped = scriptStack.removeAt(scriptStack.lastIndex)
+                if (!popped.isScriptGroup && scriptStack.isNotEmpty()) {
+                    resetScript(scriptStack[scriptStack.lastIndex])
+                }
+                i += 1
+                continue
+            }
+            if (ch == ']' && optArgEnds.isNotEmpty() && optArgEnds[optArgEnds.lastIndex] == i) {
+                if (frame.pendingScriptArgs > 0) return false
+                optArgEnds.removeAt(optArgEnds.lastIndex)
+                finishAtom(frame)
                 i += 1
                 continue
             }
             if (ch == '#') return false
+            if (ch == '&') {
+                if (frame.pendingScriptArgs > 0 || envStack.isEmpty()) return false
+                val envTop = envStack[envStack.lastIndex]
+                if (
+                    !envTop.allowsAmp ||
+                    envTop.braceDepth != braceDepth ||
+                    envTop.leftRightDepth != leftRightBraceDepths.size ||
+                    envTop.optArgDepth != optArgEnds.size
+                ) {
+                    return false
+                }
+                resetScript(frame)
+                i += 1
+                continue
+            }
+            if (ch == '^' || ch == '_') {
+                if (frame.pendingScriptArgs > 0) return false
+                if (ch == '^') {
+                    if (frame.hasSup && !frame.primeRun) return false
+                    frame.hasSup = true
+                } else {
+                    if (frame.hasSub) return false
+                    frame.hasSub = true
+                }
+                frame.primeRun = false
+                frame.pendingScriptArgs = 1
+                i += 1
+                continue
+            }
+            if (ch == '\'') {
+                if (frame.pendingScriptArgs > 0 || (frame.hasSup && !frame.primeRun)) return false
+                frame.hasSup = true
+                frame.primeRun = true
+                i += 1
+                continue
+            }
             if (ch == '\\') {
                 if (i + 1 >= trimmed.length) return false
                 if (!isAsciiLetter(trimmed[i + 1])) {
-                    i += 2
+                    if (frame.pendingScriptArgs > 0 && !isAllowedBareScriptEscape(trimmed[i + 1])) return false
+                    finishAtom(frame)
+                    i += 1 + codePointStep(trimmed, i + 1)
                     continue
                 }
                 var j = i + 1
                 while (j < trimmed.length && isAsciiLetter(trimmed[j])) j++
                 val cmd = trimmed.substring(i + 1, j)
                 if (cmd in DISALLOWED_LATEX_COMMANDS || cmd !in KNOWN_KATEX_COMMANDS) return false
+                val wasScriptArg = frame.pendingScriptArgs > 0
                 i = j
 
+                if (cmd == "limits" || cmd == "nolimits") {
+                    if (wasScriptArg) return false
+                    frame.primeRun = false
+                    continue
+                }
                 if (cmd == "left") {
+                    if (wasScriptArg) return false
                     val delimEnd = readDelimiterEnd(trimmed, i)
                     if (delimEnd == -1) return false
                     leftRightBraceDepths.add(braceDepth)
+                    resetScript(frame)
                     i = delimEnd
                     continue
                 }
                 if (cmd == "right") {
+                    if (wasScriptArg) return false
                     val delimEnd = readDelimiterEnd(trimmed, i)
                     if (delimEnd == -1) return false
                     if (leftRightBraceDepths.isEmpty() || leftRightBraceDepths[leftRightBraceDepths.lastIndex] != braceDepth) {
                         return false
                     }
                     leftRightBraceDepths.removeAt(leftRightBraceDepths.lastIndex)
+                    resetScript(frame)
                     i = delimEnd
                     continue
                 }
                 if (cmd == "begin" || cmd == "end") {
-                    while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
+                    if (wasScriptArg) return false
+                    i = skipWsAndComments(trimmed, i)
                     val closeEnv = skipBalancedBraces(trimmed, i)
                     if (closeEnv == -1) return false
                     val envName = trimmed.substring(i + 1, closeEnv - 1).trim()
                     if (envName !in MATH_ENVIRONMENTS) return false
                     i = closeEnv
-                    if (cmd == "begin" && envName in ENV_WITH_EXTRA_ARG) {
-                        while (i < trimmed.length && (trimmed[i] == ' ' || trimmed[i] == '\t')) i++
-                        val closeExtra = skipBalancedBraces(trimmed, i)
-                        if (closeExtra == -1) return false
-                        i = closeExtra
+                    if (cmd == "begin") {
+                        if (envName in ENV_WITH_EXTRA_ARG) {
+                            i = skipWsAndComments(trimmed, i)
+                            val closeExtra = skipBalancedBraces(trimmed, i)
+                            if (closeExtra == -1) return false
+                            i = closeExtra
+                        }
+                        envStack.add(
+                            EnvFrame(
+                                allowsAmp = envName !in NON_AMPERSAND_ENVIRONMENTS,
+                                braceDepth = braceDepth,
+                                leftRightDepth = leftRightBraceDepths.size,
+                                optArgDepth = optArgEnds.size,
+                            ),
+                        )
+                    } else {
+                        if (envStack.isEmpty()) return false
+                        val envTop = envStack.removeAt(envStack.lastIndex)
+                        if (
+                            envTop.braceDepth != braceDepth ||
+                            envTop.leftRightDepth != leftRightBraceDepths.size ||
+                            envTop.optArgDepth != optArgEnds.size
+                        ) {
+                            return false
+                        }
                     }
+                    resetScript(frame)
                     continue
                 }
                 if (cmd in PLAIN_TEXT_ARG_COMMANDS) {
+                    if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_TEXT_COMMANDS)) return false
                     if (cmd == "tag" && i < trimmed.length && trimmed[i] == '*') i++
-                    var scan = i
-                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    val scan = skipWsAndComments(trimmed, i)
                     if (scan < trimmed.length && trimmed[scan] == '{') {
                         val closeArg = skipBalancedBraces(trimmed, scan)
                         if (closeArg == -1) return false
                         if (hasUnescapedHash(trimmed, scan + 1, closeArg - 1)) return false
+                        if ((cmd == "llap" || cmd == "rlap") && hasDisallowedTextLapContent(trimmed, scan + 1, closeArg - 1)) {
+                            return false
+                        }
                         i = closeArg
+                        finishAtom(frame)
                         continue
                     }
                     if (scan >= trimmed.length || trimmed[scan] == '#') return false
+                    if (cmd == "llap" || cmd == "rlap") {
+                        val next = trimmed[scan]
+                        if (next == '\\' || next == '$' || next == '^' || next == '_' || next == '&' || next == '}') return false
+                    }
                     val argEnd = readTexArgEnd(trimmed, scan)
                     if (argEnd == -1) return false
                     i = argEnd
+                    finishAtom(frame)
                     continue
                 }
                 if (cmd == "color") {
-                    var scan = i
-                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    if (wasScriptArg) return false
+                    val scan = skipWsAndComments(trimmed, i)
                     val colorEnd = skipBalancedBraces(trimmed, scan)
                     if (colorEnd == -1) return false
                     i = colorEnd
+                    resetScript(frame)
                     continue
                 }
                 if (cmd == "textcolor") {
-                    var scan = i
-                    while (scan < trimmed.length && (trimmed[scan] == ' ' || trimmed[scan] == '\t')) scan++
+                    if (wasScriptArg) return false
+                    val scan = skipWsAndComments(trimmed, i)
                     val colorEnd = skipBalancedBraces(trimmed, scan)
                     if (colorEnd == -1) return false
-                    var bodyStart = colorEnd
-                    while (
-                        bodyStart < trimmed.length &&
-                        (trimmed[bodyStart] == ' ' || trimmed[bodyStart] == '\t' || trimmed[bodyStart] == '\n' || trimmed[bodyStart] == '\r')
-                    ) {
-                        bodyStart++
-                    }
+                    val bodyStart = skipWsAndComments(trimmed, colorEnd)
                     if (skipBalancedBraces(trimmed, bodyStart) == -1) return false
                     i = bodyStart
+                    resetScript(frame)
                     continue
                 }
                 if (cmd in TWO_ARG_COMMANDS) {
+                    if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_TWO_ARG_COMMANDS)) return false
                     var scan = i
                     if (cmd == "stackrel") {
                         scan = skipOptionalBracketArg(trimmed, scan)
@@ -631,24 +883,47 @@ internal object BareTexFencer {
                     val firstEnd = readTexArgEnd(trimmed, scan)
                     if (firstEnd == -1) return false
                     if (readTexArgEnd(trimmed, firstEnd) == -1) return false
+                    if (wasScriptArg) {
+                        frame.pendingScriptArgs += 1
+                        frame.inBareScriptCmd = true
+                    } else {
+                        resetScript(frame)
+                    }
                     continue
                 }
                 if (cmd in ONE_ARG_COMMANDS) {
+                    if (wasScriptArg && (frame.inBareScriptCmd || cmd !in BARE_SCRIPT_ONE_ARG_COMMANDS)) return false
                     if (cmd == "operatorname" && i < trimmed.length && trimmed[i] == '*') i++
                     var scan = i
-                    if (cmd == "sqrt") {
-                        scan = skipOptionalBracketArg(trimmed, scan)
-                        if (scan == -1) return false
+                    if (cmd in OPT_BRACKET_ARG_COMMANDS) {
+                        val optStart = skipWsAndComments(trimmed, scan)
+                        if (optStart < trimmed.length && trimmed[optStart] == '[') {
+                            scan = skipOptionalBracketArg(trimmed, optStart)
+                            if (scan == -1) return false
+                            optArgEnds.add(scan - 1)
+                        }
                     }
                     if (readTexArgEnd(trimmed, scan) == -1) return false
+                    if (wasScriptArg) {
+                        frame.inBareScriptCmd = true
+                    } else {
+                        resetScript(frame)
+                    }
                     continue
                 }
+                if (wasScriptArg && cmd in NON_BARE_SCRIPT_COMMANDS) return false
+                finishAtom(frame)
                 continue
             }
-            i += 1
+            finishAtom(frame)
+            i += codePointStep(trimmed, i)
         }
 
-        return braceDepth == 0 && leftRightBraceDepths.isEmpty()
+        return braceDepth == 0 &&
+            leftRightBraceDepths.isEmpty() &&
+            optArgEnds.isEmpty() &&
+            envStack.isEmpty() &&
+            scriptStack[0].pendingScriptArgs == 0
     }
 
     /**

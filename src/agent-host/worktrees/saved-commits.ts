@@ -57,6 +57,8 @@ export interface LeavingCommit {
   goes: boolean
   /** Its changes are not in the base either, so the user is told where it is. */
   tell: boolean
+  /** Keep even if a remote tracking ref or tag still points here. */
+  backup?: boolean
 }
 
 export class SavedCommits {
@@ -78,7 +80,7 @@ export class SavedCommits {
         oid,
         '--not',
         '--remotes',
-        ...known,
+        ...known.filter((ref) => !ref.startsWith('refs/remotes/')),
       ]),
     )
     return text
@@ -96,7 +98,7 @@ export class SavedCommits {
     oid: string,
     known: readonly string[],
   ): Promise<WorktreeUnsavedCommits | null> {
-    const kept = ['--branches', ...known]
+    const kept = ['--branches', ...known.filter((ref) => !ref.startsWith('refs/remotes/'))]
     const text = out(
       'git rev-list',
       await this.git(repo, ['rev-list', '--count', oid, '--not', '--remotes', ...kept]),
@@ -134,11 +136,11 @@ export class SavedCommits {
     const goes = leaving.find((commit) => commit.goes)?.branch ?? null
     const told: WorktreeSavedCommits[] = []
     const done = new Set<string>()
-    for (const { oid, branch, tell } of leaving) {
+    for (const { oid, branch, tell, backup } of leaving) {
       if (done.has(oid)) continue
       done.add(oid)
-      const count = await this.unreachable(repo, oid, goes)
-      if (count === 0) continue
+      const count = backup && !tell ? 0 : await this.unreachable(repo, oid, goes)
+      if (!backup && count === 0) continue
       const at = this.now()
       const ref = refName(branch, oid, at)
       out(

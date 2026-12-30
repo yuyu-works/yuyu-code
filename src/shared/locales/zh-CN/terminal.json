@@ -21,6 +21,7 @@
     "resizeHint": "拖动以调整高度，双击恢复默认。"
   },
   "tab": {
+    "revokeFailed": "未能收回智能体的终端权限，请到运行终端的那台电脑上收回。",
     "rename": "重命名",
     "nameLabel": "终端名称",
     "newOutput": "有新输出",

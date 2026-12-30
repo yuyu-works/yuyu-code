@@ -1,6 +1,6 @@
 import { i18n } from '@kit.LocalizationKit';
-import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
-  usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
+import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsLeadTightest,
+  usageLimitsScope, usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
 import type { UsageExternalCard, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
 import { externalQuotaNote, externalWindowValue, usageLimitsWindowName } from '../state/UsageLimitsFormat';
@@ -17,6 +17,7 @@ import { UsageSubscriptionRow } from './UsageSubscriptionRow';
 import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
 import { subscriptionRisk } from '../state/UsageSubscriptions';
 import { usagePlanRead } from '../yuyu/parity/YuyuUsageText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct UsageLimitsSection {
@@ -49,8 +50,7 @@ export struct UsageLimitsSection {
     if (risk === 'stopped') return 0;
     if (risk === 'login') return 1;
     if (risk === 'soon') return 2;
-    return card.limits.some(limit => (limit.state === 'reached' || (limit.usedPercent ?? 0) >= 100) &&
-      (limit.resetsAt == null || limit.resetsAt > this.now)) ? 3 : 4;
+    return usageLimitsLeadTightest(card.limits, this.now)?.reached === true ? 3 : 4;
   }
 
   private rows(attention: boolean): UsageLimitsCard[] {
@@ -438,8 +438,9 @@ struct UsageLimitsCardView {
                   .fontSize(scaledFont(11.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.primaryInk).maxLines(1);
               }
-              .height(26).padding({ left: 10, right: 10 }).backgroundColor(this.palette.primaryBg).flexShrink(0)
-              .responseRegion({ x: 0, y: -9, width: '100%', height: 44 })
+              .constraintSize({ minHeight: 34, minWidth: 48 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .backgroundColor(this.palette.primaryBg).flexShrink(0)
+              .responseRegion(minTouchRegion(34))
               .onClick(() => this.onSpendReset(this.card));
             }
           }

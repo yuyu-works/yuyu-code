@@ -49,6 +49,8 @@ const SCOPE_ASKING_MODES: Partial<
   opencode: { read: 'plan', edit: 'build', commands: 'build' },
   zcode: { read: 'plan', edit: 'edit', commands: 'build' },
   trae: { read: 'plan', edit: 'default', commands: 'default' },
+  doubao: { read: 'plan', edit: 'default', commands: 'default' },
+  'gitlab-duo': { read: 'plan', edit: 'build', commands: 'build' },
   // Its other mode asks too, so more than reading keeps the one the user chose.
   cline: { read: 'plan' },
   'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
@@ -411,13 +413,19 @@ export interface RoutineView extends Routine {
   } | null
   /** The use of a plan limit, in percent, that pauses its routines; older hosts send none. */
   pausePercent?: number
-  activeRun: RoutineRun | null
+  /** A parent waiting between turns can still receive reports while another invocation starts. */
+  activeRun: (RoutineRun & { waitingForChildren?: boolean }) | null
   lastRun: RoutineRun | null
   unseen: { failed: number; ended: number } // runs not seen since they ended
   runs: number // every run on record, for the runs' count
   sessions: number // runs that still have a session, for the delete confirmation
   /** The latest `RECENT_RUNS` runs, newest first; hosts before it send none. */
   recent?: RunDigest[]
+}
+
+/** A run waiting only for child reports has given up its execution slot. */
+export function canRunRoutineNow({ activeRun }: RoutineView): boolean {
+  return !activeRun || activeRun.waitingForChildren === true
 }
 
 export interface RunView extends RoutineRun {

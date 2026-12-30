@@ -855,6 +855,7 @@ export const FileAccessEntry = memo(function FileAccessEntry({
     <div
       ref={card}
       data-entry-id={entryId}
+      data-entry-session={sessionId}
       data-elsewhere={here ? undefined : ''}
       className={cn('min-w-0', animation)}
     >

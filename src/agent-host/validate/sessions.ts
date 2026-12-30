@@ -35,6 +35,7 @@ import {
   isRecord,
   sessionId,
   PATH_CHARS,
+  optionalCardVersion,
   optionalString,
 } from './fields'
 import { asker } from './marketplace'
@@ -290,7 +291,11 @@ export function stepAllowedPaths(value: unknown, max: number): string[] {
 
 export function permissionResponseParams(params: unknown): HostParams<'permissions.respond'> {
   const o = fields(params)
-  const base = { sessionId: sessionId(o), requestId: string(o, 'requestId', ID_CHARS) }
+  const base = {
+    sessionId: sessionId(o),
+    requestId: string(o, 'requestId', ID_CHARS),
+    ...optionalCardVersion(o),
+  }
   const given = [o.optionId, o.answers, o.values].filter((value) => value !== undefined)
   if (given.length !== 1) throw invalidParams('Give one of optionId, answers and values')
   if (o.note !== undefined && o.optionId === undefined) {

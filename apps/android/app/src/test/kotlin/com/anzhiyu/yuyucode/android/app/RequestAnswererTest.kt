@@ -159,6 +159,21 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun `a notification can decline a link without a foreground session`() {
+        val card = linkCard("https://example.org/start")
+        val channel = FixtureChannel().respondOk("permissions.respond")
+        val answers = RequestAnswerer(
+            client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> error("Unexpected prompt") },
+            computerName = { "Studio" }, linkOrigin = { { false } },
+            openLink = { error("A denial must never open a link") },
+        )
+        assertTrue(answers.answer("s", card, "reject_once"))
+        val answer = channel.recorded.single { it.method == "permissions.respond" }
+        assertEquals("reject-once", answer.params["optionId"]?.jsonPrimitive?.content)
+        assertEquals(card.answerKey, answer.params["requestId"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `leaving and returning to the original page does not reopen a link`() {
         val card = linkCard("https://example.org/start")
         val gate = CompletableDeferred<Unit>()
@@ -349,6 +364,18 @@ class RequestAnswererTest {
         assertNull(answerCall("s", card, "allow_permanent", payload))
         val project = ThreadRequest.BotTargetAccess(entry.copy(handoff = null, requestedProjectPath = "/one"))
         assertNull(answerCall("s", project, "allow_once", payload - "handoff"))
+        assertNull(
+            answerCall(
+                "s",
+                project,
+                "allow_once",
+                mapOf(
+                    "projectMode" to BotHostProjectMode.SELECTED_PROJECTS,
+                    "projectPaths" to emptyList<String>(),
+                    "level" to BotGrantLevel.READ,
+                ),
+            ),
+        )
         assertNull(answerCall("s", card, "allow_once", payload + ("projectPaths" to listOf("/other"))))
         assertNull(answerCall("s", card, "allow_once", payload + ("level" to BotGrantLevel.FULL)))
         assertNull(answerCall("s", card, "allow_once", payload + ("registerProject" to true)))
@@ -363,7 +390,7 @@ class RequestAnswererTest {
         val params = channel.recorded.single().params
         assertEquals(
             Json.parseToJsonElement(
-                """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"selected_projects","projectPaths":[],"level":"read","shown":["handoff"]}""",
+                """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff"]}""",
             ),
             params,
         )

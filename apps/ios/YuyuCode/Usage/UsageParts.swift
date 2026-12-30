@@ -36,19 +36,15 @@ extension Palette {
   }
   static let usageRest = ink.opacity(0.14)
 
-  /// A day's shade in the activity, inside the range and outside it.
-  static func usageHeat(_ level: Int, inside: Bool) -> Color {
+  /// A day's shade in the activity.
+  static func usageHeat(_ level: Int) -> Color {
     guard level > 0 else { return usageHeatNone }
-    return (inside ? usageHeatIn : usageHeatOut)[min(level, 4) - 1]
+    return usageHeatSteps[min(level, 4) - 1]
   }
   private static let usageHeatNone = Color(light: 0x141A22, 0.06, dark: 0xFFFFFF, 0.07)
-  private static let usageHeatIn: [Color] = [
+  private static let usageHeatSteps: [Color] = [
     Color(light: 0xFEE1D5, dark: 0x513021), Color(light: 0xFDBBA1, dark: 0x824223),
     Color(light: 0xFC8C60, dark: 0xBC5726), Color(light: 0xFA5615, dark: 0xFA6E28),
-  ]
-  private static let usageHeatOut: [Color] = [
-    Color(light: 0xE0E0E2, dark: 0x38383C), Color(light: 0xCBCBCE, dark: 0x4A4A4F),
-    Color(light: 0xB3B3B7, dark: 0x616167), Color(light: 0x98989D, dark: 0x7C7C83),
   ]
 
   static func quota(_ tone: QuotaWindow.Tone) -> Color {

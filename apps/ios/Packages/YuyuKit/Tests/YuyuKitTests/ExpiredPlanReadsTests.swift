@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Synchronization
 import Testing
 
@@ -189,4 +190,45 @@ private func card(_ limits: [PlanLimit], reachable: Bool = true, now: Double = 1
   #expect(tracker.states["account:a"] == nil)
   #expect(tracker.states["account:c"] == .reading)
   tracker.finish("account:c", ok: true, quiet: false, cancelled: false, now: 52)
+}
+
+@MainActor
+@Test func sharedStoreNotifiesReopenedObserverWhenInFlightReadFinishes() {
+  let store = PlanLimitReadStore(autoCooldown: 15)
+
+  // First Usage visit starts a forced refresh.
+  #expect(store.start(["account:a"], force: true, quiet: false, now: 100) == ["account:a"])
+  #expect(store.states["account:a"] == .reading)
+
+  // First Usage visit dismisses (clearing stale failures only, keeping active reads).
+  store.clearFailures()
+  #expect(store.states["account:a"] == .reading)
+
+  // Reopened Usage observes the shared store and attempts an automatic read, which coalesces.
+  #expect(store.start(["account:a"], force: false, quiet: false, now: 101).isEmpty)
+  #expect(store.states["account:a"] == .reading)
+
+  let notified = Mutex(false)
+  withObservationTracking {
+    _ = store.states["account:a"]
+  } onChange: {
+    notified.withLock { $0 = true }
+  }
+
+  // First visit's in-flight refresh completes; reopened Usage receives the observation update.
+  store.finish("account:a", ok: true, quiet: false, cancelled: false, now: 102)
+  #expect(notified.withLock { $0 })
+  #expect(store.states["account:a"] == nil)
+
+  // A failed in-flight refresh also notifies the reopened observer and transitions to `.failed`.
+  #expect(store.start(["account:b"], force: true, quiet: false, now: 103) == ["account:b"])
+  let failedNotified = Mutex(false)
+  withObservationTracking {
+    _ = store.states["account:b"]
+  } onChange: {
+    failedNotified.withLock { $0 = true }
+  }
+  store.finish("account:b", ok: false, quiet: false, cancelled: false, now: 104)
+  #expect(failedNotified.withLock { $0 })
+  #expect(store.states["account:b"] == .failed)
 }

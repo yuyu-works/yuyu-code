@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A project export awaiting confirmation before syncing can resume.
 public struct ArtifactProjectFilePending: Codable, Hashable, Sendable {
@@ -68,8 +69,8 @@ public struct ArtifactSummary: Codable, Hashable, Sendable, Identifiable {
     // Older hosts leave both out.
     canvas = try c.decodeIfPresent(Bool.self, forKey: .canvas) ?? false
     type = try c.decodeIfPresent(String.self, forKey: .type)
-    projectFile = try c.decodeIfPresent(String.self, forKey: .projectFile)
-    projectFilePending = try c.decodeIfPresent(ArtifactProjectFilePending.self, forKey: .projectFilePending)
+    projectFile = try? c.decodeIfPresent(String.self, forKey: .projectFile)
+    projectFilePending = try? c.decodeIfPresent(ArtifactProjectFilePending.self, forKey: .projectFilePending)
   }
 
   public var isCanvas: Bool { canvas || pages >= 2 }
@@ -168,14 +169,24 @@ public struct ArtifactContent: Codable, Hashable, Sendable {
   public var files: [ArtifactFileInfo]
   /// The type it was made from, whose viewer shows it.
   public var type: ArtifactTypeInfo?
+  /// Whether the artifact's latest version declares a capability (`files` or `sample`) that reads
+  /// outside the artifact, requiring the strict own-origin-only policy.
+  public var strict: Bool
 
-  public init(title: String, version: Int, html: String, files: [ArtifactFileInfo] = [], type: ArtifactTypeInfo? = nil)
-  {
+  private enum CodingKeys: String, CodingKey {
+    case title, version, html, files, type, strict, capabilities
+  }
+
+  public init(
+    title: String, version: Int, html: String, files: [ArtifactFileInfo] = [], type: ArtifactTypeInfo? = nil,
+    strict: Bool = false
+  ) {
     self.title = title
     self.version = version
     self.html = html
     self.files = files
     self.type = type
+    self.strict = strict
   }
 
   public init(from decoder: any Decoder) throws {
@@ -185,6 +196,20 @@ public struct ArtifactContent: Codable, Hashable, Sendable {
     html = try c.decodeIfPresent(String.self, forKey: .html) ?? ""
     files = try c.decodeIfPresent([ArtifactFileInfo].self, forKey: .files) ?? []
     type = try c.decodeIfPresent(ArtifactTypeInfo.self, forKey: .type)
+    let declaredCapabilities = (try? c.decodeIfPresent([String].self, forKey: .capabilities)) ?? []
+    strict =
+      (try c.decodeIfPresent(Bool.self, forKey: .strict) ?? false)
+      || Artifacts.isStrictCapabilities(declaredCapabilities)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(title, forKey: .title)
+    try c.encode(version, forKey: .version)
+    try c.encode(html, forKey: .html)
+    try c.encode(files, forKey: .files)
+    try c.encodeIfPresent(type, forKey: .type)
+    try c.encode(strict, forKey: .strict)
   }
 
   /// Whether the version holds a file at `path`; an older host's holds only its entry page.
@@ -259,6 +284,9 @@ public enum ArtifactEvent: Hashable, Sendable {
 
 /// The rules artifacts follow wherever they show.
 public enum Artifacts {
+  /// Page request IDs may be reused in sibling frames, after reloads or in other viewers.
+  public static func streamKey() -> String { UUID().uuidString }
+
   /// The session id of an artifact the user imported, which no session created.
   public static let noSession = ""
   public static let titleChars = 120
@@ -279,14 +307,36 @@ public enum Artifacts {
     "https://cdn.tailwindcss.com", "https://fonts.googleapis.com", "https://fonts.gstatic.com",
   ]
 
+  /// Whether a runtime capability reads outside the artifact and therefore requires the strict
+  /// own-origin-only policy.
+  public static func isStrictCapability(_ capability: String) -> Bool {
+    capability == "files" || capability == "sample"
+  }
+
+  /// Whether any capability in `capabilities` requires the strict own-origin-only policy.
+  public static func isStrictCapabilities(_ capabilities: [String]) -> Bool {
+    capabilities.contains(where: isStrictCapability)
+  }
+
   /// The page's content security policy: inline scripts and `eval` run, and nothing loads from
   /// anywhere but its own origin and the CDNs.
   public static var contentSecurityPolicy: String {
-    let cdns = Self.cdns.joined(separator: " ")
+    contentSecurityPolicy(strict: false)
+  }
+
+  /// Strict content security policy for artifacts that read outside their own origin (`files` or
+  /// `sample`): allows only `'self'`, `data:`, and `blob:` with zero external CDN origins.
+  public static var strictContentSecurityPolicy: String {
+    contentSecurityPolicy(strict: true)
+  }
+
+  /// The page's content security policy, omitting all CDN origins when `strict` is true.
+  public static func contentSecurityPolicy(strict: Bool) -> String {
+    let cdns = strict ? "" : " " + Self.cdns.joined(separator: " ")
     return [
-      "default-src 'none'", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: \(cdns)",
-      "style-src 'self' 'unsafe-inline' \(cdns)", "font-src 'self' data: \(cdns)", "img-src 'self' data: blob: \(cdns)",
-      "media-src 'self' data: blob:", "connect-src 'self' \(cdns)", "worker-src 'self' blob:", "frame-src 'self'",
+      "default-src 'none'", "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:\(cdns)",
+      "style-src 'self' 'unsafe-inline'\(cdns)", "font-src 'self' data:\(cdns)", "img-src 'self' data: blob:\(cdns)",
+      "media-src 'self' data: blob:", "connect-src 'self'\(cdns)", "worker-src 'self' blob:", "frame-src 'self'",
       "form-action 'none'", "base-uri 'self'",
     ].joined(separator: "; ")
   }
@@ -315,12 +365,10 @@ public enum Artifacts {
   }
 
   /// The HTML with markup at the end of its head, after what the page declares there itself.
+  /// Skips HTML comments, CDATA sections, raw-text elements (`<script>`, `<style>`, `<title>`,
+  /// `<textarea>`, etc.), and quoted attributes so they can never trap or neutralize injection.
   public static func withHeadEnd(_ html: String, _ markup: String) -> String {
-    let at =
-      html.range(of: #"</head\s*>"#, options: [.regularExpression, .caseInsensitive])?.lowerBound
-      ?? html.range(of: #"<body[\s>]"#, options: [.regularExpression, .caseInsensitive])?.lowerBound
-      ?? html.range(of: #"^\s*<!doctype[^>]*>"#, options: [.regularExpression, .caseInsensitive])?.upperBound
-      ?? html.startIndex
+    let at = headEndInsertionIndex(in: html)
     return String(html[..<at]) + markup + String(html[at...])
   }
 
@@ -348,12 +396,372 @@ public enum Artifacts {
   }
 
   /// The HTML with markup at the start of its head, before anything that loads, such as a policy.
+  /// Scans only leading BOM, whitespace, HTML comments, processing instructions, doctype, and
+  /// optional `<html>` / `<head>` start tags so comments, CDATA, raw-text elements (`<script>`,
+  /// `<title>`, `<textarea>`, etc.), or quoted attributes can never trap or bypass the injection.
   public static func withHeadStart(_ html: String, _ markup: String) -> String {
-    let at =
-      html.range(of: #"<head(\s[^>]*)?>"#, options: [.regularExpression, .caseInsensitive])?.upperBound
-      ?? html.range(of: #"^\s*<!doctype[^>]*>"#, options: [.regularExpression, .caseInsensitive])?.upperBound
-      ?? html.startIndex
-    return String(html[..<at]) + markup + String(html[at...])
+    let page = html.unicodeScalars.first == "\u{FEFF}" ? String(html.unicodeScalars.dropFirst()) : html
+    let at = headStartInsertionIndex(in: page)
+    return String(page[..<at]) + markup + String(page[at...])
+  }
+
+  // MARK: Safe HTML head injection scanning
+
+  private static let rawTextElements: Set<String> = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+  ]
+
+  private static func headStartInsertionIndex(in html: String) -> String.Index {
+    let utf8 = html.utf8
+    let end = utf8.endIndex
+    var i = utf8.startIndex
+    var safe = utf8.startIndex
+    var sawDoctype = false
+    var sawHtml = false
+
+    while i < end {
+      let b = utf8[i]
+      if isHTMLSpace(b) {
+        i = utf8.index(after: i)
+        continue
+      }
+      guard b == 0x3C else { break }  // '<'
+
+      // HTML comment: `<!-- ... -->`, `--!>`, `<!-->`, `<!--->`.
+      if startsWithASCII(utf8, at: i, literal: "<!--") {
+        guard let afterComment = htmlCommentEnd(utf8, from: utf8.index(i, offsetBy: 4)) else { break }
+        i = afterComment
+        continue
+      }
+
+      // Processing instruction / XML declaration (bogus comment ending at `>`).
+      if startsWithASCII(utf8, at: i, literal: "<?") {
+        guard let close = utf8[utf8.index(i, offsetBy: 2)...].firstIndex(of: 0x3E) else { break }
+        i = utf8.index(after: close)
+        continue
+      }
+
+      // Leading `<!doctype ...>` (only before `<html>` and only once).
+      if !sawDoctype, !sawHtml, startsWithASCII(utf8, at: i, literal: "<!doctype", caseInsensitive: true) {
+        let afterKeyword = utf8.index(i, offsetBy: 9)
+        if afterKeyword < end,
+          isHTMLSpace(utf8[afterKeyword]) || utf8[afterKeyword] == 0x3E || utf8[afterKeyword] == 0x2F
+        {
+          guard let close = utf8[afterKeyword...].firstIndex(of: 0x3E) else { break }
+          i = utf8.index(after: close)
+          safe = i
+          sawDoctype = true
+          continue
+        }
+        break
+      }
+
+      // Optional `<html ...>` start tag (only once).
+      if !sawHtml, let afterTag = matchStartTag(utf8, at: i, name: "html") {
+        i = afterTag
+        safe = afterTag
+        sawHtml = true
+        continue
+      }
+
+      // Real `<head ...>` start tag: insert immediately after it.
+      if let afterTag = matchStartTag(utf8, at: i, name: "head") {
+        return afterTag
+      }
+
+      // Any other tag (`<script>`, `<link>`, `<title>`, `<textarea>`, `<![CDATA[`, `<body>`,
+      // `<!...>`, etc.) stops immediately so injected markup stays before all page content.
+      break
+    }
+    return safe
+  }
+
+  private static func headEndInsertionIndex(in html: String) -> String.Index {
+    let utf8 = html.utf8
+    let end = utf8.endIndex
+    let contentStart =
+      html.unicodeScalars.first == "\u{FEFF}" ? utf8.index(utf8.startIndex, offsetBy: 3) : utf8.startIndex
+    var i = contentStart
+
+    while i < end {
+      guard let lt = utf8[i...].firstIndex(of: 0x3C) else { break }  // '<'
+      let afterLt = utf8.index(after: lt)
+      guard afterLt < end else { break }
+      let next = utf8[afterLt]
+
+      // HTML comment `<!-- ... -->` (including `<!-->`, `<!--->`, `--!>`).
+      if startsWithASCII(utf8, at: lt, literal: "<!--") {
+        guard let afterComment = htmlCommentEnd(utf8, from: utf8.index(lt, offsetBy: 4)) else { break }
+        i = afterComment
+        continue
+      }
+
+      // CDATA section `<![CDATA[ ... ]]>`.
+      if startsWithASCII(utf8, at: lt, literal: "<![CDATA[") {
+        guard let afterCdata = findASCIIEnd(utf8, from: utf8.index(lt, offsetBy: 9), literal: "]]>") else { break }
+        i = afterCdata
+        continue
+      }
+
+      // Doctype, processing instruction, or bogus comment (`<!...>` or `<?...>`).
+      if next == 0x21 || next == 0x3F {
+        guard let close = utf8[utf8.index(after: afterLt)...].firstIndex(of: 0x3E) else { break }
+        i = utf8.index(after: close)
+        continue
+      }
+
+      // End tag `</...>`.
+      if next == 0x2F {
+        let nameStart = utf8.index(after: afterLt)
+        if nameStart < end, isASCIILetter(utf8[nameStart]) {
+          var nameEnd = nameStart
+          while nameEnd < end, !isHTMLSpace(utf8[nameEnd]), utf8[nameEnd] != 0x2F, utf8[nameEnd] != 0x3E {
+            nameEnd = utf8.index(after: nameEnd)
+          }
+          guard let close = utf8[nameEnd...].firstIndex(of: 0x3E) else { break }
+          let name = String(decoding: utf8[nameStart..<nameEnd], as: UTF8.self).lowercased()
+          if name == "head" { return lt }
+          i = utf8.index(after: close)
+        } else {
+          // Bogus comment `</...>` when not starting with an ASCII letter.
+          guard let close = utf8[nameStart...].firstIndex(of: 0x3E) else { break }
+          i = utf8.index(after: close)
+        }
+        continue
+      }
+
+      // Start tag `<name ...>`.
+      guard isASCIILetter(next) else {
+        i = afterLt
+        continue
+      }
+      var nameEnd = utf8.index(after: afterLt)
+      while nameEnd < end, !isHTMLSpace(utf8[nameEnd]), utf8[nameEnd] != 0x2F, utf8[nameEnd] != 0x3E {
+        nameEnd = utf8.index(after: nameEnd)
+      }
+      guard let afterTag = htmlStartTagEnd(utf8, from: nameEnd) else { break }
+      let name = String(decoding: utf8[afterLt..<nameEnd], as: UTF8.self).lowercased()
+      if name == "body" { return lt }
+      if name == "plaintext" { break }
+      i = afterTag
+      if rawTextElements.contains(name) {
+        guard let afterClose = rawTextCloseEnd(utf8, tagName: name, from: afterTag) else { break }
+        i = afterClose
+      }
+    }
+
+    return leadingDoctypeEnd(utf8, from: contentStart)
+  }
+
+  private static func leadingDoctypeEnd(_ utf8: String.UTF8View, from start: String.Index) -> String.Index {
+    let end = utf8.endIndex
+    var i = start
+    while i < end {
+      let b = utf8[i]
+      if isHTMLSpace(b) {
+        i = utf8.index(after: i)
+        continue
+      }
+      if b == 0x3C {
+        if startsWithASCII(utf8, at: i, literal: "<!--") {
+          guard let afterComment = htmlCommentEnd(utf8, from: utf8.index(i, offsetBy: 4)) else { return start }
+          i = afterComment
+          continue
+        }
+        if startsWithASCII(utf8, at: i, literal: "<?") {
+          guard let close = utf8[utf8.index(i, offsetBy: 2)...].firstIndex(of: 0x3E) else { return start }
+          i = utf8.index(after: close)
+          continue
+        }
+        if startsWithASCII(utf8, at: i, literal: "<!doctype", caseInsensitive: true) {
+          let afterKeyword = utf8.index(i, offsetBy: 9)
+          if afterKeyword < end,
+            isHTMLSpace(utf8[afterKeyword]) || utf8[afterKeyword] == 0x3E || utf8[afterKeyword] == 0x2F,
+            let close = utf8[afterKeyword...].firstIndex(of: 0x3E)
+          {
+            return utf8.index(after: close)
+          }
+          return start
+        }
+      }
+      break
+    }
+    return start
+  }
+
+  private static func matchStartTag(
+    _ utf8: String.UTF8View, at start: String.Index, name: String
+  ) -> String.Index? {
+    guard start < utf8.endIndex, utf8[start] == 0x3C else { return nil }
+    let nameStart = utf8.index(after: start)
+    guard startsWithASCII(utf8, at: nameStart, literal: name, caseInsensitive: true) else { return nil }
+    let afterName = utf8.index(nameStart, offsetBy: name.utf8.count)
+    guard afterName < utf8.endIndex else { return nil }
+    let next = utf8[afterName]
+    guard isHTMLSpace(next) || next == 0x2F || next == 0x3E else { return nil }
+    return htmlStartTagEnd(utf8, from: afterName)
+  }
+
+  private static func htmlStartTagEnd(_ utf8: String.UTF8View, from start: String.Index) -> String.Index? {
+    let end = utf8.endIndex
+    var i = start
+    while i < end {
+      let b = utf8[i]
+      if b == 0x3E { return utf8.index(after: i) }  // '>'
+      if isHTMLSpace(b) || b == 0x2F {
+        i = utf8.index(after: i)
+        continue
+      }
+      // Attribute name (may start with '=' per HTML5 tokenizer).
+      i = utf8.index(after: i)
+      while i < end {
+        let d = utf8[i]
+        if isHTMLSpace(d) || d == 0x2F || d == 0x3E || d == 0x3D { break }
+        i = utf8.index(after: i)
+      }
+      var j = i
+      while j < end, isHTMLSpace(utf8[j]) { j = utf8.index(after: j) }
+      guard j < end, utf8[j] == 0x3D else {  // '='
+        i = j
+        continue
+      }
+      j = utf8.index(after: j)
+      while j < end, isHTMLSpace(utf8[j]) { j = utf8.index(after: j) }
+      guard j < end else { return nil }
+      let quote = utf8[j]
+      if quote == 0x22 || quote == 0x27 {  // '"' or '\''
+        j = utf8.index(after: j)
+        guard let close = utf8[j...].firstIndex(of: quote) else { return nil }
+        i = utf8.index(after: close)
+      } else {
+        while j < end, !isHTMLSpace(utf8[j]), utf8[j] != 0x3E {
+          j = utf8.index(after: j)
+        }
+        i = j
+      }
+    }
+    return nil
+  }
+
+  private static func htmlCommentEnd(_ utf8: String.UTF8View, from start: String.Index) -> String.Index? {
+    if startsWithASCII(utf8, at: start, literal: ">") { return utf8.index(after: start) }
+    if startsWithASCII(utf8, at: start, literal: "->") { return utf8.index(start, offsetBy: 2) }
+    var i = start
+    while i < utf8.endIndex {
+      if utf8[i] == 0x2D {  // '-'
+        if startsWithASCII(utf8, at: i, literal: "-->") { return utf8.index(i, offsetBy: 3) }
+        if startsWithASCII(utf8, at: i, literal: "--!>") { return utf8.index(i, offsetBy: 4) }
+      }
+      i = utf8.index(after: i)
+    }
+    return nil
+  }
+
+  private static func rawTextCloseEnd(
+    _ utf8: String.UTF8View, tagName: String, from start: String.Index
+  ) -> String.Index? {
+    let needle = "</" + tagName
+    let needleLen = needle.utf8.count
+    let end = utf8.endIndex
+    var i = start
+    while i < end {
+      guard let lt = utf8[i...].firstIndex(of: 0x3C) else { return nil }
+      if startsWithASCII(utf8, at: lt, literal: needle, caseInsensitive: true) {
+        let afterName = utf8.index(lt, offsetBy: needleLen)
+        if afterName < end {
+          let b = utf8[afterName]
+          if isHTMLSpace(b) || b == 0x2F || b == 0x3E {
+            guard let close = utf8[afterName...].firstIndex(of: 0x3E) else { return nil }
+            return utf8.index(after: close)
+          }
+        }
+      }
+      i = utf8.index(after: lt)
+    }
+    return nil
+  }
+
+  private static func isHTMLSpace(_ b: UInt8) -> Bool {
+    b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C
+  }
+
+  private static func isASCIILetter(_ b: UInt8) -> Bool {
+    (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
+  }
+
+  private static func startsWithASCII(
+    _ utf8: String.UTF8View, at start: String.Index, literal: String, caseInsensitive: Bool = false
+  ) -> Bool {
+    var i = start
+    for target in literal.utf8 {
+      guard i < utf8.endIndex else { return false }
+      var actual = utf8[i]
+      if caseInsensitive, actual >= 0x41, actual <= 0x5A { actual += 32 }
+      if actual != target { return false }
+      i = utf8.index(after: i)
+    }
+    return true
+  }
+
+  private static func findASCIIEnd(
+    _ utf8: String.UTF8View, from start: String.Index, literal: String
+  ) -> String.Index? {
+    let target = Array(literal.utf8)
+    guard !target.isEmpty else { return start }
+    var i = start
+    while i < utf8.endIndex {
+      if utf8[i] == target[0] {
+        var j = i
+        var matched = true
+        for byte in target {
+          guard j < utf8.endIndex, utf8[j] == byte else {
+            matched = false
+            break
+          }
+          j = utf8.index(after: j)
+        }
+        if matched { return j }
+      }
+      i = utf8.index(after: i)
+    }
+    return nil
+  }
+}
+
+/// Persists artifacts tainted by `files` or `sample` across reopens, app restarts, and exports so
+/// an artifact that persisted sensitive data into `db` keeps the strict own-origin-only sandbox.
+public final class ArtifactStrictStore: @unchecked Sendable {
+  public static let shared = ArtifactStrictStore()
+
+  private let defaults: UserDefaults
+  private let key: String
+  private let entries: Mutex<Set<String>>
+
+  public init(defaults: UserDefaults = .standard, key: String = "artifactStrictIds") {
+    self.defaults = defaults
+    self.key = key
+    entries = Mutex(Set(defaults.stringArray(forKey: key) ?? []))
+  }
+
+  /// Stable host scope shared across viewers, thumbnails, and exports.
+  public static func scopeKey(
+    hostId: String?, diskFolderName: String?, instanceKey: String = ServerInstance.officialId
+  ) -> String {
+    let host = hostId.flatMap { $0.isEmpty ? nil : ArtifactCache.diskFolder(for: $0).lastPathComponent }
+    let folder = diskFolderName.flatMap { $0.isEmpty ? nil : $0 }
+    return "\(instanceKey)/\(host ?? folder ?? "default")"
+  }
+
+  public func isStrict(scope: String, artifactId: String) -> Bool {
+    entries.withLock { $0.contains("\(scope)/\(artifactId)") }
+  }
+
+  public func markStrict(scope: String, artifactId: String) {
+    let entry = "\(scope)/\(artifactId)"
+    entries.withLock { set in
+      guard set.insert(entry).inserted else { return }
+      defaults.set(set.sorted(), forKey: key)
+    }
   }
 }
 

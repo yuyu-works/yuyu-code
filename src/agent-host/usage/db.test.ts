@@ -82,6 +82,83 @@ describe("the usage database's upgrade to version 3", () => {
   })
 })
 
+it('counts unknown Codex requests the same way with and without a log-owning sibling', () => {
+  const db = UsageDb.open(tempFile(), () => {})
+  const row: UsageRow = {
+    key: 'codex:known',
+    source: 'kettu',
+    agentId: 'codex',
+    sessionId: 's',
+    project: '/p',
+    model: 'unlisted',
+    at: 1,
+    input: 100,
+    output: 10,
+    reasoning: 2,
+    cacheRead: 3,
+    cacheWrite: 4,
+    cacheWrite1h: 1,
+    turn: 1,
+    cost: 2,
+  }
+  try {
+    db.write([row, { ...row, key: 'codex:unknown', usageUnknown: true }])
+    const ordinary = db.totals(0, QUARTER_MS, { codex: 'kettu' })
+    const mixed = db.totals(0, QUARTER_MS, { codex: 'kettu', 'codex~work': 'log' })
+    expect(mixed).toEqual(ordinary)
+    expect(mixed).toMatchObject([
+      { input: 100, output: 10, turns: 1, requests: 1, unknownRequests: 1, cost: 2 },
+    ])
+  } finally {
+    db.close()
+  }
+})
+
+it('upgrades v11 log costs by currency even when estimated usage forces a rebuild', () => {
+  const file = tempFile()
+  const db = UsageDb.open(file, () => {})
+  const row: UsageRow = {
+    key: 'claude:usd',
+    source: 'log',
+    agentId: 'claude-code',
+    sessionId: 's',
+    project: '/p',
+    model: 'unlisted',
+    at: 1,
+    input: 100,
+    output: 10,
+    reasoning: null,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    turn: 0,
+    cost: 2,
+  }
+  db.write([
+    row,
+    { ...row, key: 'claude:cny', currency: 'CNY', cost: 5, saved: 3 },
+    { ...row, key: 'claude:unknown', input: 100_000, output: 0 },
+  ])
+  db.close()
+  const raw = new DatabaseSync(file)
+  raw.exec(`
+    ALTER TABLE usage DROP COLUMN usage_unknown;
+    ALTER TABLE buckets DROP COLUMN unknown_requests;
+    PRAGMA user_version = 11;
+  `)
+  raw.close()
+  const upgraded = UsageDb.open(file, () => {})
+  const [total] = upgraded.totals(0, QUARTER_MS, { 'claude-code': 'log' })
+  expect(total).toMatchObject({ requests: 2, unknownRequests: 1, input: 200, output: 20 })
+  expect(total!.currencies).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ currency: 'USD', cost: 2 }),
+      expect.objectContaining({ currency: 'CNY', cost: 5, cacheSaved: 3 }),
+    ]),
+  )
+  upgraded.close()
+})
+
 describe('priceFor variant matching', () => {
   it('strips reasoning effort and routing suffixes and falls back to -preview', () => {
     expect(priceFor('gemini-4-argon-high')).toEqual(priceFor('gemini-4-argon'))
@@ -1329,6 +1406,7 @@ describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
     const manager = new UsageManager({
       store,
       readers: [fakeReader],
+      addedAgents: ['antigravity~work'],
       fromComputer: true,
       platform: 'darwin',
       home: '/home/u',
@@ -1357,7 +1435,7 @@ describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
         cacheRead: 1_000,
       })
 
-      // reimport 主账号应一并清除 antigravity~* 的 log 记录后重扫。
+      // Reimporting the base reader also refreshes its configured account.
       await manager.reimport('antigravity')
       expect(manager.sources('computer')['antigravity~work']).toBe('log')
     } finally {

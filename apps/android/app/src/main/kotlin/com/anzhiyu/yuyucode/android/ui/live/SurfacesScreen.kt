@@ -934,6 +934,11 @@ fun SurfacesPanelScreen(
                 moreMenuOpen = false
                 scope.launch {
                     runCatching { host.client.revokeTerminalAccess(sessionRef.sessionId, term.id) }
+                        .onFailure { error ->
+                            if (!isActive) throw error
+                            handleTerminalRpcFailure(error)
+                            app.showToast(YuyuStrings.t("Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal."))
+                        }
                 }
             },
             onCloseTerminal = { term ->

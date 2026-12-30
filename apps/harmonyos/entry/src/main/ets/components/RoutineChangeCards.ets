@@ -46,7 +46,7 @@ import { securityLock } from '../state/SecurityLockStore';
 import { MONO_FONT_FAMILY } from '../theme/Typography';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
-import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 
 interface RoutineDiffRow {
   key: string;
@@ -148,8 +148,12 @@ function buildRoutineDiffRows(
   }
 
   // Permissions / scope
-  const afterPerm = routinePermissionLabel(after.scope, after.permissionMode, lang);
-  const beforePerm = before !== undefined ? routinePermissionLabel(before.scope, before.permissionMode, lang) : '';
+  const afterPerm = routinePermissionModeLabel(after.permissionMode, lang) ??
+    routinePermissionLabel(after.scope, after.permissionMode, lang);
+  const beforePerm = before !== undefined
+    ? (routinePermissionModeLabel(before.permissionMode, lang) ??
+      routinePermissionLabel(before.scope, before.permissionMode, lang))
+    : '';
   const permChanged = !isUpdate || !permissionScopesEqual(before.scope, after.scope) ||
     (before.permissionMode ?? '') !== (after.permissionMode ?? '');
   if (permChanged) {

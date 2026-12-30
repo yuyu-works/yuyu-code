@@ -33,15 +33,17 @@ import {
 import { findProjectForRepoPath } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { BranchSwitcherPopover } from './switcher'
 import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
 import { LineCounts } from './parts/counts'
 import { branchName, isLinkedWorktree, popoverKeys } from './popover-keys'
-import { PUSHING } from './sync'
+import { PUSHING, useHostSupportsGit, useGitOlderHostReason } from './sync'
 
 const BranchPopover = lazySoon(() =>
   import('./branch-popover').then((module) => ({ default: module.BranchPopover })),
+)
+const BranchSwitcherPopover = lazySoon(() =>
+  import('./switcher').then((module) => ({ default: module.BranchSwitcherPopover })),
 )
 
 /**
@@ -87,8 +89,13 @@ export function BranchTrayLink({
     return !!project?.repositories?.some((repo) => repo.git && !repo.missing)
   })
   const [open, setOpen] = useState<'branch' | 'switch' | 'create' | null>(null)
+  const switcherOpen = open === 'switch' || open === 'create'
+  const [switcherMounted, setSwitcherMounted] = useState(false)
+  if (switcherOpen && !switcherMounted) setSwitcherMounted(true)
   const popup = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const supportsInit = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
   useDialogReturn(projectPath, trigger)
   // After a hand-off the focus belongs to the composer, not to the chip the popover opened from.
   const handedOff = useRef(false)
@@ -98,29 +105,36 @@ export function BranchTrayLink({
   if (!status.repo) {
     if (scratch || status.stale || !gitFound || hasSubRepos) return null
     const initializing = running === 'init'
+    const initDisabled = initializing || !supportsInit
     return (
       <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              ref={trigger}
-              type="button"
-              disabled={initializing}
-              aria-busy={initializing || undefined}
-              className="ui-as-tray-link kettu-branch kettu-branch--init"
-              aria-label={t('status.initGit')}
-              onClick={() => openGitDialog(projectPath, { kind: 'init' })}
-            />
-          }
-        >
-          {initializing ? (
-            <Spinner aria-hidden className="size-3.5 shrink-0" />
-          ) : (
-            <Glyph icon={GitBranchIcon} size={14} className="shrink-0" />
-          )}
-          <span className="kettu-branch__name">{t('status.initGit')}</span>
+        <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
+          <button
+            ref={trigger}
+            type="button"
+            disabled={initializing}
+            aria-disabled={!supportsInit || undefined}
+            aria-description={!supportsInit ? olderHostReason : undefined}
+            aria-busy={initializing || undefined}
+            className={cn(
+              'ui-as-tray-link kettu-branch kettu-branch--init',
+              !supportsInit && 'cursor-not-allowed opacity-55',
+            )}
+            aria-label={t('status.initGit')}
+            onClick={() => {
+              if (initDisabled) return
+              openGitDialog(projectPath, { kind: 'init' })
+            }}
+          >
+            {initializing ? (
+              <Spinner aria-hidden className="size-3.5 shrink-0" />
+            ) : (
+              <Glyph icon={GitBranchIcon} size={14} className="shrink-0" />
+            )}
+            <span className="kettu-branch__name">{t('status.initGit')}</span>
+          </button>
         </TooltipTrigger>
-        <TooltipContent>{t('status.initGitHint')}</TooltipContent>
+        <TooltipContent>{!supportsInit ? olderHostReason : t('status.initGitHint')}</TooltipContent>
       </Tooltip>
     )
   }
@@ -226,15 +240,19 @@ export function BranchTrayLink({
           </LinkSessionContext>
         </PopoverContent>
       </Popover>
-      <BranchSwitcherPopover
-        status={status}
-        open={open === 'switch' || open === 'create'}
-        initialMode={open === 'create' ? { kind: 'create' } : undefined}
-        anchor={trigger}
-        side="top"
-        sideOffset={8}
-        onOpenChange={(next) => setOpen(next ? 'switch' : null)}
-      />
+      {switcherMounted && (
+        <PartBoundary>
+          <BranchSwitcherPopover
+            status={status}
+            open={switcherOpen}
+            initialMode={open === 'create' ? { kind: 'create' } : undefined}
+            anchor={trigger}
+            side="top"
+            sideOffset={8}
+            onOpenChange={(next) => setOpen(next ? 'switch' : null)}
+          />
+        </PartBoundary>
+      )}
     </>
   )
 }

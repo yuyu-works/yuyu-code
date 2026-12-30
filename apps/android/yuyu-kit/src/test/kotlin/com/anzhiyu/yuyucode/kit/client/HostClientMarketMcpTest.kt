@@ -290,6 +290,34 @@ class HostClientMarketMcpTest {
     }
 
     @Test
+    fun `a key edit uses the target version from the opened settings and never retries a refusal`() = runTest {
+        val market = """{"mcp":[{"id":"one","name":"notes","spec":{"type":"http"}}]}"""
+        val channel = FixtureChannel()
+            .respondJson("settings.get", """{"marketplace":$market,"mcpKeyTargetVersions":{"one":"before"}}""")
+            .respondJson("settings.update", """{"marketplace":$market,"mcpKeyTargetVersions":{"one":"after"}}""")
+            .fail("marketplace.setKeys", "invalid_params", "Check the server again")
+        val client = HostClient(channel)
+        val opened = client.marketplace()
+        val server = opened.mcp.single()
+        val updated = client.editMarketServers(put = listOf(server.copy(on = false)))
+        assertEquals("after", updated.mcpKeyTargetVersions[server.id])
+        assertEquals(setOf("marketplace"), channel.lastRequest!!.params["patch"]!!.jsonObject.keys)
+        val attempt = runCatching {
+            client.setMarketKeys(server.id, mapOf("TOKEN" to null), opened.mcpKeyTargetVersions[server.id])
+        }
+        assertEquals("invalid_params", (attempt.exceptionOrNull() as HostRpcException).code)
+        val save = channel.recorded.single { it.method == "marketplace.setKeys" }.params
+        assertEquals("before", save.str("expectedTargetVersion"))
+        assertEquals(setOf("serverId", "values"), save["patch"]!!.jsonObject.keys)
+
+        channel.respondJson("settings.get", """{"marketplace":$market}""")
+        channel.respondJson("marketplace.setKeys", "{}")
+        val legacy = client.marketplace()
+        client.setMarketKeys(server.id, mapOf("TOKEN" to null), legacy.mcpKeyTargetVersions[server.id])
+        assertEquals(setOf("patch"), channel.lastRequest!!.params.keys)
+    }
+
+    @Test
     fun `a server whose saved keys wait to be confirmed is told from one that fails`() = runTest {
         val waits = """{ "state": "error", "reason": "missing-variable", "detail": "NOTES_TOKEN", "held": true }"""
         val fails = """{ "state": "error", "reason": "missing-variable", "detail": "NOTES_TOKEN" }"""

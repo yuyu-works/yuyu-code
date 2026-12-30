@@ -8,6 +8,7 @@ import type { ArtifactSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { buildArtifactDeleteParams } from '../state/ArtifactsProtocol';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy, artifactDeletePermanentTitle } from '../theme/ArtifactStrings';
 import { scaledFont } from '../theme/Typography';
@@ -169,7 +170,12 @@ export struct RecentlyDeletedArtifactsPage {
             })
             .border({ width: 0.5, color: this.isDark ? '#28FFFFFF' : this.palette.line })
             .clip(true)
-            .justifyContent(FlexAlign.Center).onClick((): void => this.onBack());
+            .justifyContent(FlexAlign.Center)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(stringsFor(this.language).back)
+            .onClick((): void => this.onBack());
           Column({ space: 2 }) {
             Text(this.copy().recentlyDeleted)
               .fontSize(scaledFont(17, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);

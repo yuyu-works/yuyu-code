@@ -615,7 +615,7 @@ export struct YuyuComputersRoute {
         pairingsRead: this.store.hosts.length > 0 || this.store.nothingPaired, facts: this.facts, actionEpoch: this.owner,
         onOpen: (link: ComputersLink): Promise<void> => this.open(link),
         onChoose: (id: string): void => this.choose(id),
-        advanced: this.advancedHost.length > 0, onAdvanced: (id: string): void => this.openAdvanced(id),
+        advanced: this.advancedHost.length > 0, pageVisible: this.pageVisible, onAdvanced: (id: string): void => this.openAdvanced(id),
         onStopRecording: (target: ComputerRecording): void => this.stopRecording(target),
         onHost: (id: string, action: ComputerAction): void => this.hostAction(id, action), onAgent: this.onAgent,
         onRequestRemove: (id: string): void => this.confirmRemove(id),

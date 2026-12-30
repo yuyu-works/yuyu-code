@@ -255,12 +255,16 @@ export struct TaskStepsCard {
 
         if (this.onClearWorkflow !== undefined) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 14, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(28)
           .height(28)
           .borderRadius(14)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(workflowCopy(this.lang).close)
           .onClick((): void => {
             if (this.onClearWorkflow !== undefined) this.onClearWorkflow();
           });

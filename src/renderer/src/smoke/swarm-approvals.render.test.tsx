@@ -2,19 +2,35 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmSnapshot } from '@shared/swarm'
-import type { PermissionOption, ThreadEntry, ToolEntry } from '@shared/thread'
+import type {
+  PermissionOption,
+  SessionSnapshot,
+  SshExecEntry,
+  SshExecPhase,
+  ThreadEntry,
+  ToolEntry,
+} from '@shared/thread'
 import { createRef } from 'react'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSwarmDrawer } from '@renderer/features/bots/bot-swarm-drawer'
+import { inboxHostOpened, resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
+import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import { flushFrame } from '@renderer/stores/frame-batch'
 import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  focusSession,
+  forgetSession,
+  receiveBatch,
+  rewatchAll,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -28,11 +44,12 @@ interface RespondParams {
   sessionId?: string
   requestId: string
   optionId: string
+  version?: number
 }
 
 const WAITING_BLOCK = '.ui-alc__block[data-status="waiting"]'
 
-let answers: { requestId: string; optionId: string }[]
+let answers: RespondParams[]
 let skipped = 0
 
 function makeTool(overrides: Partial<ToolEntry>): ToolEntry {
@@ -190,7 +207,11 @@ beforeEach(async () => {
   vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
   const request = (method: string, params: RespondParams) => {
     if (method !== 'permissions.respond') return new Promise(() => {})
-    answers.push({ requestId: params.requestId, optionId: params.optionId })
+    answers.push({
+      requestId: params.requestId,
+      optionId: params.optionId,
+      version: params.version,
+    })
     return Promise.resolve(undefined)
   }
   Object.defineProperty(window, 'kettu', {
@@ -210,6 +231,8 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  forgetSession(WORKER_ID)
+  resetInboxRequestsStore()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
@@ -318,6 +341,7 @@ describe('SwarmPane approval popover hardening', () => {
       rawInput: 'git diff',
       permission: {
         requestId: 'req-beta',
+        version: 42,
         risk: 'safe',
         options: [
           { id: 'once', name: 'Allow', kind: 'allow_once' },
@@ -352,7 +376,7 @@ describe('SwarmPane approval popover hardening', () => {
     fireEvent.pointerDown(primary)
     fireEvent.click(primary, { detail: 1 })
     await settle()
-    expect(answers).toEqual([{ requestId: 'req-beta', optionId: 'once' }])
+    expect(answers).toEqual([{ requestId: 'req-beta', optionId: 'once', version: 42 }])
   })
 })
 
@@ -736,5 +760,403 @@ describe('Swarm multiline pretty-printed JSON read approvals', () => {
     expect(why).toBeDefined()
     expect(why.textContent).toBe('Line one\nLine two')
     expect(why.textContent).not.toContain('↵')
+  })
+})
+
+describe('Swarm approvals reconcile host requests with local replicas in both arrival orders', () => {
+  function makeSshExec(id: string, command: string, phase: SshExecPhase): SshExecEntry {
+    return {
+      kind: 'ssh_exec',
+      id,
+      targets: [
+        { id: 'srv-1', alias: 'web-1', endpoint: 'ops@web-1.example', tier: 'standard' },
+        { id: 'srv-2', alias: 'web-2', endpoint: 'ops@web-2.example', tier: 'standard' },
+      ],
+      command,
+      hasProduction: false,
+      highRiskMatches: [],
+      defaultCanary: true,
+      canaryTargetAlias: 'web-1',
+      fullAccessOverride: false,
+      expiresAt: null,
+      phase,
+      outcome: null,
+      after: null,
+    }
+  }
+
+  function mockWorkerRequests(entries: ThreadEntry[]) {
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.resolve({
+          entries,
+          askedAt: Object.fromEntries(entries.map((entry, idx) => [entry.id, 1_000 + idx * 100])),
+          suggestions: [],
+        })
+      }
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+  }
+
+  it('includes host pending_rollout ssh_exec when worker replica is stale at canary_running alongside another approval', async () => {
+    const tool = makeTool({ id: 'tool-1', rawInput: 'git status' })
+    const staleCanary = makeSshExec('ssh-1', 'systemctl restart api', 'canary_running')
+    const freshRollout = makeSshExec('ssh-1', 'systemctl restart api', 'pending_rollout')
+    seedSwarm({ [WORKER_ID]: [tool, staleCanary] })
+    mockWorkerRequests([tool, freshRollout])
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const titles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(titles).toHaveLength(2)
+    expect(titles.some((text) => text?.includes('systemctl restart api'))).toBe(true)
+  })
+
+  it('prefers newer local worker replica over stale host pending ssh_exec', async () => {
+    const tool = makeTool({ id: 'tool-1', rawInput: 'git status' })
+    const stalePending = makeSshExec('ssh-1', 'systemctl restart api', 'pending_exec')
+    const liveCanary = makeSshExec('ssh-1', 'systemctl restart api', 'canary_running')
+    seedSwarm({ [WORKER_ID]: [tool, liveCanary] })
+    mockWorkerRequests([tool, stalePending])
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const titles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(titles).toHaveLength(1)
+    expect(titles.some((text) => text?.includes('systemctl restart api'))).toBe(false)
+  })
+
+  it('skips stale worker replica cards after reconnect until a fresh snapshot lands', async () => {
+    const oldTool = makeTool({ id: 'tool-old', rawInput: 'git status' })
+    const keepTool = makeTool({ id: 'tool-keep', rawInput: 'git diff' })
+    const liveTool = makeTool({ id: 'tool-live', rawInput: 'git log -1' })
+
+    const makeWorkerSnap = (
+      entries: ThreadEntry[],
+      seq: number,
+      epoch: string,
+    ): SessionSnapshot => ({
+      session: {
+        id: WORKER_ID,
+        agentId: 'codex',
+        projectPath: PROJECT,
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'subagent',
+        parentId: COORD_ID,
+        title: '@alpha',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_770_000_000_000 - 10_000,
+        turnStartUsed: null,
+        createdAt: 1_770_000_000_000 - 20_000,
+        updatedAt: 1_770_000_000_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch,
+      older: null,
+      plan: null,
+    })
+
+    let resolveSnapshot = null as ((value: SessionSnapshot) => void) | null
+    let hostEntries: ThreadEntry[] = [oldTool, keepTool]
+    let snapshotMode: 'initial' | 'pending' = 'initial'
+
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.resolve({
+          entries: hostEntries,
+          askedAt: Object.fromEntries(
+            hostEntries.map((entry, idx) => [entry.id, 1_000 + idx * 100]),
+          ),
+          suggestions: [],
+        })
+      }
+      if (
+        (method === 'sessions.open' || method === 'sessions.snapshot') &&
+        params.sessionId === WORKER_ID
+      ) {
+        if (snapshotMode === 'initial') {
+          return Promise.resolve(makeWorkerSnap([oldTool, keepTool], 1, 'epoch-1'))
+        }
+        return new Promise<SessionSnapshot>((resolve) => {
+          resolveSnapshot = resolve
+        })
+      }
+      if (method === 'sessions.watch') return Promise.resolve(undefined)
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+
+    seedSwarm({ [WORKER_ID]: [oldTool, keepTool] })
+    // Replace worker replica with a tracked focusSession replica so rewatchAll refreshes it.
+    useThreadsStore.setState((s) => {
+      const next = { ...s.replicas }
+      delete next[WORKER_ID]
+      return { replicas: next }
+    })
+    await focusSession(WORKER_ID)
+    await settle()
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const beforeTitles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(beforeTitles).toHaveLength(2)
+
+    // Reconnect: oldTool was approved elsewhere; host requests returns only keepTool while the
+    // worker's snapshot refresh is still in flight.
+    hostEntries = [keepTool]
+    snapshotMode = 'pending'
+    const workerSummary = useSessionsStore.getState().byId[WORKER_ID]!
+    act(() => {
+      inboxHostOpened(null)
+      rewatchAll((id) => id === WORKER_ID)
+      useSessionsStore.getState().upsert({ ...workerSummary, permissionCount: 1 })
+    })
+    await settle()
+
+    const afterReconnectTitles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterReconnectTitles).toHaveLength(1)
+    expect(afterReconnectTitles[0]).toContain('git diff')
+
+    // Once the fresh snapshot lands, a newly arriving live worker card supplements immediately.
+    await act(async () => {
+      resolveSnapshot?.(makeWorkerSnap([keepTool], 2, 'epoch-2'))
+      await settle()
+    })
+    act(() => {
+      receiveBatch({
+        sessionId: WORKER_ID,
+        epoch: 'epoch-2',
+        seq: 3,
+        patches: [{ op: 'entry.add', entry: liveTool }],
+      })
+      flushFrame('all')
+    })
+    await settle()
+
+    const afterFreshTitles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterFreshTitles).toHaveLength(2)
+    expect(afterFreshTitles.some((text) => text?.includes('git log -1'))).toBe(true)
+  })
+
+  it('falls back to a stale worker replica when sessions.requests fails', async () => {
+    const keepTool = makeTool({ id: 'tool-keep', rawInput: 'git diff' })
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.reject(new Error('Request timed out'))
+      }
+      if (method === 'sessions.watch') return Promise.resolve(undefined)
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+
+    seedSwarm({ [WORKER_ID]: [keepTool] })
+    useThreadsStore.setState((s) => ({
+      replicas: {
+        ...s.replicas,
+        [WORKER_ID]: { ...s.replicas[WORKER_ID]!, stale: true },
+      },
+    }))
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const titles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(titles).toHaveLength(1)
+    expect(titles[0]).toContain('git diff')
+  })
+
+  it('hides unverified prefix worker card after reconnect until reread confirms it', async () => {
+    const w1 = makeTool({ id: 'w1', rawInput: 'git status' })
+    const boundary: ThreadEntry = {
+      kind: 'agent',
+      id: 'boundary',
+      markdown: 'Earlier step done.',
+      attachments: [],
+      streaming: false,
+    }
+    const w2 = makeTool({ id: 'w2', rawInput: 'git diff' })
+    const w3 = makeTool({ id: 'w3', rawInput: 'git log -1' })
+
+    const makeWorkerSnap = (
+      entries: ThreadEntry[],
+      seq: number,
+      epoch: string,
+      older: number | null,
+    ): SessionSnapshot => ({
+      session: {
+        id: WORKER_ID,
+        agentId: 'codex',
+        projectPath: PROJECT,
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'subagent',
+        parentId: COORD_ID,
+        title: '@alpha',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_770_000_000_000 - 10_000,
+        turnStartUsed: null,
+        createdAt: 1_770_000_000_000 - 20_000,
+        updatedAt: 1_770_000_000_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch,
+      older,
+      plan: null,
+    })
+
+    let resolveBoundary = null as ((value: ThreadEntry) => void) | null
+    let resolveW1 = null as ((value: ThreadEntry) => void) | null
+    let hostEntries: ThreadEntry[] = [w1]
+    let snapshotSeq = 1
+
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.resolve({
+          entries: hostEntries,
+          askedAt: Object.fromEntries(
+            hostEntries.map((entry, idx) => [entry.id, 1_000 + idx * 100]),
+          ),
+          suggestions: [],
+        })
+      }
+      if (
+        (method === 'sessions.open' || method === 'sessions.snapshot') &&
+        params.sessionId === WORKER_ID
+      ) {
+        return Promise.resolve(
+          snapshotSeq === 1
+            ? makeWorkerSnap([w1, boundary], 1, 'epoch-1', 0)
+            : makeWorkerSnap([w2], 2, 'epoch-2', 2),
+        )
+      }
+      if (method === 'sessions.entry' && params.sessionId === WORKER_ID) {
+        if (params.entryId === 'boundary') {
+          return new Promise<ThreadEntry>((resolve) => {
+            resolveBoundary = resolve
+          })
+        }
+        if (params.entryId === 'w1') {
+          return new Promise<ThreadEntry>((resolve) => {
+            resolveW1 = resolve
+          })
+        }
+      }
+      if (method === 'sessions.watch') return Promise.resolve(undefined)
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+
+    seedSwarm({ [WORKER_ID]: [w1] })
+    useThreadsStore.setState((s) => {
+      const next = { ...s.replicas }
+      delete next[WORKER_ID]
+      return { replicas: next }
+    })
+    await focusSession(WORKER_ID)
+    await settle()
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    // Reconnect: new page has W2 while W1 stays unverified in the kept prefix.
+    hostEntries = [w2]
+    snapshotSeq = 2
+    act(() => {
+      inboxHostOpened(null)
+      rewatchAll((id) => id === WORKER_ID)
+    })
+    await settle()
+
+    const afterReconnect = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterReconnect).toHaveLength(1)
+    expect(afterReconnect[0]).toContain('git diff')
+
+    // A live card arriving during reread shows immediately while W1 remains suppressed.
+    act(() => {
+      receiveBatch({
+        sessionId: WORKER_ID,
+        epoch: 'epoch-2',
+        seq: 3,
+        patches: [{ op: 'entry.add', entry: w3 }],
+      })
+      flushFrame('all')
+    })
+    await settle()
+
+    const withLive = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(withLive).toHaveLength(2)
+    expect(withLive.some((text) => text?.includes('git log -1'))).toBe(true)
+    expect(withLive.some((text) => text?.includes('git status'))).toBe(false)
+
+    // Once boundary and W1 rereads confirm W1 is still waiting, W1 reappears.
+    await act(async () => {
+      resolveBoundary?.(boundary)
+      await settle()
+      resolveW1?.(w1)
+      await settle()
+    })
+
+    const afterConfirm = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(afterConfirm).toHaveLength(3)
+    expect(afterConfirm.some((text) => text?.includes('git status'))).toBe(true)
   })
 })
