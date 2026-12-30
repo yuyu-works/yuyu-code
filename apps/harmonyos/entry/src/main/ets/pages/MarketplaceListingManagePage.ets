@@ -35,6 +35,36 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
 
+const LISTING_NAME_CHARS = 80;
+const LISTING_LINE_CHARS = 60;
+const LISTING_DESCRIPTION_CHARS = 120;
+const LISTING_ABOUT_CHARS = 4000;
+const LISTING_WIDE_CHAR_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Extended_Pictographic}\u2e80-\u2fdf\u3000-\u303f\u3190-\u31ff\uff01-\uff60\uffe0-\uffe6]/u;
+
+type ListingFieldProblem = 'empty' | 'multiline' | 'long';
+
+function listingLineWidth(text: string): number {
+  const trimmed = text.trim();
+  let width = 0;
+  let i = 0;
+  while (i < trimmed.length) {
+    const code = trimmed.codePointAt(i) ?? 0;
+    const step = code > 0xffff ? 2 : 1;
+    const ch = trimmed.substring(i, i + step);
+    i += step;
+    if (code === 0x200d || (code >= 0xfe00 && code <= 0xfe0f)) continue;
+    width += LISTING_WIDE_CHAR_RE.test(ch) ? 2 : 1;
+  }
+  return width;
+}
+
+function isLineUnchanged(draft: string, original: string): boolean {
+  if (draft === original) return true;
+  if (/[\r\n]/.test(draft)) return false;
+  return draft.trim() === original.trim();
+}
+
 function copyListingLink(text: string): void {
   try {
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
@@ -136,15 +166,98 @@ export struct MarketplaceListingManagePage {
     }
   }
 
+  private nameProblem(): ListingFieldProblem | null {
+    const trimmed = this.editName.trim();
+    if (trimmed.length === 0) return 'empty';
+    if (isLineUnchanged(this.editName, this.listing.name)) return null;
+    if (/[\r\n]/.test(this.editName)) return 'multiline';
+    if (trimmed.length > LISTING_NAME_CHARS) return 'long';
+    return null;
+  }
+
+  private descriptionProblem(): ListingFieldProblem | null {
+    if (isLineUnchanged(this.editDesc, this.listing.description)) return null;
+    const trimmed = this.editDesc.trim();
+    if (trimmed.length === 0) return 'empty';
+    if (/[\r\n]/.test(this.editDesc)) return 'multiline';
+    if (listingLineWidth(trimmed) > LISTING_LINE_CHARS || trimmed.length > LISTING_DESCRIPTION_CHARS) {
+      return 'long';
+    }
+    return null;
+  }
+
+  private aboutProblem(): ListingFieldProblem | null {
+    const original = (this.listing.about ?? '').trim();
+    const trimmed = this.editAbout.trim();
+    if (trimmed === original) return null;
+    return trimmed.length > LISTING_ABOUT_CHARS ? 'long' : null;
+  }
+
+  private nameProblemText(): string {
+    const problem = this.nameProblem();
+    if (problem === null) return '';
+    const zh = this.strings.language === 'zh-CN';
+    if (problem === 'empty') return zh ? '请填写名称。' : 'Enter a name.';
+    if (problem === 'multiline') return zh ? '名称不能换行。' : 'Name must be one line.';
+    return zh
+      ? `名称最多 ${LISTING_NAME_CHARS} 个字符。`
+      : `Name must be at most ${LISTING_NAME_CHARS} characters.`;
+  }
+
+  private descriptionProblemText(): string {
+    const problem = this.descriptionProblem();
+    if (problem === null) return '';
+    const zh = this.strings.language === 'zh-CN';
+    if (problem === 'empty') return zh ? '请填写一句话简介。' : 'Enter a one-line description.';
+    if (problem === 'multiline') return zh ? '一句话简介不能换行。' : 'One-line description must be a single line.';
+    return zh
+      ? `一句话简介最多 ${LISTING_LINE_CHARS} 个字符宽（中文按 2 个计）。`
+      : `One-line description must be at most ${LISTING_LINE_CHARS} characters wide (CJK counts as 2).`;
+  }
+
+  private aboutProblemText(): string {
+    if (this.aboutProblem() === null) return '';
+    return this.strings.language === 'zh-CN'
+      ? `详细介绍最多 ${LISTING_ABOUT_CHARS} 个字符。`
+      : `About must be at most ${LISTING_ABOUT_CHARS} characters.`;
+  }
+
+  private canSaveDetails(): boolean {
+    return !this.saving
+      && this.nameProblem() === null
+      && this.descriptionProblem() === null
+      && this.aboutProblem() === null;
+  }
+
+  private buildDetailsPatch(): ListingChangePayload | null {
+    const patch: ListingChangePayload = {};
+    let changed = false;
+    if (!isLineUnchanged(this.editName, this.listing.name)) {
+      patch.name = this.editName.trim();
+      changed = true;
+    }
+    if (!isLineUnchanged(this.editDesc, this.listing.description)) {
+      patch.description = this.editDesc.trim();
+      changed = true;
+    }
+    const nextAbout = this.editAbout.trim();
+    const prevAbout = (this.listing.about ?? '').trim();
+    if (nextAbout !== prevAbout) {
+      patch.about = nextAbout;
+      changed = true;
+    }
+    return changed ? patch : null;
+  }
+
   private async saveDetails(): Promise<void> {
-    if (this.saving || this.editName.trim().length === 0) return;
+    if (!this.canSaveDetails()) return;
+    const patch = this.buildDetailsPatch();
+    if (patch === null) {
+      this.editSheetOpen = false;
+      return;
+    }
     this.saving = true;
     try {
-      const patch: ListingChangePayload = {
-        name: this.editName.trim(),
-        description: this.editDesc.trim(),
-        about: this.editAbout.trim(),
-      };
       if (!await this.verifyPublisher(this.revision)) return;
       await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
       this.editSheetOpen = false;
@@ -238,6 +351,11 @@ export struct MarketplaceListingManagePage {
           .onChange((v: string): void => {
             this.editName = v;
           });
+        if (this.nameProblemText().length > 0) {
+          Text(this.nameProblemText())
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.danger);
+        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start);
@@ -256,6 +374,11 @@ export struct MarketplaceListingManagePage {
           .onChange((v: string): void => {
             this.editDesc = v;
           });
+        if (this.descriptionProblemText().length > 0) {
+          Text(this.descriptionProblemText())
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.danger);
+        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start);
@@ -274,6 +397,11 @@ export struct MarketplaceListingManagePage {
           .onChange((v: string): void => {
             this.editAbout = v;
           });
+        if (this.aboutProblemText().length > 0) {
+          Text(this.aboutProblemText())
+            .fontSize(scaledFont(12, this.textSizeIndex))
+            .fontColor(this.palette.danger);
+        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start);
@@ -285,9 +413,9 @@ export struct MarketplaceListingManagePage {
           .height(40)
           .fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor(!this.saving && this.editName.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
-          .backgroundColor(!this.saving && this.editName.trim().length > 0 ? this.palette.control : this.palette.disabled)
-          .enabled(!this.saving && this.editName.trim().length > 0)
+          .fontColor(this.canSaveDetails() ? this.palette.onFill : '#FFFFFF')
+          .backgroundColor(this.canSaveDetails() ? this.palette.control : this.palette.disabled)
+          .enabled(this.canSaveDetails())
           .onClick((): void => {
             void this.saveDetails();
           });
@@ -457,6 +585,9 @@ export struct MarketplaceListingManagePage {
     Menu() {
       MenuItem({ content: this.ms().manageEditDetails })
         .onClick((): void => {
+          this.editName = this.listing.name;
+          this.editDesc = this.listing.description;
+          this.editAbout = this.listing.about ?? '';
           this.editSheetOpen = true;
         });
       if (this.listingShareUrl().length > 0) {
