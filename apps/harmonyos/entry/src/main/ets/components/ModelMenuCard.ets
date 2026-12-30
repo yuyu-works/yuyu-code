@@ -224,6 +224,8 @@ function words(parts: string[]): string {
 @Component
 export struct ModelMenuCard {
   @Prop @Watch('readSections') options: SessionConfig[] = [];
+  @Prop @Watch('readSections') running: boolean = false;
+  @Prop @Watch('readSections') liveModelValue: string = '';
   @Prop @Watch('readSections') agents: LiveAgent[] = [];
   @Prop @Watch('readSections') agentId: string = '';
   @Prop refreshError: string = '';
@@ -263,6 +265,44 @@ export struct ModelMenuCard {
 
   private effortOption(): SessionConfig | undefined {
     return this.options.find((option: SessionConfig): boolean => option.category === 'thought_level' && !isBooleanOption(option));
+  }
+
+  private betweenTurnsText(): string {
+    return this.strings.betweenTurns ?? 'Can change between turns';
+  }
+
+  private isOptionHeld(option: SessionConfig | undefined): boolean {
+    return this.running && option?.idleOnly === true;
+  }
+
+  private cancelValueOf(option: SessionConfig | undefined): string {
+    if (option === undefined || option.pending === undefined || option.pending.wait === 'restarting') return '';
+    if (option.category === 'model' && !isBooleanOption(option)) {
+      if (this.liveModelValue.length > 0 && this.liveModelValue !== option.pending.value) return this.liveModelValue;
+      return typeof option.value === 'string' && option.value !== option.pending.value ? option.value : '';
+    }
+    return typeof option.value === 'string' && option.value !== option.pending.value ? option.value : '';
+  }
+
+  private isModelRowHeld(draft: ModelDraft): boolean {
+    if (draft.provider !== undefined) return false;
+    const option = this.modelOption();
+    if (!this.isOptionHeld(option)) return false;
+    const cancel = this.cancelValueOf(option);
+    return cancel.length === 0 || draft.id !== cancel;
+  }
+
+  private hasHeldSettings(): boolean {
+    if (this.isOptionHeld(this.effortOption())) return true;
+    const selects = modelConfigSelects(this.options);
+    for (let i = 0; i < selects.length; i++) {
+      if (this.isOptionHeld(selects[i])) return true;
+    }
+    const switches = switchesOf(this.options);
+    for (let i = 0; i < switches.length; i++) {
+      if (this.isOptionHeld(switches[i])) return true;
+    }
+    return false;
   }
 
   private currentAgentName(): string {
@@ -399,7 +439,7 @@ export struct ModelMenuCard {
       rating: draft.ownChoice !== undefined ? modelRating(draft.ownChoice) : modelRatingOf(model.modelId, model.title),
       foot: this.footOf(draft, originText(origin)),
       searchText: `${model.displayName} ${model.modelId} ${originText(origin)}`.toLowerCase(),
-      disabled: reason.length > 0,
+      disabled: reason.length > 0 || this.isModelRowHeld(draft),
     };
   }
 
@@ -513,6 +553,10 @@ export struct ModelMenuCard {
 
   private pickEntry(entry: ModelEntry): void {
     if (entry.disabled) return;
+    if (entry.id === this.selectedId()) {
+      this.onClose();
+      return;
+    }
     if (this.useGroupedMenu() && this.onPickProvider !== undefined) {
       if (entry.providerView !== null) {
         this.onPickProvider(entry.providerView);
@@ -613,6 +657,9 @@ export struct ModelMenuCard {
             }, (entry: ModelEntry): string => this.rowKey(entry));
             if (this.hiddenCount() > 0) {
               this.MoreModelsRow(this.hiddenCount());
+            }
+            if (this.isOptionHeld(this.modelOption())) {
+              this.BetweenTurnsNote();
             }
           } else if (this.signedOut) {
             this.QuietModelNotice(this.strings.signedOutModels ?? modelMenuSignedOutText('en'));
@@ -773,10 +820,25 @@ export struct ModelMenuCard {
     .padding({ left: 12, right: 12, top: 6, bottom: 6 })
     .borderRadius(12)
     .opacity(entry.disabled ? 0.52 : 1)
+    .enabled(!entry.disabled)
     .accessibilityGroup(true)
     .accessibilityText(entry.spoken)
     .accessibilitySelected(this.selectedId() === entry.id)
     .onClick((): void => this.pickEntry(entry));
+  }
+
+  @Builder
+  private BetweenTurnsNote() {
+    Row({ space: 6 }) {
+      YuyuIcon({ icon: 'clock', iconSize: 13, tint: this.palette.ink3 });
+      Text(this.betweenTurnsText())
+        .fontSize(scaledFont(12, this.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .layoutWeight(1);
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 12, right: 12, top: 4, bottom: 6 });
   }
 
   @Builder
@@ -823,6 +885,9 @@ export struct ModelMenuCard {
           ForEach(switchesOf(this.options), (option: SessionConfig) => {
             this.SwitchRow(option);
           }, (option: SessionConfig): string => option.id);
+          if (this.hasHeldSettings()) {
+            this.BetweenTurnsNote();
+          }
         }
         if (this.agents.length > 1) {
           this.SwitchAgentRow();
@@ -838,15 +903,18 @@ export struct ModelMenuCard {
     Column({ space: 6 }) {
       Text(this.effortOption()?.name ?? '')
         .fontSize(scaledFont(12.5, this.textSizeIndex))
-        .fontColor(this.palette.ink3);
+        .fontColor(this.palette.ink3)
+        .opacity(this.isOptionHeld(this.effortOption()) && this.cancelValueOf(this.effortOption()).length === 0 ? 0.45 : 1);
       YuyuSegmented({
         options: effortDial(this.effortOption() as SessionConfig).stops.map((stop: EffortStop): string => stop.value),
         names: effortDial(this.effortOption() as SessionConfig).stops.map((stop: EffortStop): string => stop.name),
         selection: effortDial(this.effortOption() as SessionConfig).shown ?? '',
         palette: this.palette,
+        dimmed: this.isOptionHeld(this.effortOption()),
+        enabledValue: this.cancelValueOf(this.effortOption()),
         onPick: (value: string): void => {
           const option = this.effortOption();
-          if (option !== undefined && value !== option.value) this.onPick(option.id, value);
+          if (option !== undefined && (value !== option.value || option.pending !== undefined)) this.onPick(option.id, value);
         },
       });
     }
@@ -872,14 +940,17 @@ export struct ModelMenuCard {
             .textOverflow({ overflow: TextOverflow.Ellipsis });
         }
       }
-      .width('100%');
+      .width('100%')
+      .opacity(this.isOptionHeld(option) && this.cancelValueOf(option).length === 0 ? 0.45 : 1);
       YuyuSegmented({
         options: option.choices.map((choice: ConfigChoice): string => choice.value),
         names: option.choices.map((choice: ConfigChoice): string => choice.name),
         selection: typeof option.value === 'string' ? option.value : '',
         palette: this.palette,
+        dimmed: this.isOptionHeld(option),
+        enabledValue: this.cancelValueOf(option),
         onPick: (value: string): void => {
-          if (value !== option.value) this.onPick(option.id, value);
+          if (value !== option.value || option.pending !== undefined) this.onPick(option.id, value);
         },
       });
     }
@@ -925,7 +996,10 @@ export struct ModelMenuCard {
     .constraintSize({ minHeight: 42 })
     .padding({ left: 12, right: 12 })
     .borderRadius(12)
+    .opacity(this.isOptionHeld(option) ? 0.45 : 1)
+    .enabled(!this.isOptionHeld(option))
     .onClick((): void => {
+      if (this.isOptionHeld(option)) return;
       const now = this.options.find((item: SessionConfig): boolean => item.id === option.id);
       this.onPick(option.id, !(now !== undefined && isBooleanOn(now)));
     });
@@ -982,6 +1056,9 @@ export struct ModelMenuCard {
             }, (entry: ModelEntry): string => this.rowKey(entry));
           }, (section: ModelSection): string => [section.id, section.title, section.detail,
             section.entries.map((entry: ModelEntry): string => this.rowKey(entry)).join('\n')].join('\n'));
+          if (this.isOptionHeld(this.modelOption())) {
+            this.BetweenTurnsNote();
+          }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start);
@@ -1051,6 +1128,7 @@ export struct ModelMenuCard {
     .borderRadius(12)
     .backgroundColor(this.selectedId() === entry.id ? this.palette.selected : Color.Transparent)
     .opacity(entry.disabled ? 0.52 : 1)
+    .enabled(!entry.disabled)
     .accessibilityGroup(true)
     .accessibilityText(entry.spoken)
     .accessibilitySelected(this.selectedId() === entry.id)
@@ -1182,5 +1260,6 @@ export interface MenuStrings {
   loadingModels?: string;
   offlineNotice?: string;
   signedOutModels?: string;
+  betweenTurns?: string;
   clear: string;
 }

@@ -470,6 +470,10 @@ struct AgentPanel: View {
   }
 
   private func pick(_ entry: ModelSources.Entry, of id: String, sources: ModelSources) {
+    if id == agentId, entry.id == sources.chosenId {
+      putAway()
+      return
+    }
     let selection = ModelMenuProviderSelection(
       provider: entry.provider, protocol: entry.protocol, modelId: entry.officialChoice?.value ?? entry.rawModelId,
       modelName: entry.title)

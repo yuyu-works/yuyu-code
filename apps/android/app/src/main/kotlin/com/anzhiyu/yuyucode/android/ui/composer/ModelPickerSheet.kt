@@ -1003,6 +1003,8 @@ fun ModelPickerSheet(
                                                     footHint = YuyuStrings.t("Computer is offline")
                                                 } else if (entry.disabled) {
                                                     footHint = entry.footCaption
+                                                } else if (chosen) {
+                                                    dismissAnimated()
                                                 } else {
                                                     haptics.segmentTick()
                                                     onPickProvider?.invoke(
@@ -1111,6 +1113,8 @@ fun ModelPickerSheet(
                                                 footHint = YuyuStrings.t("Computer is offline")
                                             } else if (modelLocked) {
                                                 footHint = YuyuStrings.t("Changes between turns")
+                                            } else if (chosen) {
+                                                dismissAnimated()
                                             } else {
                                                 haptics.segmentTick()
                                                 onSetOption(modelOption.id, ConfigValue.Text(choice.value))
@@ -1562,16 +1566,20 @@ fun ModelPickerSheet(
                                                     chosen = chosen,
                                                     enabled = !entry.disabled,
                                                     onClick = {
-                                                        haptics.segmentTick()
-                                                        onPickProvider?.invoke(
-                                                            ModelPickerProviderSelection(
-                                                                provider = entry.provider,
-                                                                protocol = entry.protocol,
-                                                                modelId = entry.officialChoice?.value ?: entry.rawModelId,
-                                                                modelName = entry.title,
-                                                            ),
-                                                        )
-                                                        dismissAnimated()
+                                                        if (chosen) {
+                                                            dismissAnimated()
+                                                        } else {
+                                                            haptics.segmentTick()
+                                                            onPickProvider?.invoke(
+                                                                ModelPickerProviderSelection(
+                                                                    provider = entry.provider,
+                                                                    protocol = entry.protocol,
+                                                                    modelId = entry.officialChoice?.value ?: entry.rawModelId,
+                                                                    modelName = entry.title,
+                                                                ),
+                                                            )
+                                                            dismissAnimated()
+                                                        }
                                                     },
                                                 )
                                             }
@@ -1646,7 +1654,9 @@ fun ModelPickerSheet(
                                                     chosen = currentModelValue == choice.value,
                                                     enabled = !moreLocked,
                                                     onClick = {
-                                                        if (modelOption != null) {
+                                                        if (currentModelValue == choice.value) {
+                                                            dismissAnimated()
+                                                        } else if (modelOption != null) {
                                                             haptics.segmentTick()
                                                             onSetOption(modelOption.id, ConfigValue.Text(choice.value))
                                                             dismissAnimated()

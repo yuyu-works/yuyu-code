@@ -34,6 +34,7 @@ export struct ModeMenuCard {
   @Prop cardMaxHeight: number = 320;
   @Prop heading: string = '';
   @Prop locked: boolean = false;
+  @Prop lockedNote: string = '';
   @Prop botAgentId: string = '';
   @Prop botChatCeiling: BotGrantLevel | '' = '';
   @Prop hostVersion: string = '';
@@ -62,6 +63,16 @@ export struct ModeMenuCard {
 
   private isChoicePending(choice: ConfigChoice): boolean {
     return this.option.pending !== undefined && this.option.pending.value === choice.value;
+  }
+
+  private canCancelPending(choice: ConfigChoice): boolean {
+    return this.option.pending !== undefined &&
+      this.option.pending.wait !== 'restarting' &&
+      this.option.value === choice.value;
+  }
+
+  private isChoiceDisabled(choice: ConfigChoice): boolean {
+    return this.isChoiceCapped(choice) || (this.locked && !this.canCancelPending(choice));
   }
 
   private choiceSubtitle(choice: ConfigChoice): string {
@@ -95,6 +106,19 @@ export struct ModeMenuCard {
             ForEach(this.full(), (choice: ConfigChoice) => {
               this.ModeRow(choice, true);
             }, (choice: ConfigChoice): string => choice.value);
+          }
+          if (this.locked && this.lockedNote.length > 0) {
+            MenuRule({ palette: this.palette });
+            Row({ space: 8 }) {
+              YuyuIcon({ icon: 'clock', iconSize: 14, tint: this.palette.ink3 });
+              Text(this.lockedNote)
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontColor(this.palette.ink3)
+                .layoutWeight(1);
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 });
           }
           if (this.footerNote.length > 0) {
             MenuRule({ palette: this.palette });
@@ -167,9 +191,10 @@ export struct ModeMenuCard {
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
     .borderRadius(12)
     .backgroundColor(this.option.value === choice.value ? this.palette.hover : Color.Transparent)
-    .opacity(this.locked || this.isChoiceCapped(choice) ? 0.45 : 1)
+    .opacity(this.isChoiceDisabled(choice) ? 0.45 : 1)
+    .enabled(!this.isChoiceDisabled(choice))
     .onClick(() => {
-      if (!this.locked && !this.isChoiceCapped(choice)) this.onPick(choice.value);
+      if (!this.isChoiceDisabled(choice)) this.onPick(choice.value);
     });
   }
 }

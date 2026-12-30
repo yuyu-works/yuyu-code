@@ -361,9 +361,15 @@ export struct YuyuSegmented {
   @Prop selection: string = '';
   @Prop palette: ThemePalette;
   @Prop dimmed: boolean = false;
+  /** When `dimmed` is true, this single stop stays interactive (e.g. re-tapping the running value to cancel a pending switch). */
+  @Prop enabledValue: string = '';
   @Prop round: boolean = false;
   @Prop textSizeIndex: number = 2;
   onPick: (value: string) => void = () => {};
+
+  private isStopDisabled(value: string): boolean {
+    return this.dimmed && (this.enabledValue.length === 0 || value !== this.enabledValue);
+  }
 
   build() {
     Row() {
@@ -383,17 +389,18 @@ export struct YuyuSegmented {
         .padding({ left: 4, right: 4 })
         .backgroundColor(this.selection === value ? this.palette.raised : Color.Transparent)
         .shadow(this.selection === value ? { radius: this.round ? 4 : 1, color: '#19000000', offsetY: 1 } : { radius: 0 })
+        .opacity(this.isStopDisabled(value) ? 0.45 : 1)
+        .enabled(!this.isStopDisabled(value))
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilitySelected(this.selection === value)
         .onClick(() => {
-          if (!this.dimmed) this.onPick(value);
+          if (!this.isStopDisabled(value)) this.onPick(value);
         });
       }, (value: string): string => value);
     }
     .width('100%')
     .padding(this.round ? 3 : 2)
     .borderRadius(this.round ? 20 : 11)
-    .backgroundColor(this.round ? this.palette.selected : this.palette.subtle)
-    .opacity(this.dimmed ? 0.45 : 1);
+    .backgroundColor(this.round ? this.palette.selected : this.palette.subtle);
   }
 }
