@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -902,6 +902,179 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
       }
     },
   )
+
+  it('preserves auto-discovered Codex history when an added account hands it back and resumes', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const workCodex = path.join(home, '.codex-work')
+    const sessionId = '99999999-9999-9999-9999-999999999999'
+    const t1 = '2026-12-10T10:00:00.000Z'
+    const t2 = '2026-12-10T10:05:00.000Z'
+    const rolloutFile = writeCodexRollout(workCodex, sessionId, {
+      timestamp: t1,
+      model: 'gpt-5.4',
+      input: 900,
+      output: 0,
+    })
+    const cursorName = path.basename(rolloutFile)
+    const start = Date.UTC(2026, 11, 10)
+    const end = Date.UTC(2026, 11, 11)
+    let workEnv: Partial<Record<AgentId, Record<string, string | undefined>>> = {}
+
+    async function check(manager: UsageManager, owner: AgentId, total: number, requests: number) {
+      expect(await manager.total(start, end)).toMatchObject({
+        total,
+        requests,
+        byAgent: { [owner]: total },
+      })
+      const summary = await manager.summary([start, end], start, end, 'computer')
+      expect(summary.days).toMatchObject([{ agentId: owner, input: total, requests }])
+      expect(manager.sources('computer')[owner]).toBe('log')
+    }
+
+    const first = createHarness({
+      root,
+      home,
+      envMap: () => workEnv,
+    })
+    try {
+      await first.store.ready
+      await first.manager.sync()
+      await check(first.manager, 'codex', 900, 1)
+
+      workEnv = { 'codex~work': { CODEX_HOME: workCodex } }
+      await first.manager.syncAddedAgents(['codex~work'])
+      await first.manager.sync()
+      await check(first.manager, 'codex~work', 900, 1)
+
+      await first.manager.reimport('codex~work')
+      await check(first.manager, 'codex~work', 900, 1)
+
+      await first.manager.setLogOptions(['codex~work'])
+      await first.manager.sync()
+      await check(first.manager, 'codex', 900, 1)
+    } finally {
+      await first.manager.close()
+    }
+
+    // Ownership transfer must have cleared the previous owner's cursor on disk.
+    const checkDb = UsageDb.open(path.join(root, 'state', 'usage.db'), () => {})
+    try {
+      expect(checkDb.cursor(cursorName)).not.toBeNull()
+      expect(checkDb.cursor(`codex~work:${cursorName}`)).toBeNull()
+    } finally {
+      checkDb.close()
+    }
+
+    const reopened = createHarness({
+      root,
+      home,
+      addedAgents: ['codex~work'],
+      disabledLogAgents: ['codex~work'],
+      envMap: () => workEnv,
+    })
+    try {
+      await reopened.store.ready
+      await reopened.manager.sync()
+      await check(reopened.manager, 'codex', 900, 1)
+
+      appendFileSync(
+        rolloutFile,
+        `${JSON.stringify({
+          type: 'event_msg',
+          timestamp: t2,
+          payload: {
+            type: 'token_count',
+            info: {
+              total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 0 },
+              last_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 0 },
+            },
+          },
+        })}
+`,
+        'utf8',
+      )
+      await reopened.manager.sync()
+      await check(reopened.manager, 'codex', 1000, 2)
+    } finally {
+      await reopened.manager.close()
+    }
+  })
+
+  it('recovers auto-discovered Codex history on first sync when a legacy stale cursor remains', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const workCodex = path.join(home, '.codex-work')
+    const sessionId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    const ts = '2026-12-10T10:00:00.000Z'
+    const rolloutFile = writeCodexRollout(workCodex, sessionId, {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 900,
+      output: 0,
+    })
+    const cursorName = path.basename(rolloutFile)
+    const start = Date.UTC(2026, 11, 10)
+    const end = Date.UTC(2026, 11, 11)
+
+    const initial = createHarness({ root, home, envMap: () => ({}) })
+    try {
+      await initial.store.ready
+      await initial.manager.sync()
+    } finally {
+      await initial.manager.close()
+    }
+
+    // Seed the legacy database state: rows moved to codex~work while codex kept its matching cursor.
+    const db = UsageDb.open(path.join(root, 'state', 'usage.db'), () => {})
+    try {
+      const staleCursor = db.cursor(cursorName)
+      expect(staleCursor).not.toBeNull()
+      db.write([
+        {
+          key: `codex:${sessionId}:1`,
+          source: 'log',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          model: 'gpt-5.4',
+          at: Date.parse(ts),
+          input: 900,
+          output: 0,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+      ])
+      db.write([], staleCursor!)
+    } finally {
+      db.close()
+    }
+
+    const recovered = createHarness({
+      root,
+      home,
+      addedAgents: ['codex~work'],
+      disabledLogAgents: ['codex~work'],
+      envMap: () => ({ 'codex~work': { CODEX_HOME: workCodex } }),
+    })
+    try {
+      await recovered.store.ready
+      await recovered.manager.sync()
+      expect(await recovered.manager.total(start, end)).toMatchObject({
+        total: 900,
+        requests: 1,
+        byAgent: { codex: 900 },
+      })
+      const summary = await recovered.manager.summary([start, end], start, end, 'computer')
+      expect(summary.days).toMatchObject([{ agentId: 'codex', input: 900, requests: 1 }])
+      expect(recovered.manager.sources('computer').codex).toBe('log')
+    } finally {
+      await recovered.manager.close()
+    }
+  })
 
   it('resets only matching Codex rollout cursors when reimporting the default account', () => {
     const db = UsageDb.open(path.join(tempDir(), 'usage.db'), () => {})

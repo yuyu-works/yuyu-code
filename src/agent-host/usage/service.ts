@@ -215,7 +215,8 @@ export function startUsageService(
         const excludePaths = request.excludePaths?.[agentId]
         const peerPaths = request.peerPaths?.[agentId]
         const ignoreCursor = ignoreCursors.has(agentId)
-        const roots = harnessOf(agentId) === 'codex' ? request.codexRoots : undefined
+        const isCodex = harnessOf(agentId) === 'codex'
+        const roots = isCodex ? request.codexRoots : undefined
         const context: ScanContext = {
           env: request.envs[agentId] ?? {},
           home: request.home,
@@ -224,7 +225,7 @@ export function startUsageService(
           ...(extraPaths && extraPaths.length > 0 ? { extraPaths } : {}),
           ...(excludePaths && excludePaths.length > 0 ? { excludePaths } : {}),
           ...(peerPaths && peerPaths.length > 0 ? { peerPaths } : {}),
-          ...((roots || extraPaths) && { codexOwner: (id: string) => store.codexOwner(id) }),
+          ...(isCodex && { codexOwner: (id: string) => store.codexOwner(id) }),
           ...(roots && {
             async ownsPath(file: string) {
               const key = await canonicalLocationKey(file, request.home, request.platform)

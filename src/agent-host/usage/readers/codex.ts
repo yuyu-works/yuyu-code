@@ -97,6 +97,8 @@ interface Rollout {
   size: number
   mtimeNs: bigint
   ino: bigint
+  /** True when found outside the reader's primary CODEX_HOME (auto-discovered or custom path). */
+  external: boolean
 }
 
 interface Timeline {
@@ -227,15 +229,15 @@ export function createCodexReader(agentId: AgentId = 'codex', open = openLog): L
       )
       const allFiles: Rollout[] = []
       let foundAny = false
-      for (const h of homes) {
-        const listed = await listRollouts(h, ctx)
+      for (const [i, h] of homes.entries()) {
+        const listed = await listRollouts(h, ctx, i > 0)
         if (listed) {
           foundAny = true
           append(allFiles, listed)
         }
       }
       for (const dir of directDirs) {
-        const listed = await listRolloutsInDir(dir, ctx)
+        const listed = await listRolloutsInDir(dir, ctx, true)
         if (listed) {
           foundAny = true
           append(allFiles, listed)
@@ -343,7 +345,11 @@ export function codexHome(
 const SESSION_LEVELS = 3
 
 /** Every rollout under one direct sessions folder; null when the folder does not exist. */
-async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout[] | null> {
+async function listRolloutsInDir(
+  dir: string,
+  ctx: ScanContext,
+  external: boolean,
+): Promise<Rollout[] | null> {
   const root = await rootEntries(dir, ctx)
   if (!root) return null
   const paths: string[] = []
@@ -374,13 +380,18 @@ async function listRolloutsInDir(dir: string, ctx: ScanContext): Promise<Rollout
       size: Number(info.size),
       mtimeNs: info.mtimeNs,
       ino: info.ino,
+      external,
     })
   })
   return files
 }
 
 /** Every rollout under `sessions` and `archived_sessions`; null when neither folder exists. */
-async function listRollouts(root: string, ctx: ScanContext): Promise<Rollout[] | null> {
+async function listRollouts(
+  root: string,
+  ctx: ScanContext,
+  external: boolean,
+): Promise<Rollout[] | null> {
   const paths: string[] = []
   const sessions = await rootEntries(path.join(root, 'sessions'), ctx)
   const archived = await rootEntries(path.join(root, 'archived_sessions'), ctx)
@@ -414,6 +425,7 @@ async function listRollouts(root: string, ctx: ScanContext): Promise<Rollout[] |
       size: Number(info.size),
       mtimeNs: info.mtimeNs,
       ino: info.ino,
+      external,
     })
   })
   return files
@@ -542,9 +554,11 @@ function uuid(value: string): string | null {
 
 // A reader resuming ownership may still have a matching offset from before the
 // handoff. Read the whole log in that case so its existing rows move back too.
+// Skip the DB check for files inside a single default account's own primary home.
 function ownedCursor(ctx: ScanContext, agentId: AgentId, file: Rollout) {
   const cursor = ctx.cursor(codexCursorId(agentId, file.name))
   if (!cursor || cursor.agentId !== agentId) return null
+  if (!file.external && !ctx.ownsPath && agentId === 'codex') return cursor
   const owner = ctx.codexOwner?.(file.leadingId ?? file.rolloutId)
   return owner && owner !== agentId ? null : cursor
 }

@@ -1126,6 +1126,7 @@ function prepareAll(db: DatabaseSync) {
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
     deleteRow: sql('DELETE FROM usage WHERE key = ?'),
     deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
+    deleteAgentCursor: sql('DELETE FROM cursors WHERE id = ? AND agent_id = ?'),
     harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
     // Codex rows move between owners, but codexCursorId prefixes each added account's
@@ -1505,6 +1506,7 @@ export class UsageDb {
       let changed = 0
       this.transaction(db, () => {
         if (totals) this.writeTotals(sql, totals)
+        const previousOwners = cursor ? new Set<AgentId>() : null
         for (const given of rows) {
           const row = this.atTurnPrice(sql, given)
           this.ensureModelPrice(sql, row.model)
@@ -1520,6 +1522,7 @@ export class UsageDb {
               previous.source === 'log' && row.source === 'log' ? row.agentId : previous.agentId
             const agentChanged = agentId !== previous.agentId
             if (agentChanged || keepsNewer(previous, { ...row, cost: billed(row).cost })) {
+              if (agentChanged) previousOwners?.add(previous.agentId)
               this.unsettle(sql, row)
               const sessionId =
                 row.copied || row.source !== 'log'
@@ -1532,6 +1535,13 @@ export class UsageDb {
           changed += this.keepTurnPrice(sql, row)
         }
         if (cursor) {
+          // Drop the previous owner's cursor for this file so a future handoff rereads it cleanly.
+          for (const previousOwner of previousOwners!) {
+            const staleId = peerCursorId(cursor, previousOwner)
+            if (staleId && staleId !== cursor.id) {
+              sql.deleteAgentCursor.run(staleId, previousOwner)
+            }
+          }
           sql.putCursor.run(
             cursor.id,
             cursor.agentId,
@@ -2152,6 +2162,21 @@ export class UsageDb {
       db.close()
     }
   }
+}
+
+/** Cursor id another instance of the same harness would have stored for the same log file. */
+function peerCursorId(cursor: FileCursor, other: AgentId): string | null {
+  const harness = harnessOf(cursor.agentId)
+  if (other === cursor.agentId || harnessOf(other) !== harness) return null
+  const prefix = `${cursor.agentId}:`
+  const bare =
+    cursor.agentId === harness
+      ? cursor.id
+      : cursor.id.startsWith(prefix)
+        ? cursor.id.slice(prefix.length)
+        : null
+  if (!bare) return null
+  return other === harness ? bare : `${other}:${bare}`
 }
 
 /** A row's confirmed cost as it is stored, in dollars while it has none. */
