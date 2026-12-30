@@ -77,6 +77,54 @@ public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
   /// The steps it reviews, whose agent and model it must not share.
   public var reviewOf: [String]
   public var tools: StepTools
+  public var role: String?
+  public var host: String?
+  public var project: String?
+  public var permission: String?
+  public var allowedPaths: [String]?
+  public var interactive: Bool?
+  public var mode: String?
+  public var output: String?
+
+  public init(
+    id: String,
+    name: String,
+    prompt: String,
+    by: StepBy,
+    handIn: HandIn,
+    outcomes: [WorkflowOutcome],
+    youReview: Bool,
+    hint: String? = nil,
+    reviewOf: [String] = [],
+    tools: StepTools = StepTools(mcp: [], skills: []),
+    role: String? = nil,
+    host: String? = nil,
+    project: String? = nil,
+    permission: String? = nil,
+    allowedPaths: [String]? = nil,
+    interactive: Bool? = nil,
+    mode: String? = nil,
+    output: String? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.prompt = prompt
+    self.by = by
+    self.handIn = handIn
+    self.outcomes = outcomes
+    self.youReview = youReview
+    self.hint = hint
+    self.reviewOf = reviewOf
+    self.tools = tools
+    self.role = role
+    self.host = host
+    self.project = project
+    self.permission = permission
+    self.allowedPaths = allowedPaths
+    self.interactive = interactive
+    self.mode = mode
+    self.output = output
+  }
 }
 
 /// A workflow's name, description, step names and outcome names in another language.
@@ -105,6 +153,9 @@ public struct Workflow: Codable, Hashable, Sendable {
   public var description: String
   public var locales: [String: WorkflowLocale]
   public var sendBackLimit: Int
+  public var parallel: Int?
+  public var maxRounds: Int?
+  public var maxDurationMinutes: Int?
   /// In forward order; the first is the start. An arrow to itself or an earlier step sends back.
   public var steps: [WorkflowStep]
 
@@ -153,6 +204,9 @@ extension Workflow {
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     locales = try c.decodeIfPresent([String: WorkflowLocale].self, forKey: .locales) ?? [:]
     sendBackLimit = try c.decode(Int.self, forKey: .sendBackLimit)
+    parallel = try c.decodeIfPresent(Int.self, forKey: .parallel)
+    maxRounds = try c.decodeIfPresent(Int.self, forKey: .maxRounds)
+    maxDurationMinutes = try c.decodeIfPresent(Int.self, forKey: .maxDurationMinutes)
     steps = try c.decode([WorkflowStep].self, forKey: .steps)
   }
 }
@@ -166,6 +220,9 @@ extension Workflow {
     description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
     locales = try c.decodeIfPresent([String: WorkflowLocale].self, forKey: .locales) ?? [:]
     sendBackLimit = try c.decode(Int.self, forKey: .sendBackLimit)
+    parallel = try c.decodeIfPresent(Int.self, forKey: .parallel)
+    maxRounds = try c.decodeIfPresent(Int.self, forKey: .maxRounds)
+    maxDurationMinutes = try c.decodeIfPresent(Int.self, forKey: .maxDurationMinutes)
     steps = try c.decode([WorkflowStep].self, forKey: .steps)
   }
 }
@@ -309,14 +366,29 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
     public var hash: String
     public var version: String?
     public var at: Double?
+    /// Whether the user edited the current file; nil when unknown or from an older host.
+    public var edited: Bool?
+    /// Whether the host supports `workflows.keepMine` for this waiting version.
+    public var keepable: Bool?
 
-    private enum CodingKeys: String, CodingKey { case hash, version, at }
+    private enum CodingKeys: String, CodingKey { case hash, version, at, edited, keepable }
 
-    public init(hash: String, version: String? = nil, at: Double? = nil) {
+    public init(
+      hash: String,
+      version: String? = nil,
+      at: Double? = nil,
+      edited: Bool? = nil,
+      keepable: Bool? = nil
+    ) {
       self.hash = hash
       self.version = version
       self.at = at
+      self.edited = edited
+      self.keepable = keepable
     }
+
+    /// True when the user may choose between taking the new version and keeping their own file.
+    public var choosesVersion: Bool { keepable == true && edited != false }
 
     public init(from decoder: any Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -327,19 +399,31 @@ public struct WorkflowEntry: Decodable, Hashable, Sendable, Identifiable {
       }
       hash = decodedHash
       version = try c.decodeIfPresent(String.self, forKey: .version)
-      at = try c.decodeIfPresent(Double.self, forKey: .at)
+      let decodedAt = try c.decodeIfPresent(Double.self, forKey: .at)
+      if let decodedAt, !decodedAt.isFinite {
+        throw DecodingError.dataCorruptedError(
+          forKey: .at, in: c, debugDescription: "pending timestamp must be finite")
+      }
+      at = decodedAt
+      edited = try c.decodeIfPresent(Bool.self, forKey: .edited)
+      keepable = try c.decodeIfPresent(Bool.self, forKey: .keepable)
     }
   }
 
   /// Whether this workflow is enabled in the workflow menu; omitted by older hosts (treated as true).
   public var enabled: Bool?
+  /// Whether the file differs from what its source last wrote; nil when unknown or from an older host.
+  public var edited: Bool?
   /// Staged replacement version waiting for approval; absent on older hosts or when none is staged.
   public var pending: PendingVersion?
 
   private enum CodingKeys: String, CodingKey {
     case id, source, workflow, name, problems, approval, hash, origin, file, addedAt, approvedAt, changedAt,
-      pins, enabled, pending
+      pins, enabled, edited, pending
   }
+
+  /// Whether the user chooses between keeping their own version and adopting the waiting update.
+  public var choosesVersion: Bool { pending?.choosesVersion == true }
 
   /// Whether this workflow is currently enabled.
   public var isEnabled: Bool { enabled ?? true }
@@ -379,6 +463,7 @@ extension WorkflowEntry {
     changedAt = try c.decodeIfPresent(Double.self, forKey: .changedAt)
     pins = try c.decode([String: StepPick].self, forKey: .pins)
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled)
+    edited = (try? c.decodeIfPresent(Bool.self, forKey: .edited)) ?? nil
     pending = (try? c.decodeIfPresent(PendingVersion.self, forKey: .pending)) ?? nil
   }
 }
@@ -531,13 +616,156 @@ public struct ApprovedWorkflow: Decodable, Hashable, Sendable {
   public var changedAt: Double?
 }
 
+/// The waiting workflow version as read by `workflows.read`, for comparing beside the active copy.
+public struct PendingWorkflowRead: Decodable, Hashable, Sendable {
+  public var hash: String
+  public var version: String?
+  public var at: Double?
+  public var edited: Bool?
+  public var keepable: Bool?
+  public var text: String
+  /// Nil when the waiting version no longer reads or fails strict decoding.
+  public var workflow: Workflow?
+  /// Validation and tool problems blocking approval; empty when none or omitted by an older host.
+  public var problems: [WorkflowProblem]
+  /// True when a non-null `workflow` or `problems` payload failed to decode; strictly blocks approval.
+  public var unreadablePayload: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case hash, version, at, edited, keepable, text, workflow, problems
+  }
+
+  public init(
+    hash: String,
+    version: String? = nil,
+    at: Double? = nil,
+    edited: Bool? = nil,
+    keepable: Bool? = nil,
+    text: String,
+    workflow: Workflow?,
+    problems: [WorkflowProblem] = [],
+    unreadablePayload: Bool = false
+  ) {
+    self.hash = hash
+    self.version = version
+    self.at = at
+    self.edited = edited
+    self.keepable = keepable
+    self.text = text
+    self.workflow = workflow
+    self.problems = problems
+    self.unreadablePayload = unreadablePayload
+  }
+
+  public var choosesVersion: Bool { keepable == true && edited != false }
+
+  /// True only when the waiting file was read cleanly, parsed completely, and has no problems.
+  public var isApprovable: Bool {
+    !hash.isEmpty && !text.isEmpty && workflow != nil && problems.isEmpty && !unreadablePayload
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    let decodedHash = try c.decode(String.self, forKey: .hash)
+    guard !decodedHash.isEmpty else {
+      throw DecodingError.dataCorruptedError(
+        forKey: .hash, in: c, debugDescription: "pending read hash must not be empty")
+    }
+    hash = decodedHash
+    version = try c.decodeIfPresent(String.self, forKey: .version)
+    let decodedAt = try c.decodeIfPresent(Double.self, forKey: .at)
+    if let decodedAt, !decodedAt.isFinite {
+      throw DecodingError.dataCorruptedError(
+        forKey: .at, in: c, debugDescription: "pending read timestamp must be finite")
+    }
+    at = decodedAt
+    edited = try c.decodeIfPresent(Bool.self, forKey: .edited)
+    keepable = try c.decodeIfPresent(Bool.self, forKey: .keepable)
+    text = try c.decode(String.self, forKey: .text)
+
+    var payloadCorrupt = false
+    if let rawWorkflow = try c.decodeIfPresent(JSONValue.self, forKey: .workflow), rawWorkflow != .null {
+      if let decodedWorkflow = try? rawWorkflow.decode(as: Workflow.self) {
+        workflow = decodedWorkflow
+      } else {
+        workflow = nil
+        payloadCorrupt = true
+      }
+    } else {
+      workflow = nil
+    }
+
+    if let rawProblems = try c.decodeIfPresent(JSONValue.self, forKey: .problems), rawProblems != .null {
+      if let decodedProblems = try? rawProblems.decode(as: [WorkflowProblem].self) {
+        problems = decodedProblems
+      } else {
+        problems = []
+        payloadCorrupt = true
+      }
+    } else {
+      problems = []
+    }
+    unreadablePayload = payloadCorrupt
+  }
+}
+
 /// A workflow's entry with the file's text as read, for its page; the text is nil for an official
-/// one, and `approved` carries what was approved before the file changed.
+/// one, `approved` carries what was approved before the file changed, and `pending` carries a
+/// waiting newer version when present.
 public struct WorkflowFile: Decodable, Hashable, Sendable {
   public var entry: WorkflowEntry
   public var text: String?
   /// What was approved before the file changed; nil while unapproved, unchanged, or from an older host.
   public var approved: ApprovedWorkflow?
+  /// A newer version waiting for approval beside the active copy; nil when absent, malformed, or on older hosts.
+  public var pending: PendingWorkflowRead?
+
+  private enum CodingKeys: String, CodingKey { case entry, text, approved, pending }
+
+  public init(
+    entry: WorkflowEntry,
+    text: String? = nil,
+    approved: ApprovedWorkflow? = nil,
+    pending: PendingWorkflowRead? = nil
+  ) {
+    self.entry = entry
+    self.text = text
+    self.approved = approved
+    self.pending = pending
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    entry = try c.decode(WorkflowEntry.self, forKey: .entry)
+    text = try c.decodeIfPresent(String.self, forKey: .text)
+    approved = try c.decodeIfPresent(ApprovedWorkflow.self, forKey: .approved)
+    pending = (try? c.decodeIfPresent(PendingWorkflowRead.self, forKey: .pending)) ?? nil
+  }
+}
+
+/// Result of `workflows.approve`: the updated entry plus an optional backup copy id when adopting a
+/// newer version replaced edits made to the user's file.
+public struct ApprovedWorkflowReceipt: Decodable, Hashable, Sendable {
+  public var entry: WorkflowEntry
+  public var replacedCopy: String?
+
+  private enum CodingKeys: String, CodingKey { case replacedCopy }
+
+  public init(entry: WorkflowEntry, replacedCopy: String? = nil) {
+    self.entry = entry
+    self.replacedCopy = replacedCopy
+  }
+
+  public init(from decoder: any Decoder) throws {
+    entry = try WorkflowEntry(from: decoder)
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    if let raw = try? c.decodeIfPresent(String.self, forKey: .replacedCopy) {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      replacedCopy = trimmed.isEmpty ? nil : trimmed
+    } else {
+      replacedCopy = nil
+    }
+  }
 }
 
 /// A GitHub workflow read again; a changed file waits for approval again.

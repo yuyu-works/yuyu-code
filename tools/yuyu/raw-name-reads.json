@@ -708,6 +708,13 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/WorkflowVersionReview.swift": {
+      "reads": {
+        "tools.mcp": 6,
+        "tools.skills": 6
+      },
+      "reason": "Diff comparison only. UI formats displayed tool names through YuyuBrand.workflowServerUse and YuyuBrand.workflowSkillUse."
+    },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Yuyu/HostMessage.swift": {
       "reads": {
         ".toolTitle": 3
@@ -851,10 +858,10 @@
     },
     "apps/ios/YuyuCode/Marketplace/WorkflowPage.swift": {
       "reads": {
-        "tools.mcp": 1,
-        "tools.skills": 1
+        "tools.mcp": 2,
+        "tools.skills": 2
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Every displayed name passes through YuyuBrand.workflowServerUse or YuyuBrand.workflowSkillUse."
     },
     "apps/ios/YuyuCode/Notifications/LiveActivities.swift": {
       "reads": {
