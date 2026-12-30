@@ -859,7 +859,8 @@ describe('the values of a server that is not here yet', () => {
     'sends an edited key after rejecting the command (%s)',
     async (mode) => {
       const { gateway, a, b, settle } = await computers()
-      let { sync, approve } = approving(b, gateway, 'dev-b')
+      const { sync: first, approve } = approving(b, gateway, 'dev-b')
+      let sync = first
       put(a, command(['initial']))
       await type(a, KEY, 'NOTES_KEY')
       await settle(a.sync, sync)
