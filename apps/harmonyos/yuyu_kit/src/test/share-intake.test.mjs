@@ -1551,3 +1551,65 @@ test('a late shared session error retains its request until the outcome is known
     assert.deepEqual(next.writes, []);
   }
 });
+
+test('forgetting a computer strips its shareSends across share drafts, keeps other hosts, and ignores cleanup errors', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  await choose(app, 'h1');
+  let page = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  page.aboutToDisappear();
+  await tick();
+
+  await choose(app, 'h2');
+  page = app.editor();
+  await tick();
+  await page.start();
+  const h2Request = app.writes.at(-1)[2].requestId;
+  page.aboutToDisappear();
+  await tick();
+
+  // Also seed a cold share draft only on disk (never opened in this session) with an h1 shareSend.
+  disk.set('new-session:share-cold', {
+    text: 'cold share',
+    held: [],
+    sharedFileIds: [],
+    shareSends: [
+      { hostId: 'h1', projectPath: '/p', message: '["cold share",[]]', requestId: 'cold-h1' },
+      { hostId: 'h2', projectPath: '/q', message: '["cold share",[]]', requestId: 'cold-h2' },
+    ],
+  });
+
+  // Forget h1 through AppStore.forgetPairing (using real LiveHost.forgetHost hook in openApp).
+  const forgotten = [];
+  const forgetApp = openApp(disk, {
+    LiveHost: {
+      pairingKey: id => JSON.stringify(['official', id, 0]),
+      forgetHost: async id => { forgotten.push(id); return true; },
+    },
+  });
+  // Load share-one in memory while leaving share-cold only on disk.
+  assert.equal(forgetApp.store.sharedSendUnconfirmed('share-one'), true);
+  assert.equal(await forgetApp.store.forgetPairing('h1'), true);
+  assert.deepEqual(forgotten, ['h1']);
+  assert.deepEqual(disk.get('new-session:share-one').shareSends.map(s => [s.hostId, s.requestId]), [['h2', h2Request]]);
+  assert.deepEqual(disk.get('new-session:share-cold').shareSends.map(s => [s.hostId, s.requestId]), [['h2', 'cold-h2']]);
+
+  // Cleanup failures (listing or writing) must never fail forgetPairing itself.
+  const failing = openApp(disk, {
+    LiveHost: {
+      pairingKey: id => JSON.stringify(['official', id, 0]),
+      forgetHost: async id => { forgotten.push(id); return true; },
+    },
+  });
+  failing.store.draftStorage.listPrefix = () => { throw new Error('disk list failed'); };
+  const origWrite = failing.store.draftStorage.write.bind(failing.store.draftStorage);
+  failing.store.draftStorage.write = async (id, encoded) => {
+    if (id.startsWith('new-session:')) throw new Error('disk full');
+    return origWrite(id, encoded);
+  };
+  assert.equal(await failing.store.forgetPairing('h2'), true);
+  assert.deepEqual(forgotten, ['h1', 'h2']);
+});

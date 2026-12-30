@@ -18187,6 +18187,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.subscriptionInbox?.forget(id);
       this.releaseHostDrafts(id);
       this.drafts.clearPrefix(id + '/');
+      try { await this.drafts.forgetHostShareSends(id, current); } catch { /* Share draft cleanup cannot fail host removal. */ }
     }
     return removed;
   }

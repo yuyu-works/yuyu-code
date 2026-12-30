@@ -824,3 +824,33 @@ test('#2334: reopening an unread session or bot first draft retries disk read an
   assert.equal(drafts.isUnread('h/bot/main'), false);
   assert.equal(drafts.load('h/bot/main').text, 'bot draft');
 });
+
+test('#2417: forgetting a host strips its shareSends from new-session share drafts stored in DraftStore', async () => {
+  const host = pairingFixture();
+  const coldKey = 'new-session:share-stored';
+  const loadedKey = 'new-session:share-loaded';
+  host.disk.set(coldKey, JSON.stringify({
+    text: 'cold',
+    held: [],
+    sharedFileIds: [],
+    shareSends: [
+      { hostId: 'h1', projectPath: '/p', message: '["cold",[]]', requestId: 'r-h1' },
+      { hostId: 'h2', projectPath: '/q', message: '["cold",[]]', requestId: 'r-h2' },
+    ],
+  }));
+  host.disk.set(loadedKey, JSON.stringify({
+    text: 'loaded',
+    held: [],
+    sharedFileIds: [],
+    shareSends: [{ hostId: 'h1', projectPath: '/p', message: '["loaded",[]]', requestId: 'r-only' }],
+  }));
+  const store = host.open();
+  store.savedHosts.set('h1', { id: 'h1', name: 'Mac' });
+  assert.equal(store.draftText(loadedKey), 'loaded');
+  await store.removeHost('h1');
+  assert.deepEqual(host.forgotten, ['h1']);
+  assert.deepEqual(JSON.parse(host.disk.get(coldKey)).shareSends, [
+    { hostId: 'h2', projectPath: '/q', message: '["cold",[]]', requestId: 'r-h2' },
+  ]);
+  assert.equal(JSON.parse(host.disk.get(loadedKey)).shareSends, undefined);
+});

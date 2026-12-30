@@ -125,3 +125,7 @@ export function sameShareImportSnapshot(expected: ShareImportSnapshot, current: 
     expected.savedHostAccount === current.savedHostAccount &&
     expected.pairingKey === current.pairingKey;
 }
+
+export function pruneHostShareSends<T extends ShareSendTarget>(shareSends: ReadonlyArray<T>, hostId: string): T[] {
+  return shareSends.filter((send: T): boolean => send.hostId !== hostId);
+}

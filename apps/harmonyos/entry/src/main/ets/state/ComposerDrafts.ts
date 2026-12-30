@@ -1,7 +1,7 @@
 // What the composers hold and have not sent, by session: kept in memory while the app runs and
 // saved on the device until it is sent or emptied.
 
-import { attachmentFingerprintOf } from '../../../../../yuyu_kit/src/main/ets/index';
+import { attachmentFingerprintOf, pruneHostShareSends, SHARE_DRAFT_PREFIX } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
@@ -102,6 +102,8 @@ export interface DraftStorage {
   forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
+  /** Lists stored draft keys matching a prefix (best-effort; used for share-draft cleanup). */
+  listPrefix?(prefix: string): string[];
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -841,6 +843,52 @@ export class ComposerDrafts {
     if (!await forget()) return false;
     await this.discardPrefix(prefix);
     return true;
+  }
+
+  /** Removes shareSends entries targeting a forgotten host across all share drafts, preserving other hosts. */
+  async forgetHostShareSends(hostId: string, current?: () => boolean): Promise<void> {
+    if (!hostId) return;
+    const keys = new Set<string>();
+    for (const key of this.drafts.keys()) {
+      if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+    }
+    try {
+      for (const key of this.storage.listPrefix?.(SHARE_DRAFT_PREFIX) ?? []) {
+        if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+      }
+    } catch {
+      // Storage listing failure must not abort host removal.
+    }
+    for (const key of keys) {
+      if (current && !current()) return;
+      if (this.removing(key) || this.moves.has(key)) continue;
+      try {
+        let draft: SessionDraft | undefined;
+        const loaded = this.drafts.has(key);
+        if (loaded) {
+          if (this.unread.has(key) && !this.retryRead(key)) continue;
+          draft = this.drafts.get(key);
+        } else {
+          const encoded = this.storage.read(key);
+          if (!encoded) continue;
+          draft = decodeDraft(encoded);
+        }
+        if (!draft || !draft.shareSends || draft.shareSends.length === 0) continue;
+        const nextSends = pruneHostShareSends(draft.shareSends, hostId);
+        if (nextSends.length === draft.shareSends.length) continue;
+        const next = withSessionChanges(draft, { shareSends: nextSends.length > 0 ? nextSends : undefined });
+        if (this.drafts.has(key)) {
+          this.drafts.set(key, next);
+          await this.save(key);
+        } else {
+          if (current && !current()) return;
+          const keep = draftHasContent(next) || isFirstBotSend(key, next.pending);
+          await this.storage.write(key, keep ? JSON.stringify(next) : null);
+        }
+      } catch {
+        // Failure on one share draft must not stop others or fail host removal.
+      }
+    }
   }
 
   async discardPrefix(prefix: string): Promise<void> {
