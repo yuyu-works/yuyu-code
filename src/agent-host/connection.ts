@@ -1190,8 +1190,14 @@ export interface AgentConnection {
     options?: SessionOptions,
     point?: ForkPoint,
   ): Promise<OpenedSession>
-  /** `waitExit`: settles only once a process of the session's own has exited, or rejects. */
-  closeSession(sessionId: string, options?: { waitExit?: boolean }): Promise<void>
+  /**
+   * `waitExit`: settle only once a process of the session's own has exited, or reject.
+   * `keepSubagents`: a temporary detach leaves native children available on reattach.
+   */
+  closeSession(
+    sessionId: string,
+    options?: { waitExit?: boolean; keepSubagents?: boolean },
+  ): Promise<void>
   deleteSession(sessionId: string): Promise<UpstreamSync>
   /** Marks a session archived upstream when `capabilities.archiveSession` is true. */
   archiveSession?(sessionId: string): Promise<UpstreamSync>

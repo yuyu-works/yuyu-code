@@ -22077,7 +22077,7 @@ export class SessionManager {
     acpSessionId: string,
   ): Promise<void> {
     const exit = connection
-      .closeSession(acpSessionId, { waitExit: true })
+      .closeSession(acpSessionId, { waitExit: true, keepSubagents: true })
       .catch((error: unknown) => {
         // One the agent no longer has open is closed already.
         if (connection.isClosed) return
@@ -29471,7 +29471,7 @@ export class SessionManager {
     connection: AgentConnection,
     acpSessionId: string,
   ): Promise<boolean> {
-    const closing = connection.closeSession(acpSessionId).then(
+    const closing = connection.closeSession(acpSessionId, { keepSubagents: true }).then(
       () => false,
       (error: unknown) => {
         this.deps.diagnostics.log(
