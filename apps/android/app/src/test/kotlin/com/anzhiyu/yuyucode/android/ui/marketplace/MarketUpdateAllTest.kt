@@ -21,6 +21,8 @@ import com.anzhiyu.yuyucode.kit.model.PluginAvailableUpdate
 import com.anzhiyu.yuyucode.kit.model.PluginContents
 import com.anzhiyu.yuyucode.kit.model.PluginHeldUpdate
 import com.anzhiyu.yuyucode.kit.model.PluginSource
+import com.anzhiyu.yuyucode.kit.model.SkillSource
+import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
 import com.anzhiyu.yuyucode.kit.model.ThemeMarketplaceSource
 import com.anzhiyu.yuyucode.kit.model.Workflow
@@ -743,5 +745,89 @@ class MarketUpdateAllTest {
             result.outcomes,
         )
         assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 2), result.summary)
+    }
+
+    @Test
+    fun communitySkillWithInfoNeverCallsAddSkillWhenStandingsClearWhileGithubSkillStillUpdates() = runTest {
+        val communitySkill = sampleSkill(listingId = "bbbbbbbbbb", version = "1.0.0")
+        val communityInfo = SkillUpdateInfo(
+            id = communitySkill.id,
+            current = "1.0.0",
+            latest = "1.1.0",
+            hasUpdate = true,
+        )
+        val githubSkill = MarketSkill(
+            id = "gh-skill",
+            name = "gh-helper",
+            source = "github",
+            origin = "https://github.com/org/repo",
+            version = null,
+        )
+        val githubInfo = SkillUpdateInfo(
+            id = githubSkill.id,
+            current = "aaa",
+            latest = "bbb",
+            hasUpdate = true,
+        )
+
+        val calledSources = mutableListOf<SkillSource>()
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.SkillUpdate(communitySkill, communityInfo, "1.1.0"),
+                InstalledUpdateCandidate.SkillUpdate(githubSkill, githubInfo, "bbb"),
+            ),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = emptyList(),
+                    skills = listOf(communitySkill, githubSkill),
+                    skillUpdates = listOf(communityInfo, githubInfo),
+                    communityInstalled = null,
+                    workflows = emptyList(),
+                    installedThemes = emptyList(),
+                )
+            },
+            checkPluginUpdates = { error("unexpected") },
+            applyPluginUpdate = { error("unexpected") },
+            reloadPlugins = { emptyList() },
+            addSkill = { src ->
+                calledSources += src
+                githubSkill
+            },
+            reloadSkill = { error("unexpected reloadSkill") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+
+        assertEquals(listOf(SkillSource.GitHub("https://github.com/org/repo")), calledSources)
+        assertEquals(listOf(MarketUpdateOutcome.FAILED, MarketUpdateOutcome.UPDATED), result.outcomes)
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 1), result.summary)
+
+        // Also verify missing entry and Unknown standing fail without calling addSkill even with non-null info.
+        for (badStandings in listOf(
+            CommunityInstalled(standings = emptyMap()),
+            CommunityInstalled(standings = mapOf("bbbbbbbbbb" to CommunityStanding.Unknown("err"))),
+        )) {
+            val res = runMarketUpdateAll(
+                candidates = listOf(InstalledUpdateCandidate.SkillUpdate(communitySkill, communityInfo, "1.1.0")),
+                latestState = {
+                    MarketUpdateAllSnapshot(
+                        plugins = emptyList(),
+                        skills = listOf(communitySkill),
+                        skillUpdates = listOf(communityInfo),
+                        communityInstalled = badStandings,
+                        workflows = emptyList(),
+                        installedThemes = emptyList(),
+                    )
+                },
+                checkPluginUpdates = { error("unexpected") },
+                applyPluginUpdate = { error("unexpected") },
+                reloadPlugins = { emptyList() },
+                addSkill = { error("community skill with invalid standing must not call addSkill") },
+                reloadSkill = { error("unexpected") },
+                addCommunityWorkflow = { error("unexpected") },
+                installTheme = { _, _ -> error("unexpected") },
+            )
+            assertEquals(listOf(MarketUpdateOutcome.FAILED), res.outcomes)
+        }
     }
 }

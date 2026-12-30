@@ -141,46 +141,55 @@ internal suspend fun runMarketUpdateAll(
 
             is InstalledUpdateCandidate.SkillUpdate -> {
                 val candListingId = CommunityIds.listingOf(cand.skill.id)
-                if (candListingId != null && cand.info == null && snap.communityInstalled == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
-                    continue
-                }
-                val current = snap.skills.firstOrNull { it.id == cand.skill.id } ?: continue
-                val listingId = CommunityIds.listingOf(current.id)
-                val standings = snap.communityInstalled?.standings
-                if (listingId != null && cand.info == null && standings == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
-                    continue
-                }
-                val hasCommunityUpdate = listingId != null &&
-                    standings?.get(listingId)?.updateFrom(current.version) != null
-                val hasUpstreamUpdate = snap.skillUpdates.firstOrNull { it.id == current.id }?.hasUpdate == true
-                if (!hasCommunityUpdate && !hasUpstreamUpdate) continue
-                if (isSkillIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
-
-                val src = when {
-                    listingId != null -> SkillSource.Yuyu(listingId)
-                    current.source == "catalog" -> SkillSource.Catalog(current.id)
-                    current.source == "github" && current.origin.isNotBlank() -> SkillSource.GitHub(current.origin)
-                    else -> null
-                }
-                val outcome = runCatchingActive {
-                    if (src != null) {
-                        val updatedSkill = addSkill(src)
-                        if (hasCommunityUpdate) {
-                            MarketUpdateOutcome.forSkillUpdate(
-                                beforeVersion = current.version,
-                                afterVersion = updatedSkill.version,
-                            )
-                        } else {
-                            MarketUpdateOutcome.UPDATED
-                        }
-                    } else {
-                        reloadSkill(current.id)
-                        MarketUpdateOutcome.UPDATED
+                if (candListingId != null) {
+                    val current = snap.skills.firstOrNull { it.id == cand.skill.id }
+                    if (current == null) {
+                        if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
+                        continue
                     }
-                }.getOrElse { MarketUpdateOutcome.FAILED }
-                outcomes += outcome
+                    when (MarketUpdateOutcome.batchDecision(
+                        standings = snap.communityInstalled?.standings,
+                        listingId = candListingId,
+                        installedVersion = current.version,
+                    )) {
+                        MarketBatchDecision.FAIL -> {
+                            outcomes += MarketUpdateOutcome.FAILED
+                            continue
+                        }
+                        MarketBatchDecision.SKIP -> continue
+                        MarketBatchDecision.RUN -> Unit
+                    }
+                    if (isSkillIndividuallyBusy(snap.installingKeys, current.id, candListingId)) continue
+
+                    val outcome = runCatchingActive {
+                        val updatedSkill = addSkill(SkillSource.Yuyu(candListingId))
+                        MarketUpdateOutcome.forSkillUpdate(
+                            beforeVersion = current.version,
+                            afterVersion = updatedSkill.version,
+                        )
+                    }.getOrElse { MarketUpdateOutcome.FAILED }
+                    outcomes += outcome
+                } else {
+                    val current = snap.skills.firstOrNull { it.id == cand.skill.id } ?: continue
+                    val hasUpstreamUpdate = snap.skillUpdates.firstOrNull { it.id == current.id }?.hasUpdate == true
+                    if (!hasUpstreamUpdate) continue
+                    if (isSkillIndividuallyBusy(snap.installingKeys, current.id, null)) continue
+
+                    val src = when {
+                        current.source == "catalog" -> SkillSource.Catalog(current.id)
+                        current.source == "github" && current.origin.isNotBlank() -> SkillSource.GitHub(current.origin)
+                        else -> null
+                    }
+                    val outcome = runCatchingActive {
+                        if (src != null) {
+                            addSkill(src)
+                        } else {
+                            reloadSkill(current.id)
+                        }
+                        MarketUpdateOutcome.UPDATED
+                    }.getOrElse { MarketUpdateOutcome.FAILED }
+                    outcomes += outcome
+                }
             }
 
             is InstalledUpdateCandidate.CommunityWorkflowUpdate -> {
