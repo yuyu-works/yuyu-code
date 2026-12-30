@@ -199,6 +199,7 @@ import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 import java.util.UUID
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -1055,7 +1056,7 @@ fun BotChatScreen(
                 picks = sessionState?.pendingSwitchOptions.orEmpty(),
             )
             // A session resolves its own.
-            hasMainSession -> ownModelOptions
+            hasMainSession -> ownModelOptions.showingPendingModel()
             else -> hostState.served(
                 options = ownModelOptions,
                 provider = activeBotProvider,
