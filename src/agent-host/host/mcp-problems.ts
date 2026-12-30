@@ -70,7 +70,10 @@ export class McpProblems {
   /** The agent runs copies of its own of a server Kettu holds something back of. */
   copy(sessionId: string, server: MarketServer, names: string[]): void {
     const list = this.skipped.get(sessionId) ?? []
-    this.skipped.set(sessionId, [...list, { id: server.id, server: server.name, why: 'copy', names }])
+    this.skipped.set(sessionId, [
+      ...list,
+      { id: server.id, server: server.name, why: 'copy', names },
+    ])
   }
 
   of(sessionId: string): McpProblem[] {
@@ -79,7 +82,8 @@ export class McpProblems {
       const server = how === 'agent' || how === 'own' ? undefined : this.deps.server(id)
       if (!server) continue
       const state = this.deps.state(server)
-      if (state.state === 'needs-sign-in') out.push({ id: server.id, server: server.name, why: 'sign-in' })
+      if (state.state === 'needs-sign-in')
+        out.push({ id: server.id, server: server.name, why: 'sign-in' })
       else if (state.state === 'error') {
         const mask = this.deps.mask(id)
         const reason = mask(state.reason)

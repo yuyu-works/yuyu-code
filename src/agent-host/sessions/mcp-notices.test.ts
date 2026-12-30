@@ -149,7 +149,10 @@ describe('mcpNotices mcpServer metadata', () => {
     const signInServer: MarketServer = { ...makeServer('notion'), id: 'manual:notion' }
     const failedServer: MarketServer = { ...makeServer('figma'), id: 'manual:figma' }
     const copyServer: MarketServer = { ...makeServer('github'), id: 'manual:github' }
-    const projectServer: MarketServer = { ...makeServer('localdb'), id: 'project:abcdef0123456789abcdef01' }
+    const projectServer: MarketServer = {
+      ...makeServer('localdb'),
+      id: 'project:abcdef0123456789abcdef01',
+    }
 
     const servers = new Map<string, MarketServer>([
       [heldServer.id, heldServer],
