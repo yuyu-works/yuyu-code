@@ -51,6 +51,7 @@ vi.mock('@renderer/lib/workflow-host-save', () => ({ hostVersionOf: () => null }
 vi.mock('@renderer/lib/older-host-state', () => ({
   hostSupportsSince: () => true,
   olderHostMessageForPath: () => 'older-host',
+  useHostKnownSince: () => true,
   useHostSupportsSince: () => true,
   useOlderHostMessage: () => 'older-host',
 }))

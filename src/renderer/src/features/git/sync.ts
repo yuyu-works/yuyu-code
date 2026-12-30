@@ -8,6 +8,7 @@ import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import {
   hostSupportsSince,
   olderHostMessageForPath,
+  useHostKnownSince,
   useHostSupportsSince,
   useOlderHostMessage,
 } from '@renderer/lib/older-host-state'
@@ -17,6 +18,14 @@ import type { FailedOperation, GitOperationRequest } from '@renderer/stores/git'
 export function canScopeGitWrite(projectPath: string): boolean {
   const version = hostVersionOf(hostOfPath(projectPath))
   return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
+}
+
+/**
+ * Reactive fail-closed counterpart of `canScopeGitWrite`: guards write operations that an older
+ * host would execute partially while silently ignoring new options (such as PR `deleteBranch`).
+ */
+export function useCanScopeGitWrite(projectPath: string): boolean {
+  return useHostKnownSince(hostOfPath(projectPath), SINCE_KETTU_0_1_109)
 }
 
 /** Whether the project's host supports Git features added in 0.2.18 (unknown/dev count as new). */

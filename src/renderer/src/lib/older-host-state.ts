@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { hostIsSince } from '@shared/project-menu'
 import { hostDisplayName, type HostsStatus } from '@shared/remote/hosts'
-import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
+import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { useHostsStore, type OtherHost } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { hostOfPath } from './host-paths'
@@ -12,7 +12,7 @@ function pairedHostOf(
   state: { status: HostsStatus | null; kept?: readonly OtherHost[] },
   hostId: string,
 ): { name: string; hostName?: string; version?: string } | undefined {
-  const list = state.status ? state.status.hosts : state.kept
+  const list = state.status?.hosts ?? state.kept
   return list?.find((h) => h.id === hostId)
 }
 
@@ -73,6 +73,22 @@ export function useHostSupportsSince(
 ): boolean {
   const version = useHostVersion(hostId)
   return version === null || hostIsSince(version, since)
+}
+
+/**
+ * Reactive fail-closed version check (matches `hostVersionOf` + `hostKnownSince`): true on local
+ * desktop, false when a remote/web host's live version is unknown or `0.0.0`.
+ */
+export function useHostKnownSince(
+  hostId: string | null,
+  since: string = SINCE_KETTU_0_1_109,
+): boolean {
+  const pairedVersion = useHostsStore((s) =>
+    hostId !== null ? s.status?.hosts?.find((h) => h.id === hostId)?.version || undefined : null,
+  )
+  const webVersion = useWebHostStore((s) => (isWeb ? s.host?.version || undefined : null))
+  const version = hostId !== null ? pairedVersion : isWeb ? webVersion : null
+  return version === null || hostKnownSince(version, since)
 }
 
 /** Reactive localized update prompt for a host id. */
