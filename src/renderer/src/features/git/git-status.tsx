@@ -100,27 +100,34 @@ export function BranchTrayLink({
   if (!status.repo) {
     if (scratch || status.stale || !gitFound || hasSubRepos) return null
     const initializing = running === 'init'
+    const initDisabled = initializing || !supportsInit
     return (
       <Tooltip>
-        <TooltipTrigger
-          render={
-            <button
-              ref={trigger}
-              type="button"
-              disabled={initializing || !supportsInit}
-              aria-busy={initializing || undefined}
-              className="ui-as-tray-link kettu-branch kettu-branch--init"
-              aria-label={t('status.initGit')}
-              onClick={() => openGitDialog(projectPath, { kind: 'init' })}
-            />
-          }
-        >
-          {initializing ? (
-            <Spinner aria-hidden className="size-3.5 shrink-0" />
-          ) : (
-            <Glyph icon={GitBranchIcon} size={14} className="shrink-0" />
-          )}
-          <span className="kettu-branch__name">{t('status.initGit')}</span>
+        <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+          <button
+            ref={trigger}
+            type="button"
+            disabled={initializing}
+            aria-disabled={!supportsInit || undefined}
+            aria-description={!supportsInit ? olderHostReason : undefined}
+            aria-busy={initializing || undefined}
+            className={cn(
+              'ui-as-tray-link kettu-branch kettu-branch--init',
+              !supportsInit && 'cursor-not-allowed opacity-55',
+            )}
+            aria-label={t('status.initGit')}
+            onClick={() => {
+              if (initDisabled) return
+              openGitDialog(projectPath, { kind: 'init' })
+            }}
+          >
+            {initializing ? (
+              <Spinner aria-hidden className="size-3.5 shrink-0" />
+            ) : (
+              <Glyph icon={GitBranchIcon} size={14} className="shrink-0" />
+            )}
+            <span className="kettu-branch__name">{t('status.initGit')}</span>
+          </button>
         </TooltipTrigger>
         <TooltipContent>{!supportsInit ? olderHostReason : t('status.initGitHint')}</TooltipContent>
       </Tooltip>

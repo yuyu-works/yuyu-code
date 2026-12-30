@@ -395,15 +395,32 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
           onOpenChange={setFileMenuOpen}
           onClosed={() => setFileMenu(null)}
         >
-          <DropdownMenuItem
-            disabled={Boolean(fileMenu.file.baseRef && !supportsRangeDiff)}
-            title={fileMenu.file.baseRef && !supportsRangeDiff ? olderHostReason : undefined}
-            onClick={() => handleOpenFile(fileMenu.file, { preview: false })}
-          >
-            <Glyph icon={GitCompareIcon} size={14} />
-            <span className="min-w-0 flex-1 truncate">{t('pane.changes.openDiff')}</span>
-            <DropdownMenuShortcut>↩</DropdownMenuShortcut>
-          </DropdownMenuItem>
+          {(() => {
+            const openDiffReason =
+              fileMenu.file.baseRef && !supportsRangeDiff ? olderHostReason : null
+            return (
+              <DropdownMenuItem
+                data-file-action="open-diff"
+                disabled={openDiffReason !== null}
+                title={openDiffReason ?? undefined}
+                data-multiline={openDiffReason ? '' : undefined}
+                onClick={() => handleOpenFile(fileMenu.file, { preview: false })}
+              >
+                <Glyph
+                  icon={GitCompareIcon}
+                  size={14}
+                  className={openDiffReason ? 'mt-0.5 self-start' : undefined}
+                />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{t('pane.changes.openDiff')}</span>
+                  {openDiffReason && (
+                    <span className="truncate text-caption text-secondary">{openDiffReason}</span>
+                  )}
+                </span>
+                <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            )
+          })()}
           {(() => {
             const rel = projectFileOf(fileMenu.file)
             return rel !== null ? (

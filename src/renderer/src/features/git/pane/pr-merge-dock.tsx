@@ -173,6 +173,7 @@ export function PrMergeDock({
             <DropdownMenuCheckboxItem
               checked={effectiveDelete}
               disabled={!canDeleteBranch}
+              data-multiline={!supportsDeleteBranch ? '' : undefined}
               title={
                 !supportsDeleteBranch
                   ? olderHostReason
@@ -184,7 +185,12 @@ export function PrMergeDock({
                 setDeleteFor(checked === true ? deleteKey : null)
               }}
             >
-              {t('merge.deleteBranch')}
+              <span className="flex min-w-0 flex-col">
+                <span>{t('merge.deleteBranch')}</span>
+                {!supportsDeleteBranch && (
+                  <span className="text-caption text-secondary">{olderHostReason}</span>
+                )}
+              </span>
             </DropdownMenuCheckboxItem>
           </DropdownMenuContent>
         </DropdownMenu>

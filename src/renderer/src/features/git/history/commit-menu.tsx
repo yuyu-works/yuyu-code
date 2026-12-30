@@ -109,33 +109,44 @@ export function CommitContextMenuItems({
       : null
   const branchTitle =
     availability.createBranch.reason === 'singleOnly' ? singleOnlyTip : (branchReason ?? undefined)
-  const tagTitle =
+  const tagReason =
     availability.createTag.reason === 'olderHost'
       ? olderHostReason
-      : availability.createTag.reason === 'singleOnly'
-        ? singleOnlyTip
-        : availability.createTag.reason
-          ? t(`pane.history.menu.actionReason.${availability.createTag.reason}`)
-          : undefined
+      : availability.createTag.reason && availability.createTag.reason !== 'singleOnly'
+        ? t(`pane.history.menu.actionReason.${availability.createTag.reason}`)
+        : null
+  const tagTitle =
+    availability.createTag.reason === 'singleOnly' ? singleOnlyTip : (tagReason ?? undefined)
+  const compareWorkingTreeReason =
+    availability.compareWorkingTree.reason === 'olderHost' ? olderHostReason : null
   const compareWorkingTreeTitle =
-    availability.compareWorkingTree.reason === 'olderHost'
-      ? olderHostReason
-      : availability.compareWorkingTree.reason === 'singleOnly'
-        ? singleOnlyTip
-        : undefined
+    availability.compareWorkingTree.reason === 'singleOnly'
+      ? singleOnlyTip
+      : (compareWorkingTreeReason ?? undefined)
   const compareRangeDisabled = isMulti && !availability.compareFirstAndLast.enabled
+  const compareRangeReason = compareRangeDisabled ? olderHostReason : null
 
   return (
     <>
       <DropdownMenuItem
         data-commit-action={isMulti ? 'compare-range' : 'open-diff'}
         disabled={compareRangeDisabled}
-        title={compareRangeDisabled ? olderHostReason : undefined}
+        title={compareRangeReason ?? undefined}
+        data-multiline={compareRangeReason ? '' : undefined}
         onClick={() => (isMulti ? onCompareFirstAndLast(commits) : onOpenDiff(primary))}
       >
-        <Glyph icon={GitCompareIcon} size={14} />
-        <span className="min-w-0 flex-1 truncate">
-          {isMulti ? t('pane.history.menu.compareFirstAndLast') : t('pane.changes.openDiff')}
+        <Glyph
+          icon={GitCompareIcon}
+          size={14}
+          className={compareRangeReason ? 'mt-0.5 self-start' : undefined}
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">
+            {isMulti ? t('pane.history.menu.compareFirstAndLast') : t('pane.changes.openDiff')}
+          </span>
+          {compareRangeReason && (
+            <span className="truncate text-caption text-secondary">{compareRangeReason}</span>
+          )}
         </span>
         <DropdownMenuShortcut>↩</DropdownMenuShortcut>
       </DropdownMenuItem>
@@ -143,10 +154,20 @@ export function CommitContextMenuItems({
         data-commit-action="compare-working-tree"
         disabled={!availability.compareWorkingTree.enabled}
         title={compareWorkingTreeTitle}
+        data-multiline={compareWorkingTreeReason ? '' : undefined}
         onClick={() => onCompareWorkingTree(primary)}
       >
-        <Glyph icon={ArrowLeftRightIcon} size={14} />
-        <span className="min-w-0 flex-1 truncate">{t('pane.history.menu.compareWorkingTree')}</span>
+        <Glyph
+          icon={ArrowLeftRightIcon}
+          size={14}
+          className={compareWorkingTreeReason ? 'mt-0.5 self-start' : undefined}
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">{t('pane.history.menu.compareWorkingTree')}</span>
+          {compareWorkingTreeReason && (
+            <span className="truncate text-caption text-secondary">{compareWorkingTreeReason}</span>
+          )}
+        </span>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem
@@ -167,10 +188,18 @@ export function CommitContextMenuItems({
         data-commit-action="create-tag"
         disabled={!availability.createTag.enabled}
         title={tagTitle}
+        data-multiline={tagReason ? '' : undefined}
         onClick={() => onCreateTag(primary)}
       >
-        <Glyph icon={Tag01Icon} size={14} />
-        <span className="min-w-0 flex-1 truncate">{t('pane.history.menu.tag')}</span>
+        <Glyph
+          icon={Tag01Icon}
+          size={14}
+          className={tagReason ? 'mt-0.5 self-start' : undefined}
+        />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate">{t('pane.history.menu.tag')}</span>
+          {tagReason && <span className="truncate text-caption text-secondary">{tagReason}</span>}
+        </span>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem

@@ -353,13 +353,22 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           </DropdownMenuItem>
           {status?.repo && (
             <DropdownMenuItem
+              data-file-action="compare-working-tree"
               disabled={!supportsWorkingTreeDiff}
               title={!supportsWorkingTreeDiff ? olderHostReason : undefined}
+              data-multiline={!supportsWorkingTreeDiff ? '' : undefined}
               onClick={() => handleOpenFile(fileMenu.file, { preview: false, toWorkingTree: true })}
             >
-              <Glyph icon={ArrowLeftRightIcon} size={14} />
-              <span className="min-w-0 flex-1 truncate">
-                {t('pane.history.menu.compareWorkingTree')}
+              <Glyph
+                icon={ArrowLeftRightIcon}
+                size={14}
+                className={!supportsWorkingTreeDiff ? 'mt-0.5 self-start' : undefined}
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{t('pane.history.menu.compareWorkingTree')}</span>
+                {!supportsWorkingTreeDiff && (
+                  <span className="truncate text-caption text-secondary">{olderHostReason}</span>
+                )}
               </span>
             </DropdownMenuItem>
           )}
