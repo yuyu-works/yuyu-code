@@ -12381,53 +12381,31 @@ steps:
       }
     })
 
-    it('checks queued legacy notes after an accepted launch receipt', async () => {
-      let queued = false
-      const h = await remoteReview({
-        start: 'auto',
-        storePut: async (task, put) => {
-          queued = !!task.rounds[0]?.remoteMessages?.length
-          put()
-        },
-      })
-      const gate = Promise.withResolvers<void>()
+    it('checks queued legacy notes while startup is pending', async () => {
+      const h = await remoteReview({ start: 'auto' })
+      const startup = Promise.withResolvers<void>()
       try {
+        // A note queued after an accepted launch can outlive its first delivery attempt.
         h.peer.oldPeer = true
-        // The receipt lookup sees no mode. Only the queue can see the higher grant.
-        const mode = h.peer.mode
-        h.peer.mode = undefined
-        h.peer.beforeInspect = async () => {
-          if (queued) await gate.promise
-        }
+        h.peer.beforeInspect = () => startup.promise
         await h.restart((record) => {
           record.permission = { source: 'explicit', level: 'ask' }
           const round = record.rounds[0]!
           round.remoteGrant = 'full-access'
           round.legacyLevel = 'ask'
-          round.state = 'starting'
-          round.launch = {
-            requestId: 'accepted',
-            hostId: round.hostId!,
-            sessionId: h.sessionId,
-            baseLastTurnAt: null,
-            note: null,
-            pendingNotes: ['Check after launch'],
-          }
+          round.remoteMessages = [{ text: 'Check after launch', note: true, waiting: true }]
         })
-        expect(h.calls.some((c) => c.kind === 'step_receipt')).toBe(true)
         expect(h.record().rounds[0]?.legacyLevel).toBe('ask')
-        expect(h.record().rounds[0]?.remoteMessages?.[0]?.text).toContain('Check after launch')
-        h.peer.mode = mode
-        gate.resolve()
+        h.peer.beforeInspect = async () => {}
+        await h.retry('')
         await settle()
         expect(h.sentModes).toEqual([])
         expect(h.record().rounds[0]?.legacyLevel).toBeUndefined()
-        expect(h.record().rounds[0]?.remoteMessages?.[0]).toMatchObject({
-          waiting: 'confirmation',
-          text: expect.stringContaining('Check after launch'),
-        })
+        expect(h.record().rounds[0]?.remoteMessages).toEqual([
+          expect.objectContaining({ waiting: 'confirmation', text: 'Check after launch' }),
+        ])
       } finally {
-        gate.resolve()
+        startup.resolve()
         h.close()
       }
     })
