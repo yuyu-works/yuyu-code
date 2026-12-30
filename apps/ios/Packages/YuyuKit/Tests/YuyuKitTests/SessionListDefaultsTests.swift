@@ -55,54 +55,54 @@ struct SessionListDefaultsTests {
 
     // Empty while loading records the scope but does not mark it as decided.
     #expect(state.visibleExpanded(for: empty, scope: "proj-a", searching: false).isEmpty)
-    #expect(state.sync(scope: "proj-a", groups: empty, searching: false))
-    #expect(!state.sync(scope: "proj-a", groups: empty, searching: false))
+    #expect(state.sync(scope: "proj-a", groups: empty, searching: false) == true)
+    #expect(state.sync(scope: "proj-a", groups: empty, searching: false) == false)
     #expect(!state.decided)
 
     // First non-empty content previews and commits .thisWeek.
     #expect(state.visibleExpanded(for: older, scope: "proj-a", searching: false) == [.thisWeek])
-    #expect(state.sync(scope: "proj-a", groups: older, searching: false))
+    #expect(state.sync(scope: "proj-a", groups: older, searching: false) == true)
     #expect(state.decided)
     #expect(state.expanded == [.thisWeek])
 
     // A new running session arrives later -> does NOT collapse what the user is reading.
-    #expect(!state.sync(scope: "proj-a", groups: withRunning, searching: false))
+    #expect(state.sync(scope: "proj-a", groups: withRunning, searching: false) == false)
     #expect(state.visibleExpanded(for: withRunning, scope: "proj-a", searching: false) == [.thisWeek])
 
     // User collapses .thisWeek; even when running disappears, it does NOT re-expand automatically.
     state.toggle(.thisWeek, scope: "proj-a", groups: withRunning)
     #expect(state.expanded.isEmpty)
-    #expect(!state.sync(scope: "proj-a", groups: older, searching: false))
+    #expect(state.sync(scope: "proj-a", groups: older, searching: false) == false)
     #expect(state.visibleExpanded(for: older, scope: "proj-a", searching: false).isEmpty)
 
     // Searching does not alter decided state; clearing search returns to pre-search state.
     state.toggle(.dec, scope: "proj-a", groups: older)
     #expect(state.expanded == [.dec])
-    #expect(!state.sync(scope: "proj-a", groups: older, searching: true))
+    #expect(state.sync(scope: "proj-a", groups: older, searching: true) == false)
     #expect(state.visibleExpanded(for: older, scope: "proj-a", searching: false) == [.dec])
 
     // Switching scope resets immediately (including frame-1 preview before sync) and decides once for the new scope.
     let projBGroups = [slot(.dec, .closedDate), slot(.nov, .closedDate)]
     #expect(state.visibleExpanded(for: projBGroups, scope: "proj-b", searching: false) == [.dec])
-    #expect(state.sync(scope: "proj-b", groups: projBGroups, searching: false))
+    #expect(state.sync(scope: "proj-b", groups: projBGroups, searching: false) == true)
     #expect(state.scope == "proj-b")
     #expect(state.expanded == [.dec])
 
     // Opening a scope while searching does not decide until search clears.
-    #expect(state.sync(scope: "proj-c", groups: older, searching: true))
+    #expect(state.sync(scope: "proj-c", groups: older, searching: true) == true)
     #expect(!state.decided)
     #expect(state.expanded.isEmpty)
     #expect(state.visibleExpanded(for: older, scope: "proj-c", searching: false) == [.thisWeek])
-    #expect(state.sync(scope: "proj-c", groups: older, searching: false))
+    #expect(state.sync(scope: "proj-c", groups: older, searching: false) == true)
     #expect(state.decided)
     #expect(state.expanded == [.thisWeek])
 
     // If first content already had Today open, archiving Today later does not suddenly open Earlier this week.
     let withToday = [slot(.today, .open), slot(.thisWeek, .closedDate)]
-    #expect(state.sync(scope: "proj-d", groups: withToday, searching: false))
+    #expect(state.sync(scope: "proj-d", groups: withToday, searching: false) == true)
     #expect(state.decided)
     #expect(state.expanded.isEmpty)
-    #expect(!state.sync(scope: "proj-d", groups: older, searching: false))
+    #expect(state.sync(scope: "proj-d", groups: older, searching: false) == false)
     #expect(state.visibleExpanded(for: older, scope: "proj-d", searching: false).isEmpty)
   }
 
