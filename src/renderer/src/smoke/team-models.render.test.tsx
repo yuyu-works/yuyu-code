@@ -72,3 +72,43 @@ it('keeps only an origin, suggests a narrow network and lets the member review b
   expect(screen.getByText('https://models.example')).toBeTruthy()
   expect(modelPolicy).toHaveBeenCalledTimes(2)
 })
+
+it('marks only invalid addresses and networks and clears errors after editing', async () => {
+  const { inspectOrigin, modelPolicy } = await show('admin')
+  fireEvent.click(screen.getByText('Add the first service'))
+  const url = screen.getByLabelText('Service URL')
+  const networks = screen.getByLabelText('Networks')
+  const fill = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } })
+  fill(url, 'http://models.example')
+  expect(url.getAttribute('aria-invalid')).toBe('true')
+  inspectOrigin.mockResolvedValueOnce({ ok: true, data: { state: 'local', suggested: [] } })
+  fill(url, 'https://localhost')
+  await waitFor(() => expect(inspectOrigin).toHaveBeenCalledTimes(1))
+  expect(url.getAttribute('aria-invalid')).toBe('true')
+  fill(url, 'https://models.example')
+  await screen.findByDisplayValue('10.0.0.2/32')
+  expect(url.hasAttribute('aria-invalid')).toBe(false)
+  for (const range of [
+    'bad',
+    '10.0.0.0/33',
+    '10.0.0.1/24',
+    'fd12::/129',
+    '10.0.0.0/8,10.0.0.0/8',
+    Array.from({ length: 33 }, (_, i) => '10.0.0.' + i + '/32').join(','),
+  ]) {
+    fill(networks, range)
+    expect(networks.getAttribute('aria-invalid')).toBe('true')
+    expect(screen.getByText('Save list').closest('button')?.disabled).toBe(true)
+  }
+  fill(networks, '10.0.0.0/24, fd12::/64')
+  expect(networks.hasAttribute('aria-invalid')).toBe(false)
+  modelPolicy.mockResolvedValueOnce({
+    ok: true,
+    data: { modelOrigins: [{ origin: 'https://models.example' }], policyVersion: 3 },
+  })
+  fireEvent.click(screen.getByText('Save list'))
+  fireEvent.click(await screen.findByText('Add service'))
+  const next = screen.getByLabelText('Service URL')
+  fill(next, 'https://models.example/v1')
+  expect(next.getAttribute('aria-invalid')).toBe('true')
+})

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { setBeatInterval, clearBeat } from '@renderer/lib/beat'
+import { parseBypassSubnet } from '@shared/proxy-bypass'
 import { CpuIcon } from '@hugeicons/core-free-icons'
 import type {
   ModelAddress,
@@ -21,6 +22,29 @@ function address(value: string) {
   const url = new URL(value)
   return url.protocol === 'https:' ? url.origin : ''
 }
+// Model networks have no port, brackets or host bits. Compare parsed addresses so
+// different spellings of the same IPv6 network count as a duplicate.
+function invalidNetworks(cidrs: string[]) {
+  if (cidrs.length > 32) return true
+  const seen = new Set<string>()
+  for (const cidr of cidrs) {
+    const network = parseBypassSubnet(cidr)
+    if (!network || network.port || cidr.startsWith('[')) return true
+    const { groups, bits } = network
+    if (
+      groups.some((group, i) => {
+        const prefix = Math.min(16, Math.max(0, bits - i * 16))
+        return (group & (0xffff >>> prefix)) !== 0
+      })
+    )
+      return true
+    const key = groups.join(':') + '/' + bits
+    if (seen.has(key)) return true
+    seen.add(key)
+  }
+  return false
+}
+
 function same(left?: ModelAddress, right?: ModelAddress) {
   return (
     left?.origin === right?.origin &&
@@ -446,6 +470,8 @@ function Editor({
     setUrl(value)
   }
   const duplicate = rows.some((row) => row.origin === origin && row.origin !== item.origin)
+  const invalidUrl = (!!url && !origin) || duplicate || state === 'local'
+  const invalidRanges = invalidNetworks(cidrs) || (state === 'private' && !cidrs.length)
   const problem = !url
     ? null
     : !origin
@@ -466,6 +492,7 @@ function Editor({
           autoComplete="off"
           autoFocus
           aria-label={t('teamWorkspace.models.address')}
+          aria-invalid={invalidUrl || undefined}
           value={url}
           disabled={busy}
           onChange={(e) => fill(e.target.value)}
@@ -477,13 +504,7 @@ function Editor({
       )}
       <div aria-live="polite">
         {problem && (
-          <div
-            className={
-              problem === 'local' || problem === 'https' || duplicate
-                ? 'yy-team-inline-error'
-                : 'yy-team-inline-hint'
-            }
-          >
+          <div className={invalidUrl ? 'yy-team-inline-error' : 'yy-team-inline-hint'}>
             {t(`teamWorkspace.models.${problem}`)}
           </div>
         )}
@@ -511,6 +532,7 @@ function Editor({
         <SetInput
           className="w-full"
           aria-label={t('teamWorkspace.models.network')}
+          aria-invalid={invalidRanges || undefined}
           value={ranges}
           disabled={busy}
           placeholder="10.0.8.0/24"
@@ -523,15 +545,7 @@ function Editor({
         </Button>
         <Button
           size="sm"
-          disabled={
-            locked ||
-            !origin ||
-            duplicate ||
-            !state ||
-            state === 'local' ||
-            (state === 'private' && !cidrs.length) ||
-            cidrs.length > 32
-          }
+          disabled={locked || !origin || !state || invalidUrl || invalidRanges}
           onClick={() => save({ origin, ...(cidrs.length ? { cidrs } : {}) })}
         >
           {t(busy ? 'teamWorkspace.models.saving' : 'teamWorkspace.models.save')}

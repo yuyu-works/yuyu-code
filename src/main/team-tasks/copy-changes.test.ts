@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   ISOLATED_GIT_CONFIG_CONTENT,
   ISOLATED_GIT_CONFIG_SHA256,
@@ -86,4 +86,27 @@ it('does not read outside registered copies or follow a replacement folder', asy
 it('limits the list without presenting an incomplete patch as exportable', async () => {
   for (let n = 0; n < 105; n++) write('bill' + n, 'item')
   expect(await readCopyChanges(dir, id)).toMatchObject({ limited: true, patch: null })
+})
+
+describe.skipIf(process.platform === 'win32')('slow Git startup', () => {
+  let expected: Awaited<ReturnType<typeof readCopyChanges>>
+  beforeEach(async () => {
+    for (let i = 0; i < 50; i++) write('saved ' + i, 'version ' + i)
+    git('add', '.')
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'save')
+    for (let i = 0; i < 50; i++) write('pending ' + i, 'draft ' + i)
+    expected = await readCopyChanges(dir, id)
+    expect(expected.fileCount).toBe(100)
+    writeFileSync(join(dir, 'git'), '#!/bin/sh\nsleep 0.15\nPATH="${PATH#*:}"\nexec git "$@"\n', {
+      mode: 0o755,
+    })
+  })
+
+  // Give the delayed read its own deadline, excluding setup and the reference patch.
+  it('reads 100 files in order within ten seconds', async () => {
+    const actual = await readCopyChanges(dir, id, dir + ':' + process.env.PATH)
+    expect(actual.committed).toEqual(expected.committed)
+    expect(actual.pending).toEqual(expected.pending)
+    expect(Buffer.from(actual.patch!)).toEqual(Buffer.from(expected.patch!))
+  }, 10_000)
 })

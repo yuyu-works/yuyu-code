@@ -1085,7 +1085,7 @@
   "teamWorkspace": {
     "models": {
       "title": "Model services",
-      "intro": "Team tasks can use only services on this list that each member has set up on their own computer.",
+      "intro": "Team tasks can only use services on this list. Members also need to set them up on their own computers.",
       "none": "No model services allowed yet. Team tasks can’t run.",
       "first": "Add the first service",
       "add": "Add service",

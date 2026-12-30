@@ -6,6 +6,7 @@ import { verifyIsolatedWorktreeGitIntegrity } from '../../agent-host/team-isolat
 import { hasDeliveryCredential } from './delivery-text'
 
 const MAX_FILES = 100
+const PARALLEL = 6
 const MAX_PATCH = 8 * 1024 * 1024
 const INLINE = 256 * 1024
 const OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/
@@ -19,7 +20,11 @@ const empty = (): TeamCopyChanges => ({
 })
 
 /** Only the main process supplies userDataPath, after matching the member's run journal. */
-export async function readCopyChanges(userDataPath: string, id: string): Promise<TeamCopyChanges> {
+export async function readCopyChanges(
+  userDataPath: string,
+  id: string,
+  searchPath = process.env.PATH,
+): Promise<TeamCopyChanges> {
   if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) throw Error('Invalid attempt')
   const end = Date.now() + 15000
   const folder = join(userDataPath, 'team-isolation', 'runs', id)
@@ -37,11 +42,11 @@ export async function readCopyChanges(userDataPath: string, id: string): Promise
     throw Error('Invalid record')
   await verifyIsolatedWorktreeGitIntegrity(root, config)
 
-  const git = (args: string[], noIndex = false, maxBuffer = MAX_PATCH) =>
+  const git = (args: string[], noIndex = false, maxBuffer = MAX_PATCH, input?: string) =>
     new Promise<Buffer>((resolve, reject) => {
       const timeout = end - Date.now()
       if (timeout <= 0) return reject(Error('Timed out reading changes'))
-      execFile(
+      const child = execFile(
         'git',
         [
           '--no-optional-locks',
@@ -64,7 +69,7 @@ export async function readCopyChanges(userDataPath: string, id: string): Promise
           maxBuffer,
           killSignal: 'SIGKILL',
           env: {
-            PATH: process.env.PATH,
+            PATH: searchPath,
             HOME: '/nonexistent',
             GIT_CONFIG_NOSYSTEM: '1',
             GIT_CONFIG_GLOBAL: '/dev/null',
@@ -77,6 +82,7 @@ export async function readCopyChanges(userDataPath: string, id: string): Promise
           else reject(error)
         },
       )
+      if (input) child.stdin?.on('error', reject).end(input)
     })
   const head = (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim()
   if (!OID.test(head)) throw Error('Invalid revision')
@@ -131,14 +137,29 @@ export async function readCopyChanges(userDataPath: string, id: string): Promise
     if (committed.length + pending.length > MAX_FILES) return { ...result, limited: true }
 
     const blobs = new Map<string, number>()
-    async function size(oid: string) {
-      if (!oid || /^0+$/.test(oid)) return 0
-      const cached = blobs.get(oid)
-      if (cached !== undefined) return cached
-      const n = Number((await git(['cat-file', '-s', oid])).toString())
-      if (!Number.isSafeInteger(n) || n < 0) throw Error('Invalid size')
-      blobs.set(oid, n)
-      return n
+    const objects = new Set<string>()
+    for (const { old, next } of committed) {
+      objects.add(old)
+      objects.add(next)
+    }
+    for (const { old } of pending) objects.add(old)
+    // The all-zero ID means a missing side or a worktree file, never a Git object.
+    const ids = [...objects].filter((oid) => oid && !/^0+$/.test(oid))
+    if (ids.length) {
+      const output = await git(
+        ['cat-file', '--batch-check=%(objectname) %(objectsize)'],
+        false,
+        32 * 1024,
+        ids.join('\n') + '\n',
+      )
+      const lines = output.toString().trimEnd().split('\n')
+      if (lines.length !== ids.length) throw Error('Incomplete size list')
+      for (const [i, oid] of ids.entries()) {
+        const [name, size] = lines[i]!.split(' ')
+        const n = Number(size)
+        if (name !== oid || !size || !Number.isSafeInteger(n) || n < 0) throw Error('Invalid size')
+        blobs.set(oid, n)
+      }
     }
     async function current(path: string) {
       let dir = root
@@ -158,45 +179,50 @@ export async function readCopyChanges(userDataPath: string, id: string): Promise
     const changed = new Set(committed.map((f) => f.path))
     for (const staged of [true, false]) {
       const rows = staged ? committed : pending
-      for (const { path, old, next, deleted, untracked } of rows) {
-        const before = await size(old)
-        const after = deleted ? 0 : staged ? await size(next) : await current(path)
-        const bytes = deleted ? before : after
-        let kind: TeamCopyFile['kind'] = 'large'
-        let text: string | null = null
-        if (before + after > MAX_PATCH || budget <= 0) result.limited = true
-        else {
-          const data = untracked
-            ? await git([...patch, '--no-index', '--', '/dev/null', path], true)
-            : await git([...patch, ...(staged ? [base, head] : [head]), '--', path])
-          if (!data.length) throw Error('Copy changed')
+      // Bound both the number of Git processes and the patches held ahead of the budget.
+      // Consume each batch in Git's order, including a second edit of a committed path.
+      for (let i = 0; i < rows.length; i += PARALLEL) {
+        const batch = await Promise.all(
+          rows.slice(i, i + PARALLEL).map(async ({ path, old, next, deleted, untracked }) => {
+            const before = blobs.get(old) ?? 0
+            const after = deleted ? 0 : staged ? (blobs.get(next) ?? 0) : await current(path)
+            const bytes = deleted ? before : after
+            const item: TeamCopyFile = { path, bytes, kind: 'large', patch: null }
+            if (before + after > MAX_PATCH || budget <= 0) return { item }
+            const data = untracked
+              ? await git([...patch, '--no-index', '--', '/dev/null', path], true)
+              : await git([...patch, ...(staged ? [base, head] : [head]), '--', path])
+            if (!data.length) throw Error('Copy changed')
+            // Export one net change from the original commit when both sections touch a path.
+            const both = !staged && changed.has(path)
+            const net = both && !untracked ? await git([...patch, base, '--', path]) : null
+            return { item, data, net, both, inline: Math.max(before, after) <= INLINE }
+          }),
+        )
+        for (const { item, data, net, both, inline } of batch) {
+          if (staged) result.committed.push(item)
+          else result.pending.push(item)
+          if (!data || budget <= 0) {
+            result.limited = true
+            continue
+          }
           budget -= data.length
           if (budget < 0) result.limited = true
-          if (/^GIT binary patch$/m.test(data.toString())) kind = 'binary'
-          else if (data.length <= INLINE && Math.max(before, after) <= INLINE) {
+          if (/^GIT binary patch$/m.test(data.toString())) item.kind = 'binary'
+          else if (data.length <= INLINE && inline) {
             try {
-              text = new TextDecoder('utf-8', { fatal: true }).decode(data)
-              kind = 'text'
+              item.patch = new TextDecoder('utf-8', { fatal: true }).decode(data)
+              item.kind = 'text'
             } catch {
-              kind = 'binary'
+              item.kind = 'binary'
             }
           }
-          // The patch to apply starts at the original commit. A path touched in both parts
-          // needs one net diff, not two successive edits to the same file.
-          if (!staged && changed.has(path)) {
-            if (untracked) {
-              result.limited = true
-            } else {
-              const net = await git([...patch, base, '--', path])
-              if (net.length) byFile.set(path, net)
-              else byFile.delete(path)
-            }
-          } else if (byFile.has(path)) result.limited = true
-          else byFile.set(path, data)
+          if (net) {
+            if (net.length) byFile.set(item.path, net)
+            else byFile.delete(item.path)
+          } else if (both || byFile.has(item.path)) result.limited = true
+          else byFile.set(item.path, data)
         }
-        const item = { path, kind, bytes, patch: text }
-        if (staged) result.committed.push(item)
-        else result.pending.push(item)
       }
     }
     if (result.limited || [...byFile.values()].reduce((n, v) => n + v.length, 0) > MAX_PATCH)
