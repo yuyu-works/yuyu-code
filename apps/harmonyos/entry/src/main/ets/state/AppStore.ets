@@ -11930,9 +11930,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async revokeTerminalAccess(sessionId: string, terminalId: string): Promise<void> {
     const target = this.target(sessionId);
-    if (target !== undefined) {
-      await this.callSessionRequest(sessionId, target, target.client.wire.revokeTerminalAccess(target.id, terminalId), false);
-    }
+    if (target === undefined) throw new Error('Host is offline');
+    await this.sendSessionAnswer(sessionId, target, target.client.wire.revokeTerminalAccess(target.id, terminalId));
   }
 
   async submitProblemReport(sessionId: string, entryId: string, description: string, errorText?: string): Promise<string> {
