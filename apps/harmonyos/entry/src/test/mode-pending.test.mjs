@@ -2131,6 +2131,7 @@ function makeBotChatTestPage(opts = {}) {
     isHostConnected: () => true,
     checkPendingSend: () => {},
     botAppear: () => {},
+    botDisappear: () => {},
     pendingBotShareSave: () => undefined,
     botFirstDraft: () => undefined,
     waitingBotWorkItems: () => [],
@@ -2525,17 +2526,33 @@ test('BotChatPage displays Full access consistently when Bot chatLevel is full w
   assert.equal(page.pickedMode, '');
 
   // Verify pre-pick comparison #4 directly on a fresh blank chat:
+  // Re-tapping the already-checked inferred Full access is a no-op (no prompt, no manual pick,
+  // no draft override, and first send still omits mode/agentId).
   const check = makeBotChatTestPage({ lock: gate(), agentOptionsByHost });
   check.bots.set('h1/bot-a', { id: 'bot-a', name: 'FullBot', agentId: 'claude-code', chatLevel: 'full' });
   check.page.aboutToAppear();
-  await check.page.pickFirstMode(choices[3]); // already bypassPermissions -> no verification prompt
+  await check.page.pickFirstMode(choices[3]);
   assert.equal(check.lock.prompts, 0);
-  assert.equal(check.page.pickedMode, 'bypassPermissions');
-  await check.page.pickFirstMode(choices[0]); // downgrade to Ask
-  assert.equal(check.page.effectiveModeValue(), 'default');
-  await check.page.pickFirstMode(choices[3]); // upgrade back from Ask -> prompts verification
-  assert.equal(check.lock.prompts, 1);
-  assert.equal(check.page.pickedMode, 'default');
+  assert.equal(check.page.pickedMode, '');
+  assert.equal(check.page.pickedAgentId, '');
+  assert.equal(check.optionsByDraft.get('h1/bot-chat/bot-a/main'), undefined);
+  await check.page.sendFirstMessage('inferred full no-op');
+  assert.equal(check.sent.length, 1);
+  assert.equal(check.sent[0].start.mode, undefined);
+  assert.equal(check.sent[0].start.agentId, undefined);
+
+  // Downgrading to Ask binds the pick to the current agent; upgrading back to Full access prompts.
+  const downgrade = makeBotChatTestPage({ lock: gate(), agentOptionsByHost });
+  downgrade.bots.set('h1/bot-a', { id: 'bot-a', name: 'FullBot', agentId: 'claude-code', chatLevel: 'full' });
+  downgrade.page.aboutToAppear();
+  await downgrade.page.pickFirstMode(choices[0]);
+  assert.equal(downgrade.page.pickedAgentId, 'claude-code');
+  assert.equal(downgrade.page.pickedMode, 'default');
+  assert.equal(downgrade.page.effectiveModeValue(), 'default');
+  await downgrade.page.pickFirstMode(choices[3]);
+  assert.equal(downgrade.lock.prompts, 1);
+  assert.equal(downgrade.page.pickedMode, 'default');
+  assert.equal(downgrade.page.pickedAgentId, 'claude-code');
 });
 
 test('BotChatPage displays inherited agent startMode without writing it to start params, and respects pins and unresolved fallback', async () => {
@@ -2643,4 +2660,256 @@ test('BotChatPage displays inherited agent startMode without writing it to start
   await unknown.page.pickFirstMode(choices[3]);
   assert.equal(unknown.lock.prompts, 1);
   assert.equal(unknown.page.pickedMode, '');
+});
+
+
+test('BotChatPage binds manual mode and effort picks to the active agent across Bot default swaps and draft reopen', async () => {
+  const claudeChoices = [
+    { value: 'default', name: 'Ask' },
+    { value: 'acceptEdits', name: 'Accept edits' },
+    { value: 'auto', name: 'Auto' },
+    { value: 'bypassPermissions', name: 'Full access' },
+  ];
+  const kimiChoices = [
+    { value: 'default', name: 'Ask' },
+    { value: 'auto', name: 'Auto' },
+    { value: 'yolo', name: 'YOLO' },
+  ];
+  const codexChoices = [
+    { value: 'read-only', name: 'Read-only' },
+    { value: 'workspace-write', name: 'Workspace write' },
+    { value: 'agent', name: 'Agent' },
+    { value: 'agent-full-access', name: 'Full access' },
+  ];
+  const effortCfg = {
+    id: 'thought_level',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value: 'medium',
+    choices: [
+      { value: 'low', name: 'Low' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'high', name: 'High' },
+    ],
+  };
+  const agentOptionsByHost = {
+    h1: [
+      {
+        agentId: 'claude-code',
+        config: [
+          { id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: 'default', choices: claudeChoices },
+          effortCfg,
+        ],
+      },
+      {
+        agentId: 'kimi',
+        config: [
+          { id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: 'default', choices: kimiChoices },
+          effortCfg,
+        ],
+      },
+      {
+        agentId: 'codex',
+        config: [
+          { id: 'mode', name: 'Mode', category: 'mode', type: 'select', value: 'workspace-write', choices: codexChoices },
+          effortCfg,
+        ],
+      },
+    ],
+  };
+
+  // 1. Pick mode only on Claude Code ('auto', non-full), then computer swaps Bot default to Kimi
+  //    (where 'auto' would be Full access): page and first send stay bound to Claude Code + 'auto'
+  //    and do not borrow Kimi's model.
+  {
+    const { page, bots, optionsByDraft, sent, isFullAccessMode } = makeBotChatTestPage({ agentOptionsByHost });
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'SwapBot', agentId: 'claude-code', model: 'opus', effort: 'high' });
+    page.aboutToAppear();
+
+    await page.pickFirstMode(claudeChoices[2]); // 'auto'
+    assert.equal(page.pickedAgentId, 'claude-code');
+    assert.equal(page.pickedMode, 'auto');
+    assert.deepEqual(optionsByDraft.get('h1/bot-chat/bot-a/main'), {
+      agentId: 'claude-code',
+      model: '',
+      effort: '',
+      mode: 'auto',
+    });
+
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'SwapBot', agentId: 'kimi', model: 'k2', effort: 'low' });
+    page.onStoreChanged();
+    assert.equal(page.effectiveAgentId(), 'claude-code');
+    assert.equal(page.effectiveModel(), '');
+    assert.equal(page.effectiveModeValue(), 'auto');
+    assert.equal(isFullAccessMode(page.effectiveModeValue(), page.effectiveModeName(), page.effectiveAgentId()), false);
+
+    await page.sendFirstMessage('stay on claude');
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].start, {
+      agentId: 'claude-code',
+      model: undefined,
+      effort: undefined,
+      mode: 'auto',
+    });
+  }
+
+  // 2. Same sequence with draft text saved, page closed, Bot default swapped to Kimi, then reopened.
+  {
+    const bots = new Map([
+      ['h1/bot-a', { id: 'bot-a', name: 'SwapBot', agentId: 'claude-code', model: 'opus', effort: 'high' }],
+    ]);
+    const optionsByDraft = new Map();
+    const textsByDraft = new Map();
+
+    const first = makeBotChatTestPage({ bots, optionsByDraft, textsByDraft, agentOptionsByHost });
+    first.page.aboutToAppear();
+    await first.page.pickFirstMode(claudeChoices[2]); // 'auto'
+    first.page.setFirstDraft('keep draft with mode');
+    first.page.aboutToDisappear();
+
+    // Computer swaps Bot default to Kimi while page is closed.
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'SwapBot', agentId: 'kimi', model: 'k2', effort: 'low' });
+
+    const reopened = makeBotChatTestPage({ bots, optionsByDraft, textsByDraft, agentOptionsByHost });
+    reopened.page.aboutToAppear();
+    assert.equal(reopened.page.firstDraft, 'keep draft with mode');
+    assert.equal(reopened.page.pickedAgentId, 'claude-code');
+    assert.equal(reopened.page.pickedMode, 'auto');
+    assert.equal(reopened.page.effectiveAgentId(), 'claude-code');
+    assert.equal(reopened.page.effectiveModel(), '');
+    assert.equal(reopened.page.effectiveModeValue(), 'auto');
+    assert.equal(
+      reopened.isFullAccessMode(reopened.page.effectiveModeValue(), reopened.page.effectiveModeName(), reopened.page.effectiveAgentId()),
+      false,
+    );
+
+    await reopened.page.sendFirstMessage(reopened.page.firstDraft);
+    assert.equal(reopened.sent.length, 1);
+    assert.deepEqual(reopened.sent[0].start, {
+      agentId: 'claude-code',
+      model: undefined,
+      effort: undefined,
+      mode: 'auto',
+    });
+  }
+
+  // 3. Pick effort only binds the active agent too, while tapping the already-checked effort stays unpicked.
+  {
+    const { page, bots, optionsByDraft, sent } = makeBotChatTestPage({ agentOptionsByHost });
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'EffortBot', agentId: 'claude-code', model: 'opus', effort: 'high' });
+    page.aboutToAppear();
+
+    // Re-tapping already-selected default effort ('high') is a no-op.
+    page.firstEffortMenuItems().find((i) => i.key === 'eff-high').action();
+    assert.equal(page.pickedAgentId, '');
+    assert.equal(page.pickedEffort, '');
+    assert.equal(optionsByDraft.get('h1/bot-chat/bot-a/main'), undefined);
+
+    // Picking a different effort ('low') binds to 'claude-code'.
+    page.firstEffortMenuItems().find((i) => i.key === 'eff-low').action();
+    assert.equal(page.pickedAgentId, 'claude-code');
+    assert.equal(page.pickedEffort, 'low');
+
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'EffortBot', agentId: 'codex', model: 'gpt-5', effort: 'high' });
+    page.onStoreChanged();
+    assert.equal(page.effectiveAgentId(), 'claude-code');
+    assert.equal(page.effectiveEffort(), 'low');
+
+    await page.sendFirstMessage('effort bound to claude');
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].start, {
+      agentId: 'claude-code',
+      model: undefined,
+      effort: 'low',
+      mode: undefined,
+    });
+  }
+
+  // 4. Draft containing mode/effort without agentId discards mode & effort on restore while keeping text & tiles,
+  //    and send-time guard also omits mode/effort when pickedAgentId is empty.
+  {
+    const tile = { key: 'att-1', name: 'notes.txt', record: { id: 'r1' } };
+    const box = {
+      items: [tile], room: 3, ready: true,
+      records: () => box.items.map((t) => t.record),
+      take: () => box.items.splice(0),
+      releaseTiles: () => {},
+      putBack: (taken) => { box.items.push(...taken); },
+      confirm: async () => {},
+    };
+    const bots = new Map([
+      ['h1/bot-a', { id: 'bot-a', name: 'OrphanBot', agentId: 'kimi', model: 'k2', effort: 'medium' }],
+    ]);
+    const optionsByDraft = new Map([
+      ['h1/bot-chat/bot-a/main', { agentId: '', model: '', effort: 'high', mode: 'auto' }],
+    ]);
+    const textsByDraft = new Map([
+      ['h1/bot-chat/bot-a/main', 'keep my draft text'],
+    ]);
+    const { page, sent } = makeBotChatTestPage({
+      bots,
+      optionsByDraft,
+      textsByDraft,
+      agentOptionsByHost,
+      storeExtra: { openDraftBox: () => box },
+    });
+    page.aboutToAppear();
+
+    assert.equal(page.firstDraft, 'keep my draft text');
+    assert.deepEqual(page.firstTiles, [tile]);
+    assert.equal(page.pickedAgentId, '');
+    assert.equal(page.pickedMode, '');
+    assert.equal(page.pickedEffort, '');
+    assert.equal(page.effectiveModeValue(), 'default');
+
+    // Even if in-memory pickedMode/pickedEffort were set without pickedAgentId, send omits both.
+    page.pickedMode = 'auto';
+    page.pickedEffort = 'high';
+    assert.equal(page.effectiveModeValue(), 'default');
+    await page.sendFirstMessage(page.firstDraft);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].start, {
+      agentId: undefined,
+      model: undefined,
+      effort: undefined,
+      mode: undefined,
+    });
+  }
+
+  // 5. Nothing manually picked: Bot default swaps twice (claude-code -> codex -> kimi) with typing and
+  //    re-tapping inferred mode -> first send omits all four override fields.
+  {
+    const { page, bots, optionsByDraft, sent } = makeBotChatTestPage({ agentOptionsByHost });
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'FollowBot', agentId: 'claude-code', model: 'opus', effort: 'high' });
+    page.aboutToAppear();
+    page.setFirstDraft('follow twice');
+    await page.pickFirstMode(claudeChoices[0]); // inferred 'default' -> no-op
+    assert.equal(page.pickedAgentId, '');
+    assert.equal(page.pickedMode, '');
+
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'FollowBot', agentId: 'codex', model: 'gpt-5', effort: 'medium' });
+    page.onStoreChanged();
+    assert.equal(page.effectiveAgentId(), 'codex');
+
+    bots.set('h1/bot-a', { id: 'bot-a', name: 'FollowBot', agentId: 'kimi', model: 'k2', effort: 'low' });
+    page.onStoreChanged();
+    assert.equal(page.effectiveAgentId(), 'kimi');
+    assert.equal(page.effectiveModel(), 'k2');
+    assert.equal(page.effectiveEffort(), 'low');
+    assert.equal(page.pickedAgentId, '');
+    assert.equal(page.pickedModel, '');
+    assert.equal(page.pickedEffort, '');
+    assert.equal(page.pickedMode, '');
+    assert.equal(optionsByDraft.get('h1/bot-chat/bot-a/main'), undefined);
+
+    await page.sendFirstMessage('follow twice');
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0].start, {
+      agentId: undefined,
+      model: undefined,
+      effort: undefined,
+      mode: undefined,
+    });
+  }
 });

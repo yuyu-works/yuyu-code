@@ -365,10 +365,11 @@ export struct BotChatPage {
     const options = this.store.draftOptions(id);
     this.firstDraft = this.store.draftText(id);
     if (options !== undefined && hasDraftOptions(options)) {
-      this.pickedAgentId = options.agentId ?? '';
+      const agentId = options.agentId ?? '';
+      this.pickedAgentId = agentId;
       this.pickedModel = options.model ?? '';
-      this.pickedEffort = options.effort ?? '';
-      this.pickedMode = options.mode ?? '';
+      this.pickedEffort = agentId.length > 0 ? (options.effort ?? '') : '';
+      this.pickedMode = agentId.length > 0 ? (options.mode ?? '') : '';
     }
     const box = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged, (): void => this.leaveVoice?.());
     this.firstBox = box;
@@ -413,7 +414,13 @@ export struct BotChatPage {
   }
 
   private firstOptions(): DraftOptions {
-    return { agentId: this.pickedAgentId, model: this.pickedModel, effort: this.pickedEffort, mode: this.pickedMode };
+    const hasAgent = this.pickedAgentId.length > 0;
+    return {
+      agentId: this.pickedAgentId,
+      model: this.pickedModel,
+      effort: hasAgent ? this.pickedEffort : '',
+      mode: hasAgent ? this.pickedMode : '',
+    };
   }
 
   private keepFirstOptions(): void {
@@ -558,8 +565,7 @@ export struct BotChatPage {
   }
 
   private hasPickedOptions(): boolean {
-    return this.pickedAgentId.length > 0 || this.pickedModel.length > 0 ||
-      this.pickedEffort.length > 0 || this.pickedMode.length > 0;
+    return hasDraftOptions(this.firstOptions());
   }
 
   onDraftQuoteChanged(): void {
@@ -761,7 +767,7 @@ export struct BotChatPage {
   }
 
   private effectiveEffort(): string {
-    if (this.pickedEffort.length > 0) return this.pickedEffort;
+    if (this.pickedAgentId.length > 0 && this.pickedEffort.length > 0) return this.pickedEffort;
     const bot = this.liveBot();
     if (bot !== undefined && this.effectiveAgentId() === bot.agentId) {
       return bot.effort ?? '';
@@ -816,7 +822,7 @@ export struct BotChatPage {
       bot: this.liveBot(),
       chat: this.liveChat(),
       choices: cfg.choices,
-      explicitMode: this.pickedMode,
+      explicitMode: this.pickedAgentId.length > 0 ? this.pickedMode : '',
       agentStartMode: this.currentAgentOptions()?.startMode,
       fallbackValue: typeof cfg.value === 'string' ? cfg.value : '',
     });
@@ -991,11 +997,12 @@ export struct BotChatPage {
       this.sendError = this.modeFooterNote();
       return;
     }
+    const hasPickedAgent = this.pickedAgentId.length > 0;
     const start: BotChatStart = {
-      agentId: this.pickedAgentId.length > 0 ? this.pickedAgentId : undefined,
+      agentId: hasPickedAgent ? this.pickedAgentId : undefined,
       model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
-      effort: this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
-      mode: this.pickedMode.length > 0 ? this.pickedMode : undefined,
+      effort: hasPickedAgent && this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
+      mode: hasPickedAgent && this.pickedMode.length > 0 ? this.pickedMode : undefined,
     };
     const useMainRpc = (bot.chats === undefined || bot.chats.length === 0) && chatId === 'main';
 
@@ -1275,6 +1282,7 @@ export struct BotChatPage {
   private async pickFirstMode(choice: ConfigChoice): Promise<void> {
     if (this.isModeChoiceLocked(choice)) return;
     const current = this.effectiveModeValue();
+    if (choice.value === current) return;
     const agent = this.effectiveAgentId();
     if (picksFullAccess(this.modeConfig(), choice.value, current, agent)) {
       const draft = this.firstDraftId;
@@ -1282,6 +1290,7 @@ export struct BotChatPage {
         this.closed || this.firstDraftId !== draft || this.effectiveAgentId() !== agent ||
         this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
     }
+    this.pickedAgentId = agent;
     this.pickedMode = choice.value;
     this.keepFirstOptions();
   }
@@ -1315,6 +1324,11 @@ export struct BotChatPage {
       label: wordedText(choice.nameMessage, choice.name, this.lang()),
       selected: activeEffort === choice.value || (activeEffort.length === 0 && cfg.value === choice.value),
       action: (): void => {
+        const current = this.effectiveEffort();
+        const cfgValue = this.effortConfig()?.value;
+        const displayed = current.length > 0 ? current : (typeof cfgValue === 'string' ? cfgValue : '');
+        if (choice.value === displayed) return;
+        this.pickedAgentId = this.effectiveAgentId();
         this.pickedEffort = choice.value;
         this.keepFirstOptions();
       },
