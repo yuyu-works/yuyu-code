@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.app
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
+import com.anzhiyu.yuyucode.android.ui.board.formatSystemBlockHeader
 import org.junit.jupiter.api.Test
 
 /** English for a count of one (#610). */
@@ -76,9 +77,48 @@ class CountFormsTest {
     }
 
     @Test
+    fun `board, routine and block counts say zero, one and two`() {
+        assertEquals("0 need you", YuyuStrings.tf("%lld needs you", 0))
+        assertEquals("1 needs you", YuyuStrings.tf("%lld needs you", 1))
+        assertEquals("2 need you", YuyuStrings.tf("%lld needs you", 2))
+
+        assertEquals("0 requests need your OK", YuyuStrings.tf("^[%lld request](inflect: true) need your OK", 0))
+        assertEquals("1 request needs your OK", YuyuStrings.tf("^[%lld request](inflect: true) need your OK", 1))
+        assertEquals("2 requests need your OK", YuyuStrings.tf("^[%lld request](inflect: true) need your OK", 2))
+
+        assertEquals("Block 1 (0 chars)", formatSystemBlockHeader(1, 0))
+        assertEquals("Block 1 (1 char)", formatSystemBlockHeader(1, 1))
+        assertEquals("Block 2 (1 char)", formatSystemBlockHeader(2, 1))
+        assertEquals("Block 1 (2 chars)", formatSystemBlockHeader(1, 2))
+
+        YuyuStrings.currentLocale = "zh-CN"
+        assertEquals("0 个等你处理", YuyuStrings.tf("%lld needs you", 0))
+        assertEquals("1 个等你处理", YuyuStrings.tf("%lld needs you", 1))
+        assertEquals("2 个等你处理", YuyuStrings.tf("%lld needs you", 2))
+
+        assertEquals("有 0 件事等你点头", YuyuStrings.tf("^[%lld request](inflect: true) need your OK", 0))
+        assertEquals("有 1 件事等你点头", YuyuStrings.tf("^[%lld request](inflect: true) need your OK", 1))
+        assertEquals("有 2 件事等你点头", YuyuStrings.tf("^[%lld request](inflect: true) need your OK", 2))
+
+        assertEquals("片段 1（0 字符）", formatSystemBlockHeader(1, 0))
+        assertEquals("片段 1（1 字符）", formatSystemBlockHeader(1, 1))
+        assertEquals("片段 2（1 字符）", formatSystemBlockHeader(2, 1))
+        assertEquals("片段 1（2 字符）", formatSystemBlockHeader(1, 2))
+    }
+
+    @Test
     fun `every form reads as its own text for several`() {
         // These keys are singular, or bend the word themselves.
-        val singular = setOf("%lld Bot", "%lld Bot working", "%lld session", "%lld routine", "%lld workflow", "^[%lld running](inflect: true)")
+        val singular = setOf(
+            "%lld Bot",
+            "%lld Bot working",
+            "%lld session",
+            "%lld routine",
+            "%lld workflow",
+            "^[%lld running](inflect: true)",
+            "%lld needs you",
+            "^[%lld request](inflect: true) need your OK",
+        )
         val words = Regex("""\{([^{}|]*)\|([^{}|]*)\}""")
         COUNT_FORMS.filterKeys { it !in singular }.forEach { (key, form) ->
             assertEquals(YuyuStrings.t(key), words.replace(form) { it.groupValues[2] })

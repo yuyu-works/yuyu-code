@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.android.system.NotificationActionReceiver
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.PendingWidgetApprovalCache
 import com.anzhiyu.yuyucode.android.system.loadedPermissions
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
@@ -295,7 +296,7 @@ internal fun resolveWidgetLimitCard(
         fun toDetail(w: CardWindow): WidgetWindowDetailRow {
             val used = if (w.reached) 100 else w.percent.coerceIn(0, 100)
             return WidgetWindowDetailRow(
-                label = localizeWidgetWindowLabel(w.limit.widgetBriefLabel),
+                label = localizeWidgetWindowLabel(w.limit.widgetBriefLabel, w.limit.window),
                 usedPercent = used,
                 shownPercent = mode.shownPercent(used),
                 level = w.level,
@@ -492,14 +493,14 @@ private fun levelForPercent(usedPercent: Int): PlanLimitLevel = when {
     else -> PlanLimitLevel.OK
 }
 
-private fun localizeWidgetWindowLabel(raw: String): String {
-    if (!YuyuStrings.isChinese()) return raw
-    return when (raw) {
-        "5h" -> "5小时"
-        "7d" -> "7天"
-        "30d" -> "30天"
-        "1y" -> "1年"
-        else -> YuyuStrings.t(raw)
+private fun localizeWidgetWindowLabel(raw: String, window: String = ""): String = when (raw) {
+    "5h" -> if (YuyuStrings.isChinese()) "5小时" else "5h"
+    "7d" -> if (YuyuStrings.isChinese()) "7天" else "7d"
+    "30d" -> if (YuyuStrings.isChinese()) "30天" else "30d"
+    "1y" -> if (YuyuStrings.isChinese()) "1年" else "1y"
+    else -> {
+        val localized = localizedPlanLimitLabel(raw, window)
+        if (localized == raw && YuyuStrings.isChinese()) YuyuStrings.t(raw) else localized
     }
 }
 
