@@ -434,6 +434,8 @@ data class SessionUiState(
     val puttingBack: Boolean = false,
     /** True while `sessions.retry` is in flight, preventing duplicate retry requests. */
     val retryingTurn: Boolean = false,
+    /** True while `sessions.retry { startOver: true }` is in flight. */
+    val startingOverTurn: Boolean = false,
     /** Turns that ended though the agent returned nothing, by their `turn_end` entry. */
     val emptyReplies: Map<String, EmptyReply> = thread?.emptyReplies().orEmpty(),
     /** The latest press of Retry under one of [emptyReplies]. */
@@ -2909,6 +2911,30 @@ class SessionModel(
                 host.reportActionError(e.message)
             } finally {
                 _state.update { it.copy(retryingTurn = false) }
+            }
+        }
+    }
+
+    /** Continues a failed session in a new agent conversation carrying the saved history. */
+    fun startOver() {
+        if (!host.isOnline) {
+            host.reportActionError(YuyuStrings.t("Host is offline"))
+            return
+        }
+        val cur = _state.value
+        if (cur.retryingTurn || cur.resumingTurn) return
+        _state.update { it.copy(retryingTurn = true, startingOverTurn = true) }
+        scope.launch {
+            try {
+                if (!host.client.retry(ref.sessionId, startOver = true)) {
+                    reloadSnapshot()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                host.reportActionError(e.message)
+            } finally {
+                _state.update { it.copy(retryingTurn = false, startingOverTurn = false) }
             }
         }
     }

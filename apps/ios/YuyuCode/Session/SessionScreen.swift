@@ -802,6 +802,8 @@ struct SessionScreen: View {
               }
               BotWorkRetryActions(model: model, failure: .startup).padding(.top, 11)
             }
+          } else if session.status == .failed {
+            SessionStartFailureCard(model: model, session: session, summary: summary)
           }
         }
         .listRowInsets(rowInsets)

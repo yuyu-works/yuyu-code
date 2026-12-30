@@ -236,3 +236,4 @@ export * from './model/NewBotFormModel';
 export * from './model/GenUiStateDraft';
 export * from './model/ShareDraftPolicy';
 export * from './model/SessionBlobCache';
+export * from './model/SessionStartFailure';

@@ -190,6 +190,13 @@ public struct ComputerUse: Codable, Hashable, Sendable {
 public struct SessionError: Codable, Hashable, Sendable {
   public var message: String
   public var detail: String?
+  public var canStartOver: Bool?
+
+  public init(message: String, detail: String? = nil, canStartOver: Bool? = nil) {
+    self.message = message
+    self.detail = detail
+    self.canStartOver = canStartOver
+  }
 }
 
 public struct QueuedPrompt: Codable, Hashable, Sendable, Identifiable {

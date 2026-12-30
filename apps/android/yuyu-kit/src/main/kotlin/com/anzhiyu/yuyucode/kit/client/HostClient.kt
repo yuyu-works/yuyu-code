@@ -425,22 +425,27 @@ class HostClient(
         sessionId: String,
         switchAgent: RetrySwitchAgent? = null,
         failure: RetryTarget? = null,
+        startOver: Boolean = false,
     ): Boolean {
         val result = request("sessions.retry", buildJsonObject {
             put("sessionId", sessionId)
-            if (failure != null) {
-                put("failure", buildJsonObject {
-                    put("noticeId", failure.noticeId)
-                    put("turnId", failure.turnId)
-                })
-            }
-            if (switchAgent != null) {
-                put("switchAgent", buildJsonObject {
-                    put("agentId", switchAgent.agentId)
-                    put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
-                    if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
-                    if (switchAgent.summarize) put("summarize", true)
-                })
+            if (startOver) {
+                put("startOver", true)
+            } else {
+                if (failure != null) {
+                    put("failure", buildJsonObject {
+                        put("noticeId", failure.noticeId)
+                        put("turnId", failure.turnId)
+                    })
+                }
+                if (switchAgent != null) {
+                    put("switchAgent", buildJsonObject {
+                        put("agentId", switchAgent.agentId)
+                        put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
+                        if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
+                        if (switchAgent.summarize) put("summarize", true)
+                    })
+                }
             }
         })
         return result != JsonPrimitive("skipped")

@@ -115,6 +115,27 @@ export function botWorkStartFailedTitleText(language: string, authRequired: bool
   return isZh(language) ? '失败' : 'Failed';
 }
 
+export function sessionStoppedTitleText(language: string, agentName: string): string {
+  return isZh(language) ? `${agentName} 已停止` : `${agentName} stopped`;
+}
+
+export function sessionCouldNotContinueText(language: string, agentName: string): string {
+  return isZh(language)
+    ? `${agentName} 无法继续此会话。`
+    : `${agentName} could not continue this session.`;
+}
+
+export function sessionContinueNewConversationText(language: string): string {
+  return isZh(language) ? '用新对话继续' : 'Continue in a new conversation';
+}
+
+export function sessionErrorDetailsText(language: string, expanded: boolean): string {
+  if (expanded) {
+    return isZh(language) ? '收起详情' : 'Hide details';
+  }
+  return isZh(language) ? '详情' : 'Details';
+}
+
 /**
  * What RateLimitCard's buttons do and when: "Retry with" runs the stopped turn now, a switched agent
  * waits for the next message. The desktop's words (`session.limitReached`) with the moment added.

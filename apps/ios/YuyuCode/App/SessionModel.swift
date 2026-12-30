@@ -2895,6 +2895,7 @@ final class SessionModel {
 
   private var retryState = SessionRetryState()
   var retrying: Bool { retryState.retrying }
+  private(set) var startingOver = false
 
   var retryNotice: NoticeEntry? {
     thread?.retryableNotice(allowLatePlan: summary?.supportsTargetedRetry == true)
@@ -2915,6 +2916,19 @@ final class SessionModel {
       } else {
         accepted = try await self.host.client.retry(self.id, failure: failure)
       }
+      if !accepted { self.resync() }
+    }
+  }
+
+  func startOver() {
+    guard origin != .botWork, retryState.begin() else { return }
+    startingOver = true
+    run {
+      defer {
+        self.startingOver = false
+        self.retryState.finish()
+      }
+      let accepted = try await self.host.client.retry(self.id, startOver: true)
       if !accepted { self.resync() }
     }
   }

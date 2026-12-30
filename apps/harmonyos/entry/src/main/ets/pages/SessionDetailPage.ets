@@ -27,6 +27,8 @@ import type {
   NoticeCardActions,
   ModelWords,
   RetryTarget,
+  SessionError,
+  SessionStartFailureState,
   OpenRequest,
   BotRequest,
   OutlineEntry,
@@ -80,6 +82,7 @@ import {
   isBotWorkHostRestrictedRequest,
   isRetryBlockedByLegacyPausedQueue,
   isWorktreeGone,
+  isWorktreeUnreadable,
   mediaBlobSourceKey,
   mediaCarriedSourceKey,
   mediaDisplayName,
@@ -89,6 +92,9 @@ import {
   rawSessionIdOf,
   resolveBackupRetryExecution,
   resolveBotWorkFailure,
+  resolveSessionStartFailure,
+  sessionStartFailureDetail,
+  sessionStartFailureShowStartOver,
   resolveNoticeCardActionsMap,
   resolvePlainRetryExecution,
   resolveSwitchAgentExecution,
@@ -133,6 +139,8 @@ import type { LiveAgent, LiveAgentStatus } from '../state/LiveSessions';
 import type { AgentStartOptions } from '../state/BotProtocol';
 import {
   botWorkStartFailedTitleText,
+  sessionCouldNotContinueText,
+  sessionStoppedTitleText,
   legacyPausedQueueRetryBlockedText,
   noticeContinuePromptText,
   noticeRetryWithBackupText,
@@ -380,6 +388,7 @@ export struct SessionDetailPage {
   private switchFailure?: RetryTarget;
   private menuFailure?: RetryTarget;
   @State noticeActionBusy: boolean = false;
+  @State private startOverBusy: boolean = false;
   @State private pendingRev: number = 0;
   @State threadRefTarget: ThreadRefTarget | null = null;
   private threadRefs: ThreadRefDirectory = new ThreadRefDirectory();
@@ -654,6 +663,7 @@ export struct SessionDetailPage {
     this.continueCancelledLocally = false;
     this.switchAgentSource = 'limit_card';
     this.noticeActionBusy = false;
+    this.startOverBusy = false;
     this.pending.reset();
     this.focusedFieldId = '';
     this.fieldScrolledAway = false;
@@ -1520,6 +1530,65 @@ export struct SessionDetailPage {
       showCopyDetails: true,
       allowAgentSwitch: true,
     };
+  }
+
+  private sessionStartFailure(): SessionStartFailureState {
+    const summary = this.store.activeSummary;
+    const thread = this.store.activeThread;
+    const hostId = this.resolvedHostId();
+    const agentId = this.resolvedAgentId();
+    const allAgents = this.store.allAgentsByHost[hostId];
+    const foundAgent = allAgents?.find((a: LiveAgentStatus): boolean => a.id === agentId);
+    const agentRemoved = foundAgent !== undefined ? foundAgent.registered === false : allAgents !== undefined;
+    const error: SessionError | undefined = thread.sessionError ?? (thread.error ? { message: thread.error } : undefined);
+    return resolveSessionStartFailure({
+      status: thread.status ?? summary?.status,
+      origin: thread.origin ?? summary?.origin,
+      isBotWork: this.isBotWorkSession(),
+      error,
+      isOnline: this.store.isLive(this.sessionId),
+      isArchived: summary?.archivedAt !== undefined,
+      worktreeUnreadable: isWorktreeUnreadable(summary?.worktree),
+      agentRemoved,
+    });
+  }
+
+  private sessionStartFailureEntry(failure: SessionStartFailureState): ThreadEntry {
+    const agentName = this.resolvedAgentName();
+    const title = sessionStoppedTitleText(this.strings.language, agentName);
+    const desc = failure.kind === 'failed' && !failure.usesFallbackMessage
+      ? failure.message
+      : sessionCouldNotContinueText(this.strings.language, agentName);
+    return {
+      id: `session-start-failed-${this.sessionId}`,
+      kind: 'notice',
+      createdAt: Date.now(),
+      severity: 'error',
+      noticeTitle: title,
+      noticeDescription: desc,
+      text: `${title}\n${desc}`,
+    };
+  }
+
+  private sessionStartFailureActions(failure: SessionStartFailureState): NoticeCardActions {
+    return {
+      primaryAction: failure.kind === 'failed' && failure.showRetry ? 'retry' : null,
+      showUsageAction: false,
+      showCopyDetails: false,
+      allowAgentSwitch: false,
+    };
+  }
+
+  private async handleStartOverNotice(): Promise<void> {
+    if (this.noticeActionBusy || this.startOverBusy) return;
+    this.noticeActionBusy = true;
+    this.startOverBusy = true;
+    try {
+      await this.store.retrySessionTurn(this.sessionId, undefined, undefined, true);
+    } finally {
+      this.startOverBusy = false;
+      this.noticeActionBusy = false;
+    }
   }
 
   private currentFailure(): RetryTarget | undefined {
@@ -3512,7 +3581,22 @@ export struct SessionDetailPage {
                   onSwitchAgent: (): void => this.openSwitchAgentPicker('startup_card'),
                   onRetryWithBackup: (): void => { void this.handleRetryWithBackup(); },
                 });
-              } else if (this.store.activeThread.error) {
+              } else if ((this.store.activeThread.status ?? this.store.activeSummary?.status) === 'failed' &&
+                this.sessionStartFailure().kind === 'failed') {
+                NoticeCard({
+                  entry: this.sessionStartFailureEntry(this.sessionStartFailure()),
+                  actions: this.sessionStartFailureActions(this.sessionStartFailure()),
+                  actionBusy: this.noticeActionBusy,
+                  detailText: sessionStartFailureDetail(this.sessionStartFailure()),
+                  showStartOver: sessionStartFailureShowStartOver(this.sessionStartFailure()),
+                  startOverBusy: this.startOverBusy,
+                  palette: this.palette,
+                  lang: this.strings.language,
+                  textSizeIndex: this.store.textSizeIndex,
+                  onRetry: (): void => { void this.handleRetryNotice(); },
+                  onStartOver: (): void => { void this.handleStartOverNotice(); },
+                });
+              } else if (this.store.activeThread.error && this.store.activeThread.status !== 'auth_required') {
                 Text(this.store.activeThread.error).fontColor(this.palette.danger).fontSize(scaledFont(14, this.store.textSizeIndex))
                   .width('100%');
               }

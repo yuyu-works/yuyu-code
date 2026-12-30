@@ -3350,6 +3350,11 @@ internal fun NoticeCard(
     entry: NoticeEntry,
     actions: NoticeCardActions = NoticeCardActions(),
     actionBusy: Boolean = false,
+    retryBusy: Boolean = actionBusy,
+    detailText: String? = null,
+    showStartOver: Boolean = false,
+    startOverBusy: Boolean = false,
+    onStartOver: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     onResume: () -> Unit = {},
     onOpenUsage: (() -> Unit)? = null,
@@ -3383,6 +3388,8 @@ internal fun NoticeCard(
             onLinkClick = onLinkClick,
         )
     }
+    var detailExpanded by remember(entry.id) { mutableStateOf(false) }
+    val trimmedDetail = detailText?.trim()?.takeIf { it.isNotEmpty() }
     var copied by remember(entry.id) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -3423,7 +3430,44 @@ internal fun NoticeCard(
                         }
                     }
                 }
-                if (actions.hasAnyAction) {
+                if (trimmedDetail != null) {
+                    Row(
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { detailExpanded = !detailExpanded }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = if (detailExpanded) YuyuStrings.t("Hide details") else YuyuStrings.t("Details"),
+                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink2,
+                        )
+                        YuyuIconView(
+                            icon = if (detailExpanded) YuyuIcon.ChevronUp else YuyuIcon.ChevronDown,
+                            size = 13.dp,
+                            tint = colors.ink2,
+                        )
+                    }
+                    if (detailExpanded) {
+                        SelectionContainer {
+                            Text(
+                                text = trimmedDetail,
+                                style = YuyuType.mono.copy(fontSize = 12.sp),
+                                color = colors.ink2,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.card.copy(alpha = 0.65f))
+                                    .border(0.5.dp, colors.line, RoundedCornerShape(8.dp))
+                                    .padding(10.dp),
+                            )
+                        }
+                    }
+                }
+                if (actions.hasAnyAction || (showStartOver && onStartOver != null)) {
                     Spacer(Modifier.height(4.dp))
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3432,12 +3476,12 @@ internal fun NoticeCard(
                         when (actions.primaryAction) {
                             NoticePrimaryAction.RETRY -> {
                                 YuyuButton(
-                                    text = if (actionBusy) YuyuStrings.t("Retrying…") else YuyuStrings.t("Retry"),
+                                    text = if (retryBusy) YuyuStrings.t("Retrying…") else YuyuStrings.t("Retry"),
                                     onClick = onRetry,
                                     style = YuyuButtonStyle.Subtle,
                                     icon = YuyuIcon.Refresh,
                                     compact = true,
-                                    loading = actionBusy,
+                                    loading = retryBusy,
                                     enabled = !actionBusy,
                                 )
                             }
@@ -3474,6 +3518,16 @@ internal fun NoticeCard(
                                     enabled = !actionBusy,
                                 )
                             }
+                        }
+                        if (showStartOver && onStartOver != null) {
+                            YuyuButton(
+                                text = YuyuStrings.t("Continue in a new conversation"),
+                                onClick = onStartOver,
+                                style = YuyuButtonStyle.Subtle,
+                                compact = true,
+                                loading = startOverBusy,
+                                enabled = !actionBusy,
+                            )
                         }
                         if (actions.showUsageAction && onOpenUsage != null) {
                             YuyuButton(
