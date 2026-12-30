@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -397,7 +399,7 @@ internal fun parsePhoneReleaseNotes(rawJson: String): List<PhoneReleaseNote> {
         }.orEmpty()
         if (en.isEmpty() || zh.isEmpty()) return@mapNotNull null
         PhoneReleaseNote(version = version, date = date, en = en, zh = zh)
-    }
+    }.distinctBy { it.version }
 }
 
 internal fun formatReleaseNoteDate(isoDate: String, isChinese: Boolean): String {
@@ -428,6 +430,7 @@ private object PhoneReleaseNotes {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WhatsNewSettingsSubScreen(
     app: AppModel,
@@ -457,9 +460,21 @@ internal fun WhatsNewSettingsSubScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             items(releases, key = { "whatsnew_${it.version}" }) { release ->
-                SettingsGroupSection(
-                    header = "v${release.version}",
-                    headerTrailing = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, bottom = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "v${release.version}",
+                            style = YuyuType.section,
+                            color = colors.ink3,
+                            modifier = Modifier.padding(end = 8.dp),
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -473,27 +488,31 @@ internal fun WhatsNewSettingsSubScreen(
                                 color = colors.ink3,
                             )
                         }
-                    },
-                    contentPadding = PaddingValues(14.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        release.items(isChinese).forEach { note ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = "•",
-                                    style = YuyuType.facts.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
-                                    color = colors.ink3,
-                                )
-                                Text(
-                                    text = note,
-                                    style = YuyuType.facts.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
-                                    color = colors.ink2,
-                                    modifier = Modifier.weight(1f),
-                                )
+                    }
+                    YuyuCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 15.dp,
+                        padding = PaddingValues(14.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            release.items(isChinese).forEach { note ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "•",
+                                        style = YuyuType.facts.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                                        color = colors.ink3,
+                                    )
+                                    Text(
+                                        text = note,
+                                        style = YuyuType.facts.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                                        color = colors.ink2,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }

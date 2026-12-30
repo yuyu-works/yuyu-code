@@ -8,7 +8,7 @@
 // --release is meant to be run manually before cutting a release; it is intentionally not wired
 // into any release workflow.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -228,7 +228,7 @@ export function runPhoneReleaseNotes(argv, root = REPO_ROOT) {
     [HARMONY_OUT_REL, renderHarmonyTs(source)],
   ]
 
-  if (check) {
+  if (check || release !== null) {
     const drift = []
     for (const [rel, expected] of outputs) {
       const fullPath = resolve(root, rel)
@@ -241,14 +241,10 @@ export function runPhoneReleaseNotes(argv, root = REPO_ROOT) {
     if (drift.length > 0) return { ok: false, errors: drift }
     return {
       ok: true,
-      message: `android (${source.android.length}) and harmonyos (${source.harmonyos.length}) release notes match`,
-    }
-  }
-
-  if (release !== null) {
-    return {
-      ok: true,
-      message: `release notes ready for ${release}`,
+      message:
+        release !== null
+          ? `release notes ready for ${release}`
+          : `android (${source.android.length}) and harmonyos (${source.harmonyos.length}) release notes match`,
     }
   }
 
@@ -263,7 +259,15 @@ export function runPhoneReleaseNotes(argv, root = REPO_ROOT) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function resolveEntryPath(filePath) {
+  try {
+    return realpathSync(filePath)
+  } catch {
+    return resolve(filePath)
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolveEntryPath(process.argv[1])).href) {
   let result
   try {
     result = runPhoneReleaseNotes(process.argv.slice(2))

@@ -2977,7 +2977,7 @@ export struct SettingsPage {
             }
             .width('100%')
             .alignItems(VerticalAlign.Top);
-          }, (bullet: string) => `${release.version}:${this.strings.language}:${bullet}`);
+          }, (_bullet: string, index: number) => `${release.version}:${this.strings.language}:${index}`);
         }
         .width('100%');
       }

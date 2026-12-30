@@ -184,6 +184,11 @@ class AndroidI18nMappingsAndSyncTest {
 
         assertTrue(parsePhoneReleaseNotes("not valid json").isEmpty())
         assertTrue(parsePhoneReleaseNotes("{}").isEmpty())
+        val deduped = parsePhoneReleaseNotes(
+            """[{"version":"0.2.18","date":"2026-12-31","en":["First"],"zh":["第一条"]},{"version":"0.2.18","date":"2026-12-30","en":["Duplicate"],"zh":["重复"]}]""",
+        )
+        assertEquals(1, deduped.size)
+        assertEquals(listOf("First"), deduped.single().en)
     }
 
     // ---- A-17: System locale change detection ----

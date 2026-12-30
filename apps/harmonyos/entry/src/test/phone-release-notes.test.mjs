@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -15,9 +15,9 @@ import {
   renderHarmonyTs,
   runPhoneReleaseNotes,
   validateReleaseNotes,
-} from './phone-release-notes.mjs'
+} from '../../../../../tools/yuyu/phone-release-notes.mjs'
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..')
 const SCRIPT_PATH = resolve(REPO_ROOT, 'tools/yuyu/phone-release-notes.mjs')
 
 function sampleSource() {
@@ -153,7 +153,21 @@ test('--release passes when both platforms start with the requested version and 
 
   const dir = makeTempRepo(sampleSource())
   t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  // --release must fail when generated outputs are missing or stale.
+  const missingOutputs = runPhoneReleaseNotes(['--release', '0.2.18'], dir)
+  assert.equal(missingOutputs.ok, false)
+  assert.ok(missingOutputs.errors.some((line) => line.includes(ANDROID_OUT_REL)))
+  assert.ok(missingOutputs.errors.some((line) => line.includes(HARMONY_OUT_REL)))
+
+  assert.equal(runPhoneReleaseNotes([], dir).ok, true)
   assert.equal(runPhoneReleaseNotes(['--release', '0.2.18'], dir).ok, true)
+
+  writeFileSync(join(dir, HARMONY_OUT_REL), '// stale\n', 'utf8')
+  const staleOutput = runPhoneReleaseNotes(['--release', '0.2.18'], dir)
+  assert.equal(staleOutput.ok, false)
+  assert.ok(staleOutput.errors.some((line) => line.includes(HARMONY_OUT_REL)))
+
   const fail = runPhoneReleaseNotes(['--release', '0.2.19'], dir)
   assert.equal(fail.ok, false)
   assert.ok(fail.errors.some((line) => line.includes('0.2.19')))
@@ -171,6 +185,20 @@ test('--release passes when both platforms start with the requested version and 
   })
   assert.equal(failCli.status, 1)
   assert.match(failCli.stderr, /9\.9\.9/)
+
+  // CLI invoked through a symlinked path must still execute instead of exiting 0 silently.
+  const linkDir = mkdtempSync(join(tmpdir(), 'phone-release-notes-link-'))
+  t.after(() => rmSync(linkDir, { recursive: true, force: true }))
+  const linkScript = join(linkDir, 'phone-release-notes.mjs')
+  symlinkSync(SCRIPT_PATH, linkScript)
+  const symlinkFail = spawnSync(process.execPath, [linkScript, '--release', '9.9.9'], {
+    encoding: 'utf8',
+  })
+  assert.equal(symlinkFail.status, 1)
+  assert.match(symlinkFail.stderr, /9\.9\.9/)
+  const symlinkOk = spawnSync(process.execPath, [linkScript, '--check'], { encoding: 'utf8' })
+  assert.equal(symlinkOk.status, 0, symlinkOk.stderr)
+  assert.match(symlinkOk.stdout, /release notes match/)
 })
 
 test('renderers produce expected Android JSON and HarmonyOS TypeScript headers', () => {
