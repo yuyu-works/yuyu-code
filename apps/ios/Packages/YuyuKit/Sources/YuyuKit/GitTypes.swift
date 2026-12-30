@@ -270,6 +270,56 @@ public struct ChangedFile: Codable, Hashable, Sendable, Identifiable {
   public func acceptsDiff(from generation: UInt64, current: UInt64, files: [ChangedFile]) -> Bool {
     generation == current && files.contains(self)
   }
+
+  /// Also distinguishes retries of the same file within one generation so a late response cannot
+  /// overwrite a newer read.
+  public func acceptsDiff(
+    from generation: UInt64,
+    current: UInt64,
+    attempt: UInt64,
+    currentAttempt: UInt64?,
+    files: [ChangedFile]
+  ) -> Bool {
+    attempt == currentAttempt && acceptsDiff(from: generation, current: current, files: files)
+  }
+}
+
+/// Coarse load state of a commit file list or single-file diff, used to decide whether opening
+/// or reconnecting should start a new read.
+public enum DiffLoadState: Equatable, Sendable {
+  case idle
+  case loading
+  case ready
+  case terminal
+  case failed
+
+  /// Whether opening or stepping back to a file should start reading its diff.
+  public var shouldLoadOnOpen: Bool {
+    switch self {
+    case .idle, .failed: true
+    case .loading, .ready, .terminal: false
+    }
+  }
+
+  /// Whether reconnecting to the host should retry a failed file read without reloading ready ones.
+  public func shouldRetryOnConnect(connected: Bool) -> Bool {
+    connected && self == .failed
+  }
+
+  /// Whether a commit-list task keyed by connection state should read now (initial idle read, or
+  /// retry after failure once connected).
+  public func shouldLoadCommit(connected: Bool) -> Bool {
+    switch self {
+    case .idle: true
+    case .failed: connected
+    case .loading, .ready, .terminal: false
+    }
+  }
+
+  /// Whether a commit-list response from `attempt` may still update state.
+  public static func acceptsCommit(attempt: UInt64, currentAttempt: UInt64, loaded: Bool) -> Bool {
+    attempt == currentAttempt && !loaded
+  }
 }
 
 /// Identifies the visible diff even when a refresh keeps the same path.

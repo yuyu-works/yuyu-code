@@ -146,6 +146,10 @@ final class DiffSet {
   private(set) var generation: UInt64 = 0
   private(set) var files: [ChangedFile] = []
   private(set) var diffs: [String: Diff] = [:]
+  private var nextAttempt: UInt64 = 0
+  private var attempts: [String: UInt64] = [:]
+  private var commitAttempt: UInt64 = 0
+  private(set) var loadingCommit = false
   /// The hidden lines shown again, by file: a hunk's index for the lines above it, or the number
   /// of hunks for those below the last.
   var revealed: [String: Set<Int>] = [:]
@@ -158,39 +162,88 @@ final class DiffSet {
     self.commit = commit
   }
 
+  var commitLoadState: DiffLoadState {
+    if loaded { return .ready }
+    if loadingCommit { return .loading }
+    if failure != nil { return .failed }
+    return .idle
+  }
+
+  func loadState(for path: String) -> DiffLoadState {
+    switch diffs[path] {
+    case nil: .idle
+    case .loading: .loading
+    case .ready: .ready
+    case .binary, .tooLarge: .terminal
+    case .failed: .failed
+    }
+  }
+
   func replace(_ files: [ChangedFile]) {
     generation &+= 1
     self.files = files
     diffs = [:]
+    attempts = [:]
     revealed = [:]
     loaded = true
   }
 
-  /// Reads a commit's files.
-  func loadCommit() async {
+  /// Reads a commit's files; safe to call again after a failure or reconnect.
+  func loadCommit(force: Bool = false) async {
     guard let commit, !loaded else { return }
+    guard force || commitLoadState.shouldLoadOnOpen else { return }
+    commitAttempt &+= 1
+    let attempt = commitAttempt
+    loadingCommit = true
+    failure = nil
+    defer {
+      if attempt == commitAttempt { loadingCommit = false }
+    }
     do {
-      replace(try await host.client.gitCommit(projectPath, oid: commit.oid).files)
+      let files = try await host.client.gitCommit(projectPath, oid: commit.oid).files
+      guard DiffLoadState.acceptsCommit(attempt: attempt, currentAttempt: commitAttempt, loaded: loaded) else {
+        return
+      }
+      replace(files)
       failure = nil
     } catch {
+      guard DiffLoadState.acceptsCommit(attempt: attempt, currentAttempt: commitAttempt, loaded: loaded) else {
+        return
+      }
       if let words = host.words(for: error) { failure = words }
     }
   }
 
   /// Reserve the path before scheduling so navigation and prefetch share one read.
+  /// Retries `.failed` entries when opened again or retried explicitly.
   @discardableResult
-  func open(_ file: ChangedFile) -> Task<Void, Never>? {
-    guard diffs[file.path] == nil, files.contains(file) else { return nil }
+  func open(_ file: ChangedFile, force: Bool = false) -> Task<Void, Never>? {
+    guard files.contains(file) else { return nil }
+    guard force || loadState(for: file.path).shouldLoadOnOpen else { return nil }
+    nextAttempt &+= 1
+    let attempt = nextAttempt
+    attempts[file.path] = attempt
     diffs[file.path] = .loading
-    return Task { [generation] in await load(file, generation: generation) }
+    return Task { [generation] in await load(file, generation: generation, attempt: attempt) }
   }
 
-  private func load(_ file: ChangedFile, generation started: UInt64) async {
-    guard started == generation else { return }
+  /// Retries a failed file diff once the host reconnects, leaving ready or loading files untouched.
+  @discardableResult
+  func retryOnConnect(_ file: ChangedFile) -> Task<Void, Never>? {
+    guard loadState(for: file.path).shouldRetryOnConnect(connected: host.state.isConnected) else { return nil }
+    return open(file)
+  }
+
+  private func load(_ file: ChangedFile, generation started: UInt64, attempt: UInt64) async {
+    guard file.acceptsDiff(
+      from: started, current: generation, attempt: attempt, currentAttempt: attempts[file.path], files: files
+    ) else { return }
     let result: Diff?
     do {
       let diff = try await host.client.fileDiff(projectPath, path: file.path, oldPath: file.oldPath, ref: commit?.oid)
-      guard started == generation else { return }
+      guard file.acceptsDiff(
+        from: started, current: generation, attempt: attempt, currentAttempt: attempts[file.path], files: files
+      ) else { return }
       // Parsing bounded unified patches, diffing full files, and syntax coloring all run off the main thread.
       result = await Task.detached(priority: .userInitiated) { () -> Diff in
         switch diff.resolvePreview() {
@@ -208,7 +261,9 @@ final class DiffSet {
       // Given up as the page went: read again when it is opened next.
       result = host.words(for: error).map(Diff.failed)
     }
-    guard file.acceptsDiff(from: started, current: generation, files: files) else { return }
+    guard file.acceptsDiff(
+      from: started, current: generation, attempt: attempt, currentAttempt: attempts[file.path], files: files
+    ) else { return }
     diffs[file.path] = result
   }
 
