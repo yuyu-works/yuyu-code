@@ -5,6 +5,7 @@
     "date": "2026-12-31",
     "en": [
       "The activity map in Usage colors every day, with a thin line around the range you picked",
+      "The rings on the Plan quota card now match the list below, and so does the reset time",
       "Dictated words stay in their conversation when you switch, close the page or lose the connection",
       "Form cards in replies keep what you type, even if you leave right away or go offline",
       "“Update all” in the Marketplace says how many were updated, wait for you or failed",
@@ -15,6 +16,7 @@
     ],
     "zh": [
       "用量热力图每一天都按用量上色，选中的范围描一圈细线",
+      "用量页顶部的圆圈和下面列表说的是同一组额度，重置时间也对上了",
       "语音输入时切换对话、关掉页面或断线，认出来的字会留在原来的对话里",
       "回复里的表单卡边填边存，马上离开或断线都不会丢字",
       "市场里点「全部更新」，会说清几项已更新、几项等你确认、几项没成",
