@@ -28,6 +28,7 @@ import {
   type ReplyPathCheck,
 } from '@shared/reply-file-link'
 import { botWorkspaceHost, errorCode, errorMessage, host } from '@renderer/lib/host'
+import { hostSupportsGit, gitOlderHostReason } from '@renderer/features/git/sync'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
@@ -2801,9 +2802,12 @@ async function readDiff(projectPath: string, target: DiffTarget): Promise<void> 
   }
   try {
     const { path, oldPath, ref, baseRef, repoPath, toWorkingTree } = target
+    const targetRepo = repoPath ?? projectPath
+    if ((baseRef || toWorkingTree) && !hostSupportsGit(targetRepo))
+      return settle({ result: null, error: gitOlderHostReason(targetRepo) })
     settle({
       result: await host('git.fileDiff', {
-        projectPath: repoPath ?? projectPath,
+        projectPath: targetRepo,
         path,
         oldPath,
         ref,

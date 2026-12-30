@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { HostEvent } from '@shared/agent-host'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, toPortRequestError } from '@shared/port-rpc'
 import {
   botRoutineRunSessionPath,
   botRoutineWorkspaces,
@@ -62,7 +62,9 @@ import {
 } from './host'
 import { onHost } from './host-paths'
 import { launchTarget } from '@renderer/app/restore'
-import { applyLanguage, currentLocale } from './i18n'
+import { applyLanguage, currentLocale, i18n } from './i18n'
+import { tooOldForTask } from './older-host'
+import { refused as refusedWebHost } from '@renderer/web/refused-hosts'
 import {
   agentName,
   agentsOn,
@@ -6207,4 +6209,53 @@ describe('Personal Agent remote-host qualification and deliverables decoding (#4
       forgetHostSessions(HOST_B)
     }
   })
+})
+
+describe('errorMessage for unknown_method', () => {
+  it.each(['en', 'zh-CN'] as const)(
+    'translates unknown_method without leaking the method name while keeping raw logs (%s)',
+    async (locale) => {
+      const prev = currentLocale()
+      await applyLanguage(locale)
+      try {
+        const raw = 'Unknown method "git.cherryPick"'
+        const rpcError = new PortRequestError({ code: 'unknown_method', message: raw })
+        const expected = i18n.t('common:errors.hostTooOldGeneric')
+
+        expect(errorMessage(rpcError)).toBe(expected)
+        expect(errorMessage(rpcError)).not.toContain('git.cherryPick')
+        expect(errorMessage(rpcError)).not.toContain('Unknown method')
+
+        // Plain structured RPC error objects translate identically.
+        expect(
+          errorMessage({
+            code: 'unknown_method',
+            message: 'Unknown method "artifacts.writeDiagram"',
+          }),
+        ).toBe(expected)
+
+        // Logs preserve the original method name and error code for diagnostics.
+        const logText = errorLogSummary(rpcError)
+        expect(logText).toContain('unknown_method')
+        expect(logText).toContain(raw)
+
+        // Task-specific localized errors keep their own wording.
+        expect(errorMessage(tooOldForTask(rpcError))).toBe(i18n.t('tasks:hostTooOld'))
+
+        // Non-unknown_method errors keep their original message.
+        expect(
+          errorMessage(new PortRequestError({ code: 'agent_error', message: 'Disk full' })),
+        ).toBe('Disk full')
+
+        // Web-only host refusal keeps its own localized message instead of hostTooOldGeneric.
+        const webRefusal = await refusedWebHost('connect to other hosts').catch((e: unknown) => e)
+        expect(errorMessage(webRefusal)).toBe('The web client cannot connect to other hosts')
+        expect(errorMessage(toPortRequestError(webRefusal))).toBe(
+          'The web client cannot connect to other hosts',
+        )
+      } finally {
+        await applyLanguage(prev)
+      }
+    },
+  )
 })

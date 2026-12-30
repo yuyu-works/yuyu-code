@@ -18,6 +18,7 @@ import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
 import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
 import { host } from '@renderer/lib/host'
+import { useHostSupportsGit } from '@renderer/features/git/sync'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -85,6 +86,7 @@ export function useDiffFiles(
     : comparingCommits
       ? `range\0${repository}\0${baseRef}\0${ref}`
       : ''
+  const supportsCompare = useHostSupportsGit(repository)
   const [compareState, setCompareState] = useState<{
     key: string
     files: ChangedFile[] | null
@@ -92,6 +94,7 @@ export function useDiffFiles(
 
   useEffect(() => {
     if (!ref || (!comparingWorkingTree && !comparingCommits)) return
+    if (!supportsCompare) return
     let live = true
     const load = comparingWorkingTree
       ? host('git.compareWorkingTree', { projectPath: repository, oid: ref })
@@ -107,7 +110,16 @@ export function useDiffFiles(
     return () => {
       live = false
     }
-  }, [comparingWorkingTree, comparingCommits, compareKey, baseRef, ref, repository, updatedAt])
+  }, [
+    comparingWorkingTree,
+    comparingCommits,
+    compareKey,
+    baseRef,
+    ref,
+    repository,
+    supportsCompare,
+    updatedAt,
+  ])
 
   const listed = isPrDiff
     ? (prFiles.data?.files ?? null)

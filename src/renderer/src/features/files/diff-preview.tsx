@@ -57,6 +57,7 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { handOffDiscussionText } from '@renderer/features/git/hand-off'
+import { useHostSupportsGit } from '@renderer/features/git/sync'
 import { PrDiscussionThread } from '@renderer/features/git/pane/pr-discussion-thread'
 import {
   discussionsForFile,
@@ -231,7 +232,9 @@ export function DiffPreview({
   const key = diffKey(projectPath, diffId(tab))
   const view = useFilesStore((s) => s.diffs[key] ?? UNREAD)
   const hasDirtyEditor = useFilesStore((s) => hasDirtyEditorForDiff(s.open, projectPath, tab))
-  // Read as the tab shows: again after it was left, and after a restart brought it back.
+  const supportsRangeDiff = useHostSupportsGit(repoPath ?? projectPath)
+  const rangeDiffReady = !(baseRef || toWorkingTree) || supportsRangeDiff
+  // Read as the tab shows: again after it was left, after a restart, or once host support resolves.
   useEffect(() => {
     showOpenDiff(projectPath, {
       path,
@@ -243,7 +246,18 @@ export function DiffPreview({
       ...(repoPath && { repoPath }),
       ...(toWorkingTree && { toWorkingTree }),
     })
-  }, [projectPath, path, oldPath, ref, baseRef, prUrl, projectFile, repoPath, toWorkingTree])
+  }, [
+    projectPath,
+    path,
+    oldPath,
+    ref,
+    baseRef,
+    prUrl,
+    projectFile,
+    repoPath,
+    toWorkingTree,
+    rangeDiffReady,
+  ])
   const { result, error } = view
   const tabView = useMemo(() => prepareDiffTabView(result, error), [result, error])
   const parsed = useParsedDiffTab(result?.path ?? path, oldPath, tabView)

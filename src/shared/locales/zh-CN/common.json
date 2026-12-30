@@ -59,6 +59,8 @@
     "hostRestarted": "Kettu 的后台进程已重启，请重试。",
     "hostOffline": "这台电脑没有连上，等它回来后再试。",
     "hostUnknown": "无法确定这个会话属于哪台电脑。",
+    "hostTooOld": "{{host}} 上的鱼鱼 Code 版本太旧，更新后才能用。",
+    "hostTooOldGeneric": "那台电脑上的鱼鱼 Code 版本太旧，更新后才能用。",
     "hostTimeout": "Kettu 没有及时得到响应，请重试。",
     "sendUnsure": "鱼鱼 Code 没有及时得到响应，还不确定消息有没有送达。",
     "terminalNotAllowed": "这台电脑不允许设备使用它的终端。",

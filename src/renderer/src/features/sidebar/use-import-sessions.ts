@@ -97,7 +97,12 @@ const NOT_LOADING: Record<ImportScope, boolean> = { all: false, project: false }
 
 function isUnsupportedV2Error(error: unknown): boolean {
   const code = errorCode(error)
-  if (code === 'method_not_found' || code === 'not_implemented' || code === 'unsupported') {
+  if (
+    code === 'unknown_method' ||
+    code === 'method_not_found' ||
+    code === 'not_implemented' ||
+    code === 'unsupported'
+  ) {
     return true
   }
   const msg = errorMessage(error).toLowerCase()

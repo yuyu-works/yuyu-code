@@ -59,7 +59,14 @@ import { GitBar } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
 import { CommitSplitButton } from '../parts/commit-split-button'
 import { pushNow, runStep } from '../steps'
-import { canScopeGitWrite, lastLine, stepOf } from '../sync'
+import {
+  canScopeGitWrite,
+  hostSupportsGit,
+  lastLine,
+  stepOf,
+  useGitOlderHostReason,
+  useHostSupportsGit,
+} from '../sync'
 import {
   afterCommit,
   checkCommit,
@@ -163,7 +170,18 @@ export function CommitBox({
   }, [])
 
   const blocked = !!status.operation || status.changes.conflicted > 0
-  const actionPlan = planCommitActions({ status, pr, gh, glab, remembered })
+  const supportsAmend = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
+  const rawActionPlan = planCommitActions({ status, pr, gh, glab, remembered })
+  const actionPlan = supportsAmend
+    ? rawActionPlan
+    : {
+        ...rawActionPlan,
+        items: { ...rawActionPlan.items, amend: { enabled: false, reason: null } },
+        active: (rawActionPlan.active === 'amend'
+          ? 'commit'
+          : rawActionPlan.active) as CommitAction,
+      }
   const message = box.message.trim()
   const { subject, body } = splitCommitMessage(box.message)
   const commitPlan = planCommit({
@@ -256,6 +274,10 @@ export function CommitBox({
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend') {
+        if (!hostSupportsGit(projectPath)) {
+          updateCommitBox(projectPath, { problem: olderHostReason })
+          return
+        }
         if (!status.head.oid || !canAmendHead(status)) {
           updateCommitBox(projectPath, { problem: t('pane.stale') })
           return
@@ -366,6 +388,7 @@ export function CommitBox({
       files,
       changesError,
       actionPlan.items,
+      olderHostReason,
       sameTarget,
       status,
       projectPath,

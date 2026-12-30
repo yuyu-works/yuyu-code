@@ -48,6 +48,13 @@ vi.mock('@renderer/features/shell/panel-button', () => ({
 }))
 vi.mock('@renderer/lib/host', () => ({ errorMessage: String, host: async () => null }))
 vi.mock('@renderer/lib/workflow-host-save', () => ({ hostVersionOf: () => null }))
+vi.mock('@renderer/lib/older-host-state', () => ({
+  hostSupportsSince: () => true,
+  olderHostMessageForPath: () => 'older-host',
+  useHostKnownSince: () => true,
+  useHostSupportsSince: () => true,
+  useOlderHostMessage: () => 'older-host',
+}))
 vi.mock('@renderer/stores/git', async () => {
   const { create } = await import('zustand')
   git.store = create<GitState>(() => ({
