@@ -179,10 +179,17 @@ export const OLD_ROUTINE_LIMIT_KEYS = [
   'A run is already going. Runs due meanwhile are skipped, and the time it waits doesn’t count toward its time limit.',
 ]
 
+export const OLD_HEATMAP_GRAY_KEYS = [
+  'days outside %@ are gray',
+  'days outside the last %lld days are gray',
+  'days outside today are gray',
+]
+
 // Remove superseded keys from the main app catalog on sync.
 const STALE_APP_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
   ...OLD_ROUTINE_LIMIT_KEYS,
+  ...OLD_HEATMAP_GRAY_KEYS,
   "Ask before anything that isn't only reading",
   'Each time still asks you',
   'Kettu checks a folder containing SKILL.md, plugin.json, workflow.yaml, or server.json before uploading anything.',
