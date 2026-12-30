@@ -78,16 +78,23 @@ import YuyuKit
     #expect(channel.last?.params["enabled"] == .bool(false))
     #expect(channel.last?.params["scope"] == desktop["scope"])
     #expect(channel.last?.params["botFullAccess"] == nil)
-    #expect(channel.last?.params["botId"] == nil)
+    #expect(channel.last?.params["botId"] == "b1")
     #expect(channel.last?.params["permissionMode"] == nil)
     #expect(channel.last?.params["allowSubsessions"] == nil)
     #expect(channel.last?.params["readRoots"] == nil)
     #expect(try RoutineDraft().json["enabled"] == nil)
+
+    // When the source routine has no Bot, its copy omits both botId and inheritBotAgent.
+    let plain = try makeRoutine(["botId": .null, "inheritBotAgent": true])
+    #expect(plain.botId == nil)
+    let plainSent = try plain.duplicateDraft(name: "Plain copy").json
+    #expect(plainSent["botId"] == nil)
+    #expect(plainSent["inheritBotAgent"] == nil)
   }
 
   @Test func duplicatesBotRoutineFieldsTimeZoneLongNameAndStripsFullAccessOrWiderHolds() async throws {
     let source = try makeRoutine([
-      "name": .string(String(repeating: "a", count: 80)),
+      "name": .string(String(repeating: "a", count: Routine.maxNameCharacters)),
       "botId": "bot-1",
       "inheritBotAgent": true,
       "readRoots": ["/docs", "/notes"],
@@ -122,7 +129,7 @@ import YuyuKit
     #expect(sent?["trigger"]?["schedule"]?["timeZone"] == "Asia/Tokyo")
     #expect(sent?["name"]?.stringValue == copyName)
     #expect(copyName.hasSuffix(" copy"))
-    #expect(copyName.utf16.count <= Routine.maxNameCharacters)
+    #expect(copyName.utf16.count == Routine.maxNameCharacters)
 
     // 120-char name clamps while preserving the suffix (including emoji without splitting surrogates).
     let maxName = Routine.duplicatedName(from: String(repeating: "x", count: 120)) { "\($0) copy" }
@@ -133,8 +140,11 @@ import YuyuKit
     #expect(emojiName.hasSuffix(" 副本"))
 
     // Standalone full-access permissionMode is never carried onto a copy.
-    let standaloneFull = try makeRoutine(["permissionMode": "full-access", "scope": ["level": "commands", "web": true]])
+    let standaloneFull = try makeRoutine([
+      "botId": .null, "permissionMode": "full-access", "scope": ["level": "commands", "web": true],
+    ])
     let standaloneSent = try standaloneFull.duplicateDraft(name: "Copy").json
+    #expect(standaloneSent["botId"] == nil)
     #expect(standaloneSent["permissionMode"] == nil)
     #expect(standaloneSent["botFullAccess"] == nil)
 
