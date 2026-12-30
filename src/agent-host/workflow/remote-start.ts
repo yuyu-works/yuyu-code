@@ -196,6 +196,9 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
       step,
       pick: round.by!,
       projectPath: round.projectPath ?? null,
+      replacementMode: round.replacementLimit
+        ? (round.replacementMode ?? null)
+        : round.replacementMode,
       permission: narrowTaskPermissionPolicy(
         permissions.remote(task, round.stepId),
         round.replacementLimit ? { level: round.replacementLimit } : null,

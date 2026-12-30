@@ -2809,7 +2809,8 @@ export class TaskEngine implements TaskSessionHooks {
           hostName: target.name,
           projectPath: previous.projectPath,
           merge: null,
-          ...(previous.replacementLimit ? { replacementLimit: previous.replacementLimit } : {}),
+          replacementLimit: previous.replacementLimit,
+          replacementMode: previous.replacementMode,
           ...(previous.remoteTurn ? { remoteTurn: previous.remoteTurn } : {}),
           ...(previous.legacyLevel ? { legacyLevel: previous.legacyLevel } : {}),
           ...(previous.remoteGrant ? { remoteGrant: previous.remoteGrant } : {}),
@@ -2897,10 +2898,11 @@ export class TaskEngine implements TaskSessionHooks {
           sessionId: resumeRemote,
           ...(previous?.legacyLevel && resumeRemote ? { legacyLevel: previous.legacyLevel } : {}),
           ...(previous?.remoteGrant && resumeRemote ? { remoteGrant: previous.remoteGrant } : {}),
-          ...(previous?.state === 'stopped' &&
-          previous.by?.agentId === chosen.agentId &&
-          previous.replacementLimit
-            ? { replacementLimit: previous.replacementLimit }
+          ...(previous?.state === 'stopped' && previous.by?.agentId === chosen.agentId
+            ? {
+                replacementLimit: previous.replacementLimit,
+                replacementMode: previous.replacementMode,
+              }
             : {}),
           hostId: targetInfo.hostId,
           hostName: targetInfo.hostName,
@@ -5324,7 +5326,10 @@ export class TaskEngine implements TaskSessionHooks {
           return
         }
         round.sessionId = sessionId
-        if (createdSummary) delete round.replacementLimit
+        if (createdSummary) {
+          delete round.replacementLimit
+          delete round.replacementMode
+        }
         if (pendingNotes?.length) {
           const messages = (round.remoteMessages ??= [])
           for (const text of pendingNotes) messages.push({ text: notePrompt(text), note: true })

@@ -195,6 +195,8 @@ export interface RoundRecord extends ReviewReason {
   legacyLevel?: WorkflowPermissionMode
   /** The lowest known choice on the same agent while replacing this session. */
   replacementLimit?: WorkflowPermissionMode
+  /** Null when the paired agent did not expose its native choice during handover. */
+  replacementMode?: string | null
   /** Ordered follow-ups held until the paired computer can take them safely. */
   remoteMessages?: RemoteStepMessage[]
   /** Its start on the paired computer, until that is answered. */
@@ -565,6 +567,7 @@ function isRound(value: unknown): value is RoundRecord {
     (value.remoteGrant === undefined || isWorkflowPermissionMode(value.remoteGrant)) &&
     (value.legacyLevel === undefined || isWorkflowPermissionMode(value.legacyLevel)) &&
     (value.replacementLimit === undefined || isWorkflowPermissionMode(value.replacementLimit)) &&
+    (value.replacementMode === undefined || isNullableString(value.replacementMode)) &&
     (value.remoteMessages === undefined ||
       (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&

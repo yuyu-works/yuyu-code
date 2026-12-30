@@ -16664,9 +16664,10 @@ export class SessionManager {
         }
         if (!params.startedMode && !params.scope) {
           const ceilingRank = workflowPermissionRank(effectiveLevel)
+          const wanted = options[modeOptionIdFor(params.agentId) ?? 'mode'] ?? options.mode
           live.startedMode = {
             starter: ceilingRank,
-            wanted: typeof options.mode === 'string' ? options.mode : null,
+            wanted: typeof wanted === 'string' ? wanted : null,
             scope: 'same-scope',
             ceiling: ceilingRank,
           }
@@ -20459,6 +20460,10 @@ export class SessionManager {
     const allowed = live.startedMode?.explicitPlan
       ? ['plan']
       : startableModes(harness, limit, { allowFullAccess: this.allowsAgentFullAccess(agentId) })
+    // A refused Auto (Low) must not fall through to Auto (Medium) at the same rank.
+    if (live.record.remoteStartedBy && typeof held === 'string' && allowed.includes(held)) {
+      allowed.splice(allowed.indexOf(held) + 1)
+    }
     const currentValue = (): string | null => {
       const latest = live.thread.session.config.find(
         (candidate) => candidate.id === optionId && candidate.type === 'select',

@@ -82,7 +82,7 @@ afterEach(async () => {
 
 async function start(
   stepSteering = true,
-  agentId: 'codex' | 'deepseek' | 'codebuddy' = 'codex',
+  agentId: 'codex' | 'deepseek' | 'codebuddy' | 'droid' = 'codex',
   native?: AgentConnection,
 ) {
   const agent = fakeAgent()
@@ -197,6 +197,46 @@ async function pairedStep(agentId: 'codex' | 'deepseek' | 'codebuddy' = 'codex')
 }
 
 describe('a paired step with a narrower ceiling', () => {
+  it.each([false, true])(
+    'keeps a paired Droid handover at most Auto Low (refused: %s)',
+    async (refuseLow) => {
+      const { agent, sessions } = await start(true, 'droid')
+      let config: ConfigOption[] = [
+        {
+          id: 'autonomy_level',
+          category: 'mode',
+          type: 'select',
+          name: 'Autonomy',
+          value: 'normal',
+          choices: ['normal', 'auto-low', 'auto-medium', 'auto-high'].map((value) => ({
+            value,
+            name: value,
+          })),
+        },
+      ]
+      agent.connection.newSession = async () => ({ sessionId: 'remote', config })
+      agent.connection.setConfigOption = async (_, id, value) => {
+        if (value === 'auto-low' && refuseLow) return config
+        config = config.map((item) =>
+          item.id === id ? ({ ...item, value } as ConfigOption) : item,
+        )
+        return config
+      }
+      const { id } = await sessions.create({
+        agentId: 'droid',
+        projectPath: '/repo',
+        remoteStartedBy: { hostId: 'there', sessionId: 'origin' },
+        permissionMode: 'accept-edits',
+        options: { autonomy_level: 'auto-low' },
+        prompt: [{ type: 'text', text: 'Work' }],
+      })
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1))
+      const expected = refuseLow ? 'normal' : 'auto-low'
+      expect(sessions['live'].get(id)!.startValues.autonomy_level).toBe(expected)
+      expect(config[0]!.value).toBe(expected)
+    },
+  )
+
   it('does not steer into an existing Codex turn even after its thread mode changed', async () => {
     const { agent, sessions, id, change, end, send } = await pairedStep()
     await lowerRemoteStepMode(sessions, change)
@@ -223,7 +263,13 @@ describe('a paired step with a narrower ceiling', () => {
     expect(agent.prompts).toHaveLength(1)
     target.apply({
       patches: [],
-      effects: [{ kind: 'subagent', sessionId: 'child', state: { kind: 'idle' } }],
+      effects: [
+        {
+          kind: 'subagent',
+          sessionId: 'child',
+          state: { kind: 'idle', stopReason: 'end_turn', error: null, tokens: null },
+        },
+      ],
     })
     expect(await send()).toEqual({ delivered: 'sent' })
     expect(agent.prompts).toHaveLength(2)

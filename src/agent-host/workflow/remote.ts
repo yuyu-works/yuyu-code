@@ -12,8 +12,12 @@ import type {
 import type { FromSession } from '@shared/thread'
 import {
   explicitTaskPermission,
+  isPlanMode,
+  isRankedHarness,
   modeOptionIdFor,
   normalizeStepPermissionPolicy,
+  permissionModeRank,
+  rankedModesOf,
   resolveWorkflowStepPermission,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
@@ -344,6 +348,7 @@ export function buildRemoteCreateParams(input: {
   projectPath: string | null
   permission: TaskPermissionPolicy | null
   catalog: RemoteAgentCatalog | null
+  replacementMode?: string | null
   promptText: string
   title: string
   selfHostId: string
@@ -353,6 +358,25 @@ export function buildRemoteCreateParams(input: {
 }): HostBridgeCreateSessionParams {
   const { step, pick, projectPath, permission, catalog, promptText, title } = input
   const { options, permissionMode } = remoteStepSettings(pick, permission, catalog)
+  const harness = harnessOf(pick.agentId)
+  if (input.replacementMode !== undefined && isRankedHarness(harness)) {
+    // The task can itself name Auto (Low). A generic edit ceiling instead
+    // resolves to Medium, in which case either native choice fits.
+    const key = modeOptionIdFor(pick.agentId)!
+    const capped = options[key]
+    const modes = rankedModesOf(harness)
+    const last = typeof capped === 'string' ? modes.indexOf(capped) : -1
+    if (last >= 0) {
+      const rank = permissionModeRank(harness, modes[last]!)
+      const choices = modes
+        .slice(0, last + 1)
+        .filter((mode) => !isPlanMode(harness, mode) && permissionModeRank(harness, mode) === rank)
+      const previous = input.replacementMode
+      if (choices.length > 1) {
+        options[key] = previous && choices.includes(previous) ? previous : choices[0]!
+      }
+    }
+  }
   const tools = stepToolSet(step.tools)
   return {
     agentId: pick.agentId,

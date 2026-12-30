@@ -14,6 +14,7 @@ import {
 import {
   isRankedHarness,
   permissionModeRank,
+  rankedModesOf,
   workflowPermissionForRank,
   workflowPermissionRank,
 } from '@shared/permission-modes'
@@ -180,12 +181,25 @@ export function verifyRemoteStopOwnership(
 /** A displayed choice can restrict the replacement, never authorize skipping the stop. */
 export function rememberReplacementLimit(round: RoundRecord, inspect: RemoteSessionInspect): void {
   const agentId = round.by?.agentId
-  if (!agentId || inspect.summary.agentId !== agentId || !inspect.mode?.id) return
+  if (!agentId || inspect.summary.agentId !== agentId) return
   const harness = harnessOf(agentId)
   if (!isRankedHarness(harness)) return
-  const rank = permissionModeRank(harness, inspect.mode.id)
-  if (rank === null || rank >= workflowPermissionRank(round.replacementLimit ?? 'full-access')) return
+  round.replacementMode ??= null
+  const mode = inspect.mode?.id
+  if (!mode) return
+  const rank = permissionModeRank(harness, mode)
+  const limit = workflowPermissionRank(round.replacementLimit ?? 'full-access')
+  if (rank === null || rank > limit) return
+  // The stop readback can omit the choice or report a wider mode of the same tier.
+  const modes = rankedModesOf(harness)
+  if (
+    rank === limit &&
+    round.replacementMode &&
+    modes.indexOf(round.replacementMode) <= modes.indexOf(mode)
+  )
+    return
   round.replacementLimit = workflowPermissionForRank(rank)
+  round.replacementMode = mode
 }
 
 /** An archived report must close this round, using only the executing computer's clock. */

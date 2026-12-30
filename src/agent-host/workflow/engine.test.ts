@@ -12630,6 +12630,46 @@ steps:
       h.close()
     })
 
+    it.each([
+      ['auto-low', 'accept-edits', 'auto-low'],
+      ['auto-medium', 'accept-edits', 'auto-medium'],
+      [undefined, 'accept-edits', 'auto-low'],
+      ['auto-low', 'ask', 'normal'],
+    ] as const)('hands Droid mode %s over under %s', async (mode, level, expected) => {
+      const h = await remoteReview({ agentId: 'droid', start: 'auto' })
+      try {
+        await h.finish()
+        h.peer.supportsCeiling = false
+        h.peer.mode = mode
+        await h.update(level)
+        await h.again()
+        const launch = h.calls.find((call) => call.kind === 'create_session')
+        expect(launch?.params.options?.autonomy_level).toBe(expected)
+        expect(launch?.params.permissionMode).toBe(level)
+      } finally {
+        h.close()
+      }
+    })
+
+    it('keeps Droid Low when the stop readback for a note reports Medium', async () => {
+      const h = await remoteReview({ agentId: 'droid', start: 'auto' })
+      try {
+        h.peer.supportsCeiling = false
+        h.peer.mode = 'auto-low'
+        h.peer.beforeInspect = async () => {
+          if (h.peer.stopped) h.peer.mode = 'auto-medium'
+        }
+        await h.update('accept-edits')
+        await h.note()
+        await settle()
+        const launch = h.calls.find((call) => call.kind === 'create_session')
+        expect(h.peer.stopped).toBe(true)
+        expect(launch?.params.options?.autonomy_level).toBe('auto-low')
+      } finally {
+        h.close()
+      }
+    })
+
     it.each(['return', 'note'])(
       'keeps the lower mode picked on the old computer during replacement (%s)',
       async (arrival) => {

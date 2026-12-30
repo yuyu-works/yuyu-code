@@ -49,12 +49,14 @@ steps:
     agentId: AgentId,
     permission: TaskPermissionPolicy | null,
     catalog: RemoteAgentCatalog | null = null,
+    replacementMode?: string | null,
   ) {
     return buildRemoteCreateParams({
       step,
       pick: { agentId, model: null, effort: null },
       projectPath: '/repo',
       permission,
+      replacementMode,
       catalog,
       promptText: step.prompt,
       title: step.name,
@@ -63,6 +65,16 @@ steps:
       originSessionId: 'origin',
     })
   }
+
+  it('caps a Droid Medium handover at the native Low task choice', () => {
+    const policy = {
+      source: 'explicit',
+      agentId: 'droid',
+      level: 'accept-edits',
+      mode: 'auto-low',
+    } as const
+    expect(create('droid', policy, null, 'auto-medium').options?.autonomy_level).toBe('auto-low')
+  })
 
   // v0.2.17 mapped known tiers, kept native choices on their own harness and used a
   // configured default only on the local machine. Goose has no mode option in this fixture.
