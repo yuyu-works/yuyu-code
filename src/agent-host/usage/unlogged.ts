@@ -42,6 +42,9 @@ export function unloggedRecord(db: DatabaseSync) {
     WHERE source = 'kettu' AND agent_id BETWEEN ? AND ?`)
   const shown = db.prepare(`
     SELECT * FROM usage WHERE key GLOB '${HIDDEN_PREFIX}*' AND agent_id BETWEEN ? AND ?`)
+  const shownCounts = db.prepare(`
+    SELECT agent_id, COUNT(*) AS rows FROM usage WHERE key GLOB '${HIDDEN_PREFIX}*'
+    GROUP BY +agent_id`)
   const shownOfSession = db.prepare(`
     SELECT * FROM usage INDEXED BY usage_log_sessions
     WHERE source = 'log' AND session_id = ? AND key GLOB '${HIDDEN_PREFIX}*'`)
@@ -64,6 +67,11 @@ export function unloggedRecord(db: DatabaseSync) {
         }
       }
       return { wanted, shown: shown.all(...agents) }
+    },
+
+    /** How many rows are shown so of each agent. None of them came from a log. */
+    counts(): Map<string, number> {
+      return new Map(shownCounts.all().map((row) => [String(row.agent_id), Number(row.rows)]))
     },
 
     /** The rows shown of the sessions `read` from a log, which count from it from now on. */

@@ -840,6 +840,7 @@ export interface BucketPage {
 export interface SourceStats {
   agentId: AgentId
   source: UsageSource
+  /** Among the logs only what those gave, not the rows that stand in for Kettu's record. */
   rows: number
   first: number
   last: number
@@ -946,6 +947,7 @@ function prepareAll(db: DatabaseSync) {
     codexOwner: sql(`
       SELECT agent_id FROM usage INDEXED BY usage_log_sessions
       WHERE source = 'log' AND session_id = ? AND (agent_id = 'codex' OR agent_id GLOB 'codex~*')
+        AND key NOT GLOB '${HIDDEN_PREFIX}*'
       LIMIT 1`),
     row: sql('SELECT * FROM usage WHERE key = ?'),
     insertRow: sql(`
@@ -1777,17 +1779,16 @@ export class UsageDb {
   }
 
   stats(): SourceStats[] {
-    return this.guard(
-      (sql) =>
-        sql.stats.all().map((row) => ({
-          agentId: String(row.agent_id) as AgentId,
-          source: String(row.source) as UsageSource,
-          rows: num(row.rows),
-          first: num(row.first) * QUARTER_MS,
-          last: (num(row.last) + 1) * QUARTER_MS,
-        })),
-      [],
-    )
+    return this.guard((sql) => {
+      const shown = sql.unlogged.counts()
+      return sql.stats.all().map((row) => ({
+        agentId: String(row.agent_id) as AgentId,
+        source: String(row.source) as UsageSource,
+        rows: num(row.rows) - (row.source === 'log' ? (shown.get(String(row.agent_id)) ?? 0) : 0),
+        first: num(row.first) * QUARTER_MS,
+        last: (num(row.last) + 1) * QUARTER_MS,
+      }))
+    }, [])
   }
 
   /**
@@ -1991,7 +1992,9 @@ export class UsageDb {
       for (const recorded of wanted) {
         const key = `${HIDDEN_PREFIX}${recorded}`
         const row = fromRow(sql.row.get(recorded)!)
-        missing.set(key, { ...row, key, source: 'log', turn: 0, modelTurn: 0 })
+        // A log names its session in lower case, and finds the row to replace by that name.
+        const sessionId = row.sessionId && row.sessionId.toLowerCase()
+        missing.set(key, { ...row, key, source: 'log', sessionId, turn: 0, modelTurn: 0 })
       }
       const stale: UsageRow[] = []
       for (const row of shown.map(fromRow)) {

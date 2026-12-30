@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { UsageDb } from './db'
@@ -1621,6 +1621,65 @@ describe('Codex sessions no log is left of', () => {
       })
     } finally {
       await manager.close()
+    }
+  })
+
+  it('keeps the later turns of a handed-off session beside one with no log', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    // Removed by now, with no log of its own.
+    const old: AgentId = 'codex~old'
+    log(path.join(home, '.codex'), 1, 100)
+    const { manager, store } = createHarness({ root, home, envMap: () => ({}) })
+    const byAgent = async () => (await manager.total(day, day + 86_400_000)).byAgent
+    try {
+      await store.ready
+      await store.write([recorded(old, 1, 90), recorded(old, 1, 40, 2)])
+      await manager.sync()
+      expect(await byAgent()).toEqual({ codex: 100, [old]: 40 })
+
+      await store.write([recorded(old, 2, 50)])
+      for (let pass = 0; pass < 2; pass++) {
+        await manager.sync()
+        expect(await byAgent()).toEqual({ codex: 100, [old]: 40 + 50 })
+        expect(manager.sources('computer')).toMatchObject({ codex: 'log', [old]: 'kettu' })
+      }
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('reads a shared folder on from where it was when the app starts again', async () => {
+    const root = tempDir()
+    const work = path.join(root, 'work')
+    const own: AgentId = 'codex~work'
+    const twin: AgentId = 'codex~twin'
+    log(work, 1, 100)
+    const options = {
+      root,
+      home: path.join(root, 'home'),
+      addedAgents: [own, twin],
+      envMap: () => ({ [own]: { CODEX_HOME: work }, [twin]: { CODEX_HOME: work } }),
+    }
+    const { manager, store } = createHarness(options)
+    try {
+      await store.ready
+      await store.write([recorded(twin, 2, 190)])
+      await manager.sync()
+    } finally {
+      await manager.close()
+    }
+    const reopened = createHarness(options)
+    const scan = vi.spyOn(reopened.store, 'scan')
+    try {
+      await reopened.store.ready
+      reopened.manager.rowsChanged()
+      await vi.waitFor(() => expect(reopened.manager.sources('kettu')).toHaveProperty([twin]))
+      await reopened.manager.sync()
+      expect(scan).toHaveBeenCalledOnce()
+      expect(scan.mock.calls[0]![0].ignoreCursors).toBeUndefined()
+    } finally {
+      await reopened.manager.close()
     }
   })
 })
