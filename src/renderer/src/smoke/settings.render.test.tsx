@@ -387,6 +387,7 @@ describe('Settings links', () => {
     seedStores()
     const { settings } = useSettingsStore.getState()
     const system = { mode: 'environment' } as const
+    const off = { mode: 'off' } as const
     const url = 'http://127.0.0.1:8899'
     const custom = { mode: 'custom', url, noProxy: '', applyToBrowser: true } as const
     const follows = { mode: 'follow' } as const
@@ -404,7 +405,12 @@ describe('Settings links', () => {
         ['advanced.proxy.applyToBrowser.overriddenCustom', custom, custom, 'browser-proxy'],
         ['browser.proxy.followSystemNote', system, follows, 'proxy'],
         ['browser.proxy.followGlobalCustomNote', custom, follows, 'proxy'],
+        ['advanced.proxy.offBrowserNote', off, follows, 'browser-proxy'],
+        ['advanced.proxy.browserOverriddenDirectNote', off, direct, 'browser-proxy'],
+        ['advanced.proxy.browserOverriddenCustomNote', off, custom, 'browser-proxy'],
+        ['browser.proxy.followOffNote', off, follows, 'proxy'],
         ['agents.proxy.followEnvironmentNote', system, follows, 'proxy'],
+        ['agents.proxy.followOffNote', off, follows, 'proxy'],
         ['agents.proxy.followGlobalCustomNote', custom, follows, 'proxy'],
       ] as const) {
         act(() => {
