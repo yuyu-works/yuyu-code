@@ -1708,11 +1708,6 @@ function brandTable(source) {
       'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
       '未能收回智能体的终端权限，请到运行终端的那台电脑上收回。',
     ],
-    [
-      'Agents listed here have their own setting and don’t follow the switch.',
-      'Agents listed here have their own setting and don’t follow the switch.',
-      '列在这里的智能体单独设过，不跟着上面的开关。',
-    ],
     ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))

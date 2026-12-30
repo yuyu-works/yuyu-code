@@ -140,7 +140,13 @@ private struct KettuToolsPage: View {
       if let settings = admin.settings {
         let agents = host.setUpAgents
         let off = settings.mcp.kettu.off
-        if agents.isEmpty {
+        if let missing = host.missing(of: [.agents]) {
+          Section {
+            SetRow(Text("Couldn't load \(missing)"), lead: .icon(.alert)) {
+              Button("Retry") { host.retry() }.buttonStyle(.secondary(.small)).disabled(host.readingLists)
+            }
+          }
+        } else if agents.isEmpty {
           Section {
             SetRow(
               Text("No agents yet"),
