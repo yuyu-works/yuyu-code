@@ -4,16 +4,38 @@ import os from 'node:os'
 import type { HostTemplateKey } from '@shared/message-templates'
 import type { Platform } from '@shared/platform'
 import type { ConfigOption } from '@shared/thread'
-import { runProgram } from '../adapter-install'
+import { runProgram, type ProgramRun } from '../adapter-install'
 import type { LaunchSpec } from '../catalog'
 import { AgentRequestError, type SessionTarget } from '../connection'
 import { named, t } from '../i18n'
+import { limiter } from '../map-limit'
 import { mergeConfig } from '../session-updates'
 import { isRecord } from '../validate/fields'
 import type { AcpHooks } from './connection'
 
 type Row = Record<string, unknown>
 type Choice = NonNullable<ConfigOption['choices']>[number]
+
+const limitReads = limiter(4)
+const READ_MS = 5000
+
+// Queueing and execution share one budget. A slow exit still occupies its slot.
+async function gatewayRead(
+  signal: AbortSignal,
+  run: (timeoutMs: number) => Promise<ProgramRun | null>,
+): Promise<ProgramRun | null | 'timeout'> {
+  const deadline = Date.now() + READ_MS
+  let timer: ReturnType<typeof setTimeout>
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), READ_MS)
+  })
+  const read = limitReads(async () => {
+    if (signal.aborted) return null
+    const remaining = deadline - Date.now()
+    return remaining > 0 ? run(remaining) : ('timeout' as const)
+  })
+  return Promise.race([read, timeout]).finally(() => clearTimeout(timer))
+}
 
 const labels = new Map<string, HostTemplateKey>([
   ['thought_level', 'codex.option.effort'],
@@ -130,25 +152,28 @@ export class OpenClawModels {
     const { signal } = session.controller
     if (signal.aborted) return null
     if (method === 'models.list') session.catalogCalls++
-    const run = await runProgram({
-      program: this.spec.command,
-      args: [
-        ...this.spec.args.slice(0, -1),
-        'gateway',
-        'call',
-        method,
-        '--json',
-        '--params',
-        JSON.stringify(params),
-      ],
-      env: { ...(this.hooks.env ?? process.env), ...this.spec.env },
-      cwd: os.homedir(),
-      platform: this.hooks.platform ?? (process.platform as Platform),
-      // Leave room for the legacy unscoped call in the original 16 second opening budget.
-      timeoutMs: method === 'sessions.patch' ? 8000 : 5000,
-      probe: { maxBuffer: 4 * 1024 * 1024 },
-      signal,
-    }).catch(() => null)
+    const execute = (timeoutMs: number) =>
+      runProgram({
+        program: this.spec.command,
+        args: [
+          ...this.spec.args.slice(0, -1),
+          'gateway',
+          'call',
+          method,
+          '--json',
+          '--params',
+          JSON.stringify(params),
+        ],
+        env: { ...(this.hooks.env ?? process.env), ...this.spec.env },
+        cwd: os.homedir(),
+        platform: this.hooks.platform ?? (process.platform as Platform),
+        timeoutMs,
+        probe: { maxBuffer: 4 * 1024 * 1024 },
+        signal,
+      }).catch(() => null)
+    const run =
+      method === 'sessions.patch' ? await execute(8000) : await gatewayRead(signal, execute)
+    if (run === 'timeout') return this.warn(session, method, 'timeout')
     if (signal.aborted || run?.aborted) return null
     if (run?.timedOut) return this.warn(session, method, 'timeout')
     if (!run || run.error) return this.warn(session, method, 'command failed')
@@ -209,6 +234,7 @@ export class OpenClawModels {
         type: 'select',
         value: current,
         choices: [{ value: current, name: current }],
+        currentModelOnly: true,
       }
     }
     return false

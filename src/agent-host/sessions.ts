@@ -20396,7 +20396,7 @@ export class SessionManager {
           if (this.live.has(sessionId) || !this.has(sessionId)) {
             return this.open(sessionId, images, digest)
           }
-          const snap = this.threadPages.storedSnapshot(record, hydrated)
+          const snap = await this.threadPages.storedSnapshot(record, hydrated)
           if (managedRun(record)) {
             const { mode } = await this.currentRunAccess(record, snap.session.config)
             snap.session.config = runConfig(snap.session.config, mode)
@@ -42580,7 +42580,7 @@ export class SessionManager {
       }
     }
     const fresh = await inflight
-    if (!fresh) {
+    if (!fresh || fresh.some((o) => o.currentModelOnly)) {
       if (harnessOf(agentId) === 'antigravity') {
         const reusable = this.reusableLiveCatalogFor(live, scopeKey)
         if (reusable && !live.closing && this.live.get(live.id) === live) {

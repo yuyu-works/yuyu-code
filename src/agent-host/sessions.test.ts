@@ -4000,6 +4000,8 @@ describe('agent-given session titles', () => {
       sendTitle(key)
       await check(initial.session.title)
     }
+    sendTitle('agent:配置:排查')
+    await check('agent:配置:排查')
     sendTitle('Investigate the gateway')
     await check('Investigate the gateway')
     sendTitle('agent:main:main')
@@ -51461,16 +51463,20 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
     }
   }
 
-  it('recovers the first message from a stored OpenClaw key title', async () => {
+  it.each([
+    ['openclaw', 'agent:main:acp-bridge:acp-1', 1],
+    ['openclaw', 'agent:main:acp-bridge:acp-1', 650],
+    ['codex', 'root', 650],
+  ] as const)('recovers the first message for %s %s (%i)', async (agentId, title, count) => {
     const db = ThreadDb.open(path.join(dir, 'threads-openclaw.db'), log)
     try {
       const file = sessionsFile(dir, log)
       const record = {
         id: 'old',
-        agentId: 'openclaw' as const,
+        agentId,
         acpSessionId: 'acp-1',
         projectPath: '/repo',
-        title: 'agent:main:acp-bridge:acp-1',
+        title,
         titleSource: 'agent' as const,
         createdAt: 1,
         updatedAt: 1,
@@ -51487,19 +51493,32 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
       await file.flush()
       db.write(record.id, {
         head: { acpSessionId: record.acpSessionId, agentId: record.agentId },
-        entries: [
-          {
-            pos: 0,
-            entry: { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'Check setup' }] },
+        entries: Array.from({ length: count }, (_, pos) => ({
+          pos,
+          entry: {
+            kind: 'user' as const,
+            id: 'u' + pos,
+            content: [{ type: 'text' as const, text: pos === 0 ? 'Check setup' : 'Continue' }],
           },
-        ],
+        })),
         session: EMPTY_SESSION,
       })
-      const { sessions } = manager({}, { threads: makeThreadStore(db) })
+      const threads: Partial<ThreadStore> = {
+        ...makeThreadStore(db),
+        pageWindow: async (id, before, options, images, digest) =>
+          db.pageWindow(id, before, options, images, digest),
+      }
+      const { sessions } = manager({}, { threads })
       await sessions.load()
       expect(sessions.summary('custom').title).toBe(record.title)
-      expect((await sessions.snapshot(record.id)).session.title).toBe('Check setup')
+      const snapshot = await sessions.snapshot(record.id)
+      if (count > 1) expect(snapshot.older).not.toBeNull()
+      expect(snapshot.session.title).toBe('Check setup')
       expect(sessions.summary(record.id).title).toBe('Check setup')
+      await sessions.flush()
+      const reloaded = manager({}, { threads }).sessions
+      await reloaded.load()
+      expect(reloaded.summary(record.id).title).toBe('Check setup')
     } finally {
       db.close()
     }
@@ -51670,12 +51689,16 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
       expect(listed.sessions).toEqual([
         expect.objectContaining({ acpSessionId: 'thread-root-import', title: null }),
       ])
-      const imported = await sessions.importSession({
-        agentId: 'codex',
+      const params = {
+        agentId: 'codex' as const,
         acpSessionId: 'thread-root-import',
         projectPath: '/repo',
-      })
+      }
+      const imported = await sessions.importSession(params)
       expect(imported.title).toBeNull()
+      const again = await sessions.importSession({ ...params, title: '/root' })
+      expect(again.id).toBe(imported.id)
+      expect(again.title).toBeNull()
     } finally {
       connection.close()
       db.close()

@@ -250,7 +250,7 @@ export class ThreadPages {
     if (this.host.live.has(sessionId) || !this.host.has(sessionId)) {
       return this.snapshot(sessionId, from, images, digest)
     }
-    const snapshot = this.storedSnapshot(record, hydrated)
+    const snapshot = await this.storedSnapshot(record, hydrated)
     const { session } = snapshot
     if (!read || !session.subagent) return snapshot
     const effort = read.effort ? { effort: read.effort } : {}
@@ -317,8 +317,8 @@ export class ThreadPages {
   }
 
   /** The view of a session that is not live, with its stored page; empty without one. */
-  storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
-    const view = clientView(this.host.closedView(record))
+  async storedSnapshot(record: SessionRecord, page: ThreadPage | null): Promise<SessionSnapshot> {
+    let view = clientView(this.host.closedView(record))
     // Recover the first message after clearing a reserved title.
     if (
       page &&
@@ -329,12 +329,19 @@ export class ThreadPages {
       record.titleSource === undefined &&
       view.title === null
     ) {
-      const firstUser = page.entries.find(
+      const firstPage =
+        page.older === null
+          ? page
+          : await this.host.readPage(record, (store) =>
+              store.pageWindow(record.id, page.from, { from: 0, alignTurn: false }, 'refs', true),
+            )
+      if (page.older !== null) view = clientView(this.host.closedView(record))
+      const firstUser = firstPage?.entries.find(
         (entry): entry is Extract<ThreadEntry, { kind: 'user' }> =>
           entry.kind === 'user' && !entry.kettu,
       )
       const recovered = firstUser ? fallbackTitle(firstUser.content) : null
-      if (recovered && !isIgnoredAgentTitle(record.agentId, recovered)) {
+      if (recovered && view.title === null && !isIgnoredAgentTitle(record.agentId, recovered)) {
         view.title = recovered
         record.title = recovered
         if (this.host.records.has(record.id)) this.host.saveIndex(record.id)

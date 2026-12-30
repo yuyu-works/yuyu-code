@@ -846,8 +846,9 @@ export class SessionImports {
         changed = true
       }
       const listed = this.listed.get(`${targetAgentId}\n${lookupSessionId}`)
+      const supplied = sanitizedTitle(params.title ?? null)
       const listedImportTitle =
-        sanitizedTitle(params.title ?? null) ??
+        (isIgnoredAgentTitle(targetAgentId, supplied) ? null : supplied) ??
         (listed?.title && !isIgnoredAgentTitle(targetAgentId, listed.title)
           ? listed.title
           : candidate?.session.title && !isIgnoredAgentTitle(targetAgentId, candidate.session.title)

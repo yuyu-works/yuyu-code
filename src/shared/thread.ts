@@ -1275,6 +1275,8 @@ export interface PendingConfig {
 
 export interface ConfigOption {
   id: string
+  /** The current model for display while the agent's catalog is unavailable. */
+  currentModelOnly?: true
   /** A Codex relay default must be revalidated on resume, never replayed as a user choice. */
   inheritedServiceTier?: true
   name: string

@@ -3,10 +3,19 @@ import path from 'node:path'
 import { agent, methods } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { applyPatches, threadFromSnapshot, type ConfigOption } from '@shared/thread'
+import * as adapter from '../adapter-install'
+import {
+  AgentOptionsStore,
+  agentOptionsFile,
+  preValidateStartValues,
+  withFreshModels,
+} from '../agent-options'
+import { TextRing } from '../ring'
 import { newTurnScope } from '../session-updates'
 import { tempFolder } from '../testing/temp'
 import { AcpConnection, inProcessTransport } from './connection'
 import { ACP_DRIVER } from './driver'
+import { OpenClawModels } from './openclaw-models'
 
 const ID = 'e679d578-5fbe-4d27-858e-018d79098692'
 const KEY = `agent:work:acp-bridge:${ID}`
@@ -279,14 +288,133 @@ describe('OpenClaw session models', () => {
     ])
   })
 
+  it('keeps a failed catalog local when a session closes before its first turn', async () => {
+    const { connection, read, save } = await bridge()
+    const initial = await read()
+    const full = (await connection.newSession('/repo')).config
+    await save({ ...initial, failures: 1 })
+    const { config } = await connection.newSession('/repo')
+    expect(model(config)?.choices).toHaveLength(1)
+    expect(withFreshModels(full, config)).toBeNull()
+    connection.close()
+    for (const prior of [full, []]) {
+      const file = agentOptionsFile(await tempFolder('openclaw-cache-'), () => {})
+      const store = new AgentOptionsStore({ file, changed: () => {} })
+      if (prior.length) store.started('openclaw', prior)
+      store.started('openclaw', config)
+      store.opened('openclaw', config)
+      await file.flush()
+      const cached = store.get('openclaw')
+      expect(model(cached?.config ?? [])).toEqual(model(prior))
+      expect(cached?.config.some((o) => o.id === 'fast_mode')).toBe(true)
+      expect(
+        preValidateStartValues('openclaw', 'OpenClaw', { model: 'two/org/beta' }, cached),
+      ).toBeNull()
+    }
+  })
+
+  it('preserves models on missing reads but trusts a real single-model catalog', async () => {
+    const { connection, read, save } = await bridge()
+    const file = agentOptionsFile(await tempFolder('openclaw-cache-'), () => {})
+    const store = new AgentOptionsStore({ file, changed: () => {} })
+    const { config } = await connection.newSession('/repo')
+    store.started('openclaw', [model(config)!])
+    const initial = await read()
+    await save({ ...initial, badList: true })
+    store.started('openclaw', (await connection.newSession('/repo')).config)
+    const cached = store.get('openclaw')!.config
+    expect(cached.some((o) => o.id === 'fast_mode')).toBe(true)
+    expect(model(cached)).toEqual(model(config))
+    await save({ ...initial, models: initial.models.slice(0, 1) })
+    store.started('openclaw', (await connection.newSession('/repo')).config)
+    const single = store.get('openclaw')
+    expect(
+      preValidateStartValues('openclaw', 'OpenClaw', { model: 'two/org/beta' }, single),
+    ).toContain('has no model')
+    await file.flush()
+  })
+
+  it('limits Gateway reads across connections and skips closed sessions in the queue', async () => {
+    let release!: () => void
+    let blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let active = 0
+    let peak = 0
+    const started: string[] = []
+    const run = vi.spyOn(adapter, 'runProgram').mockImplementation(async ({ args }) => {
+      peak = Math.max(peak, ++active)
+      const { search } = JSON.parse(args.at(-1)!)
+      if (search) started.push(search)
+      await blocked
+      active--
+      return {
+        code: 0,
+        signal: null,
+        aborted: false,
+        timedOut: false,
+        output: new TextRing(128),
+        stdout: JSON.stringify(search ? { sessions: [] } : { models: [] }),
+      }
+    })
+    onTestFinished(() => {
+      run.mockRestore()
+    })
+    const display = { command: 'openclaw', args: ['acp'], env: {} }
+    const connections = Array.from(
+      { length: 10 },
+      () =>
+        new OpenClawModels(
+          { ...display, shell: false, display },
+          { log: () => {}, traffic: () => {}, account: () => {}, ignored: () => {} },
+          new Map(),
+        ),
+    )
+    const pending = connections.map((gateway, i) => gateway.open(String(i), []))
+    connections[9]!.forget('9')
+    release()
+    await Promise.all(pending)
+    expect(peak).toBe(4)
+    expect(started).toHaveLength(9)
+    expect(started).not.toContain('9')
+    expect(run).toHaveBeenCalledTimes(18)
+
+    // Even if the first four processes are slow to exit, expired reads must not start later.
+    vi.useFakeTimers()
+    try {
+      blocked = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      run.mockClear()
+      const opening = connections.map((gateway, i) => gateway.open(String(i), []))
+      await vi.advanceTimersByTimeAsync(5000)
+      await Promise.all(opening)
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(run).toHaveBeenCalledTimes(4)
+      connections[9]!.afterTurn('9')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(run).toHaveBeenCalledTimes(6)
+    } finally {
+      release()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the current choice and fills in the catalog after the first turn', async () => {
     const { connection, read, save } = await bridge()
     await save({ ...(await read()), failures: 1 })
     const { config } = await connection.newSession('/repo')
     expect(model(config)).toMatchObject({ value: 'one/alpha', choices: [{ value: 'one/alpha' }] })
+    const file = agentOptionsFile(await tempFolder('openclaw-cache-'), () => {})
+    const store = new AgentOptionsStore({ file, changed: () => {} })
+    store.started('openclaw', config)
     const current = track(connection, config)
     await connection.prompt(ID, [{ type: 'text', text: 'go' }])
     await vi.waitFor(() => expect(model(current())?.choices).toHaveLength(2), { timeout: 5000 })
+    store.opened('openclaw', current())
+    expect(model(store.get('openclaw')!.config)?.choices).toHaveLength(2)
+    await file.flush()
     expect(current().find((o) => o.id === 'fast_mode')?.nameTemplate?.key).toBe('codex.option.fast')
     await connection.prompt(ID, [{ type: 'text', text: 'again' }])
     expect((await read()).catalogs).toHaveLength(2)

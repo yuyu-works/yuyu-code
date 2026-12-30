@@ -375,7 +375,10 @@ export function isAheadOnly(text: string): boolean {
 }
 
 export function isOpenClawKey(title: string | null | undefined): boolean {
-  return typeof title === 'string' && /^(?:acp-bridge:|agent:[^:\s]+:)\S+$/.test(title.trim())
+  return (
+    typeof title === 'string' &&
+    /^(?:acp-bridge:|agent:[A-Za-z0-9][A-Za-z0-9_-]{0,63}:)\S+$/.test(title.trim())
+  )
 }
 
 const AHEAD_TAG =
