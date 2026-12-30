@@ -82,7 +82,7 @@ async function setup(options?: {
       ? {
           agentEnv: {
             FAKE_AGENT_EXTRA_MODES:
-              'default,acceptEdits,bypassPermissions,read-only,workspace-write,agent-full-access',
+              'default,acceptEdits,auto,bypassPermissions,read-only,workspace-write,agent-full-access',
             ...(options.running
               ? { FAKE_AGENT_SCENARIO: 'cancel', FAKE_AGENT_DELAY_SCALE: '0.1' }
               : {}),
@@ -137,10 +137,7 @@ async function setup(options?: {
     inspected++
     const lastReply = '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
     const inspect = { ...(result as RemoteSessionInspect), lastReply }
-    if (options?.oldPeer) {
-      delete inspect.remoteStartedBy
-      inspect.mode = null
-    }
+    if (options?.oldPeer) delete inspect.remoteStartedBy
     if (options?.oldPeer || options?.noCeiling) {
       delete inspect.stepCeiling
       delete inspect.pendingMode
@@ -336,37 +333,83 @@ describe('remote step ceilings', () => {
     expect(await h.prompts()).toHaveLength(2)
   })
 
-  it('keeps a lowered legacy note for retry after the other computer upgrades', async () => {
-    const peer = { oldPeer: true, legacyRecord: true, running: true }
+  it('holds a send-back lowered before upgrading the sender until the peer upgrades', async () => {
+    const peer = { oldPeer: true, legacyRecord: true }
     const h = await setup(peer)
     const taskId = await h.start()
-    await vi.waitFor(async () => {
-      expect((await h.sessions())[0]?.status).toBe('running')
-      expect((await h.view(taskId)).rounds[0]?.state).toBe('working')
-    }, WAIT)
-    await h.restart()
-    const text = 'Check the offline case'
+    const roundId = await h.asks(taskId)
+    const sessionId = (await h.sessions())[0]!.id
     await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
-    await h.request().request('tasks.note', { taskId, text })
+    await h.restart()
+    expect(await h.mode(sessionId)).toBe('auto')
+    const note = 'Redo the login flow'
+    const text = 'Also cover a missing cookie'
+    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again', note })
     await vi.waitFor(async () => {
       expect((await h.view(taskId)).needs).toMatchObject([
-        { kind: 'blocked', stepId: 'build', reason: { kind: 'host_confirmation', host: THERE } },
+        { kind: 'blocked', stepId: 'build', reason: { kind: 'host_confirmation' } },
       ])
     }, WAIT)
+    await h.request().request('tasks.note', { taskId, text })
+    const held = h.record(taskId).rounds.at(-1)!
+    expect(held.sentBack?.note).toBe(note)
+    expect(held.remoteMessages?.at(-1)?.text).toContain(text)
     expect(h.launches).toHaveLength(1)
     expect(h.requests.map((r) => r.method)).not.toContain('sessions.toolStop')
-    expect(h.record(taskId).rounds[0]?.remoteMessages?.[0]?.text).toContain(text)
+    expect(await h.prompts()).toHaveLength(1)
+
     peer.oldPeer = false
-    await h.request().request('tasks.retry', { taskId, stepId: 'build' })
-    await vi.waitFor(async () => {
-      expect((await h.prompts()).filter((prompt) => prompt.includes(text))).toHaveLength(1)
-    }, WAIT)
-    expect(h.beforeReplacement).toEqual(['cancelled'])
+    h.online()
+    await h.asks(taskId, 2)
+    expect(h.launches).toHaveLength(2)
     expect(h.launches[1]).toMatchObject({
       kind: 'create_session',
       params: { permissionMode: 'ask' },
     })
+    const prompts = await h.prompts()
+    expect(prompts).toHaveLength(2)
+    expect(prompts.find((prompt) => prompt.includes(note))).toContain(text)
   })
+
+  it.each([true, false])(
+    'holds a legacy note across recovery (lowered before upgrade: %s)',
+    async (before) => {
+      const peer = { oldPeer: true, legacyRecord: true, running: true }
+      const h = await setup(peer)
+      const taskId = await h.start()
+      await vi.waitFor(async () => {
+        expect((await h.sessions())[0]?.status).toBe('running')
+        expect((await h.view(taskId)).rounds[0]?.state).toBe('working')
+      }, WAIT)
+      const lower = () => h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+      if (before) await lower()
+      await h.restart()
+      await vi.waitFor(() => {
+        expect(h.record(taskId).rounds[0]?.remoteTurn?.startedAt).toBeTypeOf('number')
+      }, WAIT)
+      if (!before) await lower()
+      const text = 'Check the offline case'
+      await h.request().request('tasks.note', { taskId, text })
+      await vi.waitFor(async () => {
+        expect((await h.view(taskId)).needs).toMatchObject([
+          { kind: 'blocked', stepId: 'build', reason: { kind: 'host_confirmation', host: THERE } },
+        ])
+      }, WAIT)
+      expect(h.launches).toHaveLength(1)
+      expect(h.requests.map((r) => r.method)).not.toContain('sessions.toolStop')
+      expect(h.record(taskId).rounds[0]?.remoteMessages?.[0]?.text).toContain(text)
+      peer.oldPeer = false
+      await h.request().request('tasks.retry', { taskId, stepId: 'build' })
+      await vi.waitFor(async () => {
+        expect((await h.prompts()).filter((prompt) => prompt.includes(text))).toHaveLength(1)
+      }, WAIT)
+      expect(h.beforeReplacement).toEqual(['cancelled'])
+      expect(h.launches[1]).toMatchObject({
+        kind: 'create_session',
+        params: { permissionMode: 'ask' },
+      })
+    },
+  )
 
   it.each([false, true])(
     'lowers a returning step across hosts after restart (no ceiling: %s)',

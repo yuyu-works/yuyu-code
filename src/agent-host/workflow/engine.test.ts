@@ -58,6 +58,7 @@ import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
+import { remoteAgainPrompt } from './prompts'
 import { PICK_TOOL, REPORT_TOOL, WorkflowTools } from './tools'
 import { deliveryOf } from './views'
 
@@ -11975,6 +11976,7 @@ steps:
       agentId,
       endedAt: 2_000,
       supportsCeiling: true,
+      oldPeer: false,
       owns: true,
       busy: false,
       stopped: false,
@@ -12070,8 +12072,12 @@ steps:
           ok: true,
           data: {
             summary: summary(call.sessionId),
-            ...(peer.supportsCeiling ? { stepCeiling: true } : {}),
-            remoteStartedBy: peer.owns ? { hostId: 'host-local', sessionId: id } : null,
+            ...(peer.oldPeer
+              ? {}
+              : {
+                  ...(peer.supportsCeiling ? { stepCeiling: true } : {}),
+                  remoteStartedBy: peer.owns ? { hostId: 'host-local', sessionId: id } : null,
+                }),
             lastReply: '```kettu-step-report\n{"note":"Checked"}\n```',
             pendingMode: peer.pendingMode,
             ...(peer.mode ? { mode: { id: peer.mode, name: peer.mode } } : {}),
@@ -12156,6 +12162,7 @@ steps:
       },
       note: (text = 'Check undo') => h.engine.note(id, text),
       view: () => h.engine.get(id),
+      record: () => h.store.get(id)!,
       savedGrant: () => h.store.get(id)?.rounds[0]?.remoteGrant,
       cancel: () => h.engine.cancel(id),
       reopen: () => h.engine.reopenRound(id, first.id, 'Cover undo'),
@@ -12292,6 +12299,59 @@ steps:
           stepCeiling: { agentId: 'codex', level: 'ask', starterId: h.id },
         })
         expect(h.sentModes).toEqual(['read-only'])
+      } finally {
+        h.close()
+      }
+    })
+
+    it.each([
+      ['codex', 'auto', false, 'agent'],
+      ['codex', 'auto', true, 'agent'],
+      ['deepseek', 'auto', true, 'workspace-write'],
+      ['grok', 'accept-edits', true, 'default'],
+      ['omp', 'accept-edits', true, 'default'],
+      ['droid', 'full-access', true, 'auto-high'],
+      ['codex', 'ask', false, undefined],
+      ['codex', 'ask', false, 'unknown-native-mode'],
+    ] as const)(
+      'reuses legacy %s at %s (pinned: %s, reported: %s) without another check',
+      async (agentId, start, fixed, mode) => {
+        const h = await remoteReview({ agentId, start, fixed })
+        try {
+          await h.finish()
+          h.peer.oldPeer = true
+          h.peer.mode = mode
+          await h.restart(as017)
+          h.calls.length = 0
+          expect(await h.again()).toBe(h.sessionId)
+          const task = h.record()
+          const round = task.rounds.at(-1)!
+          const text = remoteAgainPrompt(task, round, {
+            hostName: 'mac-mini',
+            coordinatorName: 'Local',
+            folder: '/remote/repo',
+          })
+          expect(h.calls.map((call) => call.kind)).toEqual(['inspect_session', 'send_session'])
+          expect(h.calls[1]).toMatchObject({ sessionId: h.sessionId, text })
+          expect(h.calls[1]).not.toHaveProperty('stepCeiling')
+          expect(h.sentModes).toEqual([mode])
+        } finally {
+          h.close()
+        }
+      },
+    )
+
+    it('enforces Ask after removing the legacy DeepSeek Auto pin', async () => {
+      const h = await remoteReview({ workflow, agentId: 'deepseek', start: 'auto', fixed: true })
+      try {
+        h.idle()
+        await vi.waitFor(() => expect(h.view().rounds[0]?.state).toBe('done'))
+        await h.restart(as017)
+        expect(h.savedGrant()).toBe('accept-edits')
+        await h.update('ask')
+        await h.follow()
+        await h.answer(h.view().rounds[1]!.id, 'Again')
+        await vi.waitFor(() => expect(h.sentModes).toEqual(['read-only']))
       } finally {
         h.close()
       }

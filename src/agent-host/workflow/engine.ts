@@ -5581,6 +5581,7 @@ export class TaskEngine implements TaskSessionHooks {
     }
 
     const inspect = answer.data as RemoteSessionInspect
+    if (this.permissions.reconcileLegacyLevel(ref.round, inspect)) this.write(ref.task)
     if (ref.round.remoteMessages?.length) {
       if (rt) rt.inspecting = false
       await this.remoteMessages.flush(ref.task, ref.round)

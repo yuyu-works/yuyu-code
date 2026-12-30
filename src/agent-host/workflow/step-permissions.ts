@@ -10,6 +10,7 @@ import {
   isRankedHarness,
   needsStepDefaultPermissionFallback,
   normalizeStepPermissionPolicy,
+  permissionModeRank,
   resolveStepEffectivePermission,
   workflowPermissionRank,
   type TaskPermissionPolicy,
@@ -95,7 +96,8 @@ export class StepPermissions {
           round.remoteGrant = previous.remoteGrant
           round.legacyLevel = previous.legacyLevel
         } else if (pinned && pinned === by.permissionMode) {
-          round.remoteGrant = pinned
+          const policy = stepPermissionOf(task, stepId, pinned)
+          round.remoteGrant = remoteStepSettings(by, policy, null).permissionMode ?? pinned
         } else {
           round.remoteGrant = 'full-access'
           // An unpinned 0.2.17 step following the task has not been lowered
@@ -110,6 +112,19 @@ export class StepPermissions {
       if (key) grants.set(key, round)
     }
     return changed
+  }
+
+  /** A pre-upgrade task edit could leave the paired session wider than our estimate. */
+  reconcileLegacyLevel(round: RoundRecord, inspect: RemoteSessionInspect): boolean {
+    const { by, legacyLevel } = round
+    if (!legacyLevel || !by || !inspect.mode?.id || inspect.summary.agentId !== by.agentId)
+      return false
+    const harness = harnessOf(by.agentId)
+    if (!isRankedHarness(harness)) return false
+    const rank = permissionModeRank(harness, inspect.mode.id)
+    if (rank === null || rank <= workflowPermissionRank(legacyLevel)) return false
+    delete round.legacyLevel
+    return true
   }
 
   /** Compare with the grant made to this session, even when a pin has since disappeared. */

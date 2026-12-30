@@ -103,6 +103,7 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
       }
       const send = await input.locked(() => {
         if (!active()) return null
+        permissions.reconcileLegacyLevel(round, data)
         if (record) round.pathsRecorded = true
         const { requestId } = beginLaunch(round, sessionId, baseLastTurnAt)
         if (sessionId) stops.clear(task, hostId, sessionId)
