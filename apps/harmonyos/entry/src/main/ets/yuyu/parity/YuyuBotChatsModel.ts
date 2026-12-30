@@ -9,6 +9,7 @@ import type { ListAction, ListPhase, ListRow, ListSource, ListView } from './Yuy
 export interface BotChatsInput extends ListSource {
   botId: string;
   home: HomeInput;
+  botListCurrent?: boolean;
   // For a project drill-down, distinguish the work computer from the Bot's home.
   workHostId?: string;
   workPath?: string;

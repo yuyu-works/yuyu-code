@@ -9571,12 +9571,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     isActive?: () => boolean,
   ): Promise<BotChatsLoadOutcome> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return 'cancelled';
+    if (client === undefined || !this.hostOnline(hostId) || !this.hasCurrentBotList(hostId)) return 'cancelled';
     const generation = this.hostConnectionGeneration(hostId);
     return await loadBotChatPages({
       isValid: (): boolean => {
         if (isActive !== undefined && !isActive()) return false;
-        if (!this.hostOnline(hostId)) return false;
+        if (!this.hostOnline(hostId) || !this.hasCurrentBotList(hostId)) return false;
         if (this.clients.get(hostId) !== client) return false;
         if (this.hostConnectionGeneration(hostId) !== generation) return false;
         const live = this.botById(hostId, botId);

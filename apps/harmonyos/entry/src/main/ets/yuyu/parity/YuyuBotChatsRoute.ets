@@ -45,7 +45,7 @@ export struct YuyuBotChatsRoute {
   onOpenArchived: (id: string, path: string, bot?: ArchivedBotFilter) => void = () => {};
   onWorkMenu: (id: string, bot: string, path: string) => void = () => {};
 
-  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('dismiss') security: SecurityLockSnapshot = emptySecuritySnapshot();
+  @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('securityChanged') security: SecurityLockSnapshot = emptySecuritySnapshot();
   @State private children: WorkArchiveAsk | null = null;
   @State private menuRow: ListRow | null = null;
   @State private menuOpen: boolean = false;
@@ -57,6 +57,7 @@ export struct YuyuBotChatsRoute {
   private last?: HomeInput;
   private archived?: Object;
   private connGen: number = -1;
+  private botListCurrent: boolean = false;
   private loadToken: number = 0;
   private lastAutoKey: string = '';
   @State private input: BotChatsInput = { hostId: '', hostName: '', botId: '', phase: 'reading', home: emptyHome() };
@@ -72,6 +73,11 @@ export struct YuyuBotChatsRoute {
     this.menuRow = null;
     this.children = null;
     this.rename = null;
+  }
+
+  private securityChanged(): void {
+    this.dismiss();
+    this.maybeLoadMore(false);
   }
 
   private stopLoading(): void {
@@ -94,12 +100,13 @@ export struct YuyuBotChatsRoute {
     this.lastAutoKey = '';
     this.last = undefined;
     this.connGen = -1;
+    this.botListCurrent = false;
     this.sync();
   }
 
   private autoLoadKey(): string {
-    if (this.closed || this.workPath.length > 0 || this.activeTab === 'sent') return '';
-    if (this.input.phase !== 'ready' || !this.store.isHostConnected(this.hostId)) return '';
+    if (this.closed || securityLock.snapshot().locked || this.workPath.length > 0 || this.activeTab === 'sent') return '';
+    if (this.input.phase !== 'ready' || !this.store.isHostConnected(this.hostId) || !this.store.hasCurrentBotList(this.hostId)) return '';
     const bot = this.store.botById(this.hostId, this.botId);
     if (bot === undefined) return '';
     if (chatCursor(bot, this.activeTab === 'archived') === null) return '';
@@ -139,6 +146,7 @@ export struct YuyuBotChatsRoute {
     const account = accountScopeKey();
     const isActive = (): boolean =>
       !this.closed &&
+      !securityLock.snapshot().locked &&
       this.loadToken === token &&
       this.hostId === hostId &&
       this.botId === botId &&
@@ -162,10 +170,13 @@ export struct YuyuBotChatsRoute {
   private sync(): void {
     const home = this.source.read(this.store, '', this.language);
     const connGen = this.store.hostConnectionGeneration(this.hostId);
-    if (home === this.last && this.archived === this.store.archivedSessions && connGen === this.connGen) return;
+    const botListCurrent = this.store.hasCurrentBotList(this.hostId);
+    if (home === this.last && this.archived === this.store.archivedSessions &&
+      connGen === this.connGen && botListCurrent === this.botListCurrent) return;
     this.archived = this.store.archivedSessions;
     this.last = home;
     this.connGen = connGen;
+    this.botListCurrent = botListCurrent;
     const source = listSource(home, this.hostId);
     const worker = this.workHostId || this.hostId;
     const work = listSource(home, worker);
@@ -188,7 +199,7 @@ export struct YuyuBotChatsRoute {
         matchesArchivedBot(s, botFilter, resolveOwner)).length;
     }
     this.input = {
-      home, hostId: this.hostId, botId: this.botId, missing: source.missing,
+      home, hostId: this.hostId, botId: this.botId, botListCurrent, missing: source.missing,
       hostName: this.workPath ? work.hostName : source.hostName,
       phase: source.phase, archivedPhase: source.phase,
       workHostId: worker, workPath: this.workPath || undefined, workProject: project?.name,

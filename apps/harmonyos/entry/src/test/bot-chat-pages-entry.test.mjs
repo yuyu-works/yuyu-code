@@ -787,6 +787,9 @@ test('YuyuBotChatsPage & YuyuSessionList footer renders all states, stays during
   assert.match(txt, /52 of 91 chats listed/);
   assert.equal(dataReloads, reloadsBefore, 'appending older rows must not reload existing group');
   assert.deepEqual(dataAdds, [49, 50], 'expected incremental onDataAdd for the 2 appended rows');
+  // Item 6: header accessibilityText tracks the updated section count (51, not stale 49).
+  assert.ok(all(page, 'Row').some(r => r.accessibilityText?.[0] === 'November 51'));
+  assert.ok(!all(page, 'Row').some(r => r.accessibilityText?.[0] === 'November 49'));
 
   // Once all chats are loaded (chatCursor === null), footer disappears completely.
   const botDone = parseBotView(wireBot({
@@ -796,4 +799,406 @@ test('YuyuBotChatsPage & YuyuSessionList footer renders all states, stays during
   txt = textOn(page);
   assert.doesNotMatch(txt, /chats listed/);
   assert.doesNotMatch(txt, /Load more/);
+});
+
+
+function buildRealUiScope({ security = { locked: false }, onDataAdd, onDataReloaded } = {}) {
+  const observed = new WeakSet();
+  const storage = new Map();
+  const securityLock = { snapshot: () => security, lockCount: 0, get isLocked() { return security.locked; } };
+  const scope = {
+    ...workflowParts(),
+    ...kit,
+    ...projectList,
+    ...botModel,
+    ...home,
+    ...homeText,
+    ...listText,
+    ...parityText,
+    formatCount,
+    popMenuOptions: () => ({}),
+    securityLock,
+    SECURITY_LOCK_STATE_KEY: 'security_lock_state',
+    emptySecuritySnapshot: () => ({ locked: security.locked }),
+    accountScopeKey: () => 'official',
+    accountSession: { sessionGeneration: 1, state: { status: 'signedOut' } },
+    AppStorage: { get: k => storage.get(k), setOrCreate: (k, v) => storage.set(k, v) },
+    friendlyToastErrorWords: m => m,
+    userSubSessionsOf: () => [],
+    ListScroller: class { closeAllSwipeActions() {} scrollToIndex() {} },
+    LazyForEach(source, draw) {
+      if (source && !observed.has(source)) {
+        observed.add(source);
+        source.registerDataChangeListener({
+          onDataReloaded() { onDataReloaded?.(); },
+          onDataAdd(i) { onDataAdd?.(i); },
+        });
+      }
+      for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);
+    },
+  };
+  const { LIGHT_PALETTE } = load('theme/Palette.ets', scope);
+  scope.LIGHT_PALETTE = LIGHT_PALETTE;
+  scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
+  Object.assign(scope, load('components/ToastOverlay.ets', scope));
+  for (const file of [
+    'theme/PinStrings',
+    'theme/BotV2Strings',
+    'theme/HomeNewSessionStrings',
+    'theme/ProjectStrings',
+    'theme/SessionStrings',
+    'theme/WorkflowStrings',
+    'yuyu/parity/YuyuWaitCount',
+    'yuyu/parity/YuyuHomeCards',
+    'yuyu/parity/YuyuHomeSource',
+    'yuyu/parity/YuyuChatActions',
+    'yuyu/parity/YuyuWorkActions',
+    'yuyu/parity/YuyuProjectListPage',
+    'yuyu/parity/YuyuBotChatsPage',
+    'yuyu/parity/YuyuBotChatsRoute',
+  ]) {
+    Object.assign(scope, load(file + '.ets', scope));
+  }
+  return scope;
+}
+
+test('reconnect waits for fresh bots.list before bots.chats, disables Load more until ready, and never enters failed', async () => {
+  const app = openApp(new Map(), {
+    refreshAccountComputers: async () => {},
+    refreshOwnRelayComputers: async () => {},
+    relayRegions: {
+      signedList: () => null,
+      preferSponsorMessage: () => null,
+      relayOn: false,
+      officialPinOf: () => null,
+      preferredRegions: () => [],
+      registerOwnRelays: () => {},
+      adoptHostOwn: () => {},
+      adoptHostRegions: () => {},
+      adoptHostSponsors: () => {},
+    },
+  });
+  const { store } = app;
+  const wire = new LiveSessions('h1', 'Mac');
+  let connGen = 1;
+  store.connections.set('h1', {
+    carriesBytes: true,
+    personalAgentSupported: true,
+    get connectionGeneration() { return connGen; },
+    get welcomeGeneration() { return connGen; },
+    pushSupported: false,
+    loadSupported: false,
+  });
+
+  const initialBot = wireBot({ openStart: 3, openEnd: 52, openTotal: 52, openBefore: { at: 3, id: 'o3' } });
+  let holdBotsList = false;
+  let releaseBotsList = null;
+  let botsListHeld = null;
+  let holdFirstChats = true;
+  let releaseFirstChats = null;
+  const chatsCallsByGen = [];
+
+  store.clients.set('h1', {
+    wire,
+    setConnected() {},
+    cancelCalls() {},
+    async call(req) {
+      if (req.method === 'bots.list') {
+        if (holdBotsList) {
+          await new Promise((resolve) => {
+            releaseBotsList = resolve;
+            botsListHeld?.();
+          });
+        }
+        return wire.receive({ type: 'response', id: req.id, result: { bots: [initialBot], requests: [], channels: [] } });
+      }
+      if (req.method === 'sessions.list' || req.method === 'projects.list' || req.method === 'tasks.list') {
+        return wire.receive({ type: 'response', id: req.id, result: [] });
+      }
+      if (req.method === 'bots.chats') {
+        chatsCallsByGen.push(connGen);
+        if (holdFirstChats) {
+          holdFirstChats = false;
+          await new Promise((resolve) => { releaseFirstChats = resolve; });
+        }
+        return wire.receive({ type: 'response', id: req.id, result: { chats: [wireChat('o', 2), wireChat('o', 1)], before: null } });
+      }
+      return wire.receive({ type: 'response', id: req.id, result: null });
+    },
+  });
+
+  // Connection 1: connected() runs sessions.list & bots.list, leaving homeListReads['h1/bots'] === 'ready'.
+  store.connected({ id: 'h1', name: 'Mac', version: '0.2.19', addresses: [{ host: '127.0.0.1', port: 1234 }] }, false, 'dev-1');
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(store.hasCurrentBotList('h1'), true);
+
+  const uiScope = buildRealUiScope();
+  const observedPhases = [];
+  const route = open(uiScope.YuyuBotChatsRoute, {
+    store, hostId: 'h1', botId: 'bot-1', initialTab: 'chats',
+    palette: uiScope.LIGHT_PALETTE, language: 'en', isDark: false,
+  });
+  textOn(route);
+  observedPhases.push(route.morePhase);
+  assert.equal(chatsCallsByGen.length, 1);
+
+  // Disconnect before paging finishes, then reconnect on connGen = 2 with bots.list held while sessions.list resolves immediately.
+  store.hosts = [{ id: 'h1', name: 'Mac', connection: 'direct', signal: 'offline' }];
+  route.sync();
+  textOn(route);
+  releaseFirstChats?.();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(kit.chatCursor(store.botById('h1', 'bot-1'), false)?.id, 'o3');
+
+  connGen = 2;
+  holdBotsList = true;
+  const waitingForBotsList = new Promise((resolve) => { botsListHeld = resolve; });
+  store.connected({ id: 'h1', name: 'Mac', version: '0.2.19', addresses: [{ host: '127.0.0.1', port: 1234 }] }, false, 'dev-1');
+  await waitingForBotsList;
+  await new Promise(r => setTimeout(r, 20));
+
+  // sessions.list already returned, bots.list is still pending:
+  route.sync();
+  textOn(route);
+  observedPhases.push(route.morePhase);
+  assert.equal(store.hasCurrentBotList('h1'), false);
+  assert.equal(route.input.phase, 'ready');
+  assert.equal(route.input.botListCurrent, false);
+  assert.deepEqual(chatsCallsByGen, [1], 'must not send bots.chats before fresh bots.list arrives');
+  // Footer Load more button must be disabled while bots.list is pending.
+  assert.equal(controls(route).find(c => c.label === 'Load more'), undefined);
+  const disabledBtn = all(route, 'Text').find(n => n.enabled?.[0] === false && n.onClick);
+  assert.ok(disabledBtn, 'expected disabled Load more button while waiting for bots.list');
+  disabledBtn.onClick[0]();
+  assert.deepEqual(chatsCallsByGen, [1]);
+  // Direct AppStore.loadBotChats also cancels cleanly without sending a request.
+  assert.equal(await store.loadBotChats('h1', 'bot-1', false, 100), 'cancelled');
+  assert.deepEqual(chatsCallsByGen, [1]);
+
+  // Release bots.list: route automatically resumes paging and finishes with zero failed states.
+  holdBotsList = false;
+  releaseBotsList();
+  await new Promise(r => setTimeout(r, 30));
+  route.sync();
+  textOn(route);
+  observedPhases.push(route.morePhase);
+  await new Promise(r => setTimeout(r, 30));
+  route.sync();
+  textOn(route);
+  observedPhases.push(route.morePhase);
+
+  assert.equal(store.hasCurrentBotList('h1'), true);
+  assert.equal(route.input.botListCurrent, true);
+  assert.deepEqual(chatsCallsByGen, [1, 2]);
+  assert.ok(!observedPhases.includes('failed'), 'must never enter failed phase: ' + observedPhases.join(','));
+  const finalBot = store.botById('h1', 'bot-1');
+  assert.equal(kit.chatCursor(finalBot, false), null);
+  assert.ok(finalBot.chats.some(c => c.id === 'o1'));
+  assert.ok(finalBot.chats.some(c => c.id === 'o2'));
+  route.aboutToDisappear();
+});
+
+test('locking mid-load invalidates isActive, discards late page, blocks bot.changed reload, and unlocking resumes automatically', async () => {
+  const app = openApp(new Map(), {
+    refreshAccountComputers: async () => {},
+    refreshOwnRelayComputers: async () => {},
+    relayRegions: {
+      signedList: () => null,
+      preferSponsorMessage: () => null,
+      relayOn: false,
+      officialPinOf: () => null,
+      preferredRegions: () => [],
+      registerOwnRelays: () => {},
+      adoptHostOwn: () => {},
+      adoptHostRegions: () => {},
+      adoptHostSponsors: () => {},
+    },
+  });
+  const { store } = app;
+  const wire = new LiveSessions('h1', 'Mac');
+  const initialBot = wireBot({ openStart: 3, openEnd: 52, openTotal: 52, openBefore: { at: 3, id: 'o3' } });
+  let chatsCalls = 0;
+  let holdNextChats = true;
+  let releaseChats = null;
+  let chatsStarted = null;
+  const firstChatsStarted = new Promise((resolve) => { chatsStarted = resolve; });
+
+  store.clients.set('h1', {
+    wire,
+    setConnected() {},
+    cancelCalls() {},
+    async call(req) {
+      if (req.method === 'sessions.list') {
+        return wire.receive({ type: 'response', id: req.id, result: [] });
+      }
+      if (req.method === 'bots.list') {
+        return wire.receive({ type: 'response', id: req.id, result: { bots: [initialBot], requests: [], channels: [] } });
+      }
+      if (req.method === 'bots.chats') {
+        chatsCalls++;
+        if (holdNextChats) {
+          holdNextChats = false;
+          await new Promise((resolve) => {
+            releaseChats = resolve;
+            chatsStarted?.();
+          });
+        }
+        return wire.receive({ type: 'response', id: req.id, result: { chats: [wireChat('o', 2), wireChat('o', 1)], before: null } });
+      }
+      return wire.receive({ type: 'response', id: req.id, result: null });
+    },
+  });
+  await store.refreshSessions('h1');
+  await store.refreshBots('h1');
+
+  const capturedActive = [];
+  const origLoad = store.loadBotChats.bind(store);
+  store.loadBotChats = (hostId, botId, archived, createdAt, isActive) => {
+    capturedActive.push(isActive);
+    return origLoad(hostId, botId, archived, createdAt, isActive);
+  };
+
+  const security = { locked: false };
+  const uiScope = buildRealUiScope({ security });
+  const route = open(uiScope.YuyuBotChatsRoute, {
+    store, hostId: 'h1', botId: 'bot-1', initialTab: 'chats',
+    palette: uiScope.LIGHT_PALETTE, language: 'en', isDark: false,
+  });
+  textOn(route);
+  await firstChatsStarted;
+  assert.equal(chatsCalls, 1);
+  assert.equal(capturedActive.length, 1);
+  assert.equal(capturedActive[0](), true);
+  assert.equal(route.morePhase, 'loading');
+
+  // Lock mid-load: isActive becomes false immediately; releasing late response must NOT write o1/o2 into store.bots.
+  security.locked = true;
+  route.security = { locked: true };
+  route.securityChanged();
+  assert.equal(capturedActive[0](), false);
+  assert.equal(route.morePhase, 'idle');
+  releaseChats();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(store.botById('h1', 'bot-1').chats.some(c => c.id === 'o1'), false);
+  assert.equal(kit.chatCursor(store.botById('h1', 'bot-1'), false)?.id, 'o3');
+
+  // While locked, bot.changed must NOT trigger a new bots.chats request.
+  const changedRaw = wireBot({ openStart: 3, openEnd: 52, openTotal: 52, openBefore: { at: 3, id: 'o3' }, extra: { updatedAt: 99 } });
+  const ev = wire.receive({ type: 'event', event: { type: 'bot.changed', bot: changedRaw } });
+  store.upsertBot(ev.botChanged, true);
+  route.sync();
+  textOn(route);
+  await new Promise(r => setTimeout(r, 15));
+  assert.equal(chatsCalls, 1);
+
+  // Unlock: automatically resumes paging and writes older chats into store.bots.
+  security.locked = false;
+  route.security = { locked: false };
+  route.securityChanged();
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(chatsCalls, 2);
+  const finalBot = store.botById('h1', 'bot-1');
+  assert.equal(kit.chatCursor(finalBot, false), null);
+  assert.ok(finalBot.chats.some(c => c.id === 'o1'));
+  assert.ok(finalBot.chats.some(c => c.id === 'o2'));
+  route.aboutToDisappear();
+});
+
+test('rowKey strips BotView roleMarkdown and chats, avoids reloads on chat-only updates, reloads on name/avatar change, and appends via onDataAdd', () => {
+  const dataAdds = [];
+  let dataReloads = 0;
+  const uiScope = buildRealUiScope({
+    onDataAdd: i => dataAdds.push(i),
+    onDataReloaded: () => { dataReloads++; },
+  });
+
+  const makeHeavyBot = ({ name = 'Helper', avatar = { emoji: '🤖', colorHex: '#112233' }, chatCount = 500, roleMarkdown = 'SECRET_ROLE_MARKDOWN_500' } = {}) => ({
+    id: 'bot-1',
+    hostId: 'h1',
+    name,
+    handle: 'helper',
+    agentId: 'codex',
+    avatar,
+    roleMarkdown,
+    description: 'desc',
+    memoryCount: 0,
+    status: 'idle',
+    paused: false,
+    activeCount: 0,
+    mainSessionId: 's-0',
+    defaultChatId: 'c0',
+    targets: [],
+    createdAt: 100,
+    updatedAt: 200,
+    chats: Array.from({ length: chatCount }, (_, i) => wireChat('c', i)),
+  });
+
+  const makeRow = (id, bot) => ({
+    key: id,
+    id,
+    kind: 'session',
+    hostId: 'h1',
+    title: 'Work ' + id,
+    agentId: 'codex',
+    updatedAt: 1000,
+    dispatchedBy: bot,
+    waiting: 0,
+    running: 0,
+    fresh: false,
+    failed: false,
+  });
+
+  const bot500 = makeHeavyBot();
+  const row1 = makeRow('s1', bot500);
+  const key = uiScope.rowKey(row1);
+  assert.ok(!key.includes('SECRET_ROLE_MARKDOWN_500'), 'rowKey must not serialize roleMarkdown');
+  assert.ok(!key.includes('c499'), 'rowKey must not serialize Bot chats');
+  assert.ok(key.includes('Helper') && key.includes('#112233'), 'rowKey must keep visible Bot face fields');
+
+  const viewFor = rows => ({
+    state: 'ready',
+    total: rows.length,
+    groups: [{ key: 'all', kind: 'all', foldable: false, count: rows.length, rows }],
+  });
+
+  const list = open(uiScope.YuyuSessionList, {
+    identity: 'proj:1',
+    rowVersion: 0,
+    view: viewFor([row1]),
+    language: 'en',
+    palette: uiScope.LIGHT_PALETTE,
+    nowMs: 2000,
+  });
+  textOn(list);
+
+  // Only Bot chats + roleMarkdown changed (500 -> 510 chats) -> no reload!
+  const reloadsBeforeChats = dataReloads;
+  dataAdds.length = 0;
+  const bot510 = makeHeavyBot({ chatCount: 510, roleMarkdown: 'DIFFERENT_ROLE_510' });
+  list.view = viewFor([makeRow('s1', bot510)]);
+  textOn(list);
+  assert.equal(dataReloads, reloadsBeforeChats, 'chat-only Bot update must not trigger onDataReloaded');
+  assert.deepEqual(dataAdds, []);
+
+  // Bot name changed -> triggers reload!
+  const reloadsBeforeName = dataReloads;
+  const botRenamed = makeHeavyBot({ name: 'Helper Renamed', chatCount: 510 });
+  list.view = viewFor([makeRow('s1', botRenamed)]);
+  textOn(list);
+  assert.equal(dataReloads, reloadsBeforeName + 1, 'Bot name change must trigger onDataReloaded');
+
+  // Bot avatar changed -> triggers reload!
+  const reloadsBeforeAvatar = dataReloads;
+  const botNewAvatar = makeHeavyBot({ name: 'Helper Renamed', avatar: { emoji: '🦊', colorHex: '#445566' }, chatCount: 510 });
+  list.view = viewFor([makeRow('s1', botNewAvatar)]);
+  textOn(list);
+  assert.equal(dataReloads, reloadsBeforeAvatar + 1, 'Bot avatar change must trigger onDataReloaded');
+
+  // Appending a new row at the tail -> incremental onDataAdd without reload!
+  const reloadsBeforeAdd = dataReloads;
+  dataAdds.length = 0;
+  list.view = viewFor([makeRow('s1', botNewAvatar), makeRow('s2', botNewAvatar)]);
+  textOn(list);
+  assert.equal(dataReloads, reloadsBeforeAdd, 'appending a tail row must not reload');
+  assert.deepEqual(dataAdds, [1], 'expected incremental onDataAdd for appended row');
 });

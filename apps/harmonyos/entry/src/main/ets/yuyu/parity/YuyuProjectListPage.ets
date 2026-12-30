@@ -1,4 +1,4 @@
-import type { BotView } from '@yuyu/kit';
+import type { BotChannelView, BotChat, BotView, HomeNode, SessionSummary } from '@yuyu/kit';
 import { sessionReasonText } from '../../components/RequestCopy';
 import { SwarmMemberMark } from '../../components/SwarmMarks';
 import { WorkflowMovedNotice, WorkflowRecordList, WorkflowRecordRow } from '../../components/WorkflowRecord';
@@ -29,6 +29,73 @@ import type {
 } from './YuyuProjectListModel';
 import { YuyuWaitCount } from './YuyuWaitCount';
 
+interface ListRowKey {
+  key: string;
+  id: string;
+  kind: 'task' | 'session' | 'batch' | 'chat';
+  hostId: string;
+  title: string;
+  agentId: string;
+  updatedAt: number;
+  session?: SessionSummary;
+  node?: HomeNode;
+  chat?: BotChat;
+  bot?: HomeFace;
+  channel?: BotChannelView;
+  members?: SwarmSidebarMember[];
+  dispatchedBy?: HomeFace;
+  ownerPending?: boolean;
+  pinnedProjectName?: string;
+  batch?: number;
+  waiting: number;
+  running: number;
+  fresh: boolean;
+  failed: boolean;
+  activity?: string;
+  main?: boolean;
+  pinnable?: boolean;
+  editable?: boolean;
+  chatBotId?: string;
+  project?: string;
+}
+
+export function listBotFace(bot: BotView): HomeFace {
+  return { hostId: bot.hostId, botId: bot.id, avatar: bot.avatar, name: bot.name, updatedAt: bot.updatedAt };
+}
+
+export function rowKey(row: ListRow): string {
+  const compact: ListRowKey = {
+    key: row.key,
+    id: row.id,
+    kind: row.kind,
+    hostId: row.hostId,
+    title: row.title,
+    agentId: row.agentId,
+    updatedAt: row.updatedAt,
+    session: row.session,
+    node: row.node,
+    chat: row.chat,
+    bot: row.bot !== undefined ? listBotFace(row.bot) : undefined,
+    channel: row.channel,
+    members: row.members,
+    dispatchedBy: row.dispatchedBy !== undefined ? listBotFace(row.dispatchedBy) : undefined,
+    ownerPending: row.ownerPending,
+    pinnedProjectName: row.pinnedProjectName,
+    batch: row.batch,
+    waiting: row.waiting,
+    running: row.running,
+    fresh: row.fresh,
+    failed: row.failed,
+    activity: row.activity,
+    main: row.main,
+    pinnable: row.pinnable,
+    editable: row.editable,
+    chatBotId: row.chatBotId,
+    project: row.project,
+  };
+  return JSON.stringify(compact);
+}
+
 class GroupRows implements IDataSource {
   private items: ListRow[] = [];
   private keys: string[] = [];
@@ -36,7 +103,7 @@ class GroupRows implements IDataSource {
 
   replace(rows: ListRow[]): void {
     const nextKeys: string[] = [];
-    for (let i = 0; i < rows.length; i++) nextKeys.push(JSON.stringify(rows[i]));
+    for (let i = 0; i < rows.length; i++) nextKeys.push(rowKey(rows[i]));
     const prevLen = this.items.length;
     let samePrefix = rows.length >= prevLen;
     if (samePrefix) {
@@ -83,10 +150,6 @@ interface ListSection {
   foldable: boolean;
   count: number;
   rows: GroupRows;
-}
-
-export function listBotFace(bot: BotView): HomeFace {
-  return { hostId: bot.hostId, botId: bot.id, avatar: bot.avatar, name: bot.name, updatedAt: bot.updatedAt };
 }
 
 function cardData(row: ListRow, language: AppLanguage, nowMs: number): HomeCardData {
@@ -286,6 +349,10 @@ export struct YuyuSessionList {
     }
   }
 
+  private sectionCount(section: ListSection): number {
+    return this.sectionCounts[section.id] ?? section.count;
+  }
+
   @Builder
   private HeadingRow(section: ListSection) {
     if (section.title) {
@@ -293,7 +360,7 @@ export struct YuyuSessionList {
         Text(section.title).fontSize(scaledFont(this.folded(section) ? 16 : 15, this.textSizeIndex))
           .fontWeight(this.folded(section) ? FontWeight.Medium : 600).flexShrink(1)
           .fontColor(section.waiting ? this.palette.att : this.folded(section) ? this.palette.ink : this.palette.ink2);
-        Text(String(this.sectionCounts[section.id] ?? section.count)).fontSize(scaledFont(15, this.textSizeIndex))
+        Text(String(this.sectionCount(section))).fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Regular).fontColor(this.palette.ink3);
         Blank();
         if (section.foldable && !this.query.trim()) {
@@ -302,7 +369,7 @@ export struct YuyuSessionList {
       }.padding({ left: this.folded(section) ? 17 : 8, right: 16, top: 8, bottom: 8 })
         .constraintSize({ minHeight: this.folded(section) ? 54 : section.foldable ? 44 : 36 })
         .width('100%').backgroundColor(this.folded(section) ? Color.Transparent : this.palette.desk)
-        .accessibilityText(section.title + ' ' + section.count)
+        .accessibilityText(section.title + ' ' + this.sectionCount(section))
         .enabled(section.foldable && !this.query.trim()).onClick((): void => this.toggle(section.id));
     }
   }
@@ -583,7 +650,7 @@ export struct YuyuSessionList {
                 }.width('100%').padding({ left: 12, right: 12 });
               }.width('100%').padding({ bottom: 8 }).backgroundColor(this.palette.desk)
                 .swipeAction(this.swipe(row));
-            }, (row: ListRow): string => JSON.stringify([this.identity, this.rowVersion, row]))
+            }, (row: ListRow): string => `${JSON.stringify([this.identity, String(this.rowVersion)])}:${rowKey(row)}`)
           }
         }
       }, (section: ListSection, index: number): string =>

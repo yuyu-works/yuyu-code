@@ -47,6 +47,7 @@ export function fixture(route = 'Home', extra = {}) {
     swarmSidebarMembersFor: () => [], homeProjectStyle: 'tree', homeShowEmptyProjects: false,
     refreshHostProjects: record('projects'), refreshBots: record('bots'), retryCardList: record('retry'),
     reconnect: record('connect'), isHostConnected(id) { return this.hostById(id)?.signal === 'connected'; },
+    hasCurrentBotList(id) { return this.isHostConnected(id) && scope.ready; },
     ...extra,
   });
   Object.defineProperty(store, 'sessionCardHostsReady', { get: () => !store.hostsUnread });

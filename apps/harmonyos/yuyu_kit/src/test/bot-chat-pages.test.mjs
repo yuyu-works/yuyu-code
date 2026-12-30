@@ -155,30 +155,48 @@ test('rejects every invalid, changed-window, non-advancing, oversized, wrong-lis
   assert.deepEqual(cursor, { at: 2, id: 'o2' });
   const validPage = { chats: [chat('o', 1)], before: null };
 
+  const spacious = makeWindow();
+  spacious.chatPage.open.total = 110;
+  const eqWindow = makeWindow();
+  eqWindow.chatPage.open.total = 110;
+  const eqCursor = { at: 2, id: 'o2_edge' };
+  eqWindow.chatPage.open.before = eqCursor;
+
   // 1. Non-advancing / mismatched next cursor (result.before !== last chat cursor)
   assert.equal(cache.append({ chats: [chat('o', 1)], before: cursor }, 'b', false, cursor, askedAt), false);
-  // 2. Chat newer than before cursor
-  assert.equal(cache.append({ chats: [chat('o', 9)], before: null }, 'b', false, cursor, askedAt), false);
-  // 3. Chat equal to before cursor (not strictly older)
-  assert.equal(cache.append({ chats: [chat('o', 2)], before: null }, 'b', false, cursor, askedAt), false);
-  // 4. Same timestamp with greater id ('o3' > 'o2', not older)
-  assert.equal(cache.append({ chats: [chat('o', 3, { updatedAt: 2 })], before: null }, 'b', false, cursor, askedAt), false);
-  // 5. Wrong list (archived chat in open page)
-  assert.equal(cache.append({ chats: [chat('a', 1)], before: null }, 'b', false, cursor, askedAt), false);
-  // 6. Empty page
+  // 2. Chat newer than before cursor (new id, ample total, matching before -> only cursor-order check rejects)
+  const newerChat = chat('o', 9, { id: 'n9' });
+  assert.equal(appendChats(spacious, { chats: [newerChat], before: { at: 9, id: 'n9' } }, false, cursor), undefined);
+  // 3. Chat equal to before cursor (not strictly older; new id & matching before -> only cursor-order check rejects)
+  const equalChat = chat('o', 2, { id: 'o2_edge' });
+  assert.equal(appendChats(eqWindow, { chats: [equalChat], before: eqCursor }, false, eqCursor), undefined);
+  assert.equal(appendChats(spacious, { chats: [chat('o', 2)], before: cursor }, false, cursor), undefined);
+  // 4. Same timestamp with greater id ('o3x' > 'o2', not older; new id & matching before -> only cursor-order check rejects)
+  const sameMsGreater = chat('o', 2, { id: 'o3x' });
+  assert.equal(appendChats(spacious, { chats: [sameMsGreater], before: { at: 2, id: 'o3x' } }, false, cursor), undefined);
+  // 5. Wrong list (archived chat mixed with a valid open chat -> only archived-flag check rejects)
+  const wrongArchived = chat('a', 1, { id: 'ax1' });
+  const okOpen = chat('o', 1, { id: 'ox1' });
+  assert.equal(appendChats(spacious, { chats: [okOpen, wrongArchived], before: { at: 1, id: 'ax1' } }, false, cursor), undefined);
+  // 6. Empty page (both null before and non-null cursor before)
   assert.equal(cache.append({ chats: [], before: null }, 'b', false, cursor, askedAt), false);
+  assert.equal(appendChats(spacious, { chats: [], before: cursor }, false, cursor), undefined);
   // 7. Chat with empty id
   assert.equal(cache.append({ chats: [chat('o', 1, { id: '' })], before: null }, 'b', false, cursor, askedAt), false);
-  // 8. Oversized page (> BOT_CHATS_PAGE_LIMIT)
+  // 8. Oversized page (> BOT_CHATS_PAGE_LIMIT) with ample total (>= 105) and matching before -> only page-limit check rejects
   const oversized = [];
   for (let i = 0; i < BOT_CHATS_PAGE_LIMIT + 1; i++) {
     oversized.push(chat('o', 1, { id: 'x' + String(i).padStart(3, '0'), updatedAt: 1 }));
   }
-  assert.equal(cache.append({ chats: oversized, before: null }, 'b', false, cursor, askedAt), false);
+  const lastOversized = oversized[oversized.length - 1];
+  assert.equal(
+    appendChats(spacious, { chats: oversized, before: { at: lastOversized.updatedAt, id: lastOversized.id } }, false, cursor),
+    undefined,
+  );
   // 9. Wrong before cursor passed by caller
   assert.equal(cache.append(validPage, 'b', false, { at: 2, id: 'o3' }, askedAt), false);
-  // 10. Count exceeds total (2 new open chats when only 1 missing)
-  assert.equal(cache.append({ chats: [chat('o', 1), chat('o', 0)], before: null }, 'b', false, cursor, askedAt), false);
+  // 10. Count exceeds total (2 new open chats when only 1 missing; non-null before -> only count > total rejects)
+  assert.equal(cache.append({ chats: [chat('o', 1), chat('o', 0)], before: { at: 0, id: 'o0' } }, 'b', false, cursor, askedAt), false);
   // 11. Premature end (before: null while count < total)
   const bigger = makeWindow();
   bigger.chatPage.open.total = 55;

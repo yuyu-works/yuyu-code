@@ -223,6 +223,7 @@ export struct YuyuBotChatsPage {
   }
 
   private canLoadMore(): boolean {
+    if (this.input.botListCurrent === false) return false;
     const host = this.input.home.hosts.find(h => h.id === this.input.hostId);
     return this.input.phase === 'ready' && host !== undefined && homeOnline(host);
   }

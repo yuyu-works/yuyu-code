@@ -156,13 +156,11 @@ export function keepingPages(bot: BotView, previous: BotView | undefined): BotVi
     const start = mark.before;
     if (start === null) continue;
 
-    const prior: BotChat[] = [];
     const older: BotChat[] = [];
     let hasOverlap = false;
     for (let i = 0; i < known.length; i++) {
       const chat = known[i];
       if (chat.archived !== archived) continue;
-      prior.push(chat);
       const cursor = botChatCursorOf(chat);
       if (!isBotChatCursorOlder(cursor, start)) {
         hasOverlap = true;
