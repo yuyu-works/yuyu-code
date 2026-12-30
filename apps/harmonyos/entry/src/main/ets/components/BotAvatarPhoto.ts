@@ -256,3 +256,63 @@ export function botAvatarPhotoErrorText(kind: BotAvatarPhotoErrorKind, chinese: 
   }
   return chinese ? '读不了这张图片。' : "This picture can't be read.";
 }
+
+/** Coordinates generation-checked photo picks, single-flight upload, and unmount invalidation. */
+export class BotAvatarPickerGuard {
+  private seq: number = 0;
+  picking: boolean = false;
+  uploading: boolean = false;
+  disposed: boolean = false;
+
+  isBusy(): boolean {
+    return this.picking || this.uploading;
+  }
+
+  beginPick(): number | null {
+    if (this.uploading || this.disposed) return null;
+    this.seq += 1;
+    this.picking = true;
+    return this.seq;
+  }
+
+  isPickCurrent(token: number): boolean {
+    return !this.disposed && !this.uploading && token === this.seq;
+  }
+
+  acceptPick(token: number): boolean {
+    if (token === this.seq) {
+      this.picking = false;
+    }
+    return !this.disposed && !this.uploading && token === this.seq;
+  }
+
+  finishPick(token: number): void {
+    if (token === this.seq) {
+      this.picking = false;
+    }
+  }
+
+  beginUpload(): number | null {
+    if (this.uploading || this.picking || this.disposed) return null;
+    this.seq += 1;
+    this.uploading = true;
+    return this.seq;
+  }
+
+  isUploadCurrent(token: number): boolean {
+    return !this.disposed && this.uploading && token === this.seq;
+  }
+
+  finishUpload(token: number): void {
+    if (token === this.seq) {
+      this.uploading = false;
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.seq += 1;
+    this.picking = false;
+    this.uploading = false;
+  }
+}

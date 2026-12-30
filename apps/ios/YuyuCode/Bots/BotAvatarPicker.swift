@@ -44,8 +44,14 @@ struct BotAvatarPicker: View {
   @State private var pendingUpload: BotAvatarImage.Encoded?
   @State private var pendingPreview: UIImage?
   @State private var keepingInitialPack: Bool
-  @State private var uploading = false
+  @State private var uploadGate = BotAvatarUploadGate()
+  @State private var uploadTask: Task<Void, Never>?
   @State private var uploadError: String?
+
+  private var uploading: Bool { uploadGate.inFlight }
+  private var canDone: Bool {
+    !uploadGate.blocksDone(isPhotoMode: mode == .photo, hasPendingUpload: pendingUpload != nil)
+  }
 
   init(
     initialAvatar: BotAvatar,
@@ -133,13 +139,14 @@ struct BotAvatarPicker: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      DrawerBar(title: Text("Picture")) {
+      DrawerBar(title: Text("Picture"), canClose: !uploading) {
         Button("Done") {
+          guard canDone else { return }
           onPicked(previewAvatar)
           putAway()
         }
         .fontWeight(.semibold)
-        .disabled(uploading)
+        .disabled(!canDone)
       }
       ScrollView {
         VStack(spacing: 18) {
@@ -179,6 +186,7 @@ struct BotAvatarPicker: View {
             selection: $mode,
             options: host != nil && botId != nil ? [.animal, .monogram, .photo] : [.animal, .monogram]
           ) { $0.title }
+          .disabled(uploading)
           .padding(.horizontal, 16)
 
           switch mode {
@@ -195,7 +203,14 @@ struct BotAvatarPicker: View {
         .padding(.bottom, 24)
       }
     }
-    .drawerHeight(.half(560, tall: 700), fill: Palette.app)
+    .drawerHeight(.half(560, tall: 700), dragLocked: uploading, fill: Palette.app)
+    .drawerDismissDisabled(uploading)
+    .interactiveDismissDisabled(uploading)
+    .onDisappear {
+      uploadGate.dismiss()
+      uploadTask?.cancel()
+      uploadTask = nil
+    }
     .onChange(of: mode) { _, newMode in
       if newMode == .monogram { keepingInitialPack = false }
       uploadError = nil
@@ -397,15 +412,19 @@ struct BotAvatarPicker: View {
   }
 
   private func uploadPhoto(_ item: PhotosPickerItem) {
-    guard let host, let botId else { return }
-    uploading = true
+    guard let host, let botId, let token = uploadGate.begin() else { return }
     uploadError = nil
     pendingUpload = nil
     pendingPreview = nil
-    Task {
-      defer { uploading = false }
+    uploadTask = Task {
+      defer {
+        uploadGate.finish(token)
+        if uploadGate.sequence == token { uploadTask = nil }
+      }
       do {
-        guard let transferred = try await item.loadTransferable(type: PickedImageTransfer.self) else {
+        let transferred = try await item.loadTransferable(type: PickedImageTransfer.self)
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
+        guard let transferred else {
           uploadError = String(localized: "This picture can't be read.")
           return
         }
@@ -426,39 +445,54 @@ struct BotAvatarPicker: View {
         let encoded = try await Task.detached(priority: .userInitiated) {
           try BotAvatarImage.prepare(raw)
         }.value
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         let preview = UIImage(data: encoded.data)
         pendingUpload = encoded
         pendingPreview = preview
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         let updated = try await host.uploadBotAvatar(
           botId, mimeType: encoded.mimeType, dataBase64: encoded.dataBase64)
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         keepingInitialPack = false
         pendingUpload = nil
         pendingPreview = nil
         uploadedAvatar = updated.avatar
+      } catch is CancellationError {
+        return
       } catch BotAvatarImage.Failure.tooLarge {
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         uploadError = String(localized: "This picture is too large to send, even scaled down.")
       } catch BotAvatarImage.Failure.unreadable {
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         uploadError = String(localized: "This picture can't be read.")
       } catch {
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         uploadError = host.words(for: error)
       }
     }
   }
 
   private func retryPendingUpload() {
-    guard let host, let botId, let encoded = pendingUpload, !uploading else { return }
-    uploading = true
+    guard let host, let botId, let encoded = pendingUpload, let token = uploadGate.begin() else { return }
     uploadError = nil
-    Task {
-      defer { uploading = false }
+    uploadTask = Task {
+      defer {
+        uploadGate.finish(token)
+        if uploadGate.sequence == token { uploadTask = nil }
+      }
       do {
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         let updated = try await host.uploadBotAvatar(
           botId, mimeType: encoded.mimeType, dataBase64: encoded.dataBase64)
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         keepingInitialPack = false
         pendingUpload = nil
         pendingPreview = nil
         uploadedAvatar = updated.avatar
+      } catch is CancellationError {
+        return
       } catch {
+        guard !Task.isCancelled, uploadGate.isCurrent(token) else { return }
         uploadError = host.words(for: error)
       }
     }

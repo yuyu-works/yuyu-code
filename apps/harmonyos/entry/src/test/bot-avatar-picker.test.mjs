@@ -340,3 +340,58 @@ test('photo avatar upload compresses large portrait photos and transparent PNGs 
   const avatarKeyLine = settingsPage.split('\n').find((line) => line.includes('const avatarKey =')) ?? '';
   assert.match(avatarKeyLine, /avatar\.crop/);
 });
+
+test('photo picker guard drops stale slow decodes, blocks double-tap upload, and invalidates on close', async () => {
+  const { BotAvatarPickerGuard, botAvatarPhotoErrorText } = await import('../main/ets/components/BotAvatarPhoto.ts');
+  const guard = new BotAvatarPickerGuard();
+
+  // Slow first pick superseded by a faster second pick: old token is discarded.
+  const firstPick = guard.beginPick();
+  assert.notEqual(firstPick, null);
+  assert.equal(guard.picking, true);
+  assert.equal(guard.isBusy(), true);
+  assert.equal(guard.beginUpload(), null);
+
+  const secondPick = guard.beginPick();
+  assert.notEqual(secondPick, null);
+  assert.ok(secondPick > firstPick);
+  assert.equal(guard.acceptPick(secondPick), true);
+  assert.equal(guard.picking, false);
+  assert.equal(guard.acceptPick(firstPick), false);
+
+  // Double-tap upload only fires once and blocks new photo picks while uploading.
+  const firstUpload = guard.beginUpload();
+  assert.notEqual(firstUpload, null);
+  assert.equal(guard.uploading, true);
+  assert.equal(guard.beginUpload(), null);
+  assert.equal(guard.beginPick(), null);
+  assert.equal(guard.isUploadCurrent(firstUpload), true);
+
+  // After upload finishes (e.g. failed), retry is permitted.
+  guard.finishUpload(firstUpload);
+  assert.equal(guard.uploading, false);
+  assert.equal(guard.isUploadCurrent(firstUpload), false);
+
+  const retryUpload = guard.beginUpload();
+  assert.notEqual(retryUpload, null);
+
+  // Closing the sheet invalidates the active upload and blocks subsequent writes/starts.
+  guard.dispose();
+  assert.equal(guard.isUploadCurrent(retryUpload), false);
+  assert.equal(guard.beginPick(), null);
+  assert.equal(guard.beginUpload(), null);
+
+  // Unreadable photo wording is localized in both languages.
+  assert.equal(botAvatarPhotoErrorText('unreadable', false), "This picture can't be read.");
+  assert.equal(botAvatarPhotoErrorText('unreadable', true), '读不了这张图片。');
+
+  // Verify BotAvatarPickerSheet wires the guard, unmount disposal, and busy control locks.
+  assert.match(sheet, /aboutToDisappear\(\):\s*void\s*\{\s*this\.guard\.dispose\(\);\s*\}/);
+  assert.match(sheet, /this\.guard\.beginPick\(\)/);
+  assert.match(sheet, /this\.guard\.acceptPick\(token\)/);
+  assert.match(sheet, /this\.guard\.beginUpload\(\)/);
+  assert.match(sheet, /this\.guard\.isUploadCurrent\(token\)/);
+  assert.match(sheet, /Button\(botV2Strings\(this\.lang\)\.choosePhotoAction[\s\S]*?\.enabled\(!this\.isBusy\(\)\)/);
+  assert.match(sheet, /Slider\(\{ value: this\.cropScale[\s\S]*?\.enabled\(!this\.isBusy\(\)\)/);
+  assert.match(sheet, /Scrim\(\{ tint: '#55000000', onBack: \(\): void => \{ if \(!this\.isBusy\(\)\) this\.onDismiss\(\); \} \}\)/);
+});

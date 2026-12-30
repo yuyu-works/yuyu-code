@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -147,8 +149,15 @@ fun BotAvatarPickerSheet(
     var lastZoomHapticTick by remember { mutableIntStateOf((cropScale * 10f).roundToInt()) }
     var cropX by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.x?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
     var cropY by remember { mutableFloatStateOf(((initialAvatar as? BotAvatar.Image)?.crop?.y?.toFloat() ?: 0f).coerceIn(-0.45f, 0.45f)) }
+    val coordinator = remember { BotAvatarPickerCoordinator() }
+    var decoding by remember { mutableStateOf(false) }
     var uploading by remember { mutableStateOf(false) }
     var uploadError by remember { mutableStateOf<String?>(null) }
+    val busy = uploading || decoding
+
+    DisposableEffect(Unit) {
+        onDispose { coordinator.dispose() }
+    }
 
     val canUploadPhoto = host != null && botId != null && host.isOnline
     val previewSizeDp = 132.dp
@@ -158,9 +167,27 @@ fun BotAvatarPickerSheet(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val token = coordinator.beginPick() ?: return@rememberLauncherForActivityResult
+        decoding = true
         uploadError = null
         scope.launch {
-            val decoded = withContext(Dispatchers.IO) { decodeOrientedAvatarBitmap(context.contentResolver, uri, maxDim = 1024) }
+            val decoded = try {
+                withContext(Dispatchers.IO) {
+                    decodeOrientedAvatarBitmap(context.contentResolver, uri, maxDim = 1024)
+                }
+            } catch (ce: CancellationException) {
+                coordinator.finishPick(token)
+                decoding = coordinator.decoding
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            val accepted = coordinator.acceptPick(token)
+            decoding = coordinator.decoding
+            if (!accepted) {
+                if (decoded != null && !decoded.isRecycled) decoded.recycle()
+                return@launch
+            }
             if (decoded == null) {
                 uploadError = YuyuStrings.t("Couldn't read the selected image.")
             } else {
@@ -187,8 +214,11 @@ fun BotAvatarPickerSheet(
     val pinsButton = tab == AvatarPickerTab.Monsters
 
     ModalBottomSheet(
-        onDismissRequest = { if (!uploading) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { !coordinator.busy && !uploading && !decoding },
+        ),
         containerColor = colors.app,
     ) {
         Column(
@@ -213,7 +243,7 @@ fun BotAvatarPickerSheet(
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(
-                    enabled = !uploading,
+                    enabled = !busy,
                     onClick = onDismiss,
                 ) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
@@ -232,8 +262,10 @@ fun BotAvatarPickerSheet(
                 options = tabOptions,
                 selected = tab,
                 onSelect = {
-                    tab = it
-                    uploadError = null
+                    if (!busy) {
+                        tab = it
+                        uploadError = null
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -254,8 +286,9 @@ fun BotAvatarPickerSheet(
                             .clip(shape)
                             .background(colors.subtle)
                             .border(0.5.dp, colors.line, shape)
-                            .pointerInput(previewSizePx) {
+                            .pointerInput(previewSizePx, busy) {
                                 detectTransformGestures { _, pan, zoom, _ ->
+                                    if (busy) return@detectTransformGestures
                                     val nextScale = (cropScale * zoom).coerceIn(1f, 3.5f)
                                     val maxOffset = ((nextScale - 1f) * 0.5f).coerceAtLeast(0.15f)
                                     val dx = if (previewSizePx > 0f) pan.x / previewSizePx else 0f
@@ -405,6 +438,7 @@ fun BotAvatarPickerSheet(
                                 }
                                 Slider(
                                     value = cropScale,
+                                    enabled = !busy,
                                     onValueChange = { next ->
                                         cropScale = next
                                         val tick = (next * 10f).roundToInt()
@@ -451,9 +485,10 @@ fun BotAvatarPickerSheet(
                             text = if (pickedBitmap == null) YuyuStrings.t("Choose photo") else YuyuStrings.t("Change photo"),
                             icon = YuyuIcon.Image,
                             style = YuyuButtonStyle.Subtle,
-                            enabled = !uploading,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f),
                             onClick = {
+                                if (busy) return@YuyuButton
                                 runCatching {
                                     photoLauncher.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -467,36 +502,43 @@ fun BotAvatarPickerSheet(
                             YuyuButton(
                                 text = if (uploading) YuyuStrings.t("Uploading…") else YuyuStrings.t("Upload"),
                                 style = YuyuButtonStyle.Primary,
-                                enabled = canUploadPhoto && !uploading,
+                                enabled = canUploadPhoto && !busy,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
+                                    if (busy) return@YuyuButton
                                     val bmp = pickedBitmap ?: return@YuyuButton
+                                    val token = coordinator.beginUpload() ?: return@YuyuButton
                                     uploading = true
                                     uploadError = null
                                     scope.launch {
-                                        val encoded = withContext(Dispatchers.Default) { encodeSquareBotAvatar(bmp) }
-                                        if (encoded == null) {
-                                            uploading = false
-                                            uploadError = YuyuStrings.t("This picture is too large to send, even scaled down.")
-                                            return@launch
-                                        }
-                                        val crop = BotAvatar.Crop(
-                                            x = cropX.toDouble(),
-                                            y = cropY.toDouble(),
-                                            scale = cropScale.toDouble(),
-                                        )
-                                        host.uploadBotAvatar(
-                                            botId = botId,
-                                            mimeType = encoded.mimeType,
-                                            dataBase64 = encoded.dataBase64,
-                                            crop = crop,
-                                        ).onSuccess { updatedBot ->
-                                            uploading = false
-                                            onPick(updatedBot.avatar)
-                                            onDismiss()
-                                        }.onFailure { err ->
-                                            uploading = false
-                                            uploadError = err.message ?: YuyuStrings.t("Upload failed")
+                                        try {
+                                            val encoded = withContext(Dispatchers.Default) { encodeSquareBotAvatar(bmp) }
+                                            if (!coordinator.isUploadCurrent(token)) return@launch
+                                            if (encoded == null) {
+                                                uploadError = YuyuStrings.t("This picture is too large to send, even scaled down.")
+                                                return@launch
+                                            }
+                                            val crop = BotAvatar.Crop(
+                                                x = cropX.toDouble(),
+                                                y = cropY.toDouble(),
+                                                scale = cropScale.toDouble(),
+                                            )
+                                            host.uploadBotAvatar(
+                                                botId = botId,
+                                                mimeType = encoded.mimeType,
+                                                dataBase64 = encoded.dataBase64,
+                                                crop = crop,
+                                            ).onSuccess { updatedBot ->
+                                                if (!coordinator.isUploadCurrent(token)) return@onSuccess
+                                                onPick(updatedBot.avatar)
+                                                onDismiss()
+                                            }.onFailure { err ->
+                                                if (!coordinator.isUploadCurrent(token)) return@onFailure
+                                                uploadError = err.message ?: YuyuStrings.t("Upload failed")
+                                            }
+                                        } finally {
+                                            coordinator.finishUpload(token)
+                                            uploading = coordinator.uploading
                                         }
                                     }
                                 },
@@ -504,7 +546,7 @@ fun BotAvatarPickerSheet(
                         }
                     }
 
-                    if (uploading) {
+                    if (busy) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.Center,

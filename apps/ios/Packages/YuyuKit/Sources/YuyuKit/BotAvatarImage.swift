@@ -201,3 +201,45 @@ public enum BotAvatarImage {
     return out as Data
   }
 }
+
+/// Tracks single-flight sequencing and lifecycle for photo decode, compression, upload, and retry
+/// inside `BotAvatarPicker` so slow stale runs cannot overwrite newer results or write after close.
+public struct BotAvatarUploadGate: Equatable, Sendable {
+  public private(set) var sequence: Int = 0
+  public private(set) var inFlight: Bool = false
+  public private(set) var dismissed: Bool = false
+
+  public init() {}
+
+  /// Begins a new pick/upload/retry turn if idle and not dismissed; returns its token or `nil`.
+  public mutating func begin() -> Int? {
+    guard !inFlight, !dismissed else { return nil }
+    sequence &+= 1
+    inFlight = true
+    return sequence
+  }
+
+  /// Whether an in-flight step with `token` is still active and permitted to send or mutate UI state.
+  public func isCurrent(_ token: Int) -> Bool {
+    !dismissed && inFlight && token == sequence
+  }
+
+  /// Ends the active turn when `token` matches the current sequence.
+  public mutating func finish(_ token: Int) {
+    if token == sequence {
+      inFlight = false
+    }
+  }
+
+  /// Invalidates any in-flight turn when the picker disappears.
+  public mutating func dismiss() {
+    dismissed = true
+    sequence &+= 1
+    inFlight = false
+  }
+
+  /// Whether Done should be disabled (while busy, or while a failed photo preview is awaiting retry).
+  public func blocksDone(isPhotoMode: Bool, hasPendingUpload: Bool) -> Bool {
+    inFlight || (isPhotoMode && hasPendingUpload)
+  }
+}

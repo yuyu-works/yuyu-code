@@ -60,6 +60,36 @@ struct BotAvatarImageTests {
     }
   }
 
+  @Test("Upload gate prevents double-tap, drops stale tokens and dismissed runs, and blocks Done on failed preview")
+  func uploadGateLifecycle() throws {
+    var gate = BotAvatarUploadGate()
+    let first = try #require(gate.begin())
+    #expect(gate.inFlight)
+    #expect(gate.isCurrent(first))
+    // Double-tap while in flight is rejected.
+    #expect(gate.begin() == nil)
+    #expect(gate.blocksDone(isPhotoMode: true, hasPendingUpload: false))
+
+    // Finishing the active turn allows a retry, and the old token is stale.
+    gate.finish(first)
+    #expect(!gate.inFlight)
+    #expect(!gate.isCurrent(first))
+    // Pending failed upload in photo mode keeps Done disabled, but character/letter mode stays enabled.
+    #expect(gate.blocksDone(isPhotoMode: true, hasPendingUpload: true))
+    #expect(!gate.blocksDone(isPhotoMode: false, hasPendingUpload: true))
+
+    let retry = try #require(gate.begin())
+    #expect(retry != first)
+    #expect(!gate.isCurrent(first))
+    #expect(gate.isCurrent(retry))
+
+    // Dismissing invalidates the in-flight run and prevents late writes or new starts.
+    gate.dismiss()
+    #expect(!gate.isCurrent(retry))
+    #expect(!gate.inFlight)
+    #expect(gate.begin() == nil)
+  }
+
   private static func makeLargePhoto(
     width: Int,
     height: Int,

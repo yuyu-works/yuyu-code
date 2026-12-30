@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.net.Uri
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -12,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
@@ -103,6 +105,14 @@ class BotAvatarImageTest {
         assertNull(result)
         assertTrue("transparent image must never fall back to JPEG", attempted.none { it.second == "image/jpeg" })
         assertTrue(attempted.any { it == (64 to "image/png") })
+    }
+
+    @Test
+    fun unreadableUriAndCorruptBytesReturnNullWithoutCrashing() {
+        val resolver = RuntimeEnvironment.getApplication().contentResolver
+        assertNull(decodeOrientedAvatarBitmap(resolver, Uri.parse("content://com.anzhiyu.yuyucode.android.missing/photo.jpg")))
+        assertNull(decodeOrientedAvatarBitmap(resolver, Uri.parse("file:///nonexistent/deleted-photo.jpg")))
+        assertNull(decodeOrientedAvatarBitmap(byteArrayOf(0x00, 0x01, 0x02, 0x03)))
     }
 
     private fun makeNoisyBitmap(width: Int, height: Int, transparent: Boolean): Bitmap {

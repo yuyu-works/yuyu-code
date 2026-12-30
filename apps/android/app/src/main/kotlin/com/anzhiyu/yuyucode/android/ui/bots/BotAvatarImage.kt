@@ -81,24 +81,33 @@ internal fun decodeOrientedAvatarBitmap(
     uri: Uri,
     maxDim: Int = 1024,
 ): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val orientation = runCatching {
-        resolver.openInputStream(uri)?.use {
-            ExifInterface(it).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL,
-            )
+    var raw: Bitmap? = null
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val orientation = runCatching {
+            resolver.openInputStream(uri)?.use {
+                ExifInterface(it).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            }
+        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+        val sample = computeAvatarSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-    }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
-    val sample = computeAvatarSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
-    val opts = BitmapFactory.Options().apply {
-        inSampleSize = sample
-        inPreferredConfig = Bitmap.Config.ARGB_8888
+        raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        orientAndScaleAvatarBitmap(raw, orientation, maxDim)
+    } catch (_: Exception) {
+        if (raw != null && !raw.isRecycled) raw.recycle()
+        null
+    } catch (_: OutOfMemoryError) {
+        if (raw != null && !raw.isRecycled) raw.recycle()
+        null
     }
-    val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
-    return orientAndScaleAvatarBitmap(raw, orientation, maxDim)
 }
 
 /** Decodes raw photo bytes scaled to [maxDim] and rotated upright using their EXIF orientation. */
@@ -107,22 +116,31 @@ internal fun decodeOrientedAvatarBitmap(
     maxDim: Int = 1024,
 ): Bitmap? {
     if (bytes.isEmpty()) return null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val orientation = runCatching {
-        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL,
-        )
-    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    val sample = computeAvatarSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
-    val opts = BitmapFactory.Options().apply {
-        inSampleSize = sample
-        inPreferredConfig = Bitmap.Config.ARGB_8888
+    var raw: Bitmap? = null
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val sample = computeAvatarSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        orientAndScaleAvatarBitmap(raw, orientation, maxDim)
+    } catch (_: Exception) {
+        if (raw != null && !raw.isRecycled) raw.recycle()
+        null
+    } catch (_: OutOfMemoryError) {
+        if (raw != null && !raw.isRecycled) raw.recycle()
+        null
     }
-    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-    return orientAndScaleAvatarBitmap(raw, orientation, maxDim)
 }
 
 /** Center-crops [bitmap] to a 160 px square and encodes it within the host upload limits. */
@@ -268,8 +286,13 @@ private fun orientAndScaleAvatarBitmap(raw: Bitmap, orientation: Int, maxDim: In
         ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
         else -> return scaled
     }
-    return Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true).also {
-        if (it !== scaled) scaled.recycle()
+    return try {
+        Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true).also {
+            if (it !== scaled) scaled.recycle()
+        }
+    } catch (t: Throwable) {
+        if (scaled !== raw && !scaled.isRecycled) scaled.recycle()
+        throw t
     }
 }
 
