@@ -739,9 +739,10 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
         sent.push(args);
         return true;
       },
+      hostOnline: () => true,
       providersForHost: () => [],
       chosenModelWords: () => [],
-      hostAgentsByHost: {}, agentOptionsByHost: {}, botById: () => undefined, draftImageUnsupported: {}, projectFor: () => undefined,
+      hostAgentsByHost: {}, allAgentsByHost: {}, agentOptionsByHost: {}, botById: () => undefined, draftImageUnsupported: {}, projectFor: () => undefined,
       hostAccountGuard: (_host, _agent, current) => current,
       needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
       hostRichAgent: (_host, id) => ({ id, account: { id: 'login-' + id } }),

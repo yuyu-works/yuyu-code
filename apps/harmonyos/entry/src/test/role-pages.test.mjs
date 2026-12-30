@@ -21,7 +21,7 @@ function store() {
   return {
     rows: [user, plugin], writes: [], loads: 0, roleDrafts: new Map(), textSizeIndex: 2, agentOptionsByHost: {}, preparedConfigsByKey: {},
     onHostEvent(fn) { this.event = fn; return () => { this.event = null; }; },
-    hostConnectionGeneration: () => 1, refreshAgentOptions: async () => {}, availableAgents: async () => [],
+    hostConnectionGeneration: () => 1, refreshAgentOptions: async () => true, availableAgents: async () => [],
     hostAgentsByHost: {}, isHostLoadSupported: () => false, loadHostAdminCore: () => {},
     probeHostFiles: async () => true,
     async requestHost(host, method, params) {
@@ -313,7 +313,7 @@ test('computer role entry distinguishes missing methods from connection failures
 function newSession() {
   const { NewSessionPage } = load('pages/NewSessionPage.ets', parts);
   const app = Object.assign(store(), {
-    newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
+    hostOnline: () => true, newSessionDraftHost: () => '', newSessionText: () => '', newTiles: [],
     setDraftOptions(_, options) { this.savedOptions = options; },
     restoreAttachments(_, hostId) { this.attachmentHost = hostId; },
     isOfficialDisabled: () => false, defaultProviderView: () => null,
@@ -359,7 +359,7 @@ function rolePage(draft, owner = 'alice') {
   Object.assign(page.store, {
     workflowOwner: () => owner, projectWorkflow: () => '', draftOptions: () => undefined,
     closeDraftBox() {}, availableAgents: async () => [{ id: 'pi' }, { id: 'codex~one' }],
-    listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    listProjects: async () => [], refreshWorkflows() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
     refreshHostModelProviders() {}, rows: [{ ...plugin, suggests: { agent: 'codex', model: 'Large' } }],
   });
   return page;

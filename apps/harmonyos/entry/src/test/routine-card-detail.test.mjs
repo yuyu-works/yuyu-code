@@ -1375,7 +1375,7 @@ test('detail repair writes account identity for real NewSessionPage and delegate
     await store.refreshHostAgents('h1');
     if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
     Object.assign(store, {
-      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
       restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
     });
 
