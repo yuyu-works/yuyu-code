@@ -49,7 +49,14 @@ struct SessionListFold {
   let toggle: () -> Void
 
   static func groups<Key: Hashable>(_ keys: [Key], expanded: Binding<Set<Key>>) -> [Key: Self] {
-    let opened = expanded.wrappedValue
+    groups(keys, opened: expanded.wrappedValue) { key in
+      expanded.wrappedValue.formSymmetricDifference([key])
+    }
+  }
+
+  static func groups<Key: Hashable>(
+    _ keys: [Key], opened: Set<Key>, toggle: @escaping (Key) -> Void
+  ) -> [Key: Self] {
     var result: [Key: Self] = [:]
     for (index, key) in keys.enumerated() {
       result[key] = Self(
@@ -57,7 +64,7 @@ struct SessionListFold {
         joinedAbove: index > 0 && !opened.contains(keys[index - 1]),
         joinedBelow: index + 1 < keys.count && !opened.contains(keys[index + 1])
       ) {
-        expanded.wrappedValue.formSymmetricDifference([key])
+        toggle(key)
       }
     }
     return result
@@ -124,8 +131,12 @@ struct SessionListSection<Rows: View>: View {
 }
 
 struct SessionListSearch: View {
+  /// Space below the search field when a card sits directly beneath it instead of a section header.
+  static let cardGap: CGFloat = 10
+
   @Binding var query: String
   let prompt: Text
+  var beforeCard = false
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -154,6 +165,7 @@ struct SessionListSearch: View {
     .contentShape(Rectangle())
     .onTapGesture { focused = true }
     .padding(.horizontal, 12)
+    .padding(.bottom, beforeCard ? Self.cardGap : 0)
     .plainRow()
   }
 }

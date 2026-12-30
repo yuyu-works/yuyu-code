@@ -1,54 +1,60 @@
 import SwiftUI
 import YuyuKit
 
-/// Keep active rows in the order supplied by the host. Only finished rows sort by time.
-struct BotListSections<Element: Identifiable, Content: View>: View {
-  struct SectionKey: Hashable {
+nonisolated enum BotListGroup: Hashable, Sendable {
+  nonisolated struct SectionKey: Hashable, Sendable {
     let host: String
     let path: String?
     let name: String
   }
 
-  enum Group: Hashable {
-    case main, waiting, running, day(HomeProjectSessionGroup.Kind), project(SectionKey)
+  case main, waiting, running, day(HomeProjectSessionGroup.Kind), project(SectionKey)
+}
 
-    var title: Text {
-      switch self {
-      case .main: Text("Main chat")
-      case .waiting: Text("Needs you").foregroundStyle(Palette.att)
-      case .running: Text("Running")
-      case .day(let kind): kind.sectionTitle
-      case .project(let key): Text(verbatim: key.name)
-      }
-    }
-
-    var closed: Bool {
-      switch self {
-      case .day(let kind): kind.startsClosed
-      case .project: true
-      default: false
-      }
+extension BotListGroup {
+  var title: Text {
+    switch self {
+    case .main: Text("Main chat")
+    case .waiting: Text("Needs you").foregroundStyle(Palette.att)
+    case .running: Text("Running")
+    case .day(let kind): kind.sectionTitle
+    case .project(let key): Text(verbatim: key.name)
     }
   }
 
-  @State private var opened: Set<Group> = []
-  let expanded: Bool
-  let groups: [Group]
-  let rows: [Group: [Element]]
-  let content: (Element) -> Content
+  var closed: Bool {
+    switch self {
+    case .day(let kind): kind.startsClosed
+    case .project: true
+    default: false
+    }
+  }
+
+  var slotKind: SessionListGroupKind {
+    switch self {
+    case .day(let kind): kind.startsClosed ? .closedDate : .open
+    case .project: .closedProject
+    case .main, .waiting, .running: .open
+    }
+  }
+}
+
+/// Groups Bot list rows once so the enclosing List can size the search gap and decide the initial
+/// open section from the exact same ordering it renders.
+struct BotListPlan<Element: Identifiable> {
+  let groups: [BotListGroup]
+  let rows: [BotListGroup: [Element]]
 
   init(
-    _ items: [Element], expanded: Bool, main: Element.ID? = nil,
+    _ items: [Element],
+    main: Element.ID? = nil,
     status: (Element) -> (waiting: Bool, running: Bool, time: Double),
-    project: ((Element) -> SectionKey)? = nil,
-    @ViewBuilder content: @escaping (Element) -> Content
+    project: ((Element) -> BotListGroup.SectionKey)? = nil
   ) {
-    self.expanded = expanded
-    self.content = content
     let now = Date.now
     let calendar = Calendar.current
-    var rows: [Group: [Element]] = [:]
-    var groups: [Group] = [.main, .waiting, .running]
+    var rows: [BotListGroup: [Element]] = [:]
+    var groups: [BotListGroup] = [.main, .waiting, .running]
     var rest: [(Element, Double)] = []
     for item in items {
       if item.id == main {
@@ -66,7 +72,7 @@ struct BotListSections<Element: Identifiable, Content: View>: View {
     }
     for (item, time) in rest.sorted(by: { $0.1 > $1.1 }) {
       let day = HomeProjectSessionOrder.day(time, now: now, calendar: calendar)
-      let group: Group
+      let group: BotListGroup
       if let project, day != .today {
         group = .project(project(item))
       } else {
@@ -79,13 +85,57 @@ struct BotListSections<Element: Identifiable, Content: View>: View {
     self.groups = groups.filter { rows[$0] != nil }
   }
 
+  var slots: [SessionListGroupSlot<BotListGroup>] {
+    groups.map { SessionListGroupSlot(key: $0, kind: $0.slotKind) }
+  }
+
+  /// True when the very first view `BotListSections` draws is a card (a bare main chat or a
+  /// collapsed date card) rather than a section header or the "By project" heading.
+  func startsWithCard(open: Set<BotListGroup>, expanded: Bool) -> Bool {
+    guard let first = groups.first else { return false }
+    switch first {
+    case .main:
+      return true
+    case .day(let kind):
+      return !expanded && kind.startsClosed && !open.contains(first)
+    case .waiting, .running, .project:
+      return false
+    }
+  }
+}
+
+/// Keep active rows in the order supplied by the host. Only finished rows sort by time.
+struct BotListSections<Element: Identifiable, Content: View>: View {
+  typealias SectionKey = BotListGroup.SectionKey
+  typealias Group = BotListGroup
+
+  let plan: BotListPlan<Element>
+  let expanded: Bool
+  let openGroups: Set<BotListGroup>
+  let toggle: (BotListGroup) -> Void
+  let content: (Element) -> Content
+
+  init(
+    plan: BotListPlan<Element>,
+    expanded: Bool,
+    openGroups: Set<BotListGroup>,
+    toggle: @escaping (BotListGroup) -> Void,
+    @ViewBuilder content: @escaping (Element) -> Content
+  ) {
+    self.plan = plan
+    self.expanded = expanded
+    self.openGroups = openGroups
+    self.toggle = toggle
+    self.content = content
+  }
+
   var body: some View {
-    let folds = SessionListFold.groups(groups.filter(\.closed), expanded: $opened)
-    let firstProject = groups.first {
+    let folds = SessionListFold.groups(plan.groups.filter(\.closed), opened: openGroups, toggle: toggle)
+    let firstProject = plan.groups.first {
       if case .project = $0 { return true }; return false
     }
-    ForEach(groups, id: \.self) { group in
-      let entries = rows[group] ?? []
+    ForEach(plan.groups, id: \.self) { group in
+      let entries = plan.rows[group] ?? []
       if group == .main {
         ForEach(entries, content: content)
       } else {
