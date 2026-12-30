@@ -1,14 +1,20 @@
 import SwiftUI
 import YuyuKit
 
-/// Usage of every computer, or of the one chosen in the title: the statistics and the plan quota,
-/// switched by the two tiles on top. It opens on the quota from Home's ring; a limit's notice
-/// opens it on its computer and account.
+extension EnvironmentValues {
+  @Entry var usageScrollProxy: ScrollViewProxy?
+}
+
+/// An external link must reopen its page even if the user switched tabs after the last visit.
+struct UsageRequest: Hashable {
+  let part: UsagePart
+  let id = UUID()
+}
+
+/// Usage of all computers or just one, optionally opened on an account.
 struct UsageView: View {
   @Environment(AppModel.self) private var app
   @Environment(\.scenePhase) private var phase
-  @Environment(\.inSplitLayout) private var inSplitLayout
-  @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
   @AppStorage("usageHideAccountNames") private var hidden = false
   @AppStorage("usageAccountNumbers") private var recorded = Data()
   @AppStorage("quotaSort") private var storedSort = QuotaSort.risk
@@ -18,7 +24,8 @@ struct UsageView: View {
   /// The accounts' own order, a key a line.
   @AppStorage("quotaOrder") private var savedOrder = ""
   @State private var model = UsagePageModel()
-  @State private var part = UsagePart.quota
+  private static let lastQuotaKey = "usageShowsQuota"
+  @State private var part: UsagePart
   @State private var hostId: String?
   @State private var now = Date.now
   /// The window whose details show.
@@ -30,7 +37,9 @@ struct UsageView: View {
   /// The agent the page was opened for, until its account was found.
   @State private var wanted: String?
 
-  init(hostId: String? = nil, agent: String? = nil) {
+  init(hostId: String? = nil, agent: String? = nil, initialPart: UsagePart? = nil) {
+    let last: UsagePart = UserDefaults.standard.bool(forKey: Self.lastQuotaKey) ? .quota : .stats
+    _part = State(initialValue: initialPart ?? (hostId != nil || agent != nil ? .quota : last))
     _hostId = State(initialValue: hostId)
     _wanted = State(initialValue: agent)
   }
@@ -46,11 +55,7 @@ struct UsageView: View {
   }
 
   private func currencySymbols(_ quota: QuotaBoard) -> UsageCurrencySymbols {
-    var codes = quota.currencies(for: part)
-    if let tile = model.tile {
-      codes += tile.currencyCosts.map(\.currency)
-      codes += tile.spark.flatMap { $0.currencyCosts.map(\.currency) }
-    }
+    var codes = part == .quota ? quota.currencies(for: part) : []
     if part == .stats, let board = model.board, !board.empty {
       codes += board.allParts.pricedCurrencies.map(\.currency)
       if board.kind != .cost {
@@ -72,38 +77,47 @@ struct UsageView: View {
       hosts: hosts, readings: readings, aliases: names.aliases, used: model.used, reads: model.limitReads, sort: sort,
       saved: order,
       now: now.timeIntervalSince1970 * 1000)
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
-        if app.hosts.isEmpty {
-          UsageNothing(
-            icon: .computer, title: Text("No computer yet"), note: Text("Usage shows here once a computer is added.")
-          )
-          .padding(.top, 40)
-        } else {
-          UsageTiles(
-            part: Binding(get: { part }, set: show), tile: model.tile,
-            reading: model.isImporting || model.board == nil && hosts.contains(where: \.mayAnswer),
-            quota: quota, displayMode: displayMode)
-          switch part {
-          case .stats: stats(hosts, quota, names)
-          case .quota:
-            QuotaView(
-              board: quota, hosts: hosts, oneHost: hosts.count == 1,
-              sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
-              open: { card in open(card) }, retry: { card in Task { await model.retry(card.card) } },
-              spend: { spending = $0 }, reorder: { savedOrder = $0.joined(separator: "\t") })
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+          if app.hosts.isEmpty {
+            UsageNothing(
+              icon: .computer, title: Text("No computer yet"), note: Text("Usage shows here once a computer is added.")
+            )
+            .padding(.top, 40)
+          } else {
+            UsageScopeLine(model: model, hosts: hosts, hostId: $hostId, now: now)
+              .frame(maxWidth: .infinity, minHeight: 20)
+              .padding(.top, 6)
+              .padding(.bottom, part == .quota ? 16 : 0)
+            switch part {
+            case .stats: stats(hosts, quota, names)
+            case .quota:
+              QuotaView(
+                board: quota, hosts: hosts, oneHost: hosts.count == 1,
+                sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
+                open: { card in open(card) }, retry: { card in Task { await model.retry(card.card) } },
+                spend: { spending = $0 }, reorder: { savedOrder = $0.joined(separator: "\t") })
+            }
           }
         }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: 900)
+        .frame(maxWidth: .infinity)
       }
-      .padding(.horizontal, 16)
-      .frame(maxWidth: 900)
-      .frame(maxWidth: .infinity)
+      .contentMargins(.bottom, 32, for: .scrollContent)
+      .scrollPosition($position)
+      .environment(\.usageScrollProxy, proxy)
     }
-    .contentMargins(.bottom, 32, for: .scrollContent)
-    .scrollPosition($position)
     .environment(\.quotaCurrencySymbols, currencySymbols(quota))
-    .listGround()
-    .modifier(UsageBar(model: model, hosts: hosts, hostId: $hostId, hidden: $hidden, now: now))
+    .deskGround()
+    .modifier(UsageBar(model: model, hosts: hosts, part: Binding(get: { part }, set: show), hidden: $hidden))
+    .onChange(of: part, initial: true) { _, next in
+      #if DEBUG
+        if UsageGallery.isOn { return }
+      #endif
+      UserDefaults.standard.set(next == .quota, forKey: Self.lastQuotaKey)
+    }
     .onChange(of: numbers, initial: true) { _, next in
       if let data = try? JSONEncoder().encode(next) { recorded = data }
     }
@@ -255,9 +269,9 @@ struct UsageView: View {
   private func show(_ next: UsagePart) {
     guard next != part else { return }
     opened = nil
+    wanted = nil
     part = next
     position.scrollTo(edge: .top)
-    if next == .quota { Task { await model.readAgain() } }
   }
 
   /// An account's card opens its statistics.
@@ -332,8 +346,11 @@ struct UsageView: View {
   #if DEBUG
     /// Sets the gallery's page up as a frame shows it, once its computers have answered.
     private func stage() async {
-      guard let stage = UsageGallery.stage else { return }
-      if stage.hasPrefix("stats") { part = .stats }
+      guard let stage = UsageGallery.stage else {
+        if UsageGallery.isOn { part = .quota }
+        return
+      }
+      part = stage.hasPrefix("stats") ? .stats : .quota
       try? await Task.sleep(for: .seconds(2))
       switch stage {
       case "stats-dates": datesShown = true
@@ -354,107 +371,4 @@ struct UsageView: View {
       }
     }
   #endif
-}
-
-/// The page's bar: its name over the computer shown, which opens the computers' menu where there
-/// are several, and when the figures were read; the button reads them again.
-private struct UsageBar: ViewModifier {
-  let model: UsagePageModel
-  let hosts: [HostModel]
-  @Binding var hostId: String?
-  @Binding var hidden: Bool
-  let now: Date
-  @Environment(AppModel.self) private var app
-  @Environment(\.accessibilityReduceMotion) private var still
-
-  func body(content: Content) -> some View {
-    content
-      .navigationBarTitleDisplayMode(.inline)
-      .navigationTitle(Text("Usage"))
-      .toolbar {
-        ToolbarItem(placement: .principal) {
-          VStack(spacing: 1) {
-            Text("Usage").font(Typography.scaled(15, .semibold, relativeTo: .headline, largest: 1.15))
-              .lineLimit(1).accessibilityAddTraits(.isHeader)
-            subtitle
-          }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-          GlassGroup {
-            Button {
-              withAnimation(still ? nil : .easeInOut(duration: 0.2)) { hidden.toggle() }
-            } label: {
-              GlassGroupIcon(hidden ? .eyeOff : .eye, size: 20)
-            }
-            .accessibilityLabel(Text(hidden ? "Show account names" : "Hide account names", tableName: "Yuyu"))
-            .accessibilityIdentifier("usage-privacy")
-            Button {
-              Task { await model.refresh() }
-            } label: {
-              GlassGroupIcon(.refresh, size: 20).modifier(UsageSpin(on: model.busy && !still))
-            }
-            .disabled(model.busy || !hosts.contains { $0.state.isConnected })
-            .accessibilityLabel(Text("Read again"))
-          }
-        }.yuyuSharedBackgroundHidden()
-      }
-  }
-
-  @ViewBuilder private var subtitle: some View {
-    if app.hosts.count > 1 {
-      PopButton {
-        [.row(String(localized: "All computers"), icon: .layers, on: hostId == nil) { hostId = nil }, .line]
-          + app.hosts.map { host in
-            .row(
-              host.displayName, art: HostIcon(host.info, size: 18),
-              value: host.state.isConnected ? nil : String(localized: "Offline"), on: hostId == host.id
-            ) { hostId = host.id }
-          }
-      } label: {
-        line(chevron: true).contentShape(Rectangle().inset(by: -14))
-      }
-      .buttonStyle(.plain)
-      .accessibilityIdentifier("usage-host")
-    } else {
-      line(chevron: false)
-    }
-  }
-
-  private func line(chevron: Bool) -> some View {
-    HStack(spacing: 3) {
-      Text(
-        verbatim: hosts.count == 1 && hostId != nil || app.hosts.count == 1
-          ? hosts.first?.displayName ?? "" : String(localized: "All computers")
-      )
-      .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
-      if chevron {
-        Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
-      }
-      if let at = model.readAt, model.showingSaved || (!model.busy && !model.loading) {
-        let offline = !hosts.isEmpty && !hosts.contains(where: \.mayAnswer)
-        Text(verbatim: "· " + UsageFormat.lastRead(at, now: now, offline: offline))
-          .lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
-      } else if model.busy || model.loading {
-        Text("· \(String(localized: "Reading…"))").fixedSize()
-      }
-    }
-    .font(Typography.scaled(12.5, relativeTo: .caption, largest: 1.15)).foregroundStyle(Palette.ink3).monospacedDigit()
-  }
-}
-
-/// Turns the read button while the page reads.
-private struct UsageSpin: ViewModifier {
-  let on: Bool
-
-  func body(content: Content) -> some View {
-    if on {
-      content.phaseAnimator([0.0, 360.0]) {
-        $0.rotationEffect(.degrees($1))
-      } animation: { angle in
-        angle == 0 ? nil : .linear(duration: 0.9)
-      }
-    } else {
-      content
-    }
-  }
 }

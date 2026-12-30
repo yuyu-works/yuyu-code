@@ -2802,7 +2802,7 @@ final class AppModel {
       case .session(let host, let id): openOverviewDetail(.session(hostId: host, sessionId: id))
       }
     case "usage":
-      openExternalUsage(hostId: query["host"])
+      openExternalUsage(hostId: query["host"], part: query["part"] == "stats" ? .stats : .quota)
     case "routines":
       openExternalRoutines(hostId: query["host"])
     case "session":
@@ -3010,9 +3010,11 @@ final class AppModel {
 
   /// Usage has its own computer selector. A subscription alert always opens its
   /// verified sender, even when Home shows all computers or the same computer.
-  func openExternalUsage(hostId: String?, scopeToSender: Bool = false) {
+  func openExternalUsage(
+    hostId: String?, scopeToSender: Bool = false, agent: String? = nil, part: UsagePart = .quota
+  ) {
     if isRootBacking, let active = core.preferredNavigationWindow {
-      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender)
+      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender, agent: agent, part: part)
       return
     }
     artifactLink?.cancel()
@@ -3021,7 +3023,9 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil)]
+    paths[.home] = [
+      .usage(hostId: scopeToSender || scoped ? hostId : nil, agent: agent, request: UsageRequest(part: part))
+    ]
   }
 
   /// Push a scoped page only when the computer filter would hide the requested routine.

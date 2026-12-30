@@ -23310,6 +23310,23 @@
           }
         }
       }
+    },
+    "Statistics": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Statistics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用量统计"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
