@@ -46,7 +46,9 @@ struct DiffPage: View {
           .disabled((index ?? changes.files.count) >= changes.files.count - 1)
       }
     }
-    .onChange(of: path, initial: true) { if let file { changes.open(file) } }
+    .onChange(of: DiffLoadKey(file: file, generation: changes.generation), initial: true) {
+      if let file { changes.open(file) }
+    }
     .sensoryFeedback(.selection, trigger: path)
   }
 

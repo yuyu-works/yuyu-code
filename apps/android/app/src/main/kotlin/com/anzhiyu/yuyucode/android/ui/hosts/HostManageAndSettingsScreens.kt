@@ -9229,9 +9229,7 @@ private fun HostSettingsHostContent(
                 proxyUrlDraft = it.url
                 noProxyDraft = it.noProxy
             }
-            (cfg.general.lightModel as? HostSettings.LightModel.Pinned)?.let {
-                pinnedLightModel = pinnedLightModel.withSaved(it.agentId, it.model)
-            }
+            pinnedLightModel = pinnedLightModel.withHostLightModel(cfg.general.lightModel)
             val fetchedDetails = runCatchingActive { targetHost.client.hostDetails() }.getOrNull()
             if (!requestGuard.isCurrentLoad(ticket)) return@runCatchingActive
             if (fetchedDetails != null) details = fetchedDetails
@@ -9287,6 +9285,7 @@ private fun HostSettingsHostContent(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SettingsChanged -> {
                     settingsState = settingsState.onServerSnapshot(ev.settings)
+                    pinnedLightModel = pinnedLightModel.onSettingsChanged(ev.settings.general.lightModel, savingPinnedModel)
                 }
                 is HostAdminEvent.DiagnosticsChanged -> {
                     diagnostics = ev.status
@@ -9538,31 +9537,37 @@ private fun HostSettingsHostContent(
                                             key = "lightModel",
                                             patch = HostSettingsPatch().lightModel(HostSettings.LightModel.Small),
                                             optimistic = { cur -> cur.copy(general = cur.general.copy(lightModel = HostSettings.LightModel.Small)) },
+                                            onCommitted = { updated ->
+                                                pinnedLightModel = pinnedLightModel.committed(updated.general.lightModel)
+                                            },
                                         )
                                         "session" -> savePatch(
                                             key = "lightModel",
                                             patch = HostSettingsPatch().lightModel(HostSettings.LightModel.Session),
                                             optimistic = { cur -> cur.copy(general = cur.general.copy(lightModel = HostSettings.LightModel.Session)) },
+                                            onCommitted = { updated ->
+                                                pinnedLightModel = pinnedLightModel.committed(updated.general.lightModel)
+                                            },
                                         )
                                         "pinned" -> {
-                                            val defaultAgent = pinnedLightModel.agentId.ifBlank { lightAgents.firstOrNull()?.agentId ?: "claude-code" }
-                                            val nextDraft = pinnedLightModel.selectAgent(defaultAgent)
+                                            val defaultAgent = lightAgents.firstOrNull()?.agentId ?: "claude-code"
+                                            val nextDraft = pinnedLightModel.selectDefaultAgent(defaultAgent)
                                             pinnedLightModel = nextDraft
                                             val effectiveModel = nextDraft.effectiveModelToSave
-                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, effectiveModel)
+                                            val pinned = HostSettings.LightModel.Pinned(nextDraft.agentId, effectiveModel)
                                             if (pinned.model.isNotBlank()) {
                                                 savePatch(
                                                     key = "lightModel",
                                                     patch = HostSettingsPatch().lightModel(pinned),
                                                     optimistic = { cur -> cur.copy(general = cur.general.copy(lightModel = pinned)) },
+                                                    onPendingChange = { savingPinnedModel = it },
                                                     onCommitted = { updated ->
-                                                        val saved = (updated.general.lightModel as? HostSettings.LightModel.Pinned) ?: pinned
-                                                        pinnedLightModel = pinnedLightModel.committed(saved.agentId, saved.model)
+                                                        pinnedLightModel = pinnedLightModel.committed(updated.general.lightModel ?: pinned)
                                                     },
                                                 )
                                             } else {
                                                 settingsState = settingsState.begin("lightModel") { cur ->
-                                                    cur?.copy(general = cur.general.copy(lightModel = HostSettings.LightModel.Pinned(defaultAgent, "")))
+                                                    cur?.copy(general = cur.general.copy(lightModel = HostSettings.LightModel.Pinned(nextDraft.agentId, "")))
                                                 }.first
                                             }
                                         }
@@ -9620,7 +9625,7 @@ private fun HostSettingsHostContent(
                                     YuyuButton(
                                         text = YuyuStrings.t("Save"),
                                         compact = true,
-                                        enabled = isOnline && !savingPinnedModel && pinnedLightModel.agentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
+                                        enabled = isOnline && !savingPinnedModel && pinnedLightModel.canSave,
                                         onClick = {
                                             val pinned = HostSettings.LightModel.Pinned(pinnedLightModel.agentId, effectiveModelToSave)
                                             savePatch(
@@ -9630,8 +9635,7 @@ private fun HostSettingsHostContent(
                                                 toast = YuyuStrings.t("Saved"),
                                                 onPendingChange = { savingPinnedModel = it },
                                                 onCommitted = { updated ->
-                                                    val saved = (updated.general.lightModel as? HostSettings.LightModel.Pinned) ?: pinned
-                                                    pinnedLightModel = pinnedLightModel.committed(saved.agentId, saved.model)
+                                                    pinnedLightModel = pinnedLightModel.committed(updated.general.lightModel ?: pinned)
                                                 },
                                             )
                                         },

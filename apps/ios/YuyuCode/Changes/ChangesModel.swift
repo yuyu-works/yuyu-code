@@ -143,7 +143,8 @@ final class DiffSet {
   let projectPath: String
   /// The commit compared with its first parent; nil for what is not committed.
   let commit: CommitSummary?
-  var files: [ChangedFile] = []
+  private(set) var generation: UInt64 = 0
+  private(set) var files: [ChangedFile] = []
   private(set) var diffs: [String: Diff] = [:]
   /// The hidden lines shown again, by file: a hunk's index for the lines above it, or the number
   /// of hunks for those below the last.
@@ -158,6 +159,7 @@ final class DiffSet {
   }
 
   func replace(_ files: [ChangedFile]) {
+    generation &+= 1
     self.files = files
     diffs = [:]
     revealed = [:]
@@ -175,17 +177,22 @@ final class DiffSet {
     }
   }
 
-  /// Reads a file's diff unless it is read or being read.
-  func open(_ file: ChangedFile) {
-    if diffs[file.path] == nil { Task { await load(file) } }
+  /// Reserve the path before scheduling so navigation and prefetch share one read.
+  @discardableResult
+  func open(_ file: ChangedFile) -> Task<Void, Never>? {
+    guard diffs[file.path] == nil, files.contains(file) else { return nil }
+    diffs[file.path] = .loading
+    return Task { [generation] in await load(file, generation: generation) }
   }
 
-  func load(_ file: ChangedFile) async {
-    diffs[file.path] = .loading
+  private func load(_ file: ChangedFile, generation started: UInt64) async {
+    guard started == generation else { return }
+    let result: Diff?
     do {
       let diff = try await host.client.fileDiff(projectPath, path: file.path, oldPath: file.oldPath, ref: commit?.oid)
+      guard started == generation else { return }
       // Parsing bounded unified patches, diffing full files, and syntax coloring all run off the main thread.
-      diffs[file.path] = await Task.detached(priority: .userInitiated) { () -> Diff in
+      result = await Task.detached(priority: .userInitiated) { () -> Diff in
         switch diff.resolvePreview() {
         case .binary:
           return .binary
@@ -199,8 +206,10 @@ final class DiffSet {
       }.value
     } catch {
       // Given up as the page went: read again when it is opened next.
-      diffs[file.path] = host.words(for: error).map(Diff.failed)
+      result = host.words(for: error).map(Diff.failed)
     }
+    guard file.acceptsDiff(from: started, current: generation, files: files) else { return }
+    diffs[file.path] = result
   }
 
   /// A file's added and removed lines, from git or else from its diff once read.
@@ -313,7 +322,16 @@ final class ChangesModel {
     async let pullRequest = host.client.currentPullRequest(projectPath)
     let files = status.repo == nil ? [] : try await host.client.gitChanges(projectPath)
     // The pull request needs the GitHub CLI, which the rest does not.
-    self.pullRequest = status.repo == nil ? nil : (try? await pullRequest) ?? nil
+    let current: PullRequest?
+    do {
+      current = status.repo == nil ? nil : try await pullRequest
+    } catch let error as CancellationError {
+      throw error
+    } catch {
+      current = nil
+    }
+    try Task.checkCancellation()
+    self.pullRequest = current
     self.status = status
     failure = nil
     readAt = .now
@@ -323,7 +341,11 @@ final class ChangesModel {
       status: status, pullRequest: self.pullRequest, files: files, readAt: .now)
     // 仅对缺少 git 增删统计的前少数文件异步预取，避免每次变更串行拉取 30 份全文执行双边 Tree-sitter 引发 CPU 飙升与 60 次刷屏。
     let missingCounts = files.filter { $0.insertions == nil || $0.deletions == nil }.prefix(8)
-    for file in missingCounts { await uncommitted.load(file) }
+    let generation = uncommitted.generation
+    for file in missingCounts {
+      guard !Task.isCancelled, uncommitted.generation == generation else { break }
+      await uncommitted.open(file)?.value
+    }
   }
 
   /// Reads a commit's author and files, once.

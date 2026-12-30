@@ -25,7 +25,7 @@ extension PendingShare {
 public struct ShareChoices: Codable, Hashable, Sendable {
   public struct Host: Codable, Hashable, Sendable, Identifiable {
     public var info: HostInfo
-    /// The latest opened first, without the folders that are gone.
+    /// Active projects in pin and recency order.
     public var projects: [Project]
     /// The agents New session offers on it, in its order; absent in a file written before them.
     public var agents: [Agent]?
@@ -44,7 +44,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     ) {
       self.info = info
       self.projects = HomeProjectGrouping.newSessionProjects(
-        projects.filter { !$0.missing }, noProject: noProject)
+        projects.filter(\.isShareDestination), noProject: noProject)
       self.agents = agents
       self.offline = offline
       self.projectAgents = projectAgents
@@ -395,7 +395,8 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     var pinned: [(host: Host, project: Project)] = []
     var unpinned: [(host: Host, project: Project)] = []
     for host in hosts {
-      for project in host.projects {
+      // Decoded snapshots from older writers bypass Host.init.
+      for project in host.projects where project.isShareDestination {
         if project.pinnedAt != nil {
           pinned.append((host: host, project: project))
         } else {
@@ -443,4 +444,8 @@ public struct ShareChoices: Codable, Hashable, Sendable {
     let others = bots.filter { !$0.isPersonal }
     return personal + others
   }
+}
+
+private extension Project {
+  var isShareDestination: Bool { !missing && archivedAt == nil }
 }
