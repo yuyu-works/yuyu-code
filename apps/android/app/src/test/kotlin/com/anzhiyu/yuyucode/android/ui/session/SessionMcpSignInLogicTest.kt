@@ -95,4 +95,33 @@ class SessionMcpSignInLogicTest {
         )
         assertEquals(SessionMcpConnectionOutcome.Failed("Fallback"), fromFallback)
     }
+
+    @Test
+    fun `late old-login error while starting retry is ignored and untagged failure does not complete pending login`() {
+        val retrying = SessionMcpSignInState().onBeginConnect()
+        assertTrue(retrying.starting)
+        assertNull(retrying.connectStart)
+
+        val (afterOldLoginError, oldOutcome) = retrying.onConnectionChange(
+            serverId = "srv-1",
+            change = MarketConnectionChange("srv-1", MarketConnection.Error("Cancelled"), loginId = "login-old"),
+            fallbackError = "Fallback",
+        )
+        assertEquals(SessionMcpConnectionOutcome.Ignore, oldOutcome)
+        assertTrue(afterOldLoginError.starting)
+        assertNull(afterOldLoginError.error)
+
+        val (afterUntaggedStartingError, untaggedOutcome) = retrying.onConnectionChange(
+            serverId = "srv-1",
+            change = MarketConnectionChange("srv-1", MarketConnection.Error("Stale"), loginId = null),
+            fallbackError = "Fallback",
+        )
+        assertEquals(SessionMcpConnectionOutcome.Ignore, untaggedOutcome)
+        assertTrue(afterUntaggedStartingError.starting)
+        assertNull(afterUntaggedStartingError.error)
+
+        assertFalse(shouldMarkPendingLoginCompletedOnFailure(pendingLoginId = "login-2", eventLoginId = null))
+        assertFalse(shouldMarkPendingLoginCompletedOnFailure(pendingLoginId = "login-2", eventLoginId = "login-1"))
+        assertTrue(shouldMarkPendingLoginCompletedOnFailure(pendingLoginId = "login-2", eventLoginId = "login-2"))
+    }
 }

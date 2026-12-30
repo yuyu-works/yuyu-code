@@ -29,9 +29,14 @@ internal sealed interface ExternalMcpSelection {
 internal data class ExternalAgentImportState(
     val mcpPicks: Map<String, McpImportPick>,
     val skillChecked: Map<String, Boolean>,
+    val importedMcpIds: Set<String> = emptySet(),
+    val importedSkillKeys: Set<String> = emptySet(),
+    val editedMcpNameRowIds: Set<String> = emptySet(),
 ) {
     fun pickFor(row: McpDiscoveryRow, keptNames: List<String> = emptyList()): McpImportPick =
-        mcpPicks[row.id] ?: McpImportPlan.pickForCandidate(row, keptNames)
+        mcpPicks[row.id] ?: McpImportPlan.pickForCandidate(row, keptNames).let { pick ->
+            if (row.id in importedMcpIds) pick.copy(checked = false) else pick
+        }
 
     fun toggleMcp(row: McpDiscoveryRow, checked: Boolean, keptNames: List<String> = emptyList()): ExternalAgentImportState {
         val current = pickFor(row, keptNames)
@@ -51,11 +56,86 @@ internal data class ExternalAgentImportState(
         val current = pickFor(row, keptNames)
         val normalized = nextName.lowercase(Locale.ROOT)
         val autoCheck = current.checked || normalized.isNotBlank()
-        return copy(mcpPicks = mcpPicks + (row.id to current.copy(name = normalized, checked = autoCheck)))
+        return copy(
+            mcpPicks = mcpPicks + (row.id to current.copy(name = normalized, checked = autoCheck)),
+            editedMcpNameRowIds = editedMcpNameRowIds + row.id,
+        )
     }
 
     fun toggleSkill(candidateKey: String, checked: Boolean): ExternalAgentImportState =
         copy(skillChecked = skillChecked + (candidateKey to checked))
+
+    fun markMcpImported(rowIds: Collection<String>): ExternalAgentImportState {
+        if (rowIds.isEmpty()) return this
+        val idSet = rowIds.toSet()
+        val nextPicks = LinkedHashMap<String, McpImportPick>(mcpPicks.size)
+        for ((id, pick) in mcpPicks) {
+            nextPicks[id] = if (id in idSet) pick.copy(checked = false) else pick
+        }
+        return copy(
+            mcpPicks = nextPicks,
+            importedMcpIds = importedMcpIds + idSet,
+        )
+    }
+
+    fun markSkillImported(candidateKey: String): ExternalAgentImportState = copy(
+        skillChecked = skillChecked + (candidateKey to false),
+        importedSkillKeys = importedSkillKeys + candidateKey,
+    )
+
+    /**
+     * Merges a refreshed [candidates] / [keptNames] snapshot without wiping user edits on rows
+     * that remain visible. New rows get defaults, vanished rows are dropped, and items already
+     * imported in this sheet stay unchecked.
+     */
+    fun reconcile(
+        candidates: List<ExternalImportCandidate>,
+        keptNames: List<String>,
+    ): ExternalAgentImportState {
+        val nextMcp = LinkedHashMap<String, McpImportPick>()
+        val nextSkills = LinkedHashMap<String, Boolean>()
+        val activeMcpIds = HashSet<String>()
+        for (cand in candidates) {
+            when (cand) {
+                is ExternalImportCandidate.ExternalMcp -> {
+                    activeMcpIds.add(cand.row.id)
+                    val existing = mcpPicks[cand.row.id]
+                    if (existing != null) {
+                        val validSourceId = existing.sourceId?.takeIf { sid ->
+                            cand.row.sources.any { it.id == sid && it.imported != true }
+                        }
+                        val isCopy = existing.copy || cand.row.existing.isNotEmpty()
+                        nextMcp[cand.row.id] = existing.copy(
+                            sourceId = validSourceId,
+                            checked = if (cand.row.id in importedMcpIds) false else existing.checked,
+                            copy = isCopy,
+                            another = existing.another || isCopy,
+                        )
+                    } else {
+                        val fresh = McpImportPlan.pickForCandidate(cand.row, keptNames)
+                        nextMcp[cand.row.id] = if (cand.row.id in importedMcpIds) {
+                            fresh.copy(checked = false)
+                        } else {
+                            fresh
+                        }
+                    }
+                }
+                is ExternalImportCandidate.ExternalSkill -> {
+                    val existing = skillChecked[cand.key]
+                    nextSkills[cand.key] = when {
+                        cand.key in importedSkillKeys -> false
+                        existing != null -> existing
+                        else -> true
+                    }
+                }
+            }
+        }
+        return copy(
+            mcpPicks = nextMcp,
+            skillChecked = nextSkills,
+            editedMcpNameRowIds = editedMcpNameRowIds.filterTo(HashSet()) { it in activeMcpIds },
+        )
+    }
 
     fun mcpSelection(
         candidates: List<ExternalImportCandidate>,
@@ -110,6 +190,41 @@ internal data class ExternalAgentImportState(
         return duplicates
     }
 
+    /** Returns row IDs whose original discovered name collides with another MCP row in [candidates]. */
+    fun duplicateOriginalNameRowIds(candidates: List<ExternalImportCandidate>): Set<String> {
+        val counts = HashMap<String, Int>()
+        val mcpRows = candidates.filterIsInstance<ExternalImportCandidate.ExternalMcp>().map { it.row }
+        for (row in mcpRows) {
+            val normalized = row.name.trim().lowercase(Locale.ROOT)
+            if (normalized.isNotEmpty()) {
+                counts[normalized] = (counts[normalized] ?: 0) + 1
+            }
+        }
+        return mcpRows.mapNotNull { row ->
+            val normalized = row.name.trim().lowercase(Locale.ROOT)
+            if (normalized.isNotEmpty() && (counts[normalized] ?: 0) > 1) row.id else null
+        }.toSet()
+    }
+
+    /**
+     * Keeps the rename field visible whenever the row originally collides with another MCP in the
+     * same batch, collides with a checked row or kept server, has an invalid original name, or was edited.
+     */
+    fun showsNameField(
+        row: McpDiscoveryRow,
+        candidates: List<ExternalImportCandidate>,
+        keptNames: List<String>,
+        duplicateCheckedIds: Set<String> = duplicateCheckedRowIds(candidates, keptNames),
+        duplicateOriginalIds: Set<String> = duplicateOriginalNameRowIds(candidates),
+    ): Boolean {
+        val pick = pickFor(row, keptNames)
+        if (McpImportPlan.needsNameField(row, pick, keptNames)) return true
+        if (row.id in duplicateCheckedIds || row.id in duplicateOriginalIds) return true
+        if (row.id in editedMcpNameRowIds) return true
+        val defaultName = McpImportPlan.pickForCandidate(row, keptNames).name
+        return !pick.name.equals(defaultName, ignoreCase = true)
+    }
+
     companion object {
         fun initial(
             candidates: List<ExternalImportCandidate>,
@@ -154,16 +269,67 @@ internal data class ExternalSkillConflictResolution(
     val nextStep: ExternalSkillBatchStep,
 )
 
+internal data class ExternalImportPassResult(
+    val importedThisPass: Int,
+    val step: ExternalSkillBatchStep?,
+    val error: Throwable? = null,
+)
+
+/**
+ * Runs one import pass: imports checked MCP servers first (immediately notifying [onMcpImported] on
+ * success), then imports checked external skills sequentially (notifying [onSkillImported] after
+ * each success). Always invokes [onImportedAny] when at least one item was imported, whether the
+ * pass finishes, pauses at a conflict, or fails mid-way.
+ */
+internal suspend fun runExternalAgentImportPass(
+    mcpSelection: ExternalMcpSelection,
+    skills: List<ExternalImportCandidate.ExternalSkill>,
+    onMcpImported: (List<String>) -> Unit,
+    onSkillImported: (ExternalImportCandidate.ExternalSkill) -> Unit,
+    onImportedAny: () -> Unit,
+    importMcp: suspend (List<McpImportChoice>) -> Unit,
+    importSkill: suspend (path: String, conflict: ExternalSkillConflictStrategy, newName: String?) -> ExternalSkillImportResult,
+): ExternalImportPassResult {
+    var importedThisPass = 0
+    try {
+        if (mcpSelection is ExternalMcpSelection.Ready) {
+            importMcp(mcpSelection.choices)
+            importedThisPass += mcpSelection.choices.size
+            onMcpImported(mcpSelection.choices.map { it.id })
+        }
+        val step = runExternalSkillImports(
+            skills = skills,
+            startImportedCount = importedThisPass,
+            onSkillImported = { candidate ->
+                importedThisPass++
+                onSkillImported(candidate)
+            },
+            importSkill = importSkill,
+        )
+        if (importedThisPass > 0) onImportedAny()
+        return ExternalImportPassResult(importedThisPass = importedThisPass, step = step)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (err: Throwable) {
+        if (importedThisPass > 0) onImportedAny()
+        return ExternalImportPassResult(importedThisPass = importedThisPass, step = null, error = err)
+    }
+}
+
 /** Runs `market.importExternalSkill(conflict = CHECK)` sequentially, pausing on the first conflict with remaining skills preserved. */
 internal suspend fun runExternalSkillImports(
     skills: List<ExternalImportCandidate.ExternalSkill>,
     startImportedCount: Int = 0,
+    onSkillImported: (ExternalImportCandidate.ExternalSkill) -> Unit = {},
     importSkill: suspend (path: String, conflict: ExternalSkillConflictStrategy, newName: String?) -> ExternalSkillImportResult,
 ): ExternalSkillBatchStep {
     var imported = startImportedCount
     skills.forEachIndexed { idx, candidate ->
         when (val result = importSkill(candidate.skill.path, ExternalSkillConflictStrategy.CHECK, null)) {
-            is ExternalSkillImportResult.Imported -> imported++
+            is ExternalSkillImportResult.Imported -> {
+                imported++
+                onSkillImported(candidate)
+            }
             is ExternalSkillImportResult.Conflict -> {
                 return ExternalSkillBatchStep.NeedsDecision(
                     importedCount = imported,
@@ -186,6 +352,8 @@ internal suspend fun resolveExternalSkillConflict(
     candidate: ExternalImportCandidate.ExternalSkill,
     remaining: List<ExternalImportCandidate.ExternalSkill>,
     importedCountSoFar: Int,
+    onSkillImported: (ExternalImportCandidate.ExternalSkill) -> Unit = {},
+    onSkillSkipped: (ExternalImportCandidate.ExternalSkill) -> Unit = {},
     importSkill: suspend (path: String, conflict: ExternalSkillConflictStrategy, newName: String?) -> ExternalSkillImportResult,
 ): ExternalSkillConflictResolution {
     var nextImported = importedCountSoFar
@@ -196,6 +364,7 @@ internal suspend fun resolveExternalSkillConflict(
             if (res is ExternalSkillImportResult.Imported) {
                 nextImported++
                 resolvedName = res.skill.name
+                onSkillImported(candidate)
             }
         }
         ExternalSkillConflictAction.Replace -> {
@@ -203,13 +372,17 @@ internal suspend fun resolveExternalSkillConflict(
             if (res is ExternalSkillImportResult.Imported) {
                 nextImported++
                 resolvedName = res.skill.name
+                onSkillImported(candidate)
             }
         }
-        ExternalSkillConflictAction.Skip -> Unit
+        ExternalSkillConflictAction.Skip -> {
+            onSkillSkipped(candidate)
+        }
     }
     val nextStep = runExternalSkillImports(
         skills = remaining,
         startImportedCount = nextImported,
+        onSkillImported = onSkillImported,
         importSkill = importSkill,
     )
     return ExternalSkillConflictResolution(

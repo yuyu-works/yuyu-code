@@ -299,4 +299,230 @@ class ExternalAgentImportLogicTest {
         assertEquals(JsonArray(emptyList()), specObj["headers"])
         assertEquals("browser", specObj["oauth"]?.jsonObject?.get("flow")?.jsonPrimitive?.content)
     }
+
+    @Test
+    fun `MCP import success followed by skill failure unchecks MCP, notifies refresh, and retries only remaining skills`() = runTest {
+        val mcpRow = McpDiscoveryRow(id = "row-linear", name = "linear", spec = emptySpec)
+        val mcpCand = ExternalImportCandidate.ExternalMcp(mcpRow, "Claude Code", listOf("Claude Code"))
+        val skillCand = ExternalImportCandidate.ExternalSkill(
+            skill = AgentOwnSkill(agentId = "claude", name = "deploy", path = "/skills/deploy"),
+            sourceSummary = "/skills/deploy",
+            agentLabels = listOf("Claude Code"),
+        )
+        val candidates = listOf(mcpCand, skillCand)
+        var state = ExternalAgentImportState.initial(candidates, emptyList())
+        val mcpBatches = mutableListOf<List<String>>()
+        val skillPaths = mutableListOf<String>()
+        var importedNotifications = 0
+        var failSkill = true
+
+        val firstPass = runExternalAgentImportPass(
+            mcpSelection = state.mcpSelection(candidates, emptyList()),
+            skills = state.selectedSkills(candidates),
+            onMcpImported = { ids -> state = state.markMcpImported(ids) },
+            onSkillImported = { cand -> state = state.markSkillImported(cand.key) },
+            onImportedAny = { importedNotifications++ },
+            importMcp = { choices -> mcpBatches += choices.map { it.id } },
+            importSkill = { path, _, _ ->
+                skillPaths += path
+                if (failSkill) throw IOException("host disconnected")
+                ExternalSkillImportResult.Imported(MarketSkill(id = "local:1", name = "deploy", source = "local"))
+            },
+        )
+        assertTrue(firstPass.error is IOException)
+        assertEquals(1, firstPass.importedThisPass)
+        assertEquals(1, importedNotifications)
+        assertEquals(listOf(listOf("row-linear")), mcpBatches)
+        assertFalse(state.pickFor(mcpRow).checked)
+        assertTrue(state.skillChecked[skillCand.key] == true)
+        assertEquals(ExternalMcpSelection.None, state.mcpSelection(candidates, emptyList()))
+
+        // Retry with same unrefreshed candidates: MCP is not re-sent, only the failed skill runs.
+        failSkill = false
+        val secondPass = runExternalAgentImportPass(
+            mcpSelection = state.mcpSelection(candidates, emptyList()),
+            skills = state.selectedSkills(candidates),
+            onMcpImported = { ids -> state = state.markMcpImported(ids) },
+            onSkillImported = { cand -> state = state.markSkillImported(cand.key) },
+            onImportedAny = { importedNotifications++ },
+            importMcp = { choices -> mcpBatches += choices.map { it.id } },
+            importSkill = { path, _, _ ->
+                skillPaths += path
+                ExternalSkillImportResult.Imported(MarketSkill(id = "local:1", name = "deploy", source = "local"))
+            },
+        )
+        assertNull(secondPass.error)
+        assertEquals(ExternalSkillBatchStep.Done(1), secondPass.step)
+        assertEquals(2, importedNotifications)
+        assertEquals(listOf(listOf("row-linear")), mcpBatches)
+        assertEquals(listOf("/skills/deploy", "/skills/deploy"), skillPaths)
+        assertFalse(state.skillChecked[skillCand.key] == true)
+    }
+
+    @Test
+    fun `second skill failure unchecks first skill, calls onImported, and retry does not re-import first skill`() = runTest {
+        fun skillCand(name: String) = ExternalImportCandidate.ExternalSkill(
+            skill = AgentOwnSkill(agentId = "claude", name = name, path = "/skills/$name"),
+            sourceSummary = "/skills/$name",
+            agentLabels = listOf("Claude Code"),
+        )
+        val first = skillCand("alpha")
+        val second = skillCand("beta")
+        val candidates = listOf(first, second)
+        var state = ExternalAgentImportState.initial(candidates, emptyList())
+        val calls = mutableListOf<String>()
+        var importedNotifications = 0
+        var failSecond = true
+
+        val pass1 = runExternalAgentImportPass(
+            mcpSelection = state.mcpSelection(candidates, emptyList()),
+            skills = state.selectedSkills(candidates),
+            onMcpImported = { ids -> state = state.markMcpImported(ids) },
+            onSkillImported = { cand -> state = state.markSkillImported(cand.key) },
+            onImportedAny = { importedNotifications++ },
+            importMcp = {},
+            importSkill = { path, _, _ ->
+                calls += path
+                if (path == "/skills/beta" && failSecond) throw IOException("timeout")
+                ExternalSkillImportResult.Imported(MarketSkill(id = "local:$path", name = path, source = "local"))
+            },
+        )
+        assertTrue(pass1.error is IOException)
+        assertEquals(1, pass1.importedThisPass)
+        assertEquals(1, importedNotifications)
+        assertFalse(state.skillChecked[first.key] == true)
+        assertTrue(state.skillChecked[second.key] == true)
+
+        failSecond = false
+        val pass2 = runExternalAgentImportPass(
+            mcpSelection = state.mcpSelection(candidates, emptyList()),
+            skills = state.selectedSkills(candidates),
+            onMcpImported = { ids -> state = state.markMcpImported(ids) },
+            onSkillImported = { cand -> state = state.markSkillImported(cand.key) },
+            onImportedAny = { importedNotifications++ },
+            importMcp = {},
+            importSkill = { path, _, _ ->
+                calls += path
+                ExternalSkillImportResult.Imported(MarketSkill(id = "local:$path", name = path, source = "local"))
+            },
+        )
+        assertNull(pass2.error)
+        assertEquals(ExternalSkillBatchStep.Done(1), pass2.step)
+        assertEquals(2, importedNotifications)
+        assertEquals(listOf("/skills/alpha", "/skills/beta", "/skills/beta"), calls)
+    }
+
+    @Test
+    fun `skip on conflict unchecks skipped skill and continues importing remaining skills`() = runTest {
+        fun skillCand(name: String) = ExternalImportCandidate.ExternalSkill(
+            skill = AgentOwnSkill(agentId = "claude", name = name, path = "/skills/$name"),
+            sourceSummary = "/skills/$name",
+            agentLabels = listOf("Claude Code"),
+        )
+        val conflictCand = skillCand("deploy")
+        val nextCand = skillCand("lint")
+        var state = ExternalAgentImportState.initial(listOf(conflictCand, nextCand), emptyList())
+
+        val resolution = resolveExternalSkillConflict(
+            action = ExternalSkillConflictAction.Skip,
+            candidate = conflictCand,
+            remaining = listOf(nextCand),
+            importedCountSoFar = 0,
+            onSkillImported = { cand -> state = state.markSkillImported(cand.key) },
+            onSkillSkipped = { cand -> state = state.toggleSkill(cand.key, false) },
+            importSkill = { path, _, _ ->
+                ExternalSkillImportResult.Imported(MarketSkill(id = "local:$path", name = "lint", source = "local"))
+            },
+        )
+        assertEquals(ExternalSkillBatchStep.Done(1), resolution.nextStep)
+        assertFalse(state.skillChecked[conflictCand.key] == true)
+        assertFalse(state.skillChecked[nextCand.key] == true)
+    }
+
+    @Test
+    fun `reconcile preserves edited names, chosen sources, unchecked items, and keeps imported rows unchecked`() {
+        val srcA = McpDiscoverySource(id = "src-a", name = "stripe", path = "~/.claude.json", agentId = "claude")
+        val srcB = McpDiscoverySource(id = "src-b", name = "stripe", path = "~/.cursor/mcp.json", app = "cursor")
+        val mcpEdit = ExternalImportCandidate.ExternalMcp(
+            row = McpDiscoveryRow(id = "row-github", name = "github", spec = emptySpec, nameConflict = true),
+            sourceSummary = "Claude Code",
+            agentLabels = listOf("Claude Code"),
+        )
+        val mcpDiff = ExternalImportCandidate.ExternalMcp(
+            row = McpDiscoveryRow(
+                id = "row-stripe",
+                name = "stripe",
+                spec = emptySpec,
+                sources = listOf(srcA, srcB),
+                differentKeys = listOf("STRIPE_KEY"),
+            ),
+            sourceSummary = "Claude Code, Cursor",
+            agentLabels = listOf("Claude Code", "Cursor"),
+        )
+        val mcpImported = ExternalImportCandidate.ExternalMcp(
+            row = McpDiscoveryRow(id = "row-linear", name = "linear", spec = emptySpec),
+            sourceSummary = "Claude Code",
+            agentLabels = listOf("Claude Code"),
+        )
+        val mcpUnchecked = ExternalImportCandidate.ExternalMcp(
+            row = McpDiscoveryRow(id = "row-notion", name = "notion", spec = emptySpec),
+            sourceSummary = "Cursor",
+            agentLabels = listOf("Cursor"),
+        )
+        val skillDone = ExternalImportCandidate.ExternalSkill(
+            skill = AgentOwnSkill(agentId = "claude", name = "done", path = "/skills/done"),
+            sourceSummary = "/skills/done",
+            agentLabels = listOf("Claude Code"),
+        )
+        val skillNew = ExternalImportCandidate.ExternalSkill(
+            skill = AgentOwnSkill(agentId = "claude", name = "fresh", path = "/skills/fresh"),
+            sourceSummary = "/skills/fresh",
+            agentLabels = listOf("Claude Code"),
+        )
+
+        val initialCandidates = listOf(mcpEdit, mcpDiff, mcpImported, mcpUnchecked, skillDone)
+        var state = ExternalAgentImportState.initial(initialCandidates, listOf("github"))
+            .editMcpName(mcpEdit.row, "github-work", listOf("github"))
+            .selectMcpSource(mcpDiff.row, "src-b", listOf("github"))
+            .toggleMcp(mcpUnchecked.row, checked = false, keptNames = listOf("github"))
+            .markMcpImported(listOf("row-linear"))
+            .markSkillImported(skillDone.key)
+
+        // Refresh drops mcpUnchecked, transiently still contains mcpImported & skillDone, and adds skillNew.
+        val refreshedCandidates = listOf(mcpEdit, mcpDiff, mcpImported, skillDone, skillNew)
+        val reconciled = state.reconcile(refreshedCandidates, listOf("github", "linear"))
+
+        assertEquals("github-work", reconciled.pickFor(mcpEdit.row, listOf("github", "linear")).name)
+        assertTrue(reconciled.pickFor(mcpEdit.row, listOf("github", "linear")).checked)
+        assertEquals("src-b", reconciled.pickFor(mcpDiff.row, listOf("github", "linear")).sourceId)
+        assertFalse(reconciled.pickFor(mcpImported.row, listOf("github", "linear")).checked)
+        assertNull(reconciled.mcpPicks["row-notion"])
+        assertFalse(reconciled.skillChecked[skillDone.key] == true)
+        assertTrue(reconciled.skillChecked[skillNew.key] == true)
+    }
+
+    @Test
+    fun `two external MCPs with same original name keep rename input visible while editing or clearing`() {
+        val row1 = McpDiscoveryRow(id = "row-gh-1", name = "github", spec = emptySpec)
+        val row2 = McpDiscoveryRow(id = "row-gh-2", name = "github", spec = emptySpec)
+        val candidates = listOf(
+            ExternalImportCandidate.ExternalMcp(row1, "Claude Code", listOf("Claude Code")),
+            ExternalImportCandidate.ExternalMcp(row2, "Cursor", listOf("Cursor")),
+        )
+
+        var state = ExternalAgentImportState.initial(candidates, emptyList())
+        assertTrue(state.showsNameField(row1, candidates, emptyList()))
+        assertTrue(state.showsNameField(row2, candidates, emptyList()))
+        assertFalse(state.canImport(candidates, emptyList()))
+
+        // Backspacing one character keeps the input visible.
+        val edited = state.editMcpName(row2, "githu", emptyList())
+        assertTrue(edited.showsNameField(row2, candidates, emptyList()))
+        assertTrue(edited.canImport(candidates, emptyList()))
+
+        // Clearing the input keeps it visible and disables Import until a non-empty name is typed.
+        val cleared = edited.editMcpName(row2, "", emptyList())
+        assertTrue(cleared.showsNameField(row2, candidates, emptyList()))
+        assertFalse(cleared.canImport(candidates, emptyList()))
+    }
 }

@@ -18,12 +18,16 @@ internal fun reduceSessionMcpConnectionChange(
     activeLoginId: String?,
     change: MarketConnectionChange,
     fallbackError: String,
+    starting: Boolean = false,
 ): SessionMcpConnectionOutcome {
     if (change.serverId != serverId) return SessionMcpConnectionOutcome.Ignore
     return when (val conn = change.connection) {
         is MarketConnection.Connected -> SessionMcpConnectionOutcome.Connected
         is MarketConnection.Error -> {
-            if (change.loginId != null && activeLoginId != null && change.loginId != activeLoginId) {
+            if (starting && activeLoginId == null) {
+                return SessionMcpConnectionOutcome.Ignore
+            }
+            if (change.loginId != null && change.loginId != activeLoginId) {
                 return SessionMcpConnectionOutcome.Ignore
             }
             val msg = conn.message.ifBlank {
@@ -34,6 +38,12 @@ internal fun reduceSessionMcpConnectionChange(
         else -> SessionMcpConnectionOutcome.Ignore
     }
 }
+
+/** Whether a failed connection event proves [pendingLoginId] already ended on the host. */
+internal fun shouldMarkPendingLoginCompletedOnFailure(
+    pendingLoginId: String?,
+    eventLoginId: String?,
+): Boolean = pendingLoginId != null && eventLoginId != null && eventLoginId == pendingLoginId
 
 /** Pure UI state for the session MCP sign-in flow, covering device-code expiry and retry. */
 internal data class SessionMcpSignInState(
@@ -64,6 +74,7 @@ internal data class SessionMcpSignInState(
             activeLoginId = pendingLoginIdFor(connectStart),
             change = change,
             fallbackError = fallbackError,
+            starting = starting,
         )
         val next = when (outcome) {
             SessionMcpConnectionOutcome.Ignore -> this

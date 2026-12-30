@@ -1932,10 +1932,11 @@ private fun SessionMcpSignInSheet(
     }
 
     fun beginConnect() {
-        pendingLogin?.cancelIfPending()
+        val previous = pendingLogin
+        signInState = signInState.onBeginConnect()
+        hostOpenDegraded = false
+        previous?.cancelIfPending()
         scope.launch {
-            signInState = signInState.onBeginConnect()
-            hostOpenDegraded = false
             try {
                 val started = host.client.marketConnect(server.id, openOnHost = true)
                 signInState = signInState.onConnectStarted(started)
@@ -1976,7 +1977,10 @@ private fun SessionMcpSignInSheet(
                     onDismiss()
                 }
                 is SessionMcpConnectionOutcome.Failed -> {
-                    latestPendingLogin?.markCompleted()
+                    val pending = latestPendingLogin
+                    if (pending != null && shouldMarkPendingLoginCompletedOnFailure(pending.loginId, change.loginId)) {
+                        pending.markCompleted()
+                    }
                 }
             }
         }
