@@ -252,6 +252,19 @@ describe('resolvePersonTriggerInput pure helper (#13010)', () => {
     expect(cleared.totalAttachmentCount).toBe(0)
     expect(combinePersonTriggerAttachments(cleared, [])).toEqual([])
   })
+
+  it('matches a path-only echoed attachment against a pending retry attachment that carries an attachmentId (#2506)', () => {
+    const resolved = resolvePersonTriggerInput(
+      { text: 'Review', at: 1, attachments: [pendingAtt] },
+      {
+        text: 'Review',
+        attachments: [{ kind: 'file', name: 'spec.md', path: '/durable/spec.md' }],
+      },
+    )
+    expect(resolved.preservedAttachments).toEqual([pendingAtt])
+    expect(resolved.newAttachments).toEqual([])
+    expect(combinePersonTriggerAttachments(resolved, [])).toEqual([pendingAtt])
+  })
 })
 
 describe('TaskEngine.triggerInput preserves pending retry userInput (#13010)', () => {
@@ -384,5 +397,51 @@ describe('TaskEngine.triggerInput preserves pending retry userInput (#13010)', (
     expect(doneRound3.userInput?.attachments).toBeUndefined()
     expect(h.sent).toHaveLength(2)
     expect(h.sent[1]!.text).not.toContain('Temporary instruction to clear')
+  })
+
+  it('reuses a pending retry attachment matched by path, name, and kind when attachmentId is stripped (#2506)', async () => {
+    const h = await createEngineHarness()
+    const started = await h.engine.start({
+      workflowId: h.workflowId,
+      projectPath: '/repo',
+      text: 'Build landing page',
+      agentId: 'claude-code',
+      options: {},
+    })
+    await h.engine.triggerInput(started.id, { stepId: 'brief', outcome: 'Skip' })
+
+    const retried = await h.engine.retriggerStep(started.id, {
+      stepId: 'brief',
+      text: 'Keep the spec.',
+      attachments: [{ kind: 'file', name: 'spec.md', attachmentId: 'att-retry-1' }],
+    })
+    const round2 = retried.rounds.findLast((r) => r.stepId === 'brief')!
+    const pendingAtt = round2.userInput!.attachments![0]!
+    expect(pendingAtt.attachmentId).toBe('att-retry-1')
+    expect(h.materializedCalls).toEqual(['att-retry-1'])
+
+    const afterSubmit = await h.engine.triggerInput(started.id, {
+      stepId: 'brief',
+      roundId: round2.id,
+      outcome: 'Continue',
+      text: 'Keep the spec.',
+      attachments: [
+        {
+          kind: pendingAtt.kind,
+          name: pendingAtt.name,
+          path: pendingAtt.path,
+          ...(pendingAtt.mimeType ? { mimeType: pendingAtt.mimeType } : {}),
+        },
+      ],
+    })
+    await settle()
+
+    const doneRound2 = afterSubmit.rounds.find((r) => r.id === round2.id)!
+    expect(doneRound2.state).toBe('done')
+    expect(doneRound2.userInput?.attachments).toHaveLength(1)
+    expect(doneRound2.userInput?.attachments?.[0]?.path).toBe(pendingAtt.path)
+    expect(h.materializedCalls).toEqual(['att-retry-1'])
+    expect(h.created).toHaveLength(1)
+    expect(h.created[0]!.prompt).toContain('durable-spec.md')
   })
 })

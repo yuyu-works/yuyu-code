@@ -7,25 +7,33 @@ import type { TaskView } from '@shared/workflow'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
+import { onHost } from '@renderer/lib/host-paths'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { seedStores, settle } from './fixtures'
 
-let calls: { method: string; params: unknown }[] = []
+let calls: { hostId: string | null; method: string; params: unknown }[] = []
 let pending: Promise<TaskView> | undefined
+let originalAgents: unknown
+let originalHosts: unknown
 
 function makeRetriedManualTaskView(options?: {
   text?: string | null
+  choice?: string | null
+  choices?: string[]
+  projectPath?: string
   attachments?: { kind: 'file' | 'image'; name: string; path?: string; attachmentId?: string }[]
 }): TaskView {
   const text = options?.text === undefined ? 'Use a blue header with white text.' : options.text
+  const choice = options?.choice ?? null
   const attachments = options?.attachments ?? [
     { kind: 'file', name: 'spec.md', path: '/durable/spec.md', attachmentId: 'att-retry-1' },
   ]
   return {
     id: 't-13010',
-    projectPath: '/Users/me/code/app',
+    projectPath: options?.projectPath ?? '/Users/me/code/app',
     title: 'Brief task',
     workflowId: 'wf-brief',
     workflowName: 'Brief and work',
@@ -46,7 +54,11 @@ function makeRetriedManualTaskView(options?: {
           hint: null,
           reviewOf: [],
           tools: {},
-          input: { required: false, allowAttachments: true },
+          input: {
+            required: false,
+            allowAttachments: true,
+            ...(options?.choices ? { choices: options.choices } : {}),
+          },
           outcomes: [
             { name: 'Continue', to: ['work'] },
             { name: 'Skip', end: 'done' },
@@ -94,6 +106,7 @@ function makeRetriedManualTaskView(options?: {
         merge: null,
         userInput: {
           text,
+          ...(choice ? { choice } : {}),
           at: 1,
           ...(attachments.length > 0 ? { attachments } : {}),
         },
@@ -111,8 +124,10 @@ beforeEach(() => {
   calls = []
   pending = undefined
   const api = window.kettu as unknown as Record<string, unknown>
-  const request = (method: string, params: unknown): Promise<unknown> => {
-    calls.push({ method, params })
+  originalAgents = api.agents
+  originalHosts = api.hosts
+  const handle = (hostId: string | null, method: string, params: unknown): Promise<unknown> => {
+    calls.push({ hostId, method, params })
     if (method === 'tasks.triggerInput') {
       if (pending) return pending
       return Promise.resolve({ ...makeRetriedManualTaskView(), needs: [] })
@@ -120,15 +135,29 @@ beforeEach(() => {
     return Promise.resolve({})
   }
   api.agents = new Proxy({} as Record<PropertyKey, unknown>, {
-    get: (_target, key) => (key === 'request' ? request : () => () => {}),
+    get: (_target, key) =>
+      key === 'request'
+        ? (method: string, params: unknown) => handle(null, method, params)
+        : () => () => {},
+  })
+  api.hosts = new Proxy({} as Record<PropertyKey, unknown>, {
+    get: (_target, key) =>
+      key === 'request'
+        ? (hostId: string, method: string, params: unknown) => handle(hostId, method, params)
+        : () => () => {},
   })
   seedStores()
+  useHostsStore.setState({ kept: [] })
   useTasksStore.setState({ needDrafts: {}, views: {}, summaries: {}, hosts: {} })
 })
 
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  const api = window.kettu as unknown as Record<string, unknown>
+  api.agents = originalAgents
+  api.hosts = originalHosts
+  useHostsStore.setState({ kept: [] })
   useTasksStore.setState({ needDrafts: {}, views: {}, summaries: {}, hosts: {} })
 })
 
@@ -214,16 +243,19 @@ describe('#13010 PersonCard prefills pending retry input for review, edit, or ex
       expect(calls.some((call) => call.method === 'tasks.triggerInput')).toBe(true),
     )
 
-    expect(calls.find((c) => c.method === 'tasks.triggerInput')?.params).toMatchObject({
+    const sentParams = calls.find((c) => c.method === 'tasks.triggerInput')?.params as {
+      attachments?: Record<string, unknown>[]
+    }
+    expect(sentParams).toMatchObject({
       taskId: 't-13010',
       stepId: 'brief',
       roundId: 'round-2',
       outcome: 'Continue',
       text: 'Use a blue header with white text.',
-      attachments: [
-        { kind: 'file', name: 'spec.md', path: '/durable/spec.md', attachmentId: 'att-retry-1' },
-      ],
+      attachments: [{ kind: 'file', name: 'spec.md', path: '/durable/spec.md' }],
     })
+    expect(sentParams.attachments).toHaveLength(1)
+    expect('attachmentId' in sentParams.attachments![0]!).toBe(false)
   })
 
   it('lets the user explicitly clear prefilled text and remove preserved attachment without re-prefilling or calling attachments.remove', async () => {
@@ -268,4 +300,99 @@ describe('#13010 PersonCard prefills pending retry input for review, edit, or ex
       attachments: [],
     })
   })
+
+  it('omits choice when clearing a prefilled choice on a host older than 0.2.19 (#2506)', async () => {
+    const oldHostId = '11111111111111111111111111111111'
+    const baseStatus = useHostsStore.getState().status!
+    const existingHosts = baseStatus.hosts ?? []
+    const templateHost = existingHosts[0]!
+    useHostsStore.setState({
+      status: {
+        ...baseStatus,
+        hosts: [...existingHosts, { ...templateHost, id: oldHostId, version: '0.2.18' }],
+      },
+    })
+    useTasksStore.setState({ hosts: { 't-13010': oldHostId } })
+    const view = makeRetriedManualTaskView({
+      text: '',
+      choice: 'Desktop',
+      choices: ['Desktop', 'Mobile'],
+      projectPath: onHost(oldHostId, '/Users/me/code/app'),
+      attachments: [],
+    })
+
+    render(
+      <TooltipProvider>
+        <StepNeedCards view={view} stepId="brief" />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    const card = retryCard()
+    fireEvent.click(card.getByRole('button', { name: 'Desktop' }))
+    await act(async () => {
+      fireEvent.click(card.getByRole('button', { name: 'Continue' }))
+    })
+    await waitFor(() =>
+      expect(calls.some((call) => call.method === 'tasks.triggerInput')).toBe(true),
+    )
+
+    const call = calls.find((c) => c.method === 'tasks.triggerInput')!
+    expect(call.hostId).toBe(oldHostId)
+    const sentParams = call.params as Record<string, unknown>
+    expect('choice' in sentParams).toBe(false)
+  })
+
+  it.each([
+    { label: '0.2.19 remote host', hostId: '22222222222222222222222222222222', version: '0.2.19' },
+    {
+      label: 'unknown-version remote host',
+      hostId: '33333333333333333333333333333333',
+      version: '',
+    },
+    { label: 'local host', hostId: null, version: null },
+  ])(
+    'sends empty choice when clearing a prefilled choice on $label (#2506)',
+    async ({ hostId, version }) => {
+      if (hostId !== null) {
+        const baseStatus = useHostsStore.getState().status!
+        const existingHosts = baseStatus.hosts ?? []
+        const templateHost = existingHosts[0]!
+        useHostsStore.setState({
+          status: {
+            ...baseStatus,
+            hosts: [...existingHosts, { ...templateHost, id: hostId, version: version ?? '' }],
+          },
+        })
+        useTasksStore.setState({ hosts: { 't-13010': hostId } })
+      }
+      const view = makeRetriedManualTaskView({
+        text: '',
+        choice: 'Desktop',
+        choices: ['Desktop', 'Mobile'],
+        projectPath: hostId ? onHost(hostId, '/Users/me/code/app') : '/Users/me/code/app',
+        attachments: [],
+      })
+
+      render(
+        <TooltipProvider>
+          <StepNeedCards view={view} stepId="brief" />
+        </TooltipProvider>,
+      )
+      await settle()
+
+      const card = retryCard()
+      fireEvent.click(card.getByRole('button', { name: 'Desktop' }))
+      await act(async () => {
+        fireEvent.click(card.getByRole('button', { name: 'Continue' }))
+      })
+      await waitFor(() =>
+        expect(calls.some((call) => call.method === 'tasks.triggerInput')).toBe(true),
+      )
+
+      const call = calls.find((c) => c.method === 'tasks.triggerInput')!
+      expect(call.hostId).toBe(hostId)
+      expect(call.params).toMatchObject({ choice: '' })
+    },
+  )
 })

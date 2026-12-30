@@ -267,4 +267,84 @@ describe('workflow step attachments (#7074)', () => {
     )
     expect(removed).toEqual([{ hostId: 'remote-mac', id: 'att-rem-9' }])
   })
+
+  it('strips attachmentId from preserved path attachments on submit without mutating drafts (#2506)', async () => {
+    const preservedWithPath = {
+      id: 'retry-1',
+      preserved: true,
+      uploadedHostId: 'old-host',
+      attachment: {
+        kind: 'image' as const,
+        name: 'shot.png',
+        path: '/durable/shot.png',
+        mimeType: 'image/png',
+        dataUrl: 'data:image/png;base64,AA==',
+        attachmentId: 'att-released-1',
+      },
+    }
+    const preservedWithoutPath = {
+      id: 'retry-2',
+      preserved: true,
+      uploadedHostId: 'old-host',
+      attachment: {
+        kind: 'file' as const,
+        name: 'only-id.txt',
+        mimeType: 'text/plain',
+        attachmentId: 'att-no-path-2',
+      },
+    }
+    const freshUploaded = {
+      id: 'fresh-3',
+      uploadedHostId: 'old-host',
+      attachment: {
+        kind: 'file' as const,
+        name: 'fresh.md',
+        mimeType: 'text/markdown',
+        attachmentId: 'att-fresh-3',
+      },
+    }
+    let uploadCalls = 0
+
+    const result = await ensureStepAttachmentsUploaded(
+      [preservedWithPath, preservedWithoutPath, freshUploaded],
+      {
+        hostId: 'old-host',
+        upload: async () => {
+          uploadCalls += 1
+          throw new Error('should not upload ready or preserved drafts')
+        },
+      },
+    )
+
+    expect(uploadCalls).toBe(0)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.attachments).toEqual([
+        {
+          kind: 'image',
+          name: 'shot.png',
+          path: '/durable/shot.png',
+          mimeType: 'image/png',
+          dataUrl: 'data:image/png;base64,AA==',
+        },
+        {
+          kind: 'file',
+          name: 'only-id.txt',
+          mimeType: 'text/plain',
+          attachmentId: 'att-no-path-2',
+        },
+        {
+          kind: 'file',
+          name: 'fresh.md',
+          mimeType: 'text/markdown',
+          attachmentId: 'att-fresh-3',
+        },
+      ])
+      expect('attachmentId' in result.attachments[0]!).toBe(false)
+      expect(result.drafts[0]).toBe(preservedWithPath)
+      expect(result.drafts[0]!.attachment.attachmentId).toBe('att-released-1')
+      expect(result.drafts[1]).toBe(preservedWithoutPath)
+      expect(result.drafts[2]).toBe(freshUploaded)
+    }
+  })
 })
