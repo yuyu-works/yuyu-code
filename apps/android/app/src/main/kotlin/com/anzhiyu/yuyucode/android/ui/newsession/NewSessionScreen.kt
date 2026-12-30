@@ -732,10 +732,13 @@ fun NewSessionScreen(
             agentId = form.effectiveAgentId?.takeIf { form.agentUserSelected }, accountId = form.accountChoice?.accountId)
     }
     val adding = attachmentsState.isBusy || attachmentsState.isNotEmpty
-    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+    fun keepDraft() {
         drafts.keep(
-            opened.draft.id, target, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding,
+            opened.draft.id, target, form.draftFieldValue.text, form.pendingPluginMentions, form.documents, draftPlace, adding,
         )
+    }
+    LaunchedEffect(opened, draftText, form.pendingPluginMentions, form.documents, draftPlace, adding) {
+        keepDraft()
     }
     DisposableEffect(drafts) { onDispose { drafts.store.flush() } }
 
@@ -974,7 +977,7 @@ fun NewSessionScreen(
             )
 
     val onSubmit: () -> Unit = {
-        val submitted = drafts.store.read(opened.draft.id)
+        val submitted = drafts.submission(opened.draft.id, ::keepDraft)
         submitNewSession(
             scope = scope,
             host = selectedHost,
@@ -1083,6 +1086,7 @@ fun NewSessionScreen(
 
                 NewSessionComposerBar(
                     form = form,
+                    keepDraft = ::keepDraft,
                     selectedHost = selectedHost,
                     selectedHostState = selectedHostState,
                     onlineHosts = onlineHosts,
@@ -1611,6 +1615,7 @@ private fun NewSessionBodyList(
 @Composable
 private fun NewSessionComposerBar(
     form: NewSessionFormState,
+    keepDraft: () -> Unit,
     selectedHost: HostModel?,
     selectedHostState: HostUiState?,
     onlineHosts: List<HostModel>,
@@ -1640,11 +1645,15 @@ private fun NewSessionComposerBar(
     val draft = form.draftFieldValue.text
     val effectiveAgentId = form.effectiveAgentId
     val canSend = readyToSend && (draft.isNotBlank() || attachmentsState.isNotEmpty || form.documents.isNotEmpty())
-    val voice = compositionKey(selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
-        rememberVoiceInput(selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel) { text, send ->
+    val voice = compositionKey(form, selectedHost, form.composeKind, form.effectiveProjectPath, effectiveAgentId) {
+        rememberVoiceInput(
+            selectedHost?.app, isSample = selectedHost?.channel is FixtureChannel,
+            draftHostOnline = isOnline, draftHost = selectedHost,
+        ) { text, send ->
             form.draftFieldValue = insertVoiceTranscript(form.draftFieldValue, text) ?: return@rememberVoiceInput
             form.errorText = null
-            if (send && readyToSend) onSubmit()
+            // A departing page will not recompose to run its draft effect again.
+            if (send && readyToSend) onSubmit() else keepDraft()
         }
     }
 

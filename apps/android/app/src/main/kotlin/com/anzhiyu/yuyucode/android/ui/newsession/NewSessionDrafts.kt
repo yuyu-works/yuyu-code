@@ -99,6 +99,12 @@ internal class NewSessionDrafts(
         }
     }
 
+    /** Voice may edit and submit in one frame, before the page saves the new text. */
+    fun submission(id: String, keepEditor: () -> Unit): NewSessionDraft? {
+        keepEditor()
+        return store.read(id)
+    }
+
     /** Retire only the submitted version, before releasing files can suspend and let a new edit in. */
     suspend fun sent(id: String, submitted: NewSessionDraft? = store.read(id), clearEditor: () -> Unit = {}) {
         if (store.read(id) !== submitted) return

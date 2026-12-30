@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YouSubPage
@@ -102,6 +103,7 @@ internal class VoiceInput(
     private val sample: Boolean,
     private val scope: CoroutineScope,
     val controller: VoiceInputController,
+    private val onStart: () -> Unit,
 ) {
     var requestPermission by mutableStateOf(false)
     var waitingForGrant = false
@@ -116,6 +118,7 @@ internal class VoiceInput(
     fun start(systemOnce: Boolean = false) {
         if (active) return
         cancel()
+        onStart()
         val language = app?.state?.value?.language ?: YuyuStrings.currentLocale
         if (systemOnce || sample || app == null || !app.voiceInputUsesVolcengine()) {
             controller.start(language, false)
@@ -161,20 +164,38 @@ internal class VoiceInput(
     }
 }
 
+/** [draftHostOnline] is null for remote control, which has only a temporary preview. */
 @Composable
-internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (String, Boolean) -> Unit): VoiceInput {
+internal fun rememberVoiceInput(
+    app: AppModel?,
+    isSample: Boolean,
+    draftHostOnline: Boolean? = null,
+    draftHost: HostModel? = null,
+    onResult: (String, Boolean) -> Unit,
+): VoiceInput {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
     val session = app?.account?.sessions?.collectAsState()?.value
-    val voice = remember(app, isSample, session?.generation) {
+    val voice = remember(app, isSample, session?.generation, draftHost) {
+        var startedOn: Any? = null
         val controller = VoiceInputController(context, scope, session) { text, send ->
-            if (session?.isCurrent != false) current(text, send)
+            // A user who started offline may explicitly queue. A lost connection cannot opt in.
+            val canSend = startedOn == null || startedOn === draftHost?.voiceConnection
+            if (session?.isCurrent != false) current(text, send && canSend)
         }
-        VoiceInput(app, isSample, scope, controller)
+        VoiceInput(app, isSample, scope, controller) { startedOn = draftHost?.voiceConnection }
     }
     val controller = voice.controller
+    // Disposal runs inside the outgoing composer's key. Deliver the partial synchronously while
+    // its draft is still bound, even if the screen's coroutine scope has already been cancelled.
+    fun leave() {
+        if (draftHostOnline != null && voice.active) voice.interrupt() else voice.cancel()
+    }
+    LaunchedEffect(voice, draftHostOnline) {
+        if (draftHostOnline == false && voice.active) voice.interrupt()
+    }
     fun beginIfGranted() {
         if (voice.waitingForGrant && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -201,7 +222,7 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
             when (event) {
                 Lifecycle.Event.ON_RESUME -> beginIfGranted()
                 Lifecycle.Event.ON_PAUSE -> voice.interrupt()
-                Lifecycle.Event.ON_STOP -> voice.cancel()
+                Lifecycle.Event.ON_STOP -> leave()
                 else -> Unit
             }
         }
@@ -209,10 +230,10 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
         onDispose {
             view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             lifecycle.removeObserver(observer)
-            voice.cancel()
+            leave()
         }
     }
-    if (LocalAppLocked.current) LaunchedEffect(voice) { voice.cancel() }
+    if (LocalAppLocked.current) LaunchedEffect(voice) { leave() }
     val consent = controller.phase == VoicePhase.CONSENT
     val fallback = controller.canFallback || voice.storageError
     val denied = controller.issue == VoiceIssue.PERMISSION
