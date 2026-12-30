@@ -7,7 +7,9 @@ import type { RelayProblem } from '@shared/remote/hosts'
 import { trustedRelay, type HostRelay } from '@shared/remote/relay'
 import {
   dialRelay,
+  RELAY_STAGGER_MS,
   type RelayAttempt,
+  type RelayDialResult,
   type RelayEndpoint,
   type RelayPeer,
 } from '@shared/remote/relay-device'
@@ -217,6 +219,60 @@ async function waitForDial<T>(
   }
 }
 
+/** Give a newly verified route the same stagger and deadline as the original batch. */
+async function staggeredDial(
+  first: (signal: AbortSignal) => Promise<RelayDialResult>,
+  ready: Promise<void>,
+  extra: (signal: AbortSignal) => Promise<RelayDialResult> | null,
+  deadline: number,
+  signal?: AbortSignal,
+  login?: AbortSignal,
+): Promise<RelayDialResult> {
+  const round = new AbortController()
+  const stop = () => round.abort()
+  const page = typeof window === 'undefined' ? null : window
+  if (signal?.aborted || login?.aborted) return { kind: 'aborted' }
+  signal?.addEventListener('abort', stop)
+  login?.addEventListener('abort', stop)
+  page?.addEventListener('pagehide', stop)
+  const stagger = Promise.withResolvers<void>()
+  const timer = setTimeout(stagger.resolve, RELAY_STAGGER_MS)
+
+  const accept = (result: RelayDialResult): RelayDialResult => {
+    if (result.kind !== 'joined') return result
+    // Both sockets may have joined and detached their abort handlers in the same turn.
+    if (round.signal.aborted) {
+      result.socket.close(1000)
+      return { kind: 'aborted' }
+    }
+    stop()
+    return result
+  }
+  try {
+    const initial = first(round.signal).then(accept)
+    const gate = Promise.all([ready, Promise.race([initial, stagger.promise])])
+    try {
+      await waitForDial(gate, deadline, round.signal)
+    } catch (error) {
+      if (!round.signal.aborted) throw error
+    }
+    const next = !round.signal.aborted && performance.now() < deadline ? extra(round.signal) : null
+    const [primary, fallback] = await Promise.all([initial, next?.then(accept)])
+    if (primary.kind === 'joined') return primary
+    if (fallback?.kind === 'joined') return fallback
+    if (round.signal.aborted) return { kind: 'aborted' }
+    if (!fallback || primary.kind === 'forbidden') return primary
+    if (fallback.kind === 'forbidden') return fallback
+    return primary.kind === 'offline' ? primary : fallback
+  } finally {
+    clearTimeout(timer)
+    stop()
+    signal?.removeEventListener('abort', stop)
+    login?.removeEventListener('abort', stop)
+    page?.removeEventListener('pagehide', stop)
+  }
+}
+
 /**
  * Dials the host through its relays, the project's main one included, with the token `token`
  * gives; `missed` hears why a try did not join. `regions` says which relays that token may go to,
@@ -256,8 +312,15 @@ export function relayDial(
       missed('signed_out')
       throw new RelayMiss('signed_out')
     }
+    const late = credentials?.directory?.(
+      named.filter((url) => !usable.some((endpoint) => endpoint.url === url)),
+    )
     let joined: Transport | null = null
-    const attempt = (relays: RelayEndpoint[], tokenFor = credentials?.tokenFor) =>
+    const attempt = (
+      relays: RelayEndpoint[],
+      signal?: AbortSignal,
+      tokenFor = credentials?.tokenFor,
+    ) =>
       dialRelay({
         relays,
         id: relay.id,
@@ -266,25 +329,30 @@ export function relayDial(
         tokenFor,
         openSocket: (url) => new WebSocket(url),
         timeoutMs: deadline - performance.now(),
-        attempted: (url, outcome) => regions.dialed(url, outcome),
+        attempted: (url, outcome) => {
+          if (!late || outcome !== 'joined') regions.dialed(url, outcome)
+        },
         drained: (url) => regions.drained(url, () => joined?.close()),
         ...(signal ? { signal } : {}),
       })
-    const late = credentials?.directory?.(
-      named.filter((url) => !usable.some((endpoint) => endpoint.url === url)),
-    )
-    let result = await attempt(usable)
-    if (late && result.kind !== 'joined' && result.kind !== 'aborted') {
-      await waitForDial(late.ready, deadline, signal, credentials?.login)
-      if (performance.now() < deadline) {
-        const extra = candidates().filter(({ url, node }) => node && late.tokenFor(url))
-        if (extra.length) result = await attempt(extra, late.tokenFor)
-      }
-    }
+    const result = late
+      ? await staggeredDial(
+          (round) => attempt(usable, round),
+          late.ready,
+          (round) => {
+            const extra = candidates().filter(({ url, node }) => node && late.tokenFor(url))
+            return extra.length ? attempt(extra, round, late.tokenFor) : null
+          },
+          deadline,
+          signal,
+          credentials?.login,
+        )
+      : await attempt(usable, signal)
     if (result.kind === 'aborted') {
       throw new DOMException('The request was aborted', 'AbortError')
     }
     if (result.kind === 'joined') {
+      if (late) regions.dialed(result.relay, 'joined')
       missed(null)
       joined = await webSocketTransport(result.socket, true)
       regions.track?.(result.relay, joined)

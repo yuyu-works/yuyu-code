@@ -5,6 +5,7 @@ import type { RelayProblem } from '@shared/remote/hosts'
 import { FakeRelays, FakeSocket } from '@shared/remote/fake-relay'
 import type { HostRelay } from '@shared/remote/relay'
 import vectors from '@shared/remote/relay-vectors.json'
+import { RELAY_STAGGER_MS } from '@shared/remote/relay-device'
 import { RelayHost } from '@shared/remote/relay-host'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 
@@ -31,7 +32,7 @@ describe('hosted pairing with a late directory', () => {
   const node = 'kr2.eyJuIjoiaGstMSJ9.sig'
   const target = { id: 'a'.repeat(26), urls: [hk] }
 
-  async function pairing(urls = target.urls, extended = false, silent = false) {
+  async function pairing(urls = target.urls, extended = false, silent = false, connecting = false) {
     vi.useFakeTimers()
     const page = new EventTarget()
     vi.stubGlobal('window', page)
@@ -40,11 +41,13 @@ describe('hosted pairing with a late directory', () => {
     const expiresAt = Date.now() + 3_600_000
     const deadline = { expiresAt, ...(extended && { validUntil: expiresAt + 3_600_000 }) }
     const fetchList = vi.fn(() => directory.promise)
+    const exchange = vi.fn()
     vi.stubGlobal('fetch', async (url: string) => {
       if (url.endsWith('/v1/regions')) return fetchList()
       if (url.endsWith('/v1/ping')) return new Response(null, { status: 204 })
       if (url.endsWith('/v1'))
         return Response.json({ relay: 'kettu', protocol: 1, features: ['regions', 'relay-tokens'] })
+      exchange()
       return Response.json({
         token: 'main',
         ...deadline,
@@ -71,6 +74,7 @@ describe('hosted pairing with a late directory', () => {
       constructor(url: string) {
         super(url)
         opened.push(this)
+        if (connecting && opened.length === 1) return
         if (!silent && opened.length > 1) this.onSend = () => this.receive('{"type":"joined"}')
         queueMicrotask(() => this.opened())
       }
@@ -82,6 +86,7 @@ describe('hosted pairing with a late directory', () => {
     const publish = async () => {
       directory.resolve(Response.json(vectors.regions.signed))
       await reading
+      regions.source.stop()
       expect(fetchList).toHaveBeenCalledOnce()
     }
     const missed = vi.fn()
@@ -93,8 +98,10 @@ describe('hosted pairing with a late directory', () => {
       controller.signal,
     )
     const outcome = vi.fn()
+    const joined = vi.fn()
     const done = dial().then(
       (transport) => {
+        joined(regions.relayFor(transport))
         transport.close()
         outcome('joined')
       },
@@ -104,7 +111,7 @@ describe('hosted pairing with a late directory', () => {
     expect(opened).toHaveLength(1)
     const main = opened[0]!
     expect(main.url).toContain('wss://relay.kettu.sh/')
-    expect(main.sent).toHaveLength(1)
+    expect(main.sent).toHaveLength(connecting ? 0 : 1)
     const stop = (reason: string) => {
       if (reason === 'cancel') controller.abort()
       else if (reason === 'pagehide') page.dispatchEvent(new Event('pagehide'))
@@ -113,7 +120,19 @@ describe('hosted pairing with a late directory', () => {
         invalidate()
       }
     }
-    return { regions, opened, main, publish, stop, missed, outcome, done }
+    return {
+      regions,
+      opened,
+      main,
+      publish,
+      stop,
+      missed,
+      outcome,
+      joined,
+      exchange,
+      fetchList,
+      done,
+    }
   }
 
   it.each(['before', 'after'])('joins a named node verified %s the main miss', async (when) => {
@@ -131,6 +150,88 @@ describe('hosted pairing with a late directory', () => {
     expect(t.opened).toHaveLength(2)
     expect(t.opened[1]!.url).toContain('wss://hk-1.relay.kettu.sh/')
     expect(JSON.parse(String(t.opened[1]!.sent[0])).token).toBe(node)
+  })
+
+  it.each(['silent', 'connecting'])('staggers past a %s main relay', async (state) => {
+    const t = await pairing([hk], false, false, state === 'connecting')
+    await vi.advanceTimersByTimeAsync(1_000)
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(RELAY_STAGGER_MS - 1_001)
+    expect(t.opened).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.opened).toHaveLength(2)
+    expect(t.opened[1]!.url).toContain('wss://hk-1.relay.kettu.sh/')
+    expect(JSON.parse(String(t.opened[1]!.sent[0])).token).toBe(node)
+    expect(t.joined.mock.calls).toEqual([[hk]])
+    expect(t.main.readyState).toBe(t.main.CLOSED)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(t.outcome.mock.calls).toEqual([['joined']])
+    expect(t.missed.mock.calls).toEqual([[null]])
+    expect(t.fetchList).toHaveBeenCalledOnce()
+    expect(t.exchange).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('dials immediately when verification finishes after the stagger', async () => {
+    const t = await pairing()
+    await vi.advanceTimersByTimeAsync(RELAY_STAGGER_MS + 500)
+    expect(t.opened).toHaveLength(1)
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.joined.mock.calls).toEqual([[hk]])
+    expect(t.main.readyState).toBe(t.main.CLOSED)
+  })
+
+  it('stops the stagger when main joins just before it', async () => {
+    const t = await pairing()
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(RELAY_STAGGER_MS - 1)
+    t.main.receive('{"type":"joined"}')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(t.opened).toHaveLength(1)
+    expect(t.joined.mock.calls).toEqual([[MAIN]])
+    expect(t.missed.mock.calls).toEqual([[null]])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([0, 1])('keeps only the first near-simultaneous join (socket %i)', async (first) => {
+    const t = await pairing([hk], false, true)
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(RELAY_STAGGER_MS)
+    expect(t.opened).toHaveLength(2)
+    t.opened[first]!.receive('{"type":"joined"}')
+    t.opened[1 - first]!.receive('{"type":"joined"}')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.joined.mock.calls).toEqual([[first === 0 ? MAIN : hk]])
+    expect(t.missed.mock.calls).toEqual([[null]])
+    expect(t.opened[1 - first]!.readyState).toBe(FakeSocket.CLOSED)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('closes both silent sockets at one deadline', async () => {
+    const t = await pairing([hk], false, true)
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(t.opened).toHaveLength(2)
+    expect(t.outcome).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.outcome.mock.calls).toEqual([['unreachable']])
+    expect(t.missed.mock.calls).toEqual([['unreachable']])
+    expect(t.opened.every((s) => s.readyState === s.CLOSED)).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['cancel', 'pagehide', 'login'])('aborts both active sockets on %s', async (why) => {
+    const t = await pairing([hk], false, true)
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(RELAY_STAGGER_MS)
+    expect(t.opened).toHaveLength(2)
+    t.stop(why)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.outcome.mock.calls).toEqual([['AbortError']])
+    expect(t.missed).not.toHaveBeenCalled()
+    expect(t.opened.every((s) => s.readyState === s.CLOSED)).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('returns a main join without waiting for the directory', async () => {
@@ -197,7 +298,9 @@ describe('hosted pairing with a late directory', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(t.opened).toHaveLength(2)
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(t.outcome).toHaveBeenCalledWith('unreachable')
+    expect(t.outcome.mock.calls).toEqual([['host_offline']])
+    expect(t.missed.mock.calls).toEqual([['host_offline']])
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('does not defer a miss for an extended grant', async () => {
