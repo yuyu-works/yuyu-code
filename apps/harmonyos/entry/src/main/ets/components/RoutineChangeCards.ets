@@ -67,6 +67,12 @@ function projectTailName(path: string | undefined, noProjectLabel: string): stri
   return parts.length > 0 && parts[parts.length - 1].length > 0 ? parts[parts.length - 1] : trimmed;
 }
 
+function routineDiffPermissionText(fields: RoutineChangeCardFields, lang: AppLanguage): string {
+  const scopeText = routinePermissionLabel(fields.scope, undefined, lang);
+  const presetText = routinePermissionModeLabel(fields.permissionMode, lang);
+  return presetText !== undefined ? `${presetText} · ${scopeText}` : scopeText;
+}
+
 function buildRoutineDiffRows(
   entry: RoutineChangeEntry,
   hostId: string,
@@ -148,12 +154,8 @@ function buildRoutineDiffRows(
   }
 
   // Permissions / scope
-  const afterPerm = routinePermissionModeLabel(after.permissionMode, lang) ??
-    routinePermissionLabel(after.scope, after.permissionMode, lang);
-  const beforePerm = before !== undefined
-    ? (routinePermissionModeLabel(before.permissionMode, lang) ??
-      routinePermissionLabel(before.scope, before.permissionMode, lang))
-    : '';
+  const afterPerm = routineDiffPermissionText(after, lang);
+  const beforePerm = before !== undefined ? routineDiffPermissionText(before, lang) : '';
   const permChanged = !isUpdate || !permissionScopesEqual(before.scope, after.scope) ||
     (before.permissionMode ?? '') !== (after.permissionMode ?? '');
   if (permChanged) {
