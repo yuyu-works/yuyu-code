@@ -492,7 +492,7 @@ interface BotsStore {
   refreshChannels(): Promise<BotChannelView[]>
   /** Creates the Bot on the host named, null being this computer. */
   create(draft: BotDraft, hostId?: string | null): Promise<BotView>
-  update(botId: string, changes: BotChanges): Promise<BotView>
+  update(botId: string, changes: BotChanges, baseGrants?: BotGrant[]): Promise<BotView>
   remove(botId: string): Promise<void>
   /** Saves a zip of the Bot's definition, chats, memory and space; false when the user cancelled. */
   exportBot(botId: string): Promise<boolean>
@@ -1465,9 +1465,10 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return bot
   },
 
-  async update(botId, changes) {
+  async update(botId, changes, baseGrants) {
     const home = get().homes[botId] ?? botHost(botId)
-    const bot = scopeBotView(home, await hostAt(home, 'bots.update', { botId, changes }))
+    const params = baseGrants ? { botId, changes, baseGrants } : { botId, changes }
+    const bot = scopeBotView(home, await hostAt(home, 'bots.update', params))
     get().receiveBot(bot, home)
     return bot
   },

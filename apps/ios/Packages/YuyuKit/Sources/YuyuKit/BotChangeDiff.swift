@@ -149,6 +149,24 @@ public struct BotChangeDiff: Hashable, Sendable {
       hasUnshownDifferences: hiddenFieldDiff)
   }
 
+  static func widensGrants(before: [BotGrant], after: [BotGrant]) -> Bool {
+    diffGrants(before: before, after: after).contains { change in
+      switch change {
+      case .added: true
+      case .removed: false
+      case .changed(let from, let to):
+        switch (from, to) {
+        case (.project(_, _, _, _, let a), .project(_, _, _, _, let b)),
+          (.folder(_, _, _, _, let a), .folder(_, _, _, _, let b)),
+          (.computer(_, _, let a), .computer(_, _, let b)):
+          b.rank > a.rank
+        case (.ssh(_, _, let a), .ssh(_, _, let b)): b.rank > a.rank
+        default: true
+        }
+      }
+    }
+  }
+
   private static func diffGrants(before: [BotGrant], after: [BotGrant]) -> [GrantChange] {
     let beforeById = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     let afterById = Dictionary(after.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })

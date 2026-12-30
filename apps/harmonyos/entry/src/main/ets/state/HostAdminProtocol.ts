@@ -381,7 +381,8 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     }
     if (Object.keys(agents).length > 0) out.agents = agents;
   }
-  if (patch.disabledAgents !== undefined) out.disabledAgents = patch.disabledAgents;
+  const disabled = patch.disabledAgents;
+  if (disabled !== undefined) out.disabledAgents = Array.isArray(disabled) ? disabled : disabled.list;
   if (patch.startModes !== undefined) out.startModes = patch.startModes;
   if (patch.terminal !== undefined) out.terminal = { shellPath: patch.terminal.shellPath };
   if (patch.proxy !== undefined) {
