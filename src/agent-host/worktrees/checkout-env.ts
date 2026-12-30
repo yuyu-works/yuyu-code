@@ -303,11 +303,19 @@ export async function exists(target: string): Promise<boolean> {
  * A rebase or bisect stopped on its way has a commit of its own checked out, which tells nothing
  * about the branch it goes back to.
  */
-export async function stoppedMidway(worktreePath: string, platform: Platform): Promise<boolean> {
+export async function stoppedMidway(
+  worktreePath: string,
+  platform: Platform,
+  lane = false,
+): Promise<boolean> {
   const linked = await verifyWorktreeDotGit(worktreePath, platform)
   if (!linked.ok) return true
   const p = platform === 'win32' ? path.win32 : path.posix
-  for (const name of ['rebase-merge', 'rebase-apply', 'BISECT_START']) {
+  const markers = ['rebase-merge', 'rebase-apply', 'BISECT_START']
+  if (lane) {
+    markers.push('MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer')
+  }
+  for (const name of markers) {
     if (await exists(p.join(linked.gitDir, name))) return true
   }
   return false
