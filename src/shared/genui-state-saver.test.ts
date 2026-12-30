@@ -691,4 +691,84 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     expect(queuedSaved).toEqual([{ answer: 'v1' }, { answer: 'v2' }])
     queuedSession.dispose()
   })
+
+  it('syncs edits and remote patches across two handles without echo loops or extra saves (#2414)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    const saved: GenUiState[] = []
+    const save = async (state: GenUiState) => {
+      saved.push(state)
+    }
+
+    const handleA = coordinator.open({
+      key: 's1:split-sync',
+      initialState: { title: '', notes: '' },
+      status: 'waiting',
+      save,
+    })
+    const handleB = coordinator.open({
+      key: 's1:split-sync',
+      initialState: { title: '', notes: '' },
+      status: 'waiting',
+      save,
+    })
+    handleA.attach()
+    handleB.attach()
+
+    const seenByA: GenUiState[] = []
+    const seenByB: GenUiState[] = []
+    const unsubA = handleA.subscribe((state) => seenByA.push(state))
+    const unsubB = handleB.subscribe((state) => seenByB.push(state))
+
+    // Handle A edits title: only handle B is notified; handle A never receives its own echo.
+    expect(handleA.editField('title', 'alpha')).toEqual({ title: 'alpha', notes: '' })
+    expect(seenByA).toEqual([])
+    expect(seenByB).toEqual([{ title: 'alpha', notes: '' }])
+
+    // Within the same debounce window, handle B edits a different field: both fields survive and
+    // collapse into a single debounced host save.
+    await vi.advanceTimersByTimeAsync(150)
+    expect(saved).toEqual([])
+    expect(handleB.editField('notes', 'beta')).toEqual({ title: 'alpha', notes: 'beta' })
+    expect(seenByA).toEqual([{ title: 'alpha', notes: 'beta' }])
+    expect(seenByB).toEqual([{ title: 'alpha', notes: '' }])
+
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(saved).toEqual([{ title: 'alpha', notes: 'beta' }])
+
+    // Echo of our own save is absorbed with zero subscriber notifications.
+    expect(handleA.syncRemote({ title: 'alpha', notes: 'beta' }, 'waiting')).toBeNull()
+    expect(seenByA).toHaveLength(1)
+    expect(seenByB).toHaveLength(1)
+
+    // Genuine external agent patch notifies the other subscribed handle once.
+    expect(
+      handleA.syncRemote({ title: 'alpha', notes: 'beta', extra: 'agent' }, 'waiting'),
+    ).toEqual({
+      title: 'alpha',
+      notes: 'beta',
+      extra: 'agent',
+    })
+    expect(seenByA).toHaveLength(1)
+    expect(seenByB).toEqual([
+      { title: 'alpha', notes: '' },
+      { title: 'alpha', notes: 'beta', extra: 'agent' },
+    ])
+
+    // Unsubscribing stops further notifications without affecting the remaining handle.
+    unsubB()
+    handleA.editField('title', 'gamma')
+    expect(seenByB).toHaveLength(2)
+
+    unsubA()
+    handleB.dispose()
+    // Disposing one of two mounted handles does not flush early while handleA is still mounted.
+    expect(saved).toEqual([{ title: 'alpha', notes: 'beta' }])
+    handleA.dispose()
+    await Promise.resolve()
+    expect(saved).toEqual([
+      { title: 'alpha', notes: 'beta' },
+      { title: 'gamma', notes: 'beta', extra: 'agent' },
+    ])
+  })
 })
