@@ -122,24 +122,7 @@ export struct NewRoutinePage {
         this.agentChanged,
         this.scopeChanged,
       );
-      let created = await this.store.createRoutine(this.hostId, draft);
-      if (draft.enabled === false && created.enabled) {
-        try {
-          created = await this.store.updateRoutine(this.hostId, created.id, { enabled: false });
-        } catch {
-          // Keep created receipt if older host fails follow-up disable.
-        }
-        if (created.enabled) {
-          this.store.showToast(
-            this.lang === 'zh-CN'
-              ? '副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。'
-              : 'The copy may still be on. Check the routines list and turn it off.',
-            '',
-            undefined,
-            'alert',
-          );
-        }
-      }
+      const created = await this.store.createRoutine(this.hostId, draft);
       this.onCreated(created);
     } catch (e) {
       this.errorText = friendlyErrorWords(e, this.lang);

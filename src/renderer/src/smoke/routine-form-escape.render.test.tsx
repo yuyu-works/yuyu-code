@@ -265,7 +265,7 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     expect(onSchedule).toHaveBeenCalledTimes(0)
   })
 
-  it('duplicateRoutineDraft preserves bot/timezone/settings, strips full access, and narrows held routines', () => {
+  it('duplicateRoutineDraft keeps standalone unheld full-access, drops Bot/held full-access, and narrows holds', () => {
     const base: Routine = {
       id: 'r-0123456789ab',
       name: 'a'.repeat(ROUTINE_NAME_CHARS),
@@ -320,8 +320,36 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     })
     expect(standaloneFull.botId).toBeUndefined()
     expect(standaloneFull.inheritBotAgent).toBeUndefined()
-    expect(standaloneFull.permissionMode).toBeUndefined()
+    expect(standaloneFull.permissionMode).toBe('full-access')
     expect(standaloneFull.botFullAccess).toBeUndefined()
+
+    const heldCommandsFull = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      botFullAccess: undefined,
+      permissionMode: 'full-access',
+      hold: { outside: false, level: 'commands' },
+    })
+    expect(heldCommandsFull.permissionMode).toBe('auto')
+    expect(heldCommandsFull.permissionMode).not.toBe('full-access')
+
+    const heldOutsideFull = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      botFullAccess: undefined,
+      permissionMode: 'full-access',
+      hold: { outside: true, level: 'full' },
+    })
+    expect(heldOutsideFull.permissionMode).toBeUndefined()
+
+    const botFullPreset = duplicateRoutineDraft({
+      ...base,
+      botId: 'bot-1',
+      botFullAccess: true,
+      permissionMode: 'full-access',
+    })
+    expect(botFullPreset.permissionMode).toBeUndefined()
+    expect(botFullPreset.botFullAccess).toBeUndefined()
 
     const unknownPreset = duplicateRoutineDraft({
       ...base,

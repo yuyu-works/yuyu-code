@@ -564,10 +564,7 @@ export function resolveInitialNewRoutineForm(
       scope: copy ? { ...copy.draft.scope } : { ...(seed?.scope ?? DEFAULT_SCOPE) },
       botFullAccess: false,
       readRoots,
-      permissionMode:
-        copy?.draft.permissionMode && copy.draft.permissionMode !== 'full-access'
-          ? copy.draft.permissionMode
-          : null,
+      permissionMode: copy?.draft.permissionMode ?? null,
       allowSubsessions: copy?.draft.allowSubsessions === true,
       botId,
       ...(botId !== null && copy?.draft.inheritBotAgent === true ? { inheritBotAgent: true } : {}),

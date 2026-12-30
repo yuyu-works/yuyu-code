@@ -708,17 +708,24 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
   const hold = unreadableHold ? UNREAD_COPY_HOLD : routineHoldOf(routine)
   const held = heldRoutine(routine, hold)
   const heldBack = hold !== null && isHeldBack(hold)
-  // Never carry full access onto a copy; unknown/future presets fail closed to ask.
+  const hasBot = typeof held.botId === 'string' && held.botId.trim().length > 0
+  // Carry standalone unheld full-access into the desktop new-routine form where the user can
+  // review it; never carry botFullAccess, Bot full-access, or held full-access; unknown presets
+  // fail closed to ask.
   const rawPermissionMode =
     typeof held.permissionMode === 'string' ? held.permissionMode.trim() : ''
   const permissionMode: RoutineDraft['permissionMode'] =
-    rawPermissionMode === '' || rawPermissionMode === 'full-access'
+    rawPermissionMode === ''
       ? undefined
-      : rawPermissionMode === 'ask' ||
-          rawPermissionMode === 'accept-edits' ||
-          rawPermissionMode === 'auto'
-        ? rawPermissionMode
-        : 'ask'
+      : rawPermissionMode === 'full-access'
+        ? !hasBot && !heldBack
+          ? 'full-access'
+          : undefined
+        : rawPermissionMode === 'ask' ||
+            rawPermissionMode === 'accept-edits' ||
+            rawPermissionMode === 'auto'
+          ? rawPermissionMode
+          : 'ask'
   return {
     name: duplicateRoutineName(routine.name),
     prompt: held.prompt,
