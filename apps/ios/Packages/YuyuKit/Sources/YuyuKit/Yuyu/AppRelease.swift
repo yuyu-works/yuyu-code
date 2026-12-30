@@ -30,7 +30,7 @@ public struct AppRelease: Identifiable, Equatable, Hashable, Sendable {
 
   /// Loads releases from `ReleaseNotes.json` in `bundle`, parsing each `YYYY-MM-DD` date in the
   /// local calendar so it never shifts by a day across time zones. Returns empty on any failure.
-  public static func load(from bundle: Bundle = .module, timeZone: TimeZone = .current) -> [AppRelease] {
+  static func load(from bundle: Bundle = .module, timeZone: TimeZone = .current) -> [AppRelease] {
     guard let url = bundle.url(forResource: "ReleaseNotes", withExtension: "json"),
       let data = try? Data(contentsOf: url)
     else { return [] }
@@ -39,7 +39,7 @@ public struct AppRelease: Identifiable, Equatable, Hashable, Sendable {
 
   /// Decodes releases from JSON data, returning empty when the JSON is malformed or has no valid
   /// entries.
-  public static func load(from data: Data, timeZone: TimeZone = .current) -> [AppRelease] {
+  static func load(from data: Data, timeZone: TimeZone = .current) -> [AppRelease] {
     guard let raw = try? JSONDecoder().decode([RawRelease].self, from: data) else { return [] }
     return raw.compactMap { entry in
       guard !entry.version.isEmpty,
