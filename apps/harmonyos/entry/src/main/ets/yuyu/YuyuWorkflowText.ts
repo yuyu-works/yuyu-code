@@ -198,6 +198,8 @@ export function brokenWorkflowTargetFromRow(row?: UnreadableWorkflow): BrokenWor
   return {
     id: row.id,
     fileName: row.name,
+    filePath: row.filePath,
+    hash: row.hash,
     problems: row.fileProblems,
   };
 }

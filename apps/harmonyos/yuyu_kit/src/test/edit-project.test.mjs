@@ -30,9 +30,10 @@ function sheet(raw, { fail } = {}) {
   const shown = {};
   const copy = new Proxy({}, { get: (_, key) => String(key) });
   const securityLock = { snapshot: () => ({ locked: false }), lockCount: 0 };
+  const accountSession = { sessionGeneration: 1 };
   const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
     ...kit, rpcFailureWords, scaledFont: (size) => size, projectStrings: () => copy, homeNewSessionStrings: () => copy,
-    discoveredRepositories, projectChangedText, repositoryKey, securityLock,
+    discoveredRepositories, projectChangedText, repositoryKey, securityLock, accountSession,
     ProjectIconPickerSheet: (props) => { shown.icons = props; }, HostFolderBrowser: (props) => { shown.folders = props; },
   });
   const initial = read(raw);
