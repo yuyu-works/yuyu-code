@@ -39,11 +39,13 @@ function discoveryFixture() {
     sessionGeneration: 1,
     async clients() { return []; },
     async relayToken() { return null; },
+    refuseRelayCredential() {},
   };
   const regions = {
     relayOn: true,
     supportsRelayTokens: null,
     discoveryEndpoints: () => [{ url: kit.RELAY_URL }],
+    relayCredentialCheck: token => ({ canSend: () => true, refused: () => account.refuseRelayCredential(token) }),
     officialPinOf: () => null,
     async mainCredential() { return 'fixture-main-credential'; },
   };
@@ -88,6 +90,21 @@ test('account discovery includes known keys, uses only the main origin and disab
   assert.equal(f.requests[0].url, kit.RELAY_URL + '/v1/hosts');
   assert.equal(f.requests[0].options.maxRedirects, 0);
   assert.equal(f.requests[0].options.maxLimit, 64 * 1024);
+});
+
+test('discovery retires a refused credential even when another relay lists hosts', async () => {
+  const f = discoveryFixture();
+  const refused = [];
+  f.account.refuseRelayCredential = value => refused.push(value);
+  f.account.relayToken = async () => ({ token: 'kr1.discovery' });
+  f.regions.discoveryEndpoints = () => [
+    { url: kit.RELAY_URL }, { url: 'https://hk.yuyu-code-relay.anzhiyu.com' },
+  ];
+  f.respond = async url => url === kit.RELAY_URL + '/v1/hosts'
+    ? { responseCode: 403, result: '' } : { responseCode: 200, result: '{"hosts":[]}' };
+  await f.refresh([]);
+  assert.equal(f.state().status, 'ready');
+  assert.deepEqual(refused, ['kr1.discovery']);
 });
 
 test('main discovery transport rejects every non-main origin before sending credentials', async () => {
@@ -184,7 +201,7 @@ test('main discovery bounds repeated refusal and never retries unchanged or miss
     await f.refresh([]);
     assert.equal(asked, 2);
     assert.equal(f.requests.length, renewed === 'new-credential' ? 2 : 1);
-    assert.deepEqual(refused, renewed === 'new-credential' ? [renewed] : []);
+    assert.deepEqual(refused, renewed === 'new-credential' ? ['same-credential', renewed] : ['same-credential']);
     assert.equal(f.state().status, 'unavailable');
   }
 });

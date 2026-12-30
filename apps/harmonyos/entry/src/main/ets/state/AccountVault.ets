@@ -72,6 +72,12 @@ export class SecureAccountVault implements AccountVault {
   static relayVault(cacheDir: string): RelayVault {
     const path = `${cacheDir}/relay-v1.sealed`;
     const alias = 'yuyu-relay-key-v1';
+    const invalid = path + '.invalid';
+    const scope = (binding: string): string => {
+      const md = cryptoFramework.createMd('SHA256');
+      md.updateSync({ data: utf8Encode(binding) });
+      return encodeBase64Url(md.digestSync().data) + '/';
+    };
     const bound = (binding: string): SecureAccountVault => {
       const record = new SecureAccountVault();
       record.path = path;
@@ -81,6 +87,29 @@ export class SecureAccountVault implements AccountVault {
     };
     return {
       read: (binding: string): string | null => bound(binding).read(),
+      readInvalidation: (binding: string): string | null => {
+        if (!fileIo.accessSync(invalid)) return null;
+        const prefix = scope(binding);
+        const marker = fileIo.readTextSync(invalid);
+        return marker.startsWith(prefix) ? marker.slice(prefix.length) : null;
+      },
+      writeInvalidation: (binding: string, marker: string | null): void => {
+        if (!marker) {
+          if (fileIo.accessSync(invalid)) fileIo.unlinkSync(invalid);
+          return;
+        }
+        // Only fingerprints go here. The marker must work even when Asset Store is locked.
+        const encoded = scope(binding) + marker;
+        const temp = invalid + '.tmp';
+        const file = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.READ_WRITE);
+        try {
+          if (fileIo.writeSync(file.fd, encoded) !== encoded.length) throw new AccountError('storage');
+          fileIo.fsyncSync(file.fd);
+        } finally {
+          fileIo.closeSync(file);
+        }
+        fileIo.renameSync(temp, invalid);
+      },
       write: (binding: string, value: string): void => bound(binding).write(value),
       remove: (): void => {
         // Destroy the key independently: an undeletable file must not revive a refused token.
