@@ -25,6 +25,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { useSessionHost } from './entries/session-host'
+import { useHistoryHold } from './live-history-guard'
 import { getCachedOutline } from './outline/outline-cache'
 import { wholeOffsets } from './markdown/chunk-window'
 import { readFormulas } from './markdown/formula-copy'
@@ -168,6 +169,7 @@ export function ReplyToSelection({
   const [passage, setPassage] = useState<Passage | null>(null)
   const [open, setOpen] = useState(false)
   const [writing, setWriting] = useState(false)
+  useHistoryHold(sessionId, open || writing)
   const [visible, setVisible] = useState(true)
   const [answer, setAnswer] = useState('')
   const writingRef = useRef(false)

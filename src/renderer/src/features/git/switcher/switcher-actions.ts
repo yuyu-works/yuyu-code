@@ -16,7 +16,14 @@ import {
   runCreateBranchFromCommit,
   runCreateBranchWorktree,
 } from '@renderer/stores/git-switch'
-import { canScopeGitWrite, failureOf, lastLine, parseConflictFiles } from '../sync'
+import {
+  canScopeGitWrite,
+  failureOf,
+  gitOlderHostReason,
+  hostSupportsGit,
+  lastLine,
+  parseConflictFiles,
+} from '../sync'
 
 export interface SwitchRequestTarget {
   branch: string
@@ -191,6 +198,9 @@ export async function performBranchSwitch(
   const hasUntracked = changes.untracked > 0
 
   if (target.create && target.newWorktree) {
+    if (!hostSupportsGit(projectPath)) {
+      return { kind: 'failed', detail: gitOlderHostReason(projectPath) }
+    }
     const res = await runCreateBranchWorktree(projectPath, {
       branch: target.branch,
       ...(target.from !== undefined ? { from: target.from } : {}),

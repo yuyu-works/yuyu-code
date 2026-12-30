@@ -123,6 +123,34 @@ class NewSessionDraftsTest {
     }
 
     @Test
+    fun `a direct voice send snapshots the inserted words before the draft effect runs`() = runTest {
+        val drafts = drafts()
+        val id = drafts.open(null, NewSessionTarget()).draft.id
+        val submitted = drafts.submission(id) { drafts.type(id, "Voice text") }
+        assertEquals("Voice text", submitted?.text)
+        // The next frame saves the same text while the computer is still answering.
+        drafts.type(id, "Voice text")
+        var cleared = false
+        drafts.sent(id, submitted) { cleared = true }
+        assertTrue(cleared)
+        drafts.store.flushNow()
+        assertNull(drafts().store.latest())
+    }
+
+    @Test
+    fun `a voice send receipt leaves the next edit in place`() = runTest {
+        val drafts = drafts()
+        val id = drafts.open(null, NewSessionTarget()).draft.id
+        drafts.type(id, "Prefix")
+        val submitted = drafts.submission(id) { drafts.type(id, "Prefix voice") }
+        assertEquals("Prefix voice", submitted?.text)
+        drafts.type(id, "Next thought")
+        drafts.sent(id, submitted) { error("Cleared a later edit") }
+        drafts.store.flushNow()
+        assertEquals("Next thought", drafts().store.latest()?.text)
+    }
+
+    @Test
     fun `a late receipt cannot clear edits made while uploading`() = runTest {
         val drafts = drafts()
         val id = drafts.open(null, NewSessionTarget()).draft.id

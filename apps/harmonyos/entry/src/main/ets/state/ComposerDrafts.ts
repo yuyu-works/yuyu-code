@@ -1,6 +1,7 @@
 // What the composers hold and have not sent, by session: kept in memory while the app runs and
 // saved on the device until it is sent or emptied.
 
+import { attachmentFingerprintOf, pruneHostShareSends, SHARE_DRAFT_PREFIX } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import { NEW_SESSION_DRAFT_PREFIX, newSessionDraftKey } from '../../../../../yuyu_kit/src/main/ets/model/NewSessionDraft';
@@ -72,6 +73,8 @@ export interface SessionDraft {
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
+  /** Content fingerprints (name, type, SHA-256) for editor-added attachments, keyed by upload ID. */
+  attachmentDigests?: Record<string, string>;
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
@@ -103,6 +106,8 @@ export interface DraftStorage {
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
   watchRemoval?(clear: ((scope: string, shareIds: string[]) => void) | null): void;
+  /** Lists stored draft keys matching a prefix (best-effort; used for share-draft cleanup). */
+  listPrefix?(prefix: string): string[];
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -286,17 +291,56 @@ function savedOptions(value: unknown): DraftOptions | undefined {
 }
 
 // Upload IDs change when returning to a computer. Original files keep their position in the share,
-// while files added in the editor are identified by the computer's own attachment ID.
-export function sharedMessage(text: string, ids: string[], originals: string[]): string {
+// while files added in the editor match by content fingerprint when available, falling back to upload ID.
+export function sharedMessage(
+  text: string,
+  ids: string[],
+  originals: string[],
+  digests?: Record<string, string>,
+): string {
   return JSON.stringify([text.trim(), ids.map((id: string): number | string => {
     const index = originals.indexOf(id);
-    return index >= 0 ? index : id;
+    if (index >= 0) return index;
+    const digest = digests?.[id];
+    return digest && digest.length > 0 ? digest : id;
   })]);
 }
 
 interface VoiceText {
   owner: string;
   text: string;
+}
+
+function savedAttachmentDigests(value: unknown, attachments?: AttachmentRecord[]): Record<string, string> | undefined {
+  if (!isObject(value) || !attachments || attachments.length === 0) return undefined;
+  const live = new Set(attachments.map((record: AttachmentRecord): string => record.id));
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (typeof entry === 'string' && entry.length > 0 && live.has(key)) {
+      out[key] = entry;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function collectAttachmentDigests(
+  attachments: ReadonlyArray<AttachmentRecord>,
+  primary?: Record<string, string>,
+  fallback?: Record<string, string>,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const record of attachments) {
+    const fingerprint = attachmentFingerprintOf(record) ?? primary?.[record.id] ?? fallback?.[record.id];
+    if (fingerprint && fingerprint.length > 0) {
+      out[record.id] = fingerprint;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
 }
 
 interface StoredDraft extends SessionDraft {
@@ -411,6 +455,7 @@ function decodeStoredDraft(value: StoredDraft): SessionDraft {
   const saved = (message: HeldMessage): HeldMessage => withSessionChanges(message, {
     refs: message.refs === undefined ? undefined : savedRefs(message.refs), send: savedSend(message.send) });
   return withSessionChanges(value as StoredDraft, {
+    attachmentDigests: savedAttachmentDigests(value.attachmentDigests, value.attachments),
     refs: savedRefs(value.refs),
     options: savedOptions(value.options),
     otherDrafts: value.otherDrafts?.map((other: SessionDraft): SessionDraft => decodeStoredDraft(other)),
@@ -457,10 +502,12 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   // Choices made before the first read succeeded cannot authorize a different login
   // or a broader permission mode for the recovered message.
   const restoreAccount = !boxIsEmpty(saved) && !!saved.options?.hostId && !!saved.options.agentId;
+  const mergedAttachments = files.concat(original.filter((file: AttachmentRecord): boolean =>
+    !files.some((item: AttachmentRecord): boolean => item.id === file.id)));
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
-    attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
-      !files.some((item: AttachmentRecord): boolean => item.id === file.id))),
+    attachments: mergedAttachments,
+    attachmentDigests: collectAttachmentDigests(mergedAttachments, edits.attachmentDigests, saved.attachmentDigests),
     attachmentHost: files.length ? edits.attachmentHost ?? saved.attachmentHost : saved.attachmentHost ?? edits.attachmentHost,
     refs: withRefs(edits.refs ?? [], saved.refs ?? []),
     held: saved.held.concat(edits.held),
@@ -844,6 +891,11 @@ export class ComposerDrafts {
     if (this.removing(id)) return this.load(id);
     const previous = this.load(id);
     let next = withSessionChanges(previous, changes);
+    if (changes.attachments !== undefined && changes.attachmentDigests === undefined) {
+      next = withSessionChanges(next, {
+        attachmentDigests: collectAttachmentDigests(changes.attachments, previous.attachmentDigests),
+      });
+    }
     if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
       // The request still needs confirmation, but even an identical retyped message is a new draft.
       const pending = withSessionChanges(next.pending, { firstFollowUp: null });
@@ -958,6 +1010,52 @@ export class ComposerDrafts {
     if (!await forget()) return false;
     await this.discardPrefix(prefix);
     return true;
+  }
+
+  /** Removes shareSends entries targeting a forgotten host across all share drafts, preserving other hosts. */
+  async forgetHostShareSends(hostId: string, current?: () => boolean): Promise<void> {
+    if (!hostId) return;
+    const keys = new Set<string>();
+    for (const key of this.drafts.keys()) {
+      if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+    }
+    try {
+      for (const key of this.storage.listPrefix?.(SHARE_DRAFT_PREFIX) ?? []) {
+        if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+      }
+    } catch {
+      // Storage listing failure must not abort host removal.
+    }
+    for (const key of keys) {
+      if (current && !current()) return;
+      if (this.removing(key) || this.moves.has(key)) continue;
+      try {
+        let draft: SessionDraft | undefined;
+        const loaded = this.drafts.has(key);
+        if (loaded) {
+          if (this.unread.has(key) && !this.retryRead(key)) continue;
+          draft = this.drafts.get(key);
+        } else {
+          const encoded = this.storage.read(key);
+          if (!encoded) continue;
+          draft = decodeDraft(encoded);
+        }
+        if (!draft || !draft.shareSends || draft.shareSends.length === 0) continue;
+        const nextSends = pruneHostShareSends(draft.shareSends, hostId);
+        if (nextSends.length === draft.shareSends.length) continue;
+        const next = withSessionChanges(draft, { shareSends: nextSends.length > 0 ? nextSends : undefined });
+        if (this.drafts.has(key)) {
+          this.drafts.set(key, next);
+          await this.save(key);
+        } else {
+          if (current && !current()) return;
+          const keep = draftHasContent(next) || isFirstBotSend(key, next.pending);
+          await this.storage.write(key, keep ? JSON.stringify(next) : null);
+        }
+      } catch {
+        // Failure on one share draft must not stop others or fail host removal.
+      }
+    }
   }
 
   async discardPrefix(prefix: string): Promise<void> {

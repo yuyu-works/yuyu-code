@@ -11,6 +11,7 @@ struct ProjectPage: View {
   let path: String?
   @Environment(AppModel.self) private var app
   @Environment(\.isSplitRoot) private var isSplitRoot
+  @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   // yuyu: A route can switch computers in place, even when the project path stays the same.
   @State private var activeHostId: String
   /// 当前展示的项目路径，支持通过顶栏菜单原地切换同电脑的其他项目而不堆叠导航栈。
@@ -18,6 +19,7 @@ struct ProjectPage: View {
   @State private var runs = RunLines()
   @State private var asks = PendingAsks()
   @State private var query = ""
+  @State private var collapsedMatches: Set<String> = []
   /// The reads stop while another page covers this one, so they do not hold up the session
   /// opened from it.
   @State private var onScreen = false
@@ -32,7 +34,7 @@ struct ProjectPage: View {
   @State private var removing = false
   @State private var failure: String?
   @State private var pushed: Pushed?
-  @State private var expandedDates: Set<ProjectSessionGroup.Kind> = []
+  @State private var expansion = SessionListExpansionState<ExpansionScope, SectionSlot>()
   @State private var record = false
 
   init(host: HostModel, path: String?) {
@@ -43,6 +45,21 @@ struct ProjectPage: View {
   }
 
   private enum Pushed: Hashable { case terminal, worktreeSettings, worktrees, archived, work(String) }
+
+  private nonisolated struct ExpansionScope: Hashable, Sendable {
+    let hostId: String
+    let path: String?
+  }
+
+  private nonisolated enum SectionSlot: Hashable, Sendable {
+    case waiting, running, group(ProjectSessionGroup.Kind)
+  }
+
+  private struct ExpansionSync: Equatable {
+    let scope: ExpansionScope
+    let slots: [SessionListGroupSlot<SectionSlot>]
+    let searching: Bool
+  }
 
   private var project: Project? { activePath.flatMap { path in host.projects.first { $0.path == path } } }
   private var online: Bool { host.state.isConnected }
@@ -83,7 +100,7 @@ struct ProjectPage: View {
         page(covered ?? projectList)
       }
     }
-    .onChange(of: activePath) { expandedDates = [] }
+    .onChange(of: query) { collapsedMatches.removeAll() }
     .onChange(of: host.id) { _, _ in switchProject(to: path) }
     .onChange(of: path) { _, next in
       switchProject(to: next)
@@ -94,17 +111,34 @@ struct ProjectPage: View {
   private func page(_ list: HomeProject) -> some View {
     let nodes = list.nodes
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let searching = !trimmed.isEmpty
     let shown = trimmed.isEmpty ? nodes : (nodes + recorded(list)).filter { $0.matches(trimmed) }
     // Group a Bot's work before assigning its section, so one batch never splits across dates.
-    let sections = groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil)
+    let sections = ProjectListSections(
+      groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil), byHand: sort == .custom)
+    let scope = ExpansionScope(hostId: host.id, path: activePath)
+    let slots = sectionSlots(sections)
+    let openSlots = expansion.visibleExpanded(for: slots, scope: scope, searching: searching)
+    let openDates = Set(openSlots.compactMap { slot -> ProjectSessionGroup.Kind? in
+      if case .group(let kind) = slot { return kind }
+      return nil
+    })
+    let beforeCard =
+      !searching && sections.waiting.isEmpty && sections.running.isEmpty
+      && (sections.rest.first.map { $0.kind.startsClosed && !openDates.contains($0.kind) } ?? false)
+    let sync = ExpansionSync(scope: scope, slots: slots, searching: searching)
     let archived = archivedCount
     return List {
       if !online { SessionListOffline(host: host) }
       if trimmed.isEmpty { tiles.plainRow() }
       if !nodes.isEmpty {
-        SessionListSearch(query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"))
+        SessionListSearch(
+          query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"),
+          beforeCard: beforeCard)
       }
-      listed(sections, searching: !trimmed.isEmpty)
+      listed(sections, openDates: openDates, searching: searching) { kind in
+        expansion.toggle(.group(kind), scope: scope, groups: slots, searching: searching)
+      }
       if trimmed.isEmpty {
         let ended = list.workflowHistory.count
         if ended > 0 {
@@ -123,6 +157,9 @@ struct ProjectPage: View {
       if shown.isEmpty { empty(trimmed).plainRow() }
     }
     .sessionCardList()
+    .onChange(of: sync, initial: true) { _, next in
+      expansion.sync(scope: next.scope, groups: next.slots, searching: next.searching)
+    }
     .yuyuAnchoredBottomBar(extraBottomMargin: 24, ignoresKeyboardOnContent: false) { newSessionBar }
     .navigationTitle(name)
     .navigationBarTitleDisplayMode(.inline)
@@ -224,6 +261,7 @@ struct ProjectPage: View {
     covered = nil
     askingRemove = false
     archiveTarget = nil
+    expansion.reset()
   }
 
   private var emptyNote: Text {
@@ -245,10 +283,25 @@ struct ProjectPage: View {
       pinnedOrder: host.noProject?.pinnedSessionOrder)
   }
 
-  @ViewBuilder private func listed(_ groups: [ProjectSessionGroup], searching: Bool) -> some View {
-    let sections = ProjectListSections(groups, byHand: sort == .custom)
+  private func sectionSlots(_ sections: ProjectListSections) -> [SessionListGroupSlot<SectionSlot>] {
+    var slots: [SessionListGroupSlot<SectionSlot>] = []
+    if !sections.waiting.isEmpty { slots.append(SessionListGroupSlot(key: .waiting, kind: .open)) }
+    if !sections.running.isEmpty { slots.append(SessionListGroupSlot(key: .running, kind: .open)) }
+    for group in sections.rest {
+      slots.append(
+        SessionListGroupSlot(key: .group(group.kind), kind: group.kind.startsClosed ? .closedDate : .open))
+    }
+    return slots
+  }
+
+  @ViewBuilder private func listed(
+    _ sections: ProjectListSections,
+    openDates: Set<ProjectSessionGroup.Kind>,
+    searching: Bool,
+    toggle: @escaping (ProjectSessionGroup.Kind) -> Void
+  ) -> some View {
     let dates = sections.rest.map(\.kind).filter(\.startsClosed)
-    let folds = SessionListFold.groups(dates, expanded: $expandedDates)
+    let folds = SessionListFold.groups(dates, opened: openDates, toggle: toggle)
     section(Text("Needs you").foregroundStyle(Palette.att), sections.waiting, state: .needsYou)
     section(Text("Running"), sections.running, state: .running)
     ForEach(sections.rest) { group in
@@ -280,11 +333,36 @@ struct ProjectPage: View {
   }
 
   @ViewBuilder private func session(_ node: HomeNode) -> some View {
-    let row = SessionListNode(node: node, run: node.session.flatMap { runs.line(host, $0) })
+    let row = sessionRow(node)
     if node.needsYou, let request = asker(node).flatMap(request) {
       row.accessibilityHint(request.headline(computer: host.displayName, folder: node.projectPath, mono: 13))
     } else {
       row
+    }
+  }
+
+  @ViewBuilder private func sessionRow(_ node: HomeNode) -> some View {
+    let run = node.session.flatMap { runs.line(host, $0) }
+    if host.state.isConnected, let summary = node.session, !node.children.isEmpty {
+      let ref = SessionRef(hostId: host.id, sessionId: summary.id)
+      HomeNodeRow(
+        node: node, run: run, runs: runs, searchExpansion: searchExpansion(node),
+        selected: splitCanDockColumns && (app.selection == ref || app.paths[.home]?.first == .session(ref)))
+    } else {
+      SessionListNode(node: node, run: run)
+    }
+  }
+
+  private func searchExpansion(_ node: HomeNode) -> Binding<Bool>? {
+    guard let expanded = node.core.searchExpansion(
+      query, collapsed: collapsedMatches, untitledSessionTitle: String(localized: "New session"))
+    else { return nil }
+    return Binding(get: { expanded }) { open in
+      if open {
+        collapsedMatches.remove(node.core.id)
+      } else {
+        collapsedMatches.insert(node.core.id)
+      }
     }
   }
 
@@ -473,9 +551,13 @@ struct ProjectPage: View {
 
   /// The session whose request a parent's row names: its own, its sub-agent's, else a child's.
   private func asker(_ node: HomeNode) -> SessionSummary? {
+    ownAsker(node) ?? node.askingChild?.asking
+  }
+
+  /// The session whose request the parent itself owns (excluding expanded child sessions).
+  private func ownAsker(_ node: HomeNode) -> SessionSummary? {
     guard let session = node.session else { return nil }
-    if session.waits { return session }
-    return node.askingSubagent ?? node.askingChild?.asking
+    return session.waits ? session : node.askingSubagent
   }
 
   /// What the session asks, as this page read it, else as the request bar last did.
@@ -492,7 +574,20 @@ struct ProjectPage: View {
 
   /// The sessions with a turn running, whose rows say what it is at.
   private func followed(_ nodes: [HomeNode]) -> [HomeSession] {
-    nodes.compactMap { node in node.session.flatMap { $0.status.isRunning ? (host, $0) : nil } }
+    var out: [HomeSession] = []
+    for node in nodes {
+      if let summary = node.session, summary.status.isRunning {
+        out.append((host, summary))
+      }
+      if !node.children.isEmpty && (searchExpansion(node)?.wrappedValue ?? app.folds.isOpen(node)) {
+        for child in node.children {
+          if let summary = child.session, summary.status.isRunning {
+            out.append((host, summary))
+          }
+        }
+      }
+    }
+    return out
   }
 
   // MARK: The project

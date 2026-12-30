@@ -58,6 +58,7 @@ export function withMaskedMcpServers(marketplace: unknown): unknown {
   const masked = { ...marketplace }
   if ('mcp' in marketplace) masked['mcp'] = each(marketplace['mcp'], maskedServer)
   if ('mcpProjects' in marketplace) masked['mcpProjects'] = SET
+  if ('mcpExpectedRevision' in marketplace) masked['mcpExpectedRevision'] = SET
   const edit = marketplace['mcpEdit']
   if (isObject(edit) && 'put' in edit) {
     masked['mcpEdit'] = { ...edit, put: each(edit['put'], maskedServer) }

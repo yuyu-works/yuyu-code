@@ -90,7 +90,8 @@ function roleStart(levels = ['low', 'medium']) {
     agents: app.store.hostAgentsByHost.h1, optionsReady: true,
     store: app.store, hosts: app.store.hosts, hostId: 'h1', agentId: 'codex', prompt: 'go',
     projects: [{ path: '/p' }], projectPath: '/p', preparedId: 'warm', visible: true,
-    loading: false, onCreated() {}, canPickWorktree: () => false,
+    loading: false, strings: { language: 'en', nsStartFailed: 'Failed to start session' },
+    onCreated() {}, canPickWorktree: () => false,
   });
   const option = (id, category, value, choices) => ({
     id, category, value, type: 'select', choices: choices.map(value => ({ name: value, value })),
@@ -138,7 +139,8 @@ for (const remove of ['clear', 'uninstall']) {
     assert.equal(method, 'sessions.create');
     assert.equal(params.preparedId, 'warm');
     assert.equal(params.role, undefined);
-    assert.equal(params.requestId, undefined);
+    assert.equal(typeof params.requestId, 'string');
+    assert.ok(params.requestId.length > 0);
     assert.deepEqual(params.options, { engine: 'a', depth: 'medium' });
   });
 }

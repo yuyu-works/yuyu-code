@@ -53,10 +53,15 @@ public struct HomeTreeRow: Identifiable, Equatable, Sendable {
   }
 }
 
-extension HomeTreeNode {
-  /// The Bot whose work session it is; nil for any other session and for a task.
+extension SessionSummary {
+  /// The Bot whose work session it is; nil for any other session.
   public var workBotId: String? {
-    guard let session, session.origin == .botWork, let id = session.bot?.botId, !id.isEmpty else { return nil }
+    guard origin == .botWork, let id = bot?.botId, !id.isEmpty else { return nil }
     return id
   }
+}
+
+extension HomeTreeNode {
+  /// The Bot whose work session it is; nil for any other session and for a task.
+  public var workBotId: String? { session?.workBotId }
 }

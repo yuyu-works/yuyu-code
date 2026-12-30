@@ -395,7 +395,14 @@ struct BotAgentPage: View {
   let host: HostModel
   let bot: BotView
 
+  private struct PendingChatLevelConfirm {
+    let expectedAgentId: String
+    let expectedChatLevel: BotGrantLevel?
+    let changes: BotChanges
+  }
+
   @State private var confirmingFull = false
+  @State private var pendingLevelConfirm: PendingChatLevelConfirm?
 
   private var online: Bool { host.state.isConnected }
   private var entry: AgentOptions? { host.agentOptions.first { $0.agentId == bot.agentId } }
@@ -471,23 +478,33 @@ struct BotAgentPage: View {
         }
       }
       Section {
-        let currentLevel = bot.chatLevel ?? BotView.defaultChatLevel
+        let followWidensToFull =
+          bot.chatLevel != .full
+          && BotPermissionMode.isAgentDefaultFullAccess(agentId: bot.agentId, agentOptions: entry)
         BotChoiceRow(
           title: Text("Permission mode"), icon: .shield,
-          value: BotV2Labels.grantLevelShort(currentLevel)
+          value: bot.chatLevel.map(BotV2Labels.grantLevelShort) ?? String(localized: "Follow agent default")
         ) {
-          BotGrantLevel.allCases.map { level in
+          [
             .row(
-              BotV2Labels.grantLevelTitle(level), on: currentLevel == level,
-              disabled: !online
+              String(localized: "Follow agent default"),
+              on: bot.chatLevel == nil,
+              danger: followWidensToFull,
+              disabled: !online || entry == nil
             ) {
-              if level == .full {
-                if currentLevel != .full { confirmingFull = true }
-              } else {
-                save(BotChanges(chatLevel: level))
+              selectChatLevel(nil)
+            }
+          ]
+            + BotGrantLevel.allCases.map { level in
+              .row(
+                BotV2Labels.grantLevelTitle(level),
+                on: bot.chatLevel == level,
+                danger: level == .full,
+                disabled: !online
+              ) {
+                selectChatLevel(level)
               }
             }
-          }
         }
       } header: {
         Text("Level in chats")
@@ -504,16 +521,24 @@ struct BotAgentPage: View {
     .botPage(Text("Agent"), bot: bot, on: host)
     .alert("Give full access?", isPresented: $confirmingFull) {
       Button("Give full access", role: .destructive) {
+        guard let pending = pendingLevelConfirm else { return }
+        pendingLevelConfirm = nil
         Task {
           guard await AppLock.mayChooseFullAccess() else { return }
-          save(BotChanges(chatLevel: .full))
+          guard host.state.isConnected, let liveBot = host.bot(bot.id),
+            liveBot.agentId == pending.expectedAgentId,
+            liveBot.chatLevel == pending.expectedChatLevel
+          else { return }
+          save(pending.changes)
         }
       }
-      Button("Cancel", role: .cancel) {}
+      Button("Cancel", role: .cancel) {
+        pendingLevelConfirm = nil
+      }
     } message: {
       Text("\(bot.name) then edits files and runs commands in new chats without asking.")
     }
-    .task(id: online) { if online, entry == nil { await host.refreshAgentOptions() } }
+    .task(id: "\(online)/\(bot.agentId)") { if online { await host.refreshAgentOptions() } }
   }
 
   /// What is used of the plan it runs on: "72% of the week".
@@ -532,6 +557,29 @@ struct BotAgentPage: View {
       ) {
         if agent.id != bot.agentId { save(BotChanges(agentId: agent.id, clearModel: true, clearEffort: true)) }
       }
+    }
+  }
+
+  private func selectChatLevel(_ target: BotGrantLevel?) {
+    let liveBot = host.bot(bot.id) ?? bot
+    let liveEntry = host.agentOptions.first { $0.agentId == liveBot.agentId }
+    switch BotPermissionMode.chatLevelSelectionAction(
+      current: liveBot.chatLevel,
+      target: target,
+      agentId: liveBot.agentId,
+      agentOptions: liveEntry
+    ) {
+    case .ignore:
+      return
+    case .apply(let changes):
+      save(changes)
+    case .confirmFullAccess(let changes):
+      pendingLevelConfirm = PendingChatLevelConfirm(
+        expectedAgentId: liveBot.agentId,
+        expectedChatLevel: liveBot.chatLevel,
+        changes: changes
+      )
+      confirmingFull = true
     }
   }
 

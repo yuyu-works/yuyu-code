@@ -361,6 +361,25 @@ class HostCache {
         _bots[bot.id] = botChatsOrder.answered(bot)
     }
 
+    /** Takes a Bot read with `bots.get`; [askedAt] is what [botChatsTaken] was when it was asked for. */
+    fun applyBotSnapshot(bot: BotView, askedAt: Long = botChatsTaken) {
+        _bots[bot.id] = botChatsOrder.listed(bot, askedAt)
+    }
+
+    /** Read-only pages do not acknowledge a pending answer or advance [botChatsTaken]. */
+    fun appendBotChats(
+        result: BotChatsResult,
+        botId: String,
+        archived: Boolean,
+        before: BotChatPage.Cursor,
+        askedAt: Long,
+    ): Boolean {
+        val bot = _bots[botId] ?: return false
+        if (!botChatsOrder.append(result, botId, archived, before, askedAt)) return false
+        _bots[botId] = botChatsOrder.withHostChats(bot)
+        return true
+    }
+
     /** The host is on a new connection, which brings nothing that waited on the last one. */
     fun reconnected() {
         botChatsOrder.reconnected()
@@ -1290,6 +1309,16 @@ class DeviceCache(
         return readFile<CachedThread>(file)
     }
 
+    /** A Bot's avatar file as this device last read it from the host. */
+    fun avatar(file: String, botId: String, hostId: String): ByteArray? {
+        val target = avatarFile(file, botId, hostId)
+        if (!target.isFile) return null
+        return runCatching {
+            val len = target.length()
+            if (len <= 0L || len > MAX_AVATAR_FILE_BYTES) null else target.readBytes()
+        }.getOrNull()
+    }
+
     @Serializable
     private data class UsageNumbers(
         val version: Int,
@@ -1664,6 +1693,41 @@ class DeviceCache(
         return name in finalNotes
     }
 
+    /** Keeps a Bot's avatar file beside its computer's saved lists for the next launch. */
+    fun saveAvatar(data: ByteArray, file: String, botId: String, hostId: String) {
+        if (data.isEmpty() || data.size > MAX_AVATAR_FILE_BYTES) return
+        val copy = data.copyOf()
+        val target = avatarFile(file, botId, hostId)
+        val (generation, savedCleared) = synchronized(lock) {
+            (generations[hostId] ?: 0) to cleared
+        }
+        executor.execute {
+            val stillValid = synchronized(lock) {
+                !isStopped && (generations[hostId] ?: 0) == generation && cleared == savedCleared
+            }
+            if (!stillValid) return@execute
+            runCatching { writeBytesAtomically(copy, target) }
+        }
+    }
+
+    /** Deletes a Bot's avatar files except [except], the ones its avatar still uses. */
+    fun removeAvatars(botId: String, hostId: String, except: Set<String> = emptySet()) {
+        val target = avatarFolder(botId, hostId)
+        val keptNames = except.mapTo(HashSet(except.size)) { hashId(it) }
+        executor.execute {
+            if (synchronized(lock) { isStopped } || !target.isDirectory) return@execute
+            val children = target.listFiles() ?: return@execute
+            for (child in children) {
+                if (child.name !in keptNames) {
+                    child.deleteRecursively()
+                }
+            }
+            if (target.listFiles()?.isEmpty() == true) {
+                target.delete()
+            }
+        }
+    }
+
     private fun put(content: Content, file: File, hostId: String) {
         synchronized(lock) {
             val now = nowMs()
@@ -1861,11 +1925,14 @@ class DeviceCache(
         }
     }
 
-    private fun writeAtomic(file: File, jsonText: String) {
+    private fun writeAtomic(file: File, jsonText: String) =
+        writeBytesAtomically(jsonText.toByteArray(Charsets.UTF_8), file)
+
+    private fun writeBytesAtomically(bytes: ByteArray, file: File) {
         val parent = file.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
         val tmp = File(parent, "${file.name}.tmp")
-        tmp.writeText(jsonText, Charsets.UTF_8)
+        tmp.writeBytes(bytes)
         runCatching {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         }.recoverCatching {
@@ -1951,6 +2018,10 @@ class DeviceCache(
     private fun listsFile(hostId: String): File = File(hostFolder(hostId), "lists.json")
     private fun threadFile(sessionId: String, hostId: String): File =
         File(File(hostFolder(hostId), "threads"), "${hashId(sessionId)}.json")
+    private fun avatarFolder(botId: String, hostId: String): File =
+        File(File(hostFolder(hostId), "avatars"), hashId(botId))
+    private fun avatarFile(file: String, botId: String, hostId: String): File =
+        File(avatarFolder(botId, hostId), hashId(file))
 
     private fun notesFile(hostId: String): File = File(hostFolder(hostId), "threads.json")
     private fun threadsFolder(hostId: String): File = File(hostFolder(hostId), "threads")
@@ -1962,6 +2033,7 @@ class DeviceCache(
 
     companion object {
         private const val MAX_CACHED_ENTRY_SIZES = 2_048
+        private const val MAX_AVATAR_FILE_BYTES = 6L * 1024 * 1024
 
         /** 取 SHA-256 前 16 字节的 32 位十六进制串作为安全文件名。 */
         internal fun hashId(id: String): String {

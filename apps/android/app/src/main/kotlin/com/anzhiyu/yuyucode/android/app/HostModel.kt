@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.BotScreens
@@ -67,6 +68,7 @@ import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
+import com.anzhiyu.yuyucode.kit.client.removeAttachment
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
 import com.anzhiyu.yuyucode.kit.client.answerBotMemoryProposal
@@ -110,8 +112,13 @@ import com.anzhiyu.yuyucode.kit.client.dismissIdleBots
 import com.anzhiyu.yuyucode.kit.client.dismissUpdate
 import com.anzhiyu.yuyucode.kit.client.dispatchBot
 import com.anzhiyu.yuyucode.kit.client.downloadUpdate
+import com.anzhiyu.yuyucode.kit.client.downloadUpdateOnly
 import com.anzhiyu.yuyucode.kit.client.exportBot
+import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
+import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
+import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.client.gitUnwatch as rpcGitUnwatch
 import com.anzhiyu.yuyucode.kit.client.CommentDeliveryStore
 import com.anzhiyu.yuyucode.kit.client.CommentStorageFailure
@@ -217,7 +224,9 @@ import com.anzhiyu.yuyucode.kit.model.BotChannelBindingPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelConfigPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelTestResult
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
+import com.anzhiyu.yuyucode.kit.model.BotChatPage
 import com.anzhiyu.yuyucode.kit.model.BotChatStart
+import com.anzhiyu.yuyucode.kit.model.BotChatsResult
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCopiedSessionResult
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
@@ -476,6 +485,8 @@ data class HostUiState(
     // Cached project data can outlive the connection that advertised pin support.
     val sidebarPinsEpoch: Long? = null,
     val agents: List<AgentStatus> = emptyList(),
+    /** Enabled agents including hidden ones, so existing sessions keep recognizing hidden agents. */
+    val enabledAgents: List<AgentStatus> = agents,
     /** Connection that supplied the last complete agent list. Cached rows alone cannot establish a sole account. */
     val agentsEpoch: Long? = null,
     val agentOptions: List<AgentOptions> = emptyList(),
@@ -939,6 +950,10 @@ data class HostUiState(
     val supportsRemoteUpdateFlow: Boolean
         get() = hostDetails?.remoteUpdateFlow == true || updateStatus?.phase != null
 
+    /** 仅当主机 `host.info.remoteDownloadOnly` 显式为真时，才允许调用 `updates.downloadOnly`。 */
+    val supportsRemoteDownloadOnly: Boolean
+        get() = hostDetails?.remoteDownloadOnly == true
+
     /** 主机当前展示版本号（优先取最新 `host.info` 或 `updates.status` 返回值）。 */
     val effectiveVersion: String?
         get() = hostDetails?.version ?: updateStatus?.current ?: version
@@ -1230,6 +1245,30 @@ class HostModel(
     /** The connection the computer's clock was last read, or asked for, in. */
     private val clockEpoch = AtomicLong(-1L)
 
+    private val standaloneGenUiDrafts by lazy {
+        GenUiStateDraftStore(
+            scope = scope,
+            isHostOnline = { isOnline },
+            saveState = { key, state ->
+                if (!isOnline) {
+                    GenUiSaveResult.RETRYABLE_FAILURE
+                } else {
+                    try {
+                        client.genUiSaveState(sessionId = key.sessionId, entryId = key.entryId, state = state)
+                        GenUiSaveResult.SAVED
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        classifyGenUiSaveFailure(e)
+                    }
+                }
+            },
+        )
+    }
+
+    internal val genUiDrafts: GenUiStateDraftStore
+        get() = app?.genUiDrafts ?: standaloneGenUiDrafts
+
     /** Every change to a model provider goes through here, from whichever page. */
     val providerSaves = ProviderSaves(client)
     val terminals = TerminalClient(channel)
@@ -1247,6 +1286,7 @@ class HostModel(
             CommentDeliveryStore(
                 it.folder, id, knownHost.accountId,
                 isCurrent = ::canSaveCommentReceipts,
+                currentAccount = { currentKnownHost.accountId },
                 deviceId = { ownDeviceId },
             )
         },
@@ -1650,6 +1690,7 @@ class HostModel(
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
         currentHost = { _state.value },
         agentInbox = { app?.agentInbox },
+        genUiDrafts = { genUiDrafts },
         currentRequest = { sessionId, requestId ->
             // Read the underlying requests even while an optimistic answer hides a card.
             val model = sessionModels[sessionId]
@@ -1665,6 +1706,11 @@ class HostModel(
 
     val isOnline: Boolean
         get() = _state.value.linkVisual == HostLinkVisual.Online
+
+    // A resumed socket can keep connectionEpoch even when an entire outage fits in one frame.
+    @Volatile private var uninterruptedLink = Any()
+    internal val voiceConnection: Any?
+        get() = if (isOnline) uninterruptedLink else null
 
     /**
      * Whether this host is currently in a failed/offline state that can benefit from official
@@ -1764,6 +1810,16 @@ class HostModel(
     private val botAvatarCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val locallySyncedBotAvatarVersions = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    /** Cached fixed-name avatars to re-read once per connection while still showing the kept copy. */
+    private val staleBotAvatars: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    private val botAvatarReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private val botAvatarGenerations = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private val _botAvatarVersions = MutableStateFlow<Map<String, Int>>(emptyMap())
+    internal val botAvatarVersions: StateFlow<Map<String, Int>> = _botAvatarVersions.asStateFlow()
+
     init {
         loadFromOfflineCache()
         observeHostEvents()
@@ -1789,6 +1845,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
             app?.onHostConnectedForPendingShares(this)
+            genUiDrafts.flushOwedForHost(id)
         }
     }
 
@@ -1994,6 +2051,7 @@ class HostModel(
 
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
         if (st !is ConnectionState.Online || shouldRefreshIfOnline) {
+            uninterruptedLink = Any()
             sidebarPinsRead.incrementAndGet()
             localBotPins = false
         }
@@ -2008,8 +2066,8 @@ class HostModel(
         val failedReason = (st as? ConnectionState.Failed)?.reason
         val failedProblem = (st as? ConnectionState.Failed)?.problem
         val failedDetail = (st as? ConnectionState.Failed)?.failure
-        // Update session watch subscriptions before emitting Online/connectionEpoch so observers
-        // awaiting `sessionWatches.flush(...)` on reconnect always follow the re-sent watch RPC.
+        // Update session watch and Bot visibility subscriptions before emitting Online/connectionEpoch
+        // so observers awaiting `flush(...)` on reconnect always follow the re-sent RPCs.
         if (st is ConnectionState.Online) {
             if (shouldRefreshIfOnline) {
                 hasLiveSessions = false
@@ -2019,9 +2077,11 @@ class HostModel(
                 }
                 readAhead?.connected()
                 sessionWatches.reconnected()
+                botScreens.reconnected()
             } else {
                 if (hasLiveLists && hasLiveSessions) readAhead?.synced() else readAhead?.connected()
                 sessionWatches.resumed()
+                botScreens.resumed()
             }
         } else {
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
@@ -2029,6 +2089,7 @@ class HostModel(
             }
             readAhead?.disconnected()
             sessionWatches.disconnected()
+            botScreens.disconnected()
         }
         _state.update { cur ->
             val nextClosing = when (st) {
@@ -2086,6 +2147,7 @@ class HostModel(
                 hostCache.clearPrepared()
                 hostCache.reconnected()
                 browserTabsTracker.resetForConnectionChange()
+                markFixedBotAvatarsStale()
                 _state.update {
                     it.copy(
                         prepared = null,
@@ -2106,7 +2168,6 @@ class HostModel(
                 }
                 lastReportedShownIds = null
                 sessionOutputsCache.invalidateStamps()
-                botScreens.reconnected()
                 deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
                 refreshResetGeneration.incrementAndGet()
@@ -2121,7 +2182,6 @@ class HostModel(
                 scheduleUpdateAdminRefresh()
             } else {
                 refreshResumedPins()
-                botScreens.resumed()
                 deviceListWatcher.resumed()
                 clearUnreadForVisibleBots()
                 if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
@@ -2160,6 +2220,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
             app?.onHostConnectedForPendingShares(this)
+            genUiDrafts.flushOwedForHost(id)
         } else {
             cancelConflictRetryJob()
             resumedCatchUpJob?.cancel()
@@ -2171,7 +2232,6 @@ class HostModel(
                 sessionsNeedsBaselineSync = true
                 clearActiveEventBuffer()
             }
-            botScreens.disconnected()
             deviceListWatcher.disconnected()
             daemonBackfillJob?.cancel()
             daemonBackfillJob = null
@@ -2428,7 +2488,7 @@ class HostModel(
                     }
                     publishCache()
                     locallySyncedBotAvatarVersions.clear()
-                    botAvatarCache.clear()
+                    clearAllBotAvatars()
                     BotAvatarRegistry.evictHost(id)
                     stopSavingCache()
                     deviceCache?.remove(id)
@@ -2440,6 +2500,7 @@ class HostModel(
                     drafts?.remove(id)
                     app?.takeIf { it.hostById(id) === this }?.onHostForgotten(id)
                     (fileEditorDraftsOverride ?: app?.fileEditorDrafts)?.removeHost(id)
+                    genUiDrafts.removeHost(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
@@ -2547,7 +2608,8 @@ class HostModel(
                     marketplaceState.markInstalledDirty()
                 }
                 if (parsed is HostEventMessage.AgentInboxChanged) {
-                    app?.takeIf { it.hostById(id) === this@HostModel && !isDeviceForgotten }?.agentInbox?.receive(id, parsed.payload)
+                    app?.takeIf { it.hostById(id) === this@HostModel && !isDeviceForgotten }
+                        ?.agentInbox?.receive(id, parsed.payload, raw.order)
                 }
                 val previousBotForAvatar = (parsed as? HostEventMessage.BotChanged)?.let {
                     hostCache.bots[it.bot.id]
@@ -3014,7 +3076,7 @@ class HostModel(
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
         val startConnectionEpoch = state.value.connectionEpoch
         val pinsRead = if (ListDomain.PROJECTS in domains) sidebarPinsRead.incrementAndGet() else null
-        val botsAskedAt = hostCache.botChatsTaken
+        val botsAskedAt = AtomicLong(hostCache.botChatsTaken)
         // Always buffer concurrent session events so high-frequency session.summary updates from active
         // sessions merge cleanly over the baseline snapshot on round 1 instead of discarding sessions.list.
         val bufferedDomains: Set<ListDomain> = when {
@@ -3081,7 +3143,13 @@ class HostModel(
                     null
                 }
                 val botsDeferred = if (ListDomain.BOTS in domains) {
-                    async { runCatching { client.bots() } }
+                    async {
+                        runCatching {
+                            botScreens.settle()
+                            botsAskedAt.set(hostCache.botChatsTaken)
+                            client.bots()
+                        }
+                    }
                 } else {
                     null
                 }
@@ -3294,7 +3362,7 @@ class HostModel(
             var botsUpdated = false
             val previousBots = hostCache.bots.toMap()
             fetched.bots?.onSuccess {
-                hostCache.loadBots(it, botsAskedAt)
+                hostCache.loadBots(it, botsAskedAt.get())
                 botsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -3697,7 +3765,8 @@ class HostModel(
 
     private fun publishCache(agentsEpoch: Long? = null) {
         syncCacheGuardSnapshot()
-        val visibleAgents = hostCache.agents.filter { it.disabled != true && it.hidden != true }
+        val enabledAgents = hostCache.agents.filter { it.disabled != true }
+        val visibleAgents = enabledAgents.filter { it.hidden != true }
         val limits = visibleAgents.flatMap { it.limits }
         val orderedBots = BotView.homeOrdered(hostCache.bots.values.toList())
         for (bot in orderedBots) {
@@ -3721,6 +3790,7 @@ class HostModel(
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
+                enabledAgents = enabledAgents,
                 agentsEpoch = agentsEpoch ?: it.agentsEpoch,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
@@ -3958,7 +4028,7 @@ class HostModel(
         requestId: String,
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
-        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words, requestId) },
         onTypedUnused: ((TypedAnswer) -> Unit)? = null,
     ): Boolean {
         if (NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled = app?.lock?.lockApp?.value == true)) {
@@ -4026,7 +4096,7 @@ class HostModel(
         allowOptionId: String?,
         allow: Boolean,
         onAccepted: () -> Unit = {},
-        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words, requestId) },
     ) {
         // A notification or widget snapshot created before app lock or approval verification was
         // turned on may still offer Allow; enforce the live lock policy before sending.
@@ -4222,6 +4292,7 @@ class HostModel(
                 }
                 attachmentIds.forEach { client.pictures.removed(it) }
             }
+            genUiDrafts.removeSession(id, sessionId)
             saveDraft(sessionId, SessionDraft())
         }
     }
@@ -4229,6 +4300,7 @@ class HostModel(
     private fun forgetDeletedSessionPictures(sessionIds: Set<String>) {
         if (sessionIds.isEmpty()) return
         deletedSessionIds += sessionIds
+        sessionIds.forEach { genUiDrafts.removeSession(id, it) }
         client.pictures.forget(sessionIds)
         readAhead?.cancelSessions(sessionIds)
         deviceCache?.remove(sessionIds, id)
@@ -5212,6 +5284,13 @@ class HostModel(
         }
     }
 
+    internal suspend fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?): HostSettings {
+        val revision = state.value.settingsRevision
+        val updated = client.updateHostSettings(HostSettingsPatch().autoCompactThreshold("antigravity", next))
+        applyHostSettings(updated, revision)
+        return updated
+    }
+
     internal suspend fun changeAccount(action: AccountAction, target: AgentStatus?, current: () -> Boolean) {
         check(accountChange.tryLock())
         try {
@@ -5244,11 +5323,26 @@ class HostModel(
                     check(settings.reportsDisabledAgents && id != null)
                     val others = settings.disabledAgents.filterNot { it == id }
                     val next = if (action == AccountAction.Enable) others else others + id
-                    client.updateHostSettings(HostSettingsPatch().disabledAgents(next))
+                    try {
+                        client.updateHostSettings(HostSettingsPatch().disabledAgents(next), disabledAgentIds = listOf(id))
+                    } catch (error: HostRpcException) {
+                        if (error.code != "stale") throw error
+                        refreshIfIdle()
+                        throw AccountConfirmationChanged()
+                    }
                 }
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)
-                    client.removeAgent(requireNotNull(id), trash = false)
+                    val login = target?.sessionLoginId() ?: throw AccountConfirmationChanged()
+                    try {
+                        client.removeAgent(requireNotNull(id), trash = false, expectedLoginId = login)
+                    } catch (error: HostRpcException) {
+                        if (error.code == "stale" || error.code == "invalid_params") {
+                            refreshIfIdle()
+                            throw AccountConfirmationChanged()
+                        }
+                        throw error
+                    }
                     client.hostSettings()
                 }
             }
@@ -5459,6 +5553,45 @@ class HostModel(
         }
     }
 
+    /** 仅预下载更新包、不自动重启；若另一端已开始下载导致冲突，同步主机当前状态展示。 */
+    suspend fun downloadUpdateOnly(): Result<HostUpdateStatus?> {
+        updateTrackerState { it.beginAction(HostUpdateTracker.PendingAction.Downloading) }
+        return try {
+            val returned = client.downloadUpdateOnly()
+            updateTrackerState { it.finishAction(returnedStatus = returned, nowMs = nowMs()) }
+            Result.success(returned)
+        } catch (e: CancellationException) {
+            updateTrackerState { it.failAction() }
+            throw e
+        } catch (e: HostRpcException) {
+            updateTrackerState { it.failAction() }
+            if (e.code == "conflict") {
+                val latest = runCatching { client.updateStatus() }.getOrNull()
+                if (latest != null) {
+                    applyUpdateStatus(latest)
+                    val phase = latest.effectivePhase
+                    if (latest.state is HostUpdateStatus.State.Downloading ||
+                        latest.state is HostUpdateStatus.State.Ready ||
+                        phase == HostUpdateStatus.Phase.Downloading ||
+                        phase == HostUpdateStatus.Phase.Moving ||
+                        phase == HostUpdateStatus.Phase.Accepted ||
+                        phase == HostUpdateStatus.Phase.Ready ||
+                        phase == HostUpdateStatus.Phase.WaitingForIdle ||
+                        phase == HostUpdateStatus.Phase.AwaitingConfirmation ||
+                        phase == HostUpdateStatus.Phase.AwaitingHostConfirmation ||
+                        phase == HostUpdateStatus.Phase.Restarting
+                    ) {
+                        return Result.success(latest)
+                    }
+                }
+            }
+            Result.failure(e)
+        } catch (e: Throwable) {
+            updateTrackerState { it.failAction() }
+            Result.failure(e)
+        }
+    }
+
     /** 触发重启以安装已就绪更新；若主机在应答前退出安装，自动进入重启重连等待而非报错。 */
     suspend fun restartToUpdate(): Result<HostUpdateStatus?> {
         val expectLegacyRestart = !_state.value.supportsRemoteUpdateFlow
@@ -5613,8 +5746,12 @@ class HostModel(
     }
 
     private fun evictCachedBotAvatar(botId: String) {
+        invalidateBotAvatarCache(botId)
+        evictDecodedBotAvatar(botId)
+    }
+
+    private fun evictDecodedBotAvatar(botId: String) {
         locallySyncedBotAvatarVersions.remove(botId)
-        botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
         BotAvatarRegistry.evictBot(id, botId)
     }
 
@@ -5627,7 +5764,8 @@ class HostModel(
     private fun reconcileSingleBotAvatar(previous: BotView?, next: BotView) {
         val nextKey = botAvatarSnapshotKey(next)
         if (nextKey == null) {
-            evictCachedBotAvatar(next.id)
+            if (previous?.avatar?.imageFile != null) invalidateBotAvatarCache(next.id)
+            evictDecodedBotAvatar(next.id)
             return
         }
         if (locallySyncedBotAvatarVersions[next.id] == nextKey) {
@@ -5638,7 +5776,12 @@ class HostModel(
         val versionAdvanced = prevKey != null && prevKey != nextKey
         val avatarPayloadChanged = previous != null && previous.avatar != next.avatar
         if (switchedIntoImage || versionAdvanced || avatarPayloadChanged) {
-            botAvatarCache.keys.removeAll { it.startsWith("${next.id}:") }
+            invalidateBotAvatarIfChanged(previous, next)
+            val file = next.avatar.imageFile
+            if (file != null && BotAvatar.isNamedByContent(file) && previous?.avatar?.imageFile == file &&
+                prevKey != null && BotAvatarRegistry.store.peek(BotAvatarRegistry.ownerKey(id, next.id), prevKey) != null &&
+                BotAvatarRegistry.retagVersion(id, next.id, nextKey)
+            ) return
             triggerBotAvatarRevalidate(next.id, nextKey)
         }
     }
@@ -5672,30 +5815,126 @@ class HostModel(
         return BotAvatarFetchResult.Bytes(bytes)
     }
 
-    private val botAvatarReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+    internal fun botAvatarVersion(botId: String): Int = _botAvatarVersions.value[botId] ?: 0
 
-    /** The avatar image already read from the computer for this Bot and [file], or null. */
-    fun cachedBotAvatarDataUrl(botId: String, file: String): String? = botAvatarCache["$botId:$file"]
+    private fun botAvatarCacheKey(botId: String, file: String): String = "$botId:$file"
+
+    private fun markFixedBotAvatarsStale() {
+        for (key in botAvatarCache.keys) {
+            val sep = key.indexOf(':')
+            if (sep <= 0) continue
+            val file = key.substring(sep + 1)
+            if (!BotAvatar.isNamedByContent(file)) {
+                staleBotAvatars.add(key)
+            }
+        }
+        // The decoded photo may already be on screen from disk. Keep it while checking a fixed name.
+        for (bot in hostCache.bots.values) {
+            val file = bot.avatar.imageFile ?: continue
+            if (BotAvatar.isNamedByContent(file)) continue
+            val versionKey = botAvatarSnapshotKey(bot) ?: continue
+            val owner = BotAvatarRegistry.ownerKey(id, bot.id)
+            if (BotAvatarRegistry.store.peek(owner, versionKey) != null) {
+                triggerBotAvatarRevalidate(bot.id, versionKey)
+            }
+        }
+    }
+
+    private fun invalidateBotAvatarCache(botId: String, keeping: BotAvatar? = null) {
+        val prefix = "$botId:"
+        val files = keeping?.assetFiles.orEmpty()
+        val keptKeys = files.mapTo(HashSet(files.size)) { botAvatarCacheKey(botId, it) }
+        botAvatarCache.keys.removeAll { it.startsWith(prefix) && it !in keptKeys }
+        staleBotAvatars.removeAll { it.startsWith(prefix) }
+        for (file in files) {
+            if (!BotAvatar.isNamedByContent(file)) {
+                staleBotAvatars.add(botAvatarCacheKey(botId, file))
+            }
+        }
+        botAvatarGenerations.merge(botId, 1, Int::plus)
+        _botAvatarVersions.update { cur -> cur + (botId to ((cur[botId] ?: 0) + 1)) }
+        deviceCache?.removeAvatars(botId, id, except = files)
+    }
+
+    private fun invalidateBotAvatarIfChanged(previous: BotView?, incoming: BotView) {
+        if (previous == null) return
+        val changed = previous.avatar != incoming.avatar
+        // A file not named by its content may hold another picture whenever the Bot changes.
+        val mayHaveChanged = previous.updatedAt != incoming.updatedAt &&
+            incoming.avatar.assetFiles.any { !BotAvatar.isNamedByContent(it) }
+        if (changed || mayHaveChanged) {
+            invalidateBotAvatarCache(incoming.id, keeping = incoming.avatar)
+        }
+    }
+
+    private fun clearAllBotAvatars() {
+        val botIds = HashSet<String>()
+        for (key in botAvatarCache.keys) {
+            val sep = key.indexOf(':')
+            if (sep > 0) botIds.add(key.substring(0, sep))
+        }
+        botAvatarCache.clear()
+        staleBotAvatars.clear()
+        for (botId in botIds) {
+            botAvatarGenerations.merge(botId, 1, Int::plus)
+        }
+        if (botIds.isNotEmpty()) {
+            _botAvatarVersions.update { cur -> cur + botIds.associateWith { (cur[it] ?: 0) + 1 } }
+        }
+    }
 
     /**
-     * Reads a Bot's uploaded or pack avatar image as a data URL, once per Bot and [file].
-     * Returns null while the computer is offline; ask again once it is online.
+     * The Bot's picture this device has now, for the first frame that shows it: the one in memory,
+     * else its copy on disk. Corrupt or mismatched files are ignored so startup continues normally.
+     */
+    fun cachedBotAvatarDataUrl(botId: String, file: String): String? {
+        if (file.isBlank()) return null
+        val key = botAvatarCacheKey(botId, file)
+        botAvatarCache[key]?.let { return it }
+        val stored = deviceCache?.avatar(file, botId, id) ?: return null
+        val dataUrl = runCatching { stored.toString(Charsets.UTF_8) }.getOrNull() ?: return null
+        val rawBytes = BotAvatar.decodeDataUrlBytes(dataUrl) ?: return null
+        if (!BotAvatar.isContent(rawBytes, file)) return null
+        botAvatarCache[key] = dataUrl
+        if (!BotAvatar.isNamedByContent(file)) {
+            staleBotAvatars.add(key)
+        }
+        return dataUrl
+    }
+
+    /**
+     * Reads a Bot's uploaded or pack avatar image via `bots.readAvatar` unless the copy kept here
+     * is known to match, and saves it for future launches. Returns null while the computer is
+     * offline; content-named files are only kept when the payload SHA-256 matches the name.
      */
     suspend fun loadBotAvatarDataUrl(botId: String, file: String): String? {
-        val key = "$botId:$file"
-        botAvatarCache[key]?.let { return it }
+        if (file.isBlank()) return null
+        val key = botAvatarCacheKey(botId, file)
+        val cached = cachedBotAvatarDataUrl(botId, file)
+        if (cached != null && key !in staleBotAvatars) return cached
         if (!isOnline) return null
         // The same Bot is often on screen several times: the others wait for the first read.
         return botAvatarReads.getOrPut(key) { Mutex() }.withLock {
-            botAvatarCache[key]?.let { return@withLock it }
+            val afterLock = cachedBotAvatarDataUrl(botId, file)
+            if (afterLock != null && key !in staleBotAvatars) return@withLock afterLock
+            if (!isOnline) return@withLock null
+            val generation = botAvatarGenerations[botId] ?: 0
             val url = try {
                 client.readBotAvatar(botId)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
+            }?.takeIf { it.isNotBlank() } ?: return@withLock null
+            if (!savesCache || (botAvatarGenerations[botId] ?: 0) != generation) return@withLock null
+            val rawBytes = BotAvatar.decodeDataUrlBytes(url) ?: return@withLock null
+            // Another picture than the name's still shows, but is not kept under it.
+            if (BotAvatar.isContent(rawBytes, file)) {
+                botAvatarCache[key] = url
+                staleBotAvatars.remove(key)
+                deviceCache?.saveAvatar(url.toByteArray(Charsets.UTF_8), file, botId, id)
             }
-            url?.takeIf { it.isNotBlank() }?.also { botAvatarCache[key] = it }
+            url
         }
     }
 
@@ -5724,9 +5963,14 @@ class HostModel(
         runCatching {
             val previousBot = hostCache.bots[botId]
             val updated = client.updateBot(botId, changes)
+            if (changes.avatar != null) {
+                invalidateBotAvatarCache(botId, keeping = updated.avatar)
+            } else {
+                invalidateBotAvatarIfChanged(previousBot, updated)
+            }
             val updatedKey = botAvatarSnapshotKey(updated)
             if (changes.avatar != null && changes.avatar !is BotAvatar.Image) {
-                evictCachedBotAvatar(botId)
+                evictDecodedBotAvatar(botId)
             } else if (updatedKey != null) {
                 val samePicture = isSamePicture(previousBot?.avatar, updated.avatar)
                 if (changes.avatar is BotAvatar.Image || (changes.avatar == null && samePicture)) {
@@ -6044,6 +6288,8 @@ class HostModel(
     suspend fun refreshBots(): Result<BotList> = runCatching {
         val resetGen = refreshResetGeneration.get()
         val previousBots = hostCache.bots.toMap()
+        botScreens.settle()
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
         val askedAt = hostCache.botChatsTaken
         val list = client.bots()
         if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
@@ -6073,18 +6319,41 @@ class HostModel(
 
     /** Refreshes a single Bot snapshot (`bots.get`). */
     suspend fun refreshBot(botId: String): Result<BotView> = runCatching {
+        val resetGen = refreshResetGeneration.get()
         val previousBot = hostCache.bots[botId]
+        botScreens.settle()
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
+        val askedAt = hostCache.botChatsTaken
         val fresh = client.bot(botId)
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
         val shown = if (isOnline && fresh.unread && botScreens.isShowing(botId)) {
             fresh.copy(unread = false)
         } else {
             fresh
         }
-        hostCache.applyBotAnswer(shown)
+        hostCache.applyBotSnapshot(shown, askedAt)
         publishCache()
         reconcileSingleBotAvatar(previousBot, shown)
         persistLists()
-        shown
+        hostCache.bots[botId] ?: shown
+    }
+
+    internal val botChatsTaken: Long get() = hostCache.botChatsTaken
+
+    internal fun appendBotChatsPage(
+        result: BotChatsResult,
+        botId: String,
+        archived: Boolean,
+        before: BotChatPage.Cursor,
+        askedAt: Long,
+    ): Boolean {
+        if (!hostCache.appendBotChats(result, botId, archived, before, askedAt)) return false
+        publishCache()
+        return true
+    }
+
+    internal fun persistBotChatPages() {
+        persistLists()
     }
 
     /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
@@ -6164,7 +6433,7 @@ class HostModel(
         crop: BotAvatar.Crop? = null,
     ): Result<BotView> = runCatching {
         val updated = client.uploadBotAvatar(botId, mimeType, dataBase64, crop)
-        botAvatarCache.keys.removeAll { it.startsWith("$botId:") }
+        invalidateBotAvatarCache(botId, keeping = updated.avatar)
         val uploadedKey = botAvatarSnapshotKey(updated)
         var shouldRevalidate = false
         if (uploadedKey != null) {
@@ -6172,11 +6441,13 @@ class HostModel(
             val seeded = BotAvatarRegistry.seedBase64(id, botId, uploadedKey, dataBase64)
             if (!seeded) {
                 locallySyncedBotAvatarVersions.remove(botId, uploadedKey)
-                evictCachedBotAvatar(botId)
-                shouldRevalidate = true
+                evictDecodedBotAvatar(botId)
+                // A visible data URL stays until its next load. Do not start a second read for it.
+                val file = updated.avatar.imageFile
+                shouldRevalidate = file == null || !botAvatarCache.containsKey(botAvatarCacheKey(botId, file))
             }
         } else {
-            evictCachedBotAvatar(botId)
+            evictDecodedBotAvatar(botId)
         }
         hostCache.applyBotAnswer(updated)
         publishCache()
@@ -6224,8 +6495,11 @@ class HostModel(
             ?.takeIf(String::isNotBlank)
         val updated = client.archiveBotChat(botId, chatId)
         hostCache.applyBotAnswer(updated)
+        val merged = hostCache.bots[botId] ?: updated
+        // Empty chats disappear. Archived chats and the last open blank still own their drafts.
+        if (merged.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
         if (previousSessionId != null) {
-            val updatedChat = updated.allChats.firstOrNull { it.sessionId == previousSessionId }
+            val updatedChat = merged.allChats.firstOrNull { it.sessionId == previousSessionId }
             if (updatedChat == null) {
                 hostCache.apply(HostEventMessage.SessionRemoved(previousSessionId))
                 syncCacheGuardSnapshot()
@@ -6244,7 +6518,7 @@ class HostModel(
         }
         publishCache()
         persistLists()
-        updated
+        merged
     }
 
     /** Restores an archived Bot conversation (`bots.restoreChat`). */
@@ -6253,7 +6527,7 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
-        updated
+        hostCache.bots[botId] ?: updated
     }
 
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
@@ -6265,7 +6539,8 @@ class HostModel(
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
         hostCache.applyBotAnswer(updated)
-        if (previousSessionId != null && updated.allChats.none { it.sessionId == previousSessionId }) {
+        val merged = hostCache.bots[botId] ?: updated
+        if (previousSessionId != null && merged.allChats.none { it.sessionId == previousSessionId }) {
             hostCache.apply(HostEventMessage.SessionRemoved(previousSessionId))
             syncCacheGuardSnapshot()
             removeSessionModel(previousSessionId)
@@ -6277,7 +6552,7 @@ class HostModel(
         }
         publishCache()
         persistLists()
-        updated
+        merged
     }
 
     /** Renames a Bot conversation (`bots.renameChat`). */
@@ -6286,7 +6561,7 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
-        updated
+        hostCache.bots[botId] ?: updated
     }
 
     /** Sets a personal Bot conversation as the Bot's default chat (`bots.setDefaultChat`). */
@@ -6798,6 +7073,11 @@ class HostModel(
         PendingSend.mayHaveArrived(error) ->
             YuyuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)
         else -> error.message
+    }
+
+    /** Removes an abandoned staged attachment on this host's scope so screen disposal does not cancel it. */
+    internal fun discardAttachment(attachmentId: String) {
+        scope.launch { runCatching { client.removeAttachment(attachmentId) } }
     }
 
     fun reportActionError(message: String?) {

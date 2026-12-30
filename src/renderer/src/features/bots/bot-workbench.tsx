@@ -69,8 +69,7 @@ import type { SelectOption } from '@renderer/features/session/composer/levels'
 import { useModeControl } from '@renderer/features/session/composer/mode-control'
 import { isSelect, onCycleKeys } from '@renderer/features/session/composer/options'
 import { PromptBox, type SlashNote } from '@renderer/features/session/composer/prompt-box'
-import { PromptStashTray } from '@renderer/features/session/composer/prompt-stash-tray'
-import { PromptStashTrigger } from '@renderer/features/session/composer/prompt-stash-trigger'
+import { PromptStashControl } from '@renderer/features/session/composer/prompt-stash-menu'
 import {
   migrateStashedPromptsScope,
   usePromptStash,
@@ -157,6 +156,7 @@ import { useBrowserStore } from '@renderer/stores/browser'
 import { rawBotIdFromKey, synthesizeOfflineBackupBotView } from '@shared/bot-sidebar-dedupe'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
 import {
+  botChatStartOverride,
   botEmptyStartKey,
   botsOn,
   isDefaultBotEmptyStart,
@@ -177,14 +177,7 @@ import { hydrateSessionSummary, refreshHostSessions } from '@renderer/stores/arc
 import { useOverlayStore } from '@renderer/stores/overlays'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
-import {
-  createTerminal,
-  finishTerminalLoad,
-  loadTerminals,
-  terminalPanel,
-  trackTerminalOpen,
-  useTerminalsStore,
-} from '@renderer/stores/terminals'
+import { createTerminal, terminalPanel, useTerminalsStore } from '@renderer/stores/terminals'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { guardMainNavigation } from '@renderer/stores/unsaved-guard'
 import {
@@ -202,6 +195,8 @@ import { BotAvatar } from './bot-avatar'
 import { BotBrowserDrawer } from './bot-browser-drawer'
 import { BotDiffDialog } from './bot-diff-dialog'
 import { BotSwarmDrawer } from './bot-swarm-drawer'
+import { BotTopBarTerminalButton } from './bot-terminal'
+import { useBotTerminalSync } from './use-bot-terminal-sync'
 import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
 import { buildBotFirstPromptContent } from './bot-first-prompt'
 import { BotMemoryDocPage } from './bot-memory-doc'
@@ -623,31 +618,21 @@ export default function BotWorkbench({ botId }: { botId: string }) {
     placeProjectPath ?? (folder?.botId === botId ? folder.path : null) ?? terminalProjectPath
 
   // Bottom-docked terminal support inside the Bot chat column.
-  const terminalAllowed = useTerminalAllowed(projectPath ?? '')
+  const terminalHostPath = projectPath ?? (homeHostId ? onHost(homeHostId, '/') : '')
+  const terminalAllowed = useTerminalAllowed(terminalHostPath)
+  const terminalOnline = homeHostId === null || home?.connection?.state === 'online'
   const bottomTerminalOpen = useViewStore((s) => s.bottomTerminalOpen[panel] === true)
   const showBottomTerminal =
-    showColumnArea && bottomTerminalOpen && terminalAllowed && Boolean(projectPath)
-  const termPrev = useRef({ panel, open: showBottomTerminal })
-  const termOpening = useRef(false)
-
-  useEffect(() => {
-    const now = { panel, open: showBottomTerminal }
-    const tracked = trackTerminalOpen(termPrev.current, now, termOpening.current)
-    termOpening.current = tracked.opening
-    termPrev.current = now
-    if (!showBottomTerminal || !projectPath) return
-    let stale = false
-    void loadTerminals(projectPath, panel).then((loaded) => {
-      finishTerminalLoad(projectPath, panel, {
-        explicitOpen: tracked.explicitOpen,
-        stale,
-        loaded,
-      })
-    })
-    return () => {
-      stale = true
-    }
-  }, [panel, projectPath, showBottomTerminal])
+    showColumnArea && bottomTerminalOpen && !offline && terminalAllowed && Boolean(projectPath)
+  useBotTerminalSync({
+    panel,
+    homeHostId,
+    projectPath,
+    showColumnArea,
+    offline: offline || !terminalOnline,
+    terminalAllowed,
+    showBottomTerminal,
+  })
 
   useEffect(
     () =>
@@ -746,6 +731,9 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       bot={bot}
       scene={scene}
       chatSessionId={chatSessionId}
+      terminalPanel={panel}
+      terminalAllowed={terminalAllowed && terminalOnline && !offline}
+      terminalOpen={showBottomTerminal}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
       swarmOpen={swarmOpen}
@@ -999,6 +987,15 @@ export default function BotWorkbench({ botId }: { botId: string }) {
           >
             {slotMountedNow && (
               <div className="kbp-slot__inner">
+                <BotColumn
+                  bot={bot}
+                  scene={scene}
+                  hostName={hostName}
+                  offlineHost={offline ? hostName : null}
+                  floating={false}
+                  iconsOnly={iconsOnly}
+                  onClose={handleCloseColumn}
+                />
                 <BotColumnResizer
                   botId={bot.id}
                   containerRef={oneRef}
@@ -1009,15 +1006,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                   }}
                   onLiveIconsOnly={setLiveIconsOnly}
                   onResizeEnd={() => setResizing(false)}
-                />
-                <BotColumn
-                  bot={bot}
-                  scene={scene}
-                  hostName={hostName}
-                  offlineHost={offline ? hostName : null}
-                  floating={false}
-                  iconsOnly={iconsOnly}
-                  onClose={handleCloseColumn}
                 />
               </div>
             )}
@@ -1082,6 +1070,9 @@ export function BotTopBar({
   bot,
   scene = null,
   chatSessionId = null,
+  terminalPanel: botTerminalPanel = null,
+  terminalAllowed = false,
+  terminalOpen = false,
   browserOpen = false,
   onToggleBrowser,
   swarmOpen = false,
@@ -1098,6 +1089,9 @@ export function BotTopBar({
   bot: BotView
   scene?: Scene | null
   chatSessionId?: string | null
+  terminalPanel?: string | null
+  terminalAllowed?: boolean
+  terminalOpen?: boolean
   browserOpen?: boolean
   onToggleBrowser?: () => void
   swarmOpen?: boolean
@@ -1180,6 +1174,14 @@ export function BotTopBar({
               />
             )}
             {own && chatSessionId && <BotTopBarFamilyMenu sessionId={chatSessionId} />}
+            {own && chatSessionId && botTerminalPanel && (
+              <BotTopBarTerminalButton
+                panel={botTerminalPanel}
+                sessionId={chatSessionId}
+                allowed={terminalAllowed}
+                open={terminalOpen}
+              />
+            )}
             {own && !isWeb && chatSessionId && onToggleBrowser && (
               <BotTopBarBrowserButton
                 sessionId={chatSessionId}
@@ -1729,6 +1731,7 @@ export function BotEmptyComposer({
             agentId: start.agentId,
             model: start.model,
             effort: start.effort,
+            serviceTier: start.serviceTier,
             mode: start.mode,
             level: chatLevel,
           }
@@ -1741,6 +1744,7 @@ export function BotEmptyComposer({
       start.agentId,
       start.model,
       start.effort,
+      start.serviceTier,
       start.mode,
       chatLevel,
     ],
@@ -1821,19 +1825,8 @@ export function BotEmptyComposer({
     sendingRef.current = true
     setSending(true)
     setPendingPrompt({ key: chatKey, content, startedAt: Date.now() })
-    // Only send overrides that differ from the Bot's defaults (including explicit native mode).
-    const picked =
-      start.agentId !== bot.agentId ||
-      start.model !== bot.model ||
-      start.effort !== bot.effort ||
-      start.mode !== null
-        ? {
-            agentId: start.agentId,
-            model: start.model,
-            effort: start.effort,
-            ...(start.mode !== null ? { mode: start.mode } : {}),
-          }
-        : undefined
+    // Only send overrides that differ from the Bot's defaults (including explicit native mode or speed tier).
+    const picked = botChatStartOverride(bot, start)
     const made = draftSend(draft, rawBotId(bot.id), taken, [shownChat.id, picked ?? null])
     try {
       const res = await sendChat(bot.id, shownChat.id, text, {
@@ -1972,19 +1965,6 @@ export function BotEmptyComposer({
     >
       <ThemeRegionBackground region="composer" />
       <ChatComposer
-        top={
-          stash.items.length > 0 ? (
-            <PromptStashTray
-              scopeKey={draft}
-              items={stash.items}
-              draft={stash.draft}
-              disabled={stash.disabled}
-              onRestore={stash.restoreEntry}
-              onRemove={stash.removeEntry}
-              onClearAll={stash.clearAll}
-            />
-          ) : undefined
-        }
         field={
           <PromptBox
             box={box}
@@ -2023,22 +2003,29 @@ export function BotEmptyComposer({
         {...(disabled ? { approvalModes: [] } : modeControl)}
         models={[]}
         extra={
-          <PromptStashTrigger
+          <PromptStashControl
+            scopeKey={stash.scopeKey}
+            items={stash.items}
             draft={stash.draft}
             disabled={stash.disabled}
             onStash={stash.stashCurrent}
+            onRestore={stash.restoreEntry}
+            onRemove={stash.removeEntry}
+            onClearAll={stash.clearAll}
           />
         }
         modelSlot={
           <AgentModelPicker
             hostId={hostId}
             owner={bot.name}
-            value={{ agentId: start.agentId, model: start.model, effort: start.effort }}
+            allowServiceTier
+            value={start}
             onChange={(next) =>
-              updateStart((current) => ({
-                ...current,
+              updateStart((cur) => ({
+                ...cur,
                 ...next,
-                mode: next.agentId !== current.agentId ? null : current.mode,
+                serviceTier: next.serviceTier ?? null,
+                mode: next.agentId !== cur.agentId ? null : cur.mode,
               }))
             }
           />

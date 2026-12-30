@@ -184,6 +184,7 @@ class HostClient(
         worktree: NewWorktree? = null,
         role: String? = null,
         provider: SessionProviderArg? = null,
+        requestId: String? = null,
     ): SessionSummary {
         val params = buildJsonObject {
             put("agentId", agentId)
@@ -195,6 +196,7 @@ class HostClient(
             if (worktree != null) put("worktree", worktree.toJson())
             if (role != null) put("role", role)
             if (provider != null) put("provider", provider.toJsonElement())
+            if (requestId != null) put("requestId", requestId)
         }
         return call<SessionSummary>("sessions.create", params).also { sent(prompt, it.id) }
     }
@@ -335,6 +337,7 @@ class HostClient(
         content: List<UserContent>,
         comments: QueuedComments? = null,
         requestId: String? = null,
+        unarchive: Boolean = false,
     ): String? {
         pictures.beginSessionUse(sessionId)
         try {
@@ -342,6 +345,7 @@ class HostClient(
                 put("sessionId", sessionId)
                 put("content", ModelJson.encodeToJsonElement(content))
                 if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+                if (unarchive) put("unarchive", true)
                 if (requestId != null) put("requestId", requestId)
             }
             val result = channel.request("sessions.queue", params) as? JsonObject
@@ -421,22 +425,27 @@ class HostClient(
         sessionId: String,
         switchAgent: RetrySwitchAgent? = null,
         failure: RetryTarget? = null,
+        startOver: Boolean = false,
     ): Boolean {
         val result = request("sessions.retry", buildJsonObject {
             put("sessionId", sessionId)
-            if (failure != null) {
-                put("failure", buildJsonObject {
-                    put("noticeId", failure.noticeId)
-                    put("turnId", failure.turnId)
-                })
-            }
-            if (switchAgent != null) {
-                put("switchAgent", buildJsonObject {
-                    put("agentId", switchAgent.agentId)
-                    put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
-                    if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
-                    if (switchAgent.summarize) put("summarize", true)
-                })
+            if (startOver) {
+                put("startOver", true)
+            } else {
+                if (failure != null) {
+                    put("failure", buildJsonObject {
+                        put("noticeId", failure.noticeId)
+                        put("turnId", failure.turnId)
+                    })
+                }
+                if (switchAgent != null) {
+                    put("switchAgent", buildJsonObject {
+                        put("agentId", switchAgent.agentId)
+                        put("options", JsonObject(switchAgent.options.mapValues { it.value.toJsonElement() }))
+                        if (switchAgent.provider != null) put("provider", switchAgent.provider.toJsonElement())
+                        if (switchAgent.summarize) put("summarize", true)
+                    })
+                }
             }
         })
         return result != JsonPrimitive("skipped")

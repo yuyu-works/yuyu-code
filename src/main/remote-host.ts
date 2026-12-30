@@ -1271,7 +1271,8 @@ export class RemoteHost {
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
   resume(options?: { retry?: boolean }): void {
     if (options?.retry) {
-      if (this.readHostsFailed) {
+      // With a process, only its hosts report can confirm that it loaded the list.
+      if (this.readHostsFailed && !this.host) {
         this.launchRead = null
         this.scheduleReconcile()
       }
@@ -1423,7 +1424,11 @@ export class RemoteHost {
     ) {
       port1.postMessage({
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       })
       try {
         webContents.postMessage('remote-desktop:viewer-port', sessionId, [port2])
@@ -2631,6 +2636,12 @@ export class RemoteHost {
             })
           }
           this.deps.changed?.()
+        }
+        break
+      case 'remote-host:hosts-read-failed':
+        if (this.host === host && this.hostList === null && !this.readHostsFailed) {
+          this.readHostsFailed = true
+          this.deps.hostsChanged?.()
         }
         break
       case 'remote-host:hosts': {

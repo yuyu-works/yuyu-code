@@ -32,6 +32,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { formatCount } from '../state/CountWords';
 import type { AppLanguage } from '../theme/Strings';
 import { formatRequestBytes, requestStrings } from '../theme/RequestStrings';
+import { terminalPageText } from '../yuyu/YuyuProjectToolsText';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
@@ -316,8 +317,8 @@ export struct SurfaceAccessCard {
       },
       {
         groupKey: 'surface_access',
-        onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+        onError: (): void => {
+          showAppToast(terminalPageText(this.lang).revokeFailed, '', undefined, 'alert-circle', 2.8);
         },
       },
     );

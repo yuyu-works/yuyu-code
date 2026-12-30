@@ -1339,7 +1339,7 @@ export class ExtensionTools {
     if (plan.recall) {
       this.deps.discardPlugin(plan.token)
       throw new Refusal(
-        `Kettu recalled plugin "${plan.contents.title}": ${plan.recall.reason.en} ` +
+        `${PRODUCT_NAME} recalled plugin "${plan.contents.title}": ${plan.recall.reason.en} ` +
           'Only the user can install it, from the Marketplace. Do not try another source for it.',
       )
     }

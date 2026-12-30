@@ -147,7 +147,7 @@ extension HostClient {
 
   public func changeAccount(
     _ change: AccountChange, stillCurrent: @MainActor @Sendable () -> Bool = { true },
-    from current: HostSettings,
+    from current: HostSettings, expectedLoginId: String? = nil,
     onRemoved: @MainActor @Sendable (String) -> Void = { _ in }
   ) async throws -> HostSettings {
     let next: HostSettings
@@ -162,15 +162,18 @@ extension HostClient {
       guard await stillCurrent() else {
         throw HostRequestError(code: "stale", message: ShownLanguage.localized("Try again"))
       }
+      var targets: [String] = []
       if case .disabled(let id, let off) = change {
+        targets = [id]
         disabled.removeAll { $0 == id }
         if off { disabled.append(id) }
       } else if case .disableGroup(let ids) = change {
+        targets = ids
         for id in ids where !disabled.contains(id) { disabled.append(id) }
       }
-      next = try await updateHostSettings(HostSettingsPatch().disabledAgents(disabled))
+      next = try await updateHostSettings(HostSettingsPatch().disabledAgents(disabled), disabledAgentIds: targets)
     case .remove(let id):
-      try await removeAgent(id, trash: false)
+      try await removeAgent(id, trash: false, expectedLoginId: expectedLoginId)
       // The removal stands even when the next read fails.
       await onRemoved(id)
       next = try await hostSettings()

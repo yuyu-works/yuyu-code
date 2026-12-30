@@ -1,4 +1,3 @@
-import { OverviewAlertStrip } from '@renderer/features/overview/overview-alerts'
 import { SubscriptionNoticeCard } from '@renderer/features/sidebar/subscription-notice-card'
 import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { cleanup, fireEvent, render, within } from '@testing-library/react'
@@ -429,7 +428,7 @@ function SidebarReminder() {
 }
 
 it.each(['en', 'zh-CN'] as const)(
-  'follows the shared notice switch in both views in %s',
+  'follows the subscription notice switch in the sidebar in %s',
   async (lang) => {
     await applyLanguage(lang)
     const agent = profile('codex', {
@@ -438,24 +437,13 @@ it.each(['en', 'zh-CN'] as const)(
       subscription: { ...stopped, bots: 1, routines: 1 },
     })
     useAgentsStore.getState().setAll([agent])
-    const notices = (
-      <>
-        <section>
-          <SidebarReminder />
-        </section>
-        <section>
-          <OverviewAlertStrip hostFilter={null} />
-        </section>
-      </>
-    )
-    const view = render(notices)
-    const [card, strip] = view.container.querySelectorAll('section')
+    const view = render(<SidebarReminder />)
+    const card = view.container
     const title = lang === 'en' ? 'Codex’s subscription stopped' : 'Codex 的订阅停了'
-    expect(card!.textContent).toContain(title)
-    expect(card!.textContent).toContain(
+    expect(card.textContent).toContain(title)
+    expect(card.textContent).toContain(
       lang === 'en' ? '1 routine and 1 Bot stopped' : '1 个定时任务、1 个 Bot 停下来了',
     )
-    expect(strip!.textContent).toContain(title)
     view.unmount()
     useAgentsStore
       .getState()

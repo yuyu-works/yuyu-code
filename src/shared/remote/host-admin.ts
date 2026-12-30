@@ -139,6 +139,7 @@ export const HOST_SETTING_KEYS = {
     'archiveInactiveConfirmedDays',
     'agentPasswords',
     'strictPermissions',
+    'toolLoopAbortCap',
     'documentProjectFiles',
     'replyCards',
     'lightModel',
@@ -160,6 +161,7 @@ export const HOST_SETTING_KEYS = {
   mcp: 'all',
   marketplace: 'all',
   startModes: 'all',
+  atLimit: 'all',
   idleSessions: 'all',
   workflow: 'all',
   startedSessions: 'all',
@@ -220,10 +222,15 @@ export const WEB_REMOTE_ADMIN_SETTING_KEYS = {
 /** Options controlling whether delegated web-admin remote settings are treated as writable. */
 export interface HostSettingPatchOptions {
   webRemoteAdmin?: boolean
+  remoteGeneral?: HostSettingsPart['general'] | null
 }
 
 /** The host's part of the settings file. */
 export interface HostSettingsPart {
+  /** Read-only destinations for key forms, kept outside the servers that devices edit. */
+  mcpKeyTargetVersions?: Record<string, string>
+  /** A conditional mcpEdit can restore one server on hosts that provide these revisions. */
+  mcpServerRevisions?: Record<string, string>
   general: Pick<
     SettingsFile['general'],
     'sessionTitles' | 'promptSuggestions' | 'continueAfterLimit' | 'agentPasswords' | 'lightModel'
@@ -232,6 +239,8 @@ export interface HostSettingsPart {
     routinePausePercent?: SettingsFile['general']['routinePausePercent']
     /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
     strictPermissions?: SettingsFile['general']['strictPermissions']
+    /** Opt-in hard abort cap for consecutive identical tool-call loops; absent from older hosts (defaults to null). */
+    toolLoopAbortCap?: SettingsFile['general']['toolLoopAbortCap']
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -276,6 +285,8 @@ export interface HostSettingsPart {
   mcp: SettingsFile['mcp']
   marketplace: SettingsFile['marketplace']
   startModes: SettingsFile['startModes']
+  /** Per-agent quota-exhausted rules; absent from older hosts. */
+  atLimit?: SettingsFile['atLimit']
   idleSessions: SettingsFile['idleSessions']
   workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
     /** Workflow 功能总开关；旧版宿主缺省时默认开启。 */
@@ -727,6 +738,13 @@ function diagnosticsOf(
 
 /** A client's settings file with the host's part in place of its own. */
 export function withHostSettings(file: SettingsFile, part: HostSettingsPart): SettingsFile {
+  const settings = withReportedHostSettings(file, part)
+  settings.general.toolLoopAbortCap ??= null
+  return settings
+}
+
+/** Settings controls distinguish an unsupported loop cap (absent) from one turned off (null). */
+export function withReportedHostSettings(file: SettingsFile, part: HostSettingsPart): SettingsFile {
   const next = structuredClone(file) as unknown as Record<string, unknown>
   for (const [section, keys] of Object.entries(HOST_SETTING_KEYS) as [string, Keys][]) {
     const value = (part as unknown as Record<string, unknown>)[section]
@@ -749,6 +767,11 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     }
     if (section === 'remoteDesktop') {
       next.remoteDesktop = remoteDesktopOf(value as HostSettingsPart['remoteDesktop'] | undefined)
+      continue
+    }
+    if (section === 'atLimit') {
+      if (value === undefined) delete next.atLimit
+      else next.atLimit = structuredClone(value)
       continue
     }
     if (keys === 'all') {
@@ -910,6 +933,11 @@ export function splitSettingsPatch(
       host[section] = value
     } else {
       const kept = pick(value as object, keys, true)
+      if (section === 'general' && options?.remoteGeneral !== undefined) {
+        for (const key of ['toolLoopAbortCap', 'replyCards'] as const) {
+          if (options.remoteGeneral?.[key] === undefined) delete kept[key]
+        }
+      }
       const rest = pick(value as object, keys, false)
       if (Object.keys(kept).length > 0) host[section] = kept
       if (Object.keys(rest).length > 0) client[section] = rest
@@ -1198,7 +1226,10 @@ export interface AccountAttachResult {
 export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
   /** Refused unless every key it sets is the host's. */
-  'settings.update': { params: { patch: SettingsPatch }; result: HostSettingsPart }
+  'settings.update': {
+    params: { patch: SettingsPatch; disabledAgentIds?: AgentId[] }
+    result: HostSettingsPart
+  }
   /** Adds an agent to a multi-agent harness, in a folder on the host or a new one. */
   'settings.addAgent': {
     params: { harnessId: HarnessId; name: string; folder: string | null; sharedConfig?: boolean }
@@ -1210,7 +1241,10 @@ export interface HostAdminContract {
     params: { agentId: AgentId; sharedConfig: boolean }
     result: null
   }
-  'settings.removeAgent': { params: { agentId: AgentId; trash: boolean }; result: null }
+  'settings.removeAgent': {
+    params: { agentId: AgentId; trash: boolean; permanent?: boolean; expectedLoginId?: string }
+    result: null
+  }
   /** A program on the host for the harness; the host checks it is a file it may run. */
   'settings.setAgentBinary': {
     params: { harnessId: HarnessId; path: string }
@@ -1222,7 +1256,10 @@ export interface HostAdminContract {
    * Fills or clears inputs of a server in the host's `marketplace.mcp`, as `marketplace.setKeys`
    * of the window does; answers which inputs are set, never their values.
    */
-  'marketplace.setKeys': { params: { patch: MarketKeysPatch }; result: MarketKeyState }
+  'marketplace.setKeys': {
+    params: { patch: MarketKeysPatch; expectedTargetVersion?: string }
+    result: MarketKeyState
+  }
   'marketplace.setAgentEnv': {
     params: { agentId: string; variable: string; value: string | null }
     result: void

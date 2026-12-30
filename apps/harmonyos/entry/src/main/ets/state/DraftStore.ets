@@ -319,6 +319,11 @@ export class PreferencesDraftStorage implements DraftStorage {
     return JSON.stringify(recoverDraft(decodeDraft(original), decodeDraft(scoped)));
   }
 
+  listPrefix(prefix: string): string[] {
+    if (storage === undefined) return [];
+    return Object.keys(storage.getAllSync()).filter((key: string): boolean => key.startsWith(prefix));
+  }
+
   removePrefix(prefix: string): Promise<void> {
     const cleanup: DraftCleanup = { step: 'rotate' };
     cleanups.set(prefix, cleanup);

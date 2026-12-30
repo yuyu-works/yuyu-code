@@ -14,6 +14,8 @@ import {
   shouldRepublishNotificationForLanguage,
 } from '../main/ets/state/LanguagePreferenceSync.ts';
 import { STRINGS as HARMONYOS_UPSTREAM_STRINGS } from '../../../../../tools/yuyu/harmonyos-strings.mjs';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const harmonyRoot = resolve(testDir, '../../..');
@@ -142,10 +144,15 @@ test('AppScope and entry provide en_US string.json matching base and zh_CN keys'
 
 test('release notes are user-facing and stale upstream/Android references are cleaned', () => {
   const settings = readHarmony('entry/src/main/ets/pages/SettingsPage.ets');
-  const start = settings.indexOf('const HARMONY_RELEASES: ReleaseNoteEntry[] = [');
-  const end = settings.indexOf('\n];\n', start);
-  assert.ok(start >= 0 && end > start, 'HARMONY_RELEASES block should exist');
-  const releasesBlock = settings.slice(start, end);
+  const releaseData = readHarmony('yuyu_kit/src/main/ets/yuyu/ReleaseNotesData.ts');
+  const start = releaseData.indexOf('export const HARMONY_RELEASE_NOTES: HarmonyReleaseNote[] = [');
+  const end = releaseData.indexOf('\n];\n', start);
+  assert.ok(start >= 0 && end > start, 'HARMONY_RELEASE_NOTES block should exist in generated ReleaseNotesData.ts');
+  assert.ok(!settings.includes('HARMONY_RELEASES'), 'SettingsPage.ets must read generated HARMONY_RELEASE_NOTES');
+  assert.ok(settings.includes('formatReleaseNoteDate(release.date, this.isZh())'));
+  assert.ok(settings.includes('release.version === getAppVersionName()'));
+  assert.ok(settings.includes('`${release.version}:${this.strings.language}`'));
+  const releasesBlock = releaseData.slice(start, end);
 
   assert.doesNotMatch(releasesBlock, /#\d+/, 'release notes must not expose PR or issue numbers');
   for (const forbidden of [
@@ -243,4 +250,67 @@ test('language synchronization wiring stays intact across HarmonyOS entry files'
   const stageBody = remoteDesktop.slice(stageIdx);
   assert.ok(!pageHeader.includes("@Watch('onLanguageChanged')"), 'RemoteDesktopPage must not attach @Watch without a handler');
   assert.ok(stageBody.includes("@Prop @Watch('onLanguageChanged') language: string;"));
+});
+
+
+test('What\'s new reads generated HARMONY_RELEASE_NOTES, formats dates, marks installed version, and switches language live', () => {
+  assert.ok(kit.HARMONY_RELEASE_NOTES.length > 0);
+  const top = kit.HARMONY_RELEASE_NOTES[0];
+  let installedVersion = top.version;
+  const { SettingsPage, formatReleaseNoteDate } = load('pages/SettingsPage.ets', {
+    ...kit,
+    getAppVersionName: () => installedVersion,
+    getAppVersionCode: () => 1,
+    deviceInfo: {},
+    providersThemesStrings: () => ({}),
+    scaledFont: n => n,
+    MONO_FONT_FAMILY: 'monospace',
+    HELP_FAQ_ITEMS: [],
+    YuyuType: { section: { size: 12 } },
+    LengthMetrics: { vp: n => n },
+    SettingsCardRow: () => {},
+  });
+
+  assert.equal(formatReleaseNoteDate('2026-12-31', true), '12月31日');
+  assert.equal(formatReleaseNoteDate('2026-12-31', false), 'Dec 31');
+  assert.equal(formatReleaseNoteDate('2026-01-05', true), '1月5日');
+  assert.equal(formatReleaseNoteDate('2026-01-05', false), 'Jan 5');
+
+  const page = Object.assign(Object.create(SettingsPage.struct.prototype), {
+    build: SettingsPage.struct.prototype.WhatsNewContent,
+    store: { textSizeIndex: 2 },
+    palette: { ink: '#000', ink2: '#111', ink3: '#222', subtle: '#eee' },
+    livePalette: () => ({}),
+    strings: {
+      language: 'zh-CN',
+      youTitle: '你',
+      whatsNewThisVersion: '当前版本',
+      whatsNewEveryRelease: '在 GitHub 查看全部版本',
+    },
+  });
+
+  const zhText = textOn(page);
+  assert.ok(zhText.includes(`v${top.version}`));
+  assert.ok(zhText.includes('当前版本'));
+  assert.ok(zhText.includes(formatReleaseNoteDate(top.date, true)));
+  assert.ok(zhText.includes(top.zh[0]));
+  assert.ok(!zhText.includes(top.en[0]));
+
+  // Switching in-app language updates @Prop strings -> re-renders badge, date, and bullets in English.
+  page.strings = {
+    language: 'en',
+    youTitle: 'You',
+    whatsNewThisVersion: 'this version',
+    whatsNewEveryRelease: 'Every release on GitHub',
+  };
+  const enText = textOn(page);
+  assert.ok(enText.includes(`v${top.version}`));
+  assert.ok(enText.includes('this version'));
+  assert.ok(enText.includes(formatReleaseNoteDate(top.date, false)));
+  assert.ok(enText.includes(top.en[0]));
+  assert.ok(!enText.includes(top.zh[0]));
+
+  // Unknown installed version shows no "this version" tag.
+  installedVersion = '0.0.0';
+  assert.ok(!textOn(page).includes('this version'));
 });

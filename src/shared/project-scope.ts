@@ -1,6 +1,7 @@
 // Which projects an item of the library goes to: the one rule for MCP servers and skills, how one
 // project sees an item, and the order a project lists its items in.
 
+import type { MarketSkill } from './marketplace'
 import { servedInProject, type McpProjects } from './mcp-insight'
 
 /** The parts of a server or skill the rule reads. */
@@ -60,6 +61,33 @@ export function withProjects<T extends { projects?: McpProjects }>(
   if (projects) next.projects = projects
   else delete next.projects
   return next
+}
+
+/**
+ * Older mobile clients write the whole `marketplace.skills` list with only the fields they know.
+ * Keep fields omitted from an incoming entry (such as `projects` and `displayName`) from the
+ * existing entry of the same id, while taking every field the incoming entry sends. `copy` stays
+ * under the skill service's own guard (`settledCopies`). When `replace` is true (plugin-owned or
+ * synced writes), return a copy of the incoming list as-is.
+ */
+export function retainSkillFields(
+  current: readonly MarketSkill[],
+  incoming: readonly MarketSkill[],
+  replace = false,
+): MarketSkill[] {
+  const next = structuredClone([...incoming])
+  if (replace) return next
+  const keptById = new Map(current.map((skill) => [skill.id, skill]))
+  return next.map((skill) => {
+    const kept = keptById.get(skill.id)
+    if (!kept) return skill
+    const defined = Object.fromEntries(
+      Object.entries(skill).filter(([, value]) => value !== undefined),
+    ) as Partial<MarketSkill>
+    const merged: MarketSkill = { ...structuredClone(kept), ...defined }
+    if (skill.copy === undefined) delete merged.copy
+    return merged
+  })
 }
 
 /**

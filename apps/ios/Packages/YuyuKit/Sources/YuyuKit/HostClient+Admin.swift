@@ -23,6 +23,13 @@ public struct AccountAttachResult: Sendable, Hashable {
   }
 }
 
+extension HostRequestError {
+  static var staleConfirmation: HostRequestError {
+    let message = ShownLanguage.localized("This request changed. Review it and confirm again.", table: "Yuyu")
+    return HostRequestError(code: "stale", message: message)
+  }
+}
+
 extension HostClient {
   // MARK: Settings
 
@@ -38,7 +45,9 @@ extension HostClient {
   }
 
   /// Refused unless every key the patch sets is the host's; answers with the settings as they are.
-  public func updateHostSettings(_ patch: HostSettingsPatch) async throws -> HostSettings {
+  public func updateHostSettings(
+    _ patch: HostSettingsPatch, disabledAgentIds: [String]? = nil
+  ) async throws -> HostSettings {
     if let remote = patch.json["remote"], remote.objectValue?.keys.allSatisfy(Self.canUpdateRemoteSetting) != true {
       throw HostRequestError(
         code: "forbidden",
@@ -46,7 +55,9 @@ extension HostClient {
           "Change remote access, permissions, direct connections and relays on the host computer.",
           table: "Yuyu"))
     }
-    return try await call("settings.update", ["patch": .object(patch.json)])
+    var params: JSONObject = ["patch": .object(patch.json)]
+    if let disabledAgentIds { params["disabledAgentIds"] = .array(disabledAgentIds.map(JSONValue.string)) }
+    return try await call("settings.update", .object(params))
   }
 
   /// A program on the host for the harness, which the host checks it may run.
@@ -72,8 +83,14 @@ extension HostClient {
   }
 
   /// A default agent stops being registered; `trash` moves a folder Kettu made to the trash.
-  public func removeAgent(_ agentId: String, trash: Bool) async throws {
-    try await send("settings.removeAgent", ["agentId": .string(agentId), "trash": .bool(trash)])
+  public func removeAgent(_ agentId: String, trash: Bool, expectedLoginId: String? = nil) async throws {
+    var params: JSONObject = ["agentId": .string(agentId), "trash": .bool(trash)]
+    if let expectedLoginId { params["expectedLoginId"] = .string(expectedLoginId) }
+    do {
+      try await send("settings.removeAgent", .object(params))
+    } catch let error as HostRequestError where expectedLoginId != nil && error.code == "invalid_params" {
+      throw HostRequestError.staleConfirmation
+    }
   }
 
   // MARK: Remote access
@@ -247,6 +264,14 @@ extension HostClient {
   @discardableResult
   public func downloadUpdate() async throws -> HostUpdateStatus? {
     let result = try await channel.request("updates.download", .null)
+    guard result != .null else { return nil }
+    return try? result.decode(as: HostUpdateStatus.self)
+  }
+
+  /// 仅预下载更新包、下载完成后不自动重启安装（需要主机 `host.info.remoteDownloadOnly == true`）。
+  @discardableResult
+  public func downloadUpdateOnly() async throws -> HostUpdateStatus? {
+    let result = try await channel.request("updates.downloadOnly", .null)
     guard result != .null else { return nil }
     return try? result.decode(as: HostUpdateStatus.self)
   }

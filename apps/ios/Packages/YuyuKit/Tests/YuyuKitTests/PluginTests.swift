@@ -533,15 +533,423 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(
       MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: stagedOnApproved) == .needsConfirmation)
 
+    // Cross-version snapshot: approved elsewhere to 1.1.0 and now staging 1.2.0 must still need confirmation.
+    let crossVersionStaged = try workflowEntry(
+      version: "1.1.0",
+      approval: "approved",
+      pending: ["hash": "hash-1.2.0", "version": "1.2.0", "at": 200])
+    #expect(
+      MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: crossVersionStaged) == .needsConfirmation)
+
     let unchangedApproved = try workflowEntry(version: "1.0.0", approval: "approved")
     #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: unchangedApproved) == .noUpdate)
 
+    // A disabled workflow that genuinely updated to an approved version counts as updated.
     let disabledUpgrade = try workflowEntry(version: "1.1.0", approval: "approved", enabled: false)
-    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: disabledUpgrade) == .noUpdate)
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: disabledUpgrade) == .updated)
+
+    let changedUpgrade = try workflowEntry(version: "1.1.0", approval: "changed")
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: changedUpgrade) == .needsConfirmation)
 
     #expect(MarketUpdateOutcome.forThemeUpdate(status: "installed") == .updated)
     #expect(MarketUpdateOutcome.forThemeUpdate(status: "conflict") == .needsConfirmation)
     #expect(MarketUpdateOutcome.forThemeUpdate(status: "failed") == .failed)
+  }
+
+  @Test func decodesAvailableUpdatePresentAbsentAndMalformed() throws {
+    let present: InstalledYuyuPlugin = try installed(extra: [
+      "availableUpdate": [
+        "version": "1.3.0", "revision": "1.3.0", "sends": ["chat.send"], "foundAt": 1_762_000_200_000,
+      ]
+    ]).decode()
+    #expect(
+      present.availableUpdate
+        == PluginAvailableUpdate(
+          version: "1.3.0", revision: "1.3.0", sends: ["chat.send"], foundAt: 1_762_000_200_000))
+
+    let absent: InstalledYuyuPlugin = try installed().decode()
+    #expect(absent.availableUpdate == nil)
+
+    let explicitNull: InstalledYuyuPlugin = try installed(extra: ["availableUpdate": .null]).decode()
+    #expect(explicitNull.availableUpdate == nil)
+
+    let malformedValues: [JSONValue] = [
+      .string("1.3.0"),
+      .int(42),
+      .object([:]),
+      .object(["revision": ""]),
+      .object(["revision": 123]),
+      .object(["revision": "1.3.0", "foundAt": "not-a-number"]),
+      .object(["revision": "1.3.0", "sends": "bad"]),
+    ]
+    for bad in malformedValues {
+      let decoded: InstalledYuyuPlugin = try installed(extra: ["availableUpdate": bad]).decode()
+      #expect(decoded.availableUpdate == nil)
+    }
+  }
+
+  @Test func pendingUpdateSelectionExcludesMcpAndStagedWorkflowsAndPlansHostThemesOnce() throws {
+    let pluginReady: InstalledYuyuPlugin = try installed().decode()
+    let pluginHeld: InstalledYuyuPlugin = try installed(extra: [
+      "id": "p_held",
+      "source": ["kind": "kettu", "id": "bbbbbbbbbb"],
+      "held": ["version": "2.0.0", "revision": "2.0.0", "script": false, "permissions": [], "foundAt": 1],
+    ]).decode()
+
+    let server: MarketServer = try j([
+      "id": "kettu:cccccccccc",
+      "name": "linear",
+      "title": "Linear MCP",
+      "source": "kettu",
+      "version": "1.0.0",
+      "spec": ["type": "http", "url": "https://mcp.linear.app/mcp"],
+      "agents": "all",
+      "on": true,
+    ]).decode()
+
+    let skill: MarketSkill = try j([
+      "id": "kettu:dddddddddd",
+      "name": "release-notes",
+      "description": "Write release notes",
+      "source": "kettu",
+      "origin": "kettu:dddddddddd",
+      "version": "1.0.0",
+      "agents": "all",
+      "on": true,
+    ]).decode()
+
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    let readyWorkflow: WorkflowEntry = try j([
+      "id": "wf-ready", "source": "community", "workflow": sampleWorkflow, "name": "Ship Ready",
+      "problems": [], "approval": "approved", "hash": "h1",
+      "origin": [
+        "kind": "community", "listingId": "eeeeeeeeee", "version": "1.0.0", "handle": "pub", "slug": "ship",
+      ],
+      "pins": [:], "enabled": true,
+    ]).decode()
+    let stagedWorkflow: WorkflowEntry = try j([
+      "id": "wf-staged", "source": "community", "workflow": sampleWorkflow, "name": "Ship Staged",
+      "problems": [], "approval": "approved", "hash": "h1",
+      "origin": [
+        "kind": "community", "listingId": "ffffffffff", "version": "1.0.0", "handle": "pub", "slug": "staged",
+      ],
+      "pins": [:], "enabled": true,
+      "pending": ["hash": "h2", "version": "1.1.0", "at": 100],
+    ]).decode()
+
+    let standings: [String: CommunityStanding] = [
+      "abcdefghij": .listed(current: "1.3.0", versions: ["1.2.0", "1.3.0"], unlisted: false),
+      "bbbbbbbbbb": .listed(current: "2.0.0", versions: ["1.2.0", "2.0.0"], unlisted: false),
+      "cccccccccc": .listed(current: "1.5.0", versions: ["1.0.0", "1.5.0"], unlisted: false),
+      "dddddddddd": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "eeeeeeeeee": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "ffffffffff": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+    ]
+
+    let selection = MarketPendingUpdates.selection(
+      plugins: [pluginReady, pluginHeld],
+      skills: [skill],
+      workflows: [readyWorkflow, stagedWorkflow],
+      standings: standings)
+    #expect(selection.pluginIds == [pluginReady.id])
+    #expect(selection.skillIds == [skill.id])
+    #expect(selection.workflowIds == [readyWorkflow.id])
+
+    let names = MarketPendingUpdates.names(
+      plugins: [pluginReady, pluginHeld],
+      skills: [skill],
+      servers: [server],
+      workflows: [readyWorkflow, stagedWorkflow],
+      standings: standings)
+    #expect(names == ["Release kit", "release-notes", "Ship Ready"])
+    #expect(!names.contains("Linear MCP"))
+    #expect(!names.contains("Ship Staged"))
+
+    #expect(!MarketPendingUpdates.workflowNeedsAttention(readyWorkflow))
+    #expect(MarketPendingUpdates.workflowNeedsAttention(stagedWorkflow))
+
+    let hostA = MarketPendingUpdates.Selection(pluginIds: ["p1"], themeIds: ["theme-1"])
+    let hostB = MarketPendingUpdates.Selection(skillIds: ["s1"], themeIds: ["theme-1"])
+    let hostC = MarketPendingUpdates.Selection(themeIds: ["theme-1"])
+    let plan = MarketPendingUpdates.planHosts([
+      (hostId: "host-a", selection: hostA),
+      (hostId: "host-b", selection: hostB),
+      (hostId: "host-c", selection: hostC),
+    ])
+    #expect(plan.count == 2)
+    #expect(plan[0].hostId == "host-a" && plan[0].includeThemes)
+    #expect(plan[1].hostId == "host-b" && !plan[1].includeThemes)
+  }
+
+  @Test func workflowUpdatesNeverSendApproveAndUnapprovedStaysNeedsConfirmation() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    func readSource(_ relative: String) throws -> String {
+      try String(contentsOf: iosRoot.appendingPathComponent(relative), encoding: .utf8)
+    }
+
+    let communityModel = try readSource("YuyuCode/Marketplace/MarketCommunityModel.swift")
+    #expect(communityModel.contains("let shouldApprove = approve && !update"))
+    #expect(communityModel.contains("host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)"))
+
+    for path in [
+      "YuyuCode/Marketplace/MarketplaceModel.swift",
+      "YuyuCode/Marketplace/MarketCommunity.swift",
+      "YuyuCode/Marketplace/MarketDiscover.swift",
+    ] {
+      let src = try readSource(path)
+      #expect(!src.contains("update: true, approve: true"), "Unexpected approve: true on update in \(path)")
+    }
+
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    let unapprovedUpdated: WorkflowEntry = try j([
+      "id": "wf-pending", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+      "problems": [], "approval": "pending", "hash": "hash-1.1.0",
+      "origin": [
+        "kind": "community", "listingId": "wf1", "version": "1.1.0", "handle": "pub", "slug": "ship",
+      ],
+      "pins": [:], "enabled": true,
+    ]).decode()
+    let outcome = MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: unapprovedUpdated)
+    #expect(outcome == .needsConfirmation)
+    #expect(MarketUpdateOutcome.updatedCount([outcome]) == 0)
+  }
+
+  @Test func decodesWorkflowPendingPresentAbsentAndMalformed() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func decodeEntry(pending: JSONValue?) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "ship", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+        "problems": [], "approval": "approved", "hash": "h1", "pins": [:], "enabled": true,
+      ]
+      if let pending { obj["pending"] = pending }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let present = try decodeEntry(pending: ["hash": "h2", "version": "1.2.0", "at": 200])
+    #expect(present.pending == WorkflowEntry.PendingVersion(hash: "h2", version: "1.2.0", at: 200))
+
+    let absent = try decodeEntry(pending: nil)
+    #expect(absent.pending == nil)
+
+    let explicitNull = try decodeEntry(pending: .null)
+    #expect(explicitNull.pending == nil)
+
+    let malformed: [JSONValue] = [
+      .string("h2"),
+      .int(1),
+      .object([:]),
+      .object(["hash": ""]),
+      .object(["hash": 123]),
+      .object(["hash": "h2", "version": 42]),
+      .object(["hash": "h2", "at": "not-a-number"]),
+    ]
+    for bad in malformed {
+      let decoded = try decodeEntry(pending: bad)
+      #expect(decoded.id == "ship")
+      #expect(decoded.pending == nil)
+    }
+  }
+
+  @Test func countsRemainingUpdatesAsFailedWhenStandingsDisappearMidBatch() throws {
+    let listed: [String: CommunityStanding] = [
+      "aaaaaaaaaa": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "bbbbbbbbbb": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "cccccccccc": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+    ]
+
+    // Three queued updates: first runs and succeeds, then standings clear (disconnect/account switch).
+    var standings: [String: CommunityStanding]? = listed
+    let items = [("aaaaaaaaaa", "1.0.0"), ("bbbbbbbbbb", "1.0.0"), ("cccccccccc", "1.0.0")]
+    var outcomes: [MarketUpdateOutcome] = []
+    for (listingId, version) in items {
+      switch MarketPendingUpdates.batchDecision(
+        standings: standings, listingId: listingId, installedVersion: version)
+      {
+      case .run:
+        outcomes.append(.updated)
+        standings = nil
+      case .skip:
+        break
+      case .fail:
+        outcomes.append(.failed)
+      }
+    }
+    let summary = MarketUpdateOutcome.batchSummary(outcomes)
+    #expect(summary == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 2))
+    #expect(summary?.ok == false)
+
+    // Pre-start disconnect: all 3 fail instead of producing an empty silent summary.
+    let preStartOutcomes: [MarketUpdateOutcome] = items.map { listingId, version in
+      MarketPendingUpdates.batchDecision(standings: nil, listingId: listingId, installedVersion: version) == .fail
+        ? .failed : .noUpdate
+    }
+    #expect(
+      MarketUpdateOutcome.batchSummary(preStartOutcomes)
+        == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 3))
+
+    // Readable standings with no newer version still skip cleanly without failing.
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.1.0")
+        == .skip)
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let modelSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketplaceModel.swift"), encoding: .utf8)
+    #expect(modelSrc.contains("MarketPendingUpdates.batchDecision("))
+    #expect(modelSrc.contains("case .fail:"))
+  }
+
+  @Test func stagedWorkflowVersionSuppressesSameVersionUpdateAndStillOffersNewerAcrossHosts() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func entry(version: String, pendingVersion: String?) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "wf-ship", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+        "problems": [], "approval": "approved", "hash": .string("h-\(version)"),
+        "origin": [
+          "kind": "community", "listingId": "eeeeeeeeee", "version": .string(version), "handle": "pub", "slug": "ship",
+        ],
+        "pins": [:], "enabled": true,
+      ]
+      if let pendingVersion {
+        obj["pending"] = ["hash": .string("h-\(pendingVersion)"), "version": .string(pendingVersion), "at": 200]
+      }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let hostAStaged2 = try entry(version: "1.0.0", pendingVersion: "2.0.0")
+    let hostBOn1 = try entry(version: "1.0.0", pendingVersion: nil)
+    let olderStaged = try entry(version: "2.0.0", pendingVersion: "1.5.0")
+
+    #expect(hostAStaged2.settledCommunityVersion == "2.0.0")
+    #expect(hostBOn1.settledCommunityVersion == "1.0.0")
+    #expect(olderStaged.settledCommunityVersion == "2.0.0")
+
+    let standing2 = CommunityStanding.listed(current: "2.0.0", versions: ["1.0.0", "2.0.0"], unlisted: false)
+    #expect(standing2.update(from: hostAStaged2.settledCommunityVersion) == nil)
+    #expect(standing2.update(from: hostBOn1.settledCommunityVersion) == "2.0.0")
+
+    // Two hosts: Host A already staged 2.0.0, Host B is still on 1.0.0 -> only Host B receives the update.
+    let hosts: [(id: String, workflow: WorkflowEntry)] = [("host-a", hostAStaged2), ("host-b", hostBOn1)]
+    let targets = hosts.filter { standing2.update(from: $0.workflow.settledCommunityVersion) != nil }.map(\.id)
+    #expect(targets == ["host-b"])
+
+    // When 2.1.0 is published later, even the host holding staged 2.0.0 is offered 2.1.0.
+    let standing21 = CommunityStanding.listed(
+      current: "2.1.0", versions: ["1.0.0", "2.0.0", "2.1.0"], unlisted: false)
+    #expect(standing21.update(from: hostAStaged2.settledCommunityVersion) == "2.1.0")
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let communityModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunityModel.swift"), encoding: .utf8)
+    #expect(communityModel.contains("listingWorkflow(listingId)?.settledCommunityVersion"))
+    let workflowPage = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/WorkflowPage.swift"), encoding: .utf8)
+    #expect(workflowPage.contains("settledCommunityVersion"))
+    let communityPage = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunity.swift"), encoding: .utf8)
+    #expect(communityPage.contains(#"model.communityUpdate(listing.id, kind: "workflow")"#))
+  }
+
+  @Test func batchDecisionFailsOnMissingOrUnknownStandingAndAccountSwitchStopsBatch() throws {
+    let listed: [String: CommunityStanding] = [
+      "aaaaaaaaaa": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "bbbbbbbbbb": .unknown("lookup failed"),
+      "cccccccccc": .takenDown,
+    ]
+
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: nil, listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: [:], listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "dddddddddd", installedVersion: "1.0.0")
+        == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "bbbbbbbbbb", installedVersion: "1.0.0")
+        == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .run)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.1.0")
+        == .skip)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "cccccccccc", installedVersion: "1.0.0")
+        == .skip)
+
+    // Account revision changes after item 1 even while fresh valid standings exist: stop and fail remaining 2.
+    let selection = MarketPendingUpdates.Selection(
+      pluginIds: ["p1"], workflowIds: ["wf1"], themeIds: ["theme1"])
+    let items = selection.orderedItems
+    let startRevision = 1
+    var currentRevision = 1
+    var outcomes: [MarketUpdateOutcome] = []
+    var executed: [MarketPendingUpdates.BatchItem] = []
+    for (index, item) in items.enumerated() {
+      if currentRevision != startRevision {
+        outcomes.append(contentsOf: repeatElement(.failed, count: items.count - index))
+        break
+      }
+      executed.append(item)
+      outcomes.append(.updated)
+      currentRevision += 1
+    }
+    #expect(executed == [.plugin("p1")])
+    #expect(
+      MarketUpdateOutcome.batchSummary(outcomes)
+        == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 2))
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let fleetSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketFleet.swift"), encoding: .utf8)
+    #expect(fleetSrc.contains("expectedAccountRevision:"))
+    let modelSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketplaceModel.swift"), encoding: .utf8)
+    #expect(modelSrc.contains("if accountRevision != startRevision"))
+    #expect(modelSrc.contains("repeatElement(.failed, count: items.count - index)"))
   }
 }
 

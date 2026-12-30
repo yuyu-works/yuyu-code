@@ -3,6 +3,8 @@
 // fragments, formats Codex file-citation directives, and strips legacy <kettu-bot-context>
 // preambles on user messages — always leaving code blocks, inline code, and ordinary text intact.
 
+import { ReplyCard } from './ReplyCard';
+
 const PUA_OPEN = '\uE200';
 const PUA_CLOSE = '\uE201';
 const PUA_SEP = '\uE202';
@@ -279,7 +281,7 @@ export function sanitizeSessionMarkdown(value: string): string {
  * cleans PUA citations/entities, strips HTML tags, and picks the first non-empty line.
  */
 export function summarizeSessionReply(value: string): string {
-  const cleaned = sanitizeSessionMarkdown(value).replace(/<[^>]*>/g, '');
+  const cleaned = sanitizeSessionMarkdown(ReplyCard.plain(value)).replace(/<[^>]*>/g, '');
   const lines = cleaned.replace(/\r\n?/g, '\n').split('\n');
   for (const line of lines) {
     const trimmed = line.trim();

@@ -1,11 +1,24 @@
 // Saving an artifact back to the Office file it was opened from: asked first unless the user said
 // not to for that file, or when the file changed outside Kettu, and kept in sync when asked.
 
-import type { ArtifactOfficeFile, OfficeLoss } from '@shared/artifact-office-file'
+import {
+  officeFileStamp,
+  type ArtifactOfficeFile,
+  type OfficeFileStamp,
+  type OfficeLoss,
+} from '@shared/artifact-office-file'
+import { isPortError } from '@shared/port-rpc'
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { askArtifactDialog } from '@renderer/stores/artifacts'
+
+export function conflictStamp(error: unknown): OfficeFileStamp | undefined {
+  const data = isPortError(error) ? error.data : undefined
+  return data && typeof data === 'object' && 'currentStamp' in data
+    ? officeFileStamp(data.currentStamp)
+    : undefined
+}
 
 /** Writes `version` over the file, or asks first; `sync` keeps writing later versions there. */
 export function saveBack(
@@ -13,16 +26,24 @@ export function saveBack(
   version: number,
   file: ArtifactOfficeFile,
   sync: boolean,
+  expectedHead = version,
 ): void {
+  const selection = { id, version, sync, expectedHead }
   if (file.ask) {
-    askArtifactDialog({ kind: 'saveBack', id, version, file, sync })
+    askArtifactDialog({ kind: 'saveBack', ...selection, file })
     return
   }
-  void host('artifacts.saveBack', { id, version, sync }).then(
+  void host('artifacts.saveBack', selection).then(
     ({ path }) => toast(i18n.t(`artifacts:saveBack.${sync ? 'syncing' : 'saved'}`, { path })),
     (error: unknown) =>
       errorCode(error) === 'conflict'
-        ? askArtifactDialog({ kind: 'saveBack', id, version, file, sync, changed: true })
+        ? askArtifactDialog({
+            kind: 'saveBack',
+            ...selection,
+            file,
+            changed: true,
+            currentStamp: conflictStamp(error),
+          })
         : toast(errorMessage(error), undefined, { tone: 'warning' }),
   )
 }

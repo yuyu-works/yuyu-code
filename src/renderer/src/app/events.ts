@@ -8,6 +8,7 @@ import type { Incoming } from '@renderer/features/files/upload'
 export type CaptureAnswer = { kind: 'attached' } | { kind: 'refused'; reason: string }
 
 export type AppEvent =
+  | { kind: 'open-notice-session'; sessionId: string; hostId?: string; sideSessionId?: string }
   | { kind: 'focus-composer'; sessionId?: string | null; paneId?: string | null }
   | { kind: 'focus-browser-address'; sessionId: string } // Mod+L typed in a session's browser page
   | { kind: 'ask-selection' } // Mod+L with text selected in the terminal
@@ -84,9 +85,9 @@ export type AppEvent =
   // A captured area of the screen: the composer in use passes `take` what it does with it.
   | { kind: 'attach-capture'; file: File; take: (decide: () => CaptureAnswer) => void }
   | { kind: 'open-add-menu' } // Mod+Shift+A: the composer's plus menu
-  | { kind: 'stash-prompt' } // Alt+Shift+S: stash focused draft or toggle its composer's stash tray
+  | { kind: 'stash-prompt' } // Alt+Shift+S: stash focused draft or toggle its composer's stash menu
   | {
-      kind: 'stash-tray'
+      kind: 'stash-menu'
       scopeKey: string
       paneId: string | null
       action: 'toggle' | 'open' | 'close'

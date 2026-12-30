@@ -6,6 +6,7 @@ import { canonicalJson } from '@shared/mcp-tool-schema'
 import type { PlanLimit } from '@shared/agent-host'
 import { isCommandDirectory, storedCommand } from '@shared/command-input'
 import type { MappedDriveRoot } from '@shared/mapped-drive'
+import type { SessionGoal } from '@shared/session-goal'
 import type { Platform } from '@shared/platform'
 import { startsWithPromptHeader, stripPromptHeaders } from '@shared/prompt-headers'
 import type { SwarmMemberInfo } from '@shared/swarm'
@@ -273,6 +274,12 @@ export type MapperEffect =
       mimeType: string
       data: string // base64
     }
+  // Native harness goal state observed via tool calls, ACP events, or durable wire logs.
+  | {
+      kind: 'goal'
+      goal: SessionGoal | null
+      source?: 'tool' | 'event' | 'wire'
+    }
 
 export interface MapperOutput {
   patches: Patch[]
@@ -282,6 +289,19 @@ export interface MapperOutput {
 /** The id of the mode select Kettu makes from an agent's legacy `modes`. */
 export const SYNTHETIC_MODE_ID = '__mode'
 
+// Some ACP bridges mirror thought levels in legacy modes. They grant no permissions.
+export function withoutDuplicateMode(config: ConfigOption[]): ConfigOption[] {
+  const mode = config.find((o) => o.id === SYNTHETIC_MODE_ID && o.category === 'mode')
+  if (!mode?.choices?.length) return config
+  const modes = new Set(mode.choices.map((choice) => choice.value))
+  const duplicate = config.some((option) => {
+    if (option.category !== 'thought_level' || !option.choices) return false
+    const levels = new Set(option.choices.map((choice) => choice.value))
+    return levels.size === modes.size && [...levels].every((value) => modes.has(value))
+  })
+  return duplicate ? config.filter((o) => o !== mode) : config
+}
+
 /** New options replace the old ones, keeping a legacy mode until the agent replaces it. */
 export function mergeConfig(
   previous: readonly ConfigOption[],
@@ -289,7 +309,7 @@ export function mergeConfig(
 ): ConfigOption[] {
   const synthetic = previous.find((option) => option.id === SYNTHETIC_MODE_ID)
   return synthetic && !next.some((option) => option.category === 'mode')
-    ? [synthetic, ...next]
+    ? withoutDuplicateMode([synthetic, ...next])
     : next
 }
 
@@ -359,6 +379,13 @@ export function withoutAhead(text: string): string {
 /** Whether a message holds only what Kettu told the agent, so it is none of the user's. */
 export function isAheadOnly(text: string): boolean {
   return text !== '' && withoutAhead(text) === ''
+}
+
+export function isOpenClawKey(title: string | null | undefined): boolean {
+  return (
+    typeof title === 'string' &&
+    /^(?:acp-bridge:|agent:[A-Za-z0-9][A-Za-z0-9_-]{0,63}:)\S+$/.test(title.trim())
+  )
 }
 
 const AHEAD_TAG =

@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { sessionKey } from '@shared/session-keys'
 import type {
   AgentId,
   BotWorkRequestEntry as BotWorkRequestEntryModel,
@@ -14,6 +15,7 @@ import { BotWorkRequestEntry } from '@renderer/features/session/entries/bot-work
 import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
@@ -33,7 +35,8 @@ const OPTIONS: PermissionOption[] = [
 function seedSession(
   agentId: AgentId,
   config: ConfigOption[],
-  origin: 'user' | 'task' = 'user',
+  origin: 'user' | 'task' | 'bot_main' = 'user',
+  entry?: BotWorkRequestEntryModel,
 ): void {
   useThreadsStore.setState({
     replicas: {
@@ -46,8 +49,8 @@ function seedSession(
         gap: null,
         plan: null,
         state: {
-          order: [],
-          byId: {},
+          order: entry ? [entry.id] : [],
+          byId: entry ? { [entry.id]: entry } : {},
           session: {
             id: SESSION,
             agentId,
@@ -231,6 +234,68 @@ describe('Session always-allow button names the target mode', () => {
     expect(sessionBtn.textContent).toContain('Always allow in this session')
     expect(sessionBtn.getAttribute('data-danger')).toBeNull()
   })
+
+  it.each(['snapshot', 'summary', 'worktree'])(
+    'shows the remote work computer and project from the %s and answers via the Bot chat',
+    async (source) => {
+      const entry: BotWorkRequestEntryModel = {
+        kind: 'bot_work_request',
+        id: 'remote-work',
+        workSessionId: 'waiting',
+        workSessionTitle: 'Test build',
+        workHostId: 'studio',
+        workHostName: 'Studio',
+        workAgentId: 'claude-code',
+        ...(source !== 'summary' ? { workProjectPath: '/server/app' } : {}),
+        toolTitle: 'pnpm test',
+        toolKind: 'execute',
+        rawInput: 'pnpm test',
+        locations: [],
+        permission: { requestId: 'remote-ask', options: OPTIONS, risk: 'safe' },
+        permissionResult: null,
+        after: null,
+      }
+      seedSession('codex', [], 'bot_main', entry)
+      if (source !== 'snapshot') {
+        const sessions = useSessionsStore.getState()
+        const id = sessionKey('studio', entry.workSessionId)
+        sessions.upsert({
+          ...sessions.byId.waiting!,
+          id,
+          projectPath: '/server/app',
+          ...(source === 'worktree'
+            ? {
+                worktree: {
+                  path: '/task',
+                  cwd: '/task/sub',
+                  branch: 'review',
+                  base: 'main',
+                  baseOid: 'a',
+                  state: 'ready' as const,
+                },
+              }
+            : {}),
+        })
+        onTestFinished(() => sessions.remove(id))
+      }
+      const { container } = render(
+        <TooltipProvider>
+          <BotWorkRequestEntry sessionId={SESSION} entryId={entry.id} />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(container.textContent).toContain('Studio')
+      expect(container.textContent).toContain(source === 'worktree' ? '/task/sub' : '/server/app')
+      expect(container.textContent).not.toContain('/Users/me/code/app')
+      expect(queryProtectedEntryControl(entry.id, '.ks-permission__always')).not.toBeNull()
+      fireEvent.click(queryProtectedEntryControl(entry.id, '.ui-prc__btn--primary')!)
+      await settle()
+      expect(calls).toContainEqual({
+        method: 'permissions.respond',
+        params: { sessionId: SESSION, requestId: 'remote-ask', optionId: 'once' },
+      })
+    },
+  )
 
   it('uses work session config or host description on BotWorkRequestEntry session-allow button', async () => {
     const workEntry: BotWorkRequestEntryModel = {

@@ -3,11 +3,14 @@ import type { Routine } from '@yuyu/kit';
 import { optionValue } from '../../components/RoutineForm';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import type { AppStore } from '../../state/AppStore';
-import { hasRoutineFullAccess, supportsRoutineFullAccess } from '../../state/RoutineProtocol';
+import {
+  hasRoutineFullAccess, hasStandaloneRoutineFullAccess, standaloneRoutinePermissionMode, supportsRoutineFullAccess,
+} from '../../state/RoutineProtocol';
 import type { ThemePalette } from '../../theme/Palette';
 import { formatTimeLimitMinutes, routineCopy } from '../../theme/RoutineStrings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../YuyuRoutineText';
 import { routineAgentLabel, routineLargeText, RoutineCardAvatar, RoutineCardSwitch } from './YuyuRoutineCardParts';
 import { levelTitle } from './YuyuRoutineLevelSheet';
 import { scheduleLine } from './YuyuRoutineTimeSheet';
@@ -127,6 +130,9 @@ export struct YuyuRoutineSettings {
     if (key === 'project') return projectTitle(r, this.store) || routineCopy(this.lang).fieldNoProject;
     if (key === 'computer') return this.hostName;
     if (this.botScope()) return this.lang === 'zh-CN' ? this.bot() + ' 能做的事' : this.bot() + ' permissions';
+    const preset = standaloneRoutinePermissionMode(r);
+    const presetLabel = routinePermissionModeLabel(preset, this.lang);
+    if (presetLabel !== undefined) return presetLabel;
     return levelTitle(r.unknownScope ? '' : hasRoutineFullAccess(r) ? 'full' : r.scope.level, this.lang);
   }
 
@@ -221,7 +227,14 @@ export struct YuyuRoutineSettings {
         .enabled(this.online && !this.busy).accessibilityGroup(true)
         .bindMenu(this.Limits(), { placement: Placement.BottomRight, enableArrow: false });
       }.width('100%').backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.lineSubtle }).borderRadius(22);
-      Text(this.words().limits).fontSize(this.font(13)).fontColor(this.palette.ink3).margin({ left: 8, right: 8, top: 8 });
+      if (hasStandaloneRoutineFullAccess(this.rt)) {
+        Text(yuyuRoutineText(this.lang).fullAccessWarning).fontSize(this.font(13))
+          .fontColor(this.palette.dangerStrong).margin({ left: 8, right: 8, top: 8 });
+        Text(routineCopy(this.lang).sectionLimits).fontSize(this.font(13))
+          .fontColor(this.palette.ink3).margin({ left: 8, right: 8, top: 4 });
+      } else {
+        Text(this.words().limits).fontSize(this.font(13)).fontColor(this.palette.ink3).margin({ left: 8, right: 8, top: 8 });
+      }
       Text(routineCopy(this.lang).sectionPrompt).fontSize(this.font(15)).fontWeight(600).fontColor(this.palette.ink2)
         .margin({ top: 20, bottom: 8, left: 8 });
       Row({ space: 10 }) {

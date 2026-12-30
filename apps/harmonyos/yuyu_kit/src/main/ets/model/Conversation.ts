@@ -3,6 +3,7 @@ import { botOpeningPrompt } from './BotPrompt';
 import type { AttachmentRecord, FileChange, PlanStep, SessionOrigin, ThreadEntry, ToolKind } from './DomainModels';
 import { parseMarkdown, splitReply } from './Markdown';
 import type { MarkdownBlock } from './Markdown';
+import { ReplyCard } from './ReplyCard';
 import { kettuEventOf, stepCheckDataOf } from './OpenRequests';
 import { stripBotContextPreamble } from './SessionSanitizer';
 import {
@@ -95,11 +96,13 @@ function withoutHandOuts(entries: ThreadEntry[]): ThreadEntry[] {
 
 interface ReplyPart {
   text: string;
+  streaming: boolean;
   markdown: MarkdownBlock[];
 }
 
 interface ParsedReply {
   text: string;
+  streaming: boolean;
   parts: ReplyPart[];
 }
 
@@ -236,12 +239,13 @@ export class ConversationRows {
       const id = entry.renderId ?? entry.id;
       if (entry.kind === 'assistant' && entry.text) {
         lastReplyEntryId = entry.id;
-        if (entry.text.trim().length > 0) {
-          replyPartsForCopy.push(entry.text.trim());
+        const plainReply = ReplyCard.plain(entry.text).trim();
+        if (plainReply.length > 0) {
+          replyPartsForCopy.push(plainReply);
         }
         const cached = this.replies.get(id);
         let reply: ParsedReply;
-        if (cached?.text === entry.text && entry.streaming !== true) {
+        if (cached?.text === entry.text && cached.streaming === false && entry.streaming !== true) {
           reply = cached;
         } else {
           const chunks = splitReply(entry.text);
@@ -251,7 +255,7 @@ export class ConversationRows {
             const chunk = chunks[index];
             const isLastStreaming = entry.streaming === true && index === chunks.length - 1;
             const prevPart = cached?.parts[index];
-            const markdown = (!isLastStreaming && prevPart?.text === chunk)
+            const markdown = (!isLastStreaming && prevPart?.text === chunk && prevPart.streaming === false)
               ? prevPart.markdown
               : parseMarkdown(chunk, { streaming: isLastStreaming, formulasBefore: formulaCount });
             for (let b = 0; b < markdown.length; b++) {
@@ -259,9 +263,9 @@ export class ConversationRows {
                 formulaCount = Math.max(formulaCount, markdown[b].equationNumber ?? 0);
               }
             }
-            parts.push({ text: chunk, markdown });
+            parts.push({ text: chunk, streaming: isLastStreaming, markdown });
           }
-          reply = { text: entry.text, parts };
+          reply = { text: entry.text, streaming: entry.streaming === true, parts };
         }
         replies.set(id, reply);
         for (let index = 0; index < reply.parts.length; index++) {
@@ -289,7 +293,10 @@ export class ConversationRows {
             prior.botPromptText === botPromptText;
           markdown = sameOpening
             ? prior.markdown
-            : parseMarkdown(opening !== null ? opening.text : stripBotContextPreamble(entry.text ?? ''));
+            : parseMarkdown(opening !== null ? opening.text : stripBotContextPreamble(entry.text ?? ''), {
+              // The user may be asking about the UI example itself. Keep gallery navigation.
+              allowReplyCards: entry.kind === 'user' ? 'gallery' : true,
+            });
         }
         rows.push({ id, work: false, entries: [entry], markdown, botPromptTitle, botPromptText });
       }

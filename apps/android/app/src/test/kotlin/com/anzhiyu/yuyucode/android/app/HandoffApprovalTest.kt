@@ -3,6 +3,8 @@ package com.anzhiyu.yuyucode.android.app
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import java.io.File
@@ -62,7 +64,7 @@ class HandoffApprovalTest {
             val shown = if (full) """["handoff","handoffFullText"]""" else """["handoff"]"""
             assertEquals(
                 YuyuJson.parseToJsonElement(
-                    """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"selected_projects","projectPaths":[],"level":"read","shown":$shown}""",
+                    """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"all_projects","level":"read","shown":$shown}""",
                 ),
                 channel.lastRequest!!.params,
             )
@@ -72,6 +74,62 @@ class HandoffApprovalTest {
                 channel.lastRequest!!.params,
             )
         }
+    }
+
+    @Test
+    fun `ordinary target access cards with all_projects never attest handoffFullText`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val client = HostClient(channel)
+        val wholeComputer = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(
+                id = "e-all",
+                botId = "b1",
+                hostName = "Studio",
+                level = BotGrantLevel.READ,
+            ),
+        )
+        val allowAllPayload = mapOf(
+            "projectMode" to BotHostProjectMode.ALL_PROJECTS,
+            "level" to BotGrantLevel.READ,
+        )
+        requireNotNull(answerCall("s", wholeComputer, "allow_once", allowAllPayload))(client)
+        assertEquals(
+            YuyuJson.parseToJsonElement(
+                """{"sessionId":"s","entryId":"e-all","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff"]}""",
+            ),
+            channel.lastRequest!!.params,
+        )
+        val handoffPayload = requireNotNull(card("a".repeat(501)).afterHandoffDraw())
+        assertNull(answerCall("s", wholeComputer, "allow_once", handoffPayload))
+
+        val singleProject = ThreadRequest.BotTargetAccess(
+            BotTargetAccessEntry(
+                id = "e-one",
+                botId = "b1",
+                hostName = "Studio",
+                requestedProjectPath = "/repo",
+                level = BotGrantLevel.READ,
+            ),
+        )
+        assertNull(answerCall("s", singleProject, "allow_once", allowAllPayload))
+        requireNotNull(
+            answerCall(
+                "s",
+                singleProject,
+                "allow_once",
+                mapOf(
+                    "projectMode" to BotHostProjectMode.SELECTED_PROJECTS,
+                    "projectPaths" to listOf("/repo"),
+                    "level" to BotGrantLevel.READ,
+                ),
+            ),
+        )(client)
+        assertEquals(
+            YuyuJson.parseToJsonElement(
+                """{"sessionId":"s","entryId":"e-one","decision":"allow_once","projectMode":"selected_projects","projectPaths":["/repo"],"level":"read","shown":["handoff"]}""",
+            ),
+            channel.lastRequest!!.params,
+        )
     }
 
     @Test

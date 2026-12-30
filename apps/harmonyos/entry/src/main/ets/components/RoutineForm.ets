@@ -35,7 +35,7 @@ import {
   routineScopeDetail,
   routineScopeTitle,
 } from '../theme/RoutineStrings';
-import { yuyuRoutineText } from '../yuyu/YuyuRoutineText';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../yuyu/YuyuRoutineText';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
 import { ModelNameLine } from './ComposerParts';
@@ -628,16 +628,21 @@ export struct RoutineScopeRows {
   @Prop scope: PermissionScope;
   @Prop showFullAccess: boolean = false;
   @Prop fullAccess: boolean = false;
+  @Prop permissionMode: string = '';
   onRequestFullAccess?: () => void;
   @Prop disabled: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
-  onChange?: (next: PermissionScope, revoke?: boolean) => void;
+  onChange?: (next: PermissionScope, revoke?: boolean, clearPreset?: boolean) => void;
+
+  private preset(): string {
+    return this.permissionMode.trim();
+  }
 
   private pickLevel(level: PermissionScopeLevel): void {
     if (this.disabled) return;
     if (this.onChange !== undefined) {
-      this.onChange({ level, web: this.scope.web }, this.showFullAccess);
+      this.onChange({ level, web: this.scope.web }, this.showFullAccess, this.preset().length > 0);
     }
   }
 
@@ -670,7 +675,7 @@ export struct RoutineScopeRows {
               .alignItems(HorizontalAlign.Start)
               .layoutWeight(1);
 
-              if (this.scope.level === lvl && !this.fullAccess) {
+              if (this.scope.level === lvl && !this.fullAccess && this.preset().length === 0) {
                 YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
               }
             }
@@ -715,6 +720,29 @@ export struct RoutineScopeRows {
             this.onRequestFullAccess();
           }
         });
+      }
+
+      if (this.preset().length > 0) {
+        Divider().color(this.palette.lineSubtle).margin({ left: 14 });
+        Row({ space: 10 }) {
+          Column({ space: 2 }) {
+            Text(routinePermissionModeLabel(this.preset(), this.lang) ?? this.preset())
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.ink);
+            if (this.preset() === 'full-access') {
+              Text(yuyuRoutineText(this.lang).fullAccessWarning)
+                .fontSize(12)
+                .fontColor(this.palette.dangerStrong);
+            }
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1);
+          YuyuIcon({ icon: 'check', iconSize: 16, tint: this.palette.control });
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+        .alignItems(VerticalAlign.Center);
       }
 
       Divider().color(this.palette.lineSubtle).margin({ left: 14 });

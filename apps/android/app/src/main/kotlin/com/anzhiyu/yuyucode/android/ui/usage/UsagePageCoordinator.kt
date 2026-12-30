@@ -249,9 +249,18 @@ internal class UsageSessionCacheStore(
             .minOrNull()
     }
 
-    fun matchingPage(hostId: String, query: UsageLoadKey): SavedHostUsage? = synchronized(lock) {
-        byHostScopeRange[UsageCacheKey(hostId, query.scope, query.range)]
-            ?.takeIf { it.page.todayMs == query.todayMs }
+    fun matchingPage(
+        hostId: String,
+        query: UsageLoadKey,
+        offlineCalendar: UsageCalendar? = null,
+    ): SavedHostUsage? = synchronized(lock) {
+        byHostScopeRange[UsageCacheKey(hostId, query.scope, query.range)]?.takeIf { saved ->
+            // Fixed dates keep their own model and project breakdowns across midnight.
+            if (offlineCalendar != null && query.range is UsageRange.Custom) {
+                saved.page.calendar.zoneId == offlineCalendar.zoneId &&
+                    saved.page.range == offlineCalendar.range(query.range, query.todayMs, null)
+            } else saved.page.todayMs == query.todayMs
+        }
     }
 
     /**
@@ -426,11 +435,13 @@ internal class UsagePageCoordinator(
         generation++
         val next = Batch(key, online, key.range.takeIf { fallback }, agent)
         batch = next
+        val offlineCalendar = calendar.takeIf { online.isEmpty() && key.range is UsageRange.Custom }
         for (host in hosts) {
             val id = host.id
-            val exact = cache.matchingPage(id, key)
+            val exact = cache.matchingPage(id, key, offlineCalendar)
             val page = exact?.page ?: if (!host.isOnline) {
                 cache.offlinePageForMixedHost(id, key.range, usageScope, if (fallback) anchor ?: todayMs else todayMs)
+                    ?.takeIf { offlineCalendar == null || it.calendar.zoneId == offlineCalendar.zoneId }
             } else null
             if (page != null) {
                 next.pages[id] = page

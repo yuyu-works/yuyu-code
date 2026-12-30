@@ -1,8 +1,9 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { HOST_METHODS } from '@shared/agent-host'
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { HOST_METHODS, type AgentStatus } from '@shared/agent-host'
+import { createHash } from 'node:crypto'
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MarketServer } from '@shared/marketplace'
@@ -18,7 +19,9 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
+import { MarketKeyVersions } from './market-key-version'
 import { answerSettingsCall } from './settings-call'
+import { AgentFolders } from './agent-folders'
 import { SettingsStore } from './settings'
 import { Sharing, type SharingDeps } from './sharing'
 import type { ComputerUseStatus } from '@shared/computer-use'
@@ -42,7 +45,10 @@ vi.mock('@shared/yuyu/features', async (original) => ({
 }))
 
 /** The key store of a host whose test changes other settings. */
-const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
+const marketKeys = {
+  versions: new MarketKeyVersions(),
+  editedBy: <T>(_from: string, edit: () => T): T => edit(),
+}
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -108,6 +114,23 @@ describe('host-admin-cloud', () => {
     })
     return { admin, events }
   }
+
+  it('forwards side chat navigation without a parent approval action', async () => {
+    const { admin, events } = createAdmin(await SettingsStore.load(dir))
+    const attention = {
+      kind: 'permission',
+      sessionId: 'parent',
+      sideSessionId: 'side',
+      title: 'Review',
+      body: 'Run tests',
+    } as const
+    admin.attention({
+      type: 'host:attention',
+      ...attention,
+      allowOnce: { requestId: 'req', optionId: 'once' },
+    })
+    expect(events).toEqual([{ event: { type: 'attention', attention }, deviceId: null }])
+  })
 
   it('forwards both attention templates without exposing internal fields', async () => {
     const { admin, events } = createAdmin(await SettingsStore.load(dir))
@@ -532,6 +555,8 @@ describe('host-admin-remote', () => {
     settings: SettingsStore,
     remoteOverrides: Partial<AdminRemote> = {},
     options: {
+      agentFolders?: AgentFolders
+      agentStatuses?: () => Promise<AgentStatus[]>
       remotePair?: boolean
       allowWebRemoteAdmin?: boolean
       updates?: AdminUpdates | null
@@ -662,7 +687,8 @@ describe('host-admin-remote', () => {
     }
     const admin = new HostAdmin({
       settings,
-      agentFolders: {} as never,
+      agentFolders: options.agentFolders ?? ({} as never),
+      agentStatuses: options.agentStatuses,
       platform: options.platform ?? 'darwin',
       remote,
       remoteStatus: () => status,
@@ -687,6 +713,71 @@ describe('host-admin-remote', () => {
     })
     return { admin, remote, events, status }
   }
+
+  it('gives a phone a fresh agent after it removes one and keeps the folder', async () => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const { admin } = createAdmin(settings, {}, { agentFolders })
+    const add = (name: string) =>
+      admin.answer(CALLER_ID, 'settings.addAgent', { harnessId: 'codex', name, folder: null })
+    expect(await add('公司')).toHaveProperty('result')
+    const old = settings.get().addedAgents[0]!
+    await writeFile(join(old.configDir, 'marker.txt'), 'keep')
+    expect(
+      await admin.answer(CALLER_ID, 'settings.removeAgent', { agentId: old.id, trash: false }),
+    ).toEqual({ result: null })
+    const reply = await add('个人')
+    await settings.flush()
+    const next = settings.get().addedAgents[0]!
+    expect(reply).toEqual({ result: next.id })
+    expect(next.id).not.toBe(old.id)
+    expect(next.configDir).not.toBe(old.configDir)
+    expect(await readdir(next.configDir)).toEqual([])
+  })
+
+  it.each(['hex', 'base64'] as const)('checks a legacy login (%s)', async (encoding) => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const account = { kind: 'account', label: 'Plan', email: 'new@example.invalid' } as const
+    const current = { id: agentId, registered: true, account } as AgentStatus
+    const agentStatuses = async (): Promise<AgentStatus[]> => [current]
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    const remove = (login: string) => {
+      const hash = createHash('sha256').update(`${agentId}\n${login}`).digest(encoding)
+      return admin.answer(CALLER_ID, 'settings.removeAgent', {
+        agentId,
+        trash: false,
+        expectedLoginId: `legacy:${hash}`,
+      })
+    }
+    current.account = { ...account, email: null }
+    expect(await remove('name:Plan')).toHaveProperty('error.code', 'invalid_params')
+    current.account = account
+    expect(await remove('email:old@example.invalid')).toHaveProperty('error.code', 'invalid_params')
+    expect(await remove(`email:${account.email}`)).toEqual({ result: null })
+    await settings.flush()
+  })
+
+  it('refuses to remove a registration whose login changed after confirmation', async () => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const agentId = await agentFolders.add('codex', 'Work', null)
+    const current = { id: agentId, registered: true, account: { id: 'new' } } as AgentStatus
+    const agentStatuses = async (): Promise<AgentStatus[]> => [current]
+    const { admin } = createAdmin(settings, {}, { agentFolders, agentStatuses })
+    const remove = (expectedLoginId: string) =>
+      admin.answer(CALLER_ID, 'settings.removeAgent', { agentId, trash: false, expectedLoginId })
+
+    expect(await remove('old')).toMatchObject({ error: { code: 'invalid_params' } })
+    current.signInWaits = true
+    expect(await remove('new')).toMatchObject({ error: { code: 'invalid_params' } })
+    delete current.signInWaits
+    expect(settings.get().addedAgents).toMatchObject([{ id: agentId }])
+    expect(await remove('new')).toEqual({ result: null })
+    expect(settings.get().addedAgents).toEqual([])
+    await settings.flush()
+  })
 
   it('tells devices what a turn that ended leaves running and changed (#10657)', async () => {
     const { admin, events } = createAdmin(await SettingsStore.load(dir))
@@ -2599,6 +2690,9 @@ describe('host-admin-remote', () => {
         result: {},
       })
       expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const expectedTargetVersion = 'a'.repeat(64)
+      await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch, expectedTargetVersion })
+      expect(set).toHaveBeenLastCalledWith(patch, CALLER_ID, expectedTargetVersion)
       const name = 'Workshop'
       await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
       expect(settings.get().remote.name).toBe(name)
@@ -2642,7 +2736,11 @@ describe('host-admin-remote', () => {
       const own = kept().keyTargets
       expect([own, held()]).toEqual([{ '--notes-key': [first] }, ['--notes-key']])
 
-      const [shown] = await ask('settings.get')
+      const answer = await admin.answer(CALLER_ID, 'settings.get', undefined)
+      const part = (answer as { result: HostSettingsPart }).result
+      expect(part.mcpKeyTargetVersions?.[kept().id]).toMatch(/^[a-f0-9]{64}$/)
+      expect(part.mcpServerRevisions?.[kept().id]).toBe(marketKeys.versions.revision(kept()))
+      const [shown] = part.marketplace.mcp
       expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
       expect(JSON.stringify(events)).toContain(JSON.stringify(shown))
       expect(JSON.stringify(events)).not.toContain(JSON.stringify(first).slice(1, -1))

@@ -264,9 +264,19 @@ struct BotChatView: View {
             }
             .onScrollGeometryChange(for: Bool.self) { scroll in
               // A thread that fits stays at its top, however far a finger pulls it.
-              let insets = scroll.contentInsets.top + scroll.contentInsets.bottom
-              let room = scroll.contentSize.height + insets - scroll.containerSize.height
-              return min(scroll.contentOffset.y + scroll.contentInsets.top, room) < 24
+              let topInset = scroll.contentInsets.top
+              let bottomInset = scroll.contentInsets.bottom
+              let contentHeight = scroll.contentSize.height
+              let containerHeight = scroll.containerSize.height
+              let offsetY = scroll.contentOffset.y
+              guard topInset.isFinite, bottomInset.isFinite, contentHeight.isFinite, containerHeight.isFinite,
+                offsetY.isFinite
+              else {
+                return false
+              }
+              let insets = topInset + bottomInset
+              let room = contentHeight + insets - containerHeight
+              return min(offsetY + topInset, room) < 24
             } action: { _, atTop in
               header.setAtTop(atTop)
             }
@@ -290,6 +300,13 @@ struct BotChatView: View {
               .padding(.horizontal, 14)
               .padding(.vertical, 8)
               .background(Palette.app)
+            }
+          }
+          .onGeometryChange(for: CGFloat.self) {
+            GeometrySafety.nonNegativeFinite($0.size.height)
+          } action: { height in
+            if abs(height - header.insetHeight) > 0.5 || (height == 0 && header.insetHeight != 0) {
+              header.insetHeight = height
             }
           }
         }
@@ -1446,6 +1463,7 @@ struct BotChatView: View {
             .drawer(isPresented: $choosingFirstModel) {
               AgentPanel(
                 host: host, agentId: agentId, options: options,
+                loading: host.readingLists && !host.known.contains(.agentOptions),
                 set: { setFirstModelOption($0, value: $1, for: bot) },
                 choose: { picked, values, _ in
                   switchFirstAgent(picked, for: bot)
@@ -1488,15 +1506,20 @@ struct BotChatView: View {
     .typing(connected ? $firstFocused : nil)
   }
 
+  private var hostVersion: String? {
+    host.admin.details?.version ?? host.info.version
+  }
+
   private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {
     guard let mode = firstOptions(for: bot).first(where: { $0.category == .mode }) else { return [] }
     let ceiling = header.chatCeiling
     let agentId = firstAgentId(for: bot)
+    let version = hostVersion
     let capped = header.isOutsideGroup && ceiling != .full
     return ModeMenu.items(
       mode, agentId: agentId,
       isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
+        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: version) },
       limits: capped
         ? (String(localized: "Settings › Triggers"), header.onOpenEntries)
         : (String(localized: "Settings › Access"), header.onOpenProjects)
@@ -1530,20 +1553,18 @@ struct BotChatView: View {
       }
     }
     if let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
-      let choices = modeOption.choices ?? []
-      let ceiling = bot.chatCeiling(for: chat)
-      let pickedMode: String? = {
-        if let m = active.mode, !m.isEmpty,
-          choices.contains(where: { $0.value == m }),
-          BotPermissionMode.isAllowed(agentId: active.agentId, mode: m, ceiling: ceiling)
-        {
-          return m
-        }
-        return BotPermissionMode.defaultMode(
-          choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: active.agentId)
-      }()
-      if let pickedMode {
-        picks[modeOption.id] = .string(pickedMode)
+      let resolvedMode = BotPermissionMode.resolveEmptyMode(
+        agentId: active.agentId,
+        bot: bot,
+        chat: chat,
+        choices: modeOption.choices ?? [],
+        explicitMode: active.mode,
+        agentStartMode: entry.startMode,
+        fallbackValue: modeOption.stringValue,
+        hostVersion: hostVersion
+      )
+      if let resolvedMode {
+        picks[modeOption.id] = .string(resolvedMode)
       }
     }
     return entry.startConfig(picks: picks).filter { option in
@@ -1561,7 +1582,7 @@ struct BotChatView: View {
     switch option.category {
     case .mode:
       let ceiling = bot.chatCeiling(for: chat)
-      guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling) else {
+      guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling, hostVersion: hostVersion) else {
         return
       }
       pendingModel = PendingBotModel(

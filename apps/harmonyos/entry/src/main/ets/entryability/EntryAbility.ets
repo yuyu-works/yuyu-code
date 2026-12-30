@@ -647,6 +647,16 @@ export default class EntryAbility extends UIAbility {
       extraParams['formId'] || extraParams['cardId'] || extraParams['ohos.extra.param.key.form_identity'])) {
       parsed = sessionCardFeed.link(extraParams);
     }
+    // Older buttons and waiting notifications carry navigation fields only. In particular
+    // their public action names cannot authorize an answer.
+    if (shortcut === undefined && (parsed === null || parsed.kind === 'session') &&
+      (extraParams['kettuRequestId'] || extraParams['kettuNotifAction'] || extraParams['kettuEntryId']) &&
+      extraParams['kettuSessionId'] && extraParams['kettuNotifAction'] !== 'mute') {
+      parsed = {
+        kind: 'overview', inbox: true, hostId: extraParams['kettuHostId'] || parsed?.hostId,
+        itemId: extraParams['kettuRequestId'] || extraParams['kettuEntryId'] || extraParams['kettuSessionId'],
+      };
+    }
     if (parsed === null) {
       const legacySession = (extraParams['kettuSessionId'] ?? '').trim();
       if (legacySession.length > 0) {
@@ -665,10 +675,8 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     if (parsed.kind === 'notification_action') {
-      const rawSessionId = (parsed.sessionId ?? '').trim();
-      parsed = rawSessionId.length > 0
-        ? { kind: 'session', hostId: parsed.hostId, sessionId: rawSessionId, entryId: parsed.entryId }
-        : { kind: 'overview' };
+      parsed = { kind: 'overview', inbox: true, hostId: parsed.hostId,
+        itemId: parsed.requestId || parsed.entryId || parsed.sessionId };
     }
     this.deepLinkSeq += 1;
     const envelope: PendingDeepLinkEnvelope = {

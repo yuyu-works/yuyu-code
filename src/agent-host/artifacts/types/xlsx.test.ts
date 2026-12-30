@@ -420,6 +420,86 @@ describe('what xlsxWorkbook says it left out', () => {
     expect((await xlsxWorkbook(written)).lost).toEqual([])
   })
 
+  it('preserves native Excel error values distinct from same-text strings across round-trip', async () => {
+    const errors = ['#N/A', '#DIV/0!', '#REF!', '#VALUE!', '#NAME?', '#NUM!', '#NULL!'] as const
+    const source = new ExcelJS.Workbook()
+    const sheet = source.addWorksheet('Data')
+    errors.forEach((code, index) => {
+      sheet.getCell(`A${index + 1}`).value = { error: code }
+    })
+    // Same display text as A1, but stored as a plain string cell.
+    sheet.getCell('A8').value = '#N/A'
+    sheet.getCell('B1').value = { formula: 'ISERROR(A1)', result: true }
+    sheet.getCell('B2').value = { formula: '1/0', result: { error: '#DIV/0!' } }
+    sheet.getCell('B3').value = { formula: '"#DIV/0!"', result: '#DIV/0!' }
+
+    const initialBytes = new Uint8Array(await source.xlsx.writeBuffer())
+    const imported = await xlsxWorkbook(initialBytes)
+    expect(imported.lost).toEqual([])
+    // Upstream workbooks may already carry the native flag. Older viewers reject
+    // the whole file if even one cell has a key outside v, f, s and text.
+    const upstream = parseWorkbook(JSON.stringify(imported.book))
+    if ('problems' in upstream) throw new Error(upstream.problems.join('\n'))
+    const text = workbookText(upstream.book)
+    const stored: Workbook = JSON.parse(text)
+    for (const cell of Object.values(stored.sheets[0]!.cells)) {
+      if (cell && typeof cell === 'object') {
+        const unknown = Object.keys(cell).filter((key) => !['v', 'f', 's', 'text'].includes(key))
+        expect(unknown).toEqual([])
+      }
+    }
+    expect(stored.sheets[0]!.cells.A1).toMatchObject({ v: '#N/A' })
+    expect(stored.sheets[0]!.cells.B2).toMatchObject({ v: '#DIV/0!', f: '=1/0' })
+    const reopened = parseWorkbook(text)
+    if ('problems' in reopened) throw new Error(reopened.problems.join('\n'))
+    expect(reopened.book).toEqual(imported.book)
+    expect(upstream.book).toEqual(imported.book)
+    expect(imported.book.sheets[0]!.cells.A1).toEqual({ v: '#N/A', error: true })
+    expect(imported.book.sheets[0]!.cells.A8).toBe('#N/A')
+    expect(imported.book.sheets[0]!.cells.B2).toEqual({
+      v: '#DIV/0!',
+      f: '=1/0',
+      error: true,
+    })
+    expect(imported.book.sheets[0]!.cells.B3).toEqual({
+      v: '#DIV/0!',
+      f: '="#DIV/0!"',
+    })
+
+    // Edit an unrelated cell and export back to .xlsx.
+    const edited = reopened.book
+    edited.sheets[0]!.cells.C1 = 'note'
+    const written = await workbookXlsx('Test', edited)
+
+    const reloaded = new ExcelJS.Workbook()
+    await reloaded.xlsx.load(written as unknown as ArrayBuffer)
+    const outSheet = reloaded.worksheets[0]!
+    errors.forEach((code, index) => {
+      const cell = outSheet.getCell(`A${index + 1}`)
+      expect(cell.type).toBe(ExcelJS.ValueType.Error)
+      expect(cell.value).toEqual({ error: code })
+    })
+    expect(outSheet.getCell('A8').type).toBe(ExcelJS.ValueType.String)
+    expect(outSheet.getCell('A8').value).toBe('#N/A')
+    expect(outSheet.getCell('B1').formula).toBe('ISERROR(A1)')
+    expect(outSheet.getCell('B1').result).toBe(true)
+    expect(outSheet.getCell('B2').formula).toBe('1/0')
+    expect(outSheet.getCell('B2').result).toEqual({ error: '#DIV/0!' })
+    expect(outSheet.getCell('B3').formula).toBe('"#DIV/0!"')
+    expect(outSheet.getCell('B3').result).toBe('#DIV/0!')
+    expect(outSheet.getCell('C1').value).toBe('note')
+
+    const xml = await (
+      await JSZip.loadAsync(written)
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(xml).toContain('<c r="A1" t="e"><v>#N/A</v></c>')
+    expect(xml).toMatch(/<c r="A8" t="s">/)
+    expect(xml).toContain('<c r="B2" t="e"><f>1/0</f><v>#DIV/0!</v></c>')
+    expect(xml).toContain('<c r="B3" t="str"><f>&quot;#DIV/0!&quot;</f><v>#DIV/0!</v></c>')
+  })
+
   it.each([255, 256])(
     'keeps both matching rows in CSV and XLSX with a %i-character filter value',
     async (length) => {
@@ -457,6 +537,11 @@ describe('what xlsxWorkbook says it left out', () => {
       const written = await workbookXlsx('Test', saved.book)
       const zip = await JSZip.loadAsync(written)
       const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+      if (length === 255) {
+        expect(xml).toContain(
+          `<autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${value}"/></filters></filterColumn></autoFilter>`,
+        )
+      }
       expect(xml).not.toMatch(/<row r="[23]"[^>]*hidden="1"/)
       expect(xml).toMatch(/<row r="4"[^>]*hidden="1"/)
       const reopened = await xlsxWorkbook(written)
@@ -465,6 +550,38 @@ describe('what xlsxWorkbook says it left out', () => {
       expect(reopened.book.sheets[0]!.cells).toEqual(sheet.cells)
     },
   )
+
+  it('reports filter loss and avoids re-hiding visible rows when filter criteria exceed supported limits (#13405)', async () => {
+    expect(SHEET_LIMITS.filterValue).toBe(255)
+    const overLimit = 'a'.repeat(SHEET_LIMITS.filterValue + 1)
+    const overLong = await made(
+      (_, sheet) => {
+        sheet.getCell('A1').value = 'Code'
+        sheet.getCell('A2').value = 'matched-long'
+        sheet.getCell('A3').value = '12'
+        sheet.getCell('A4').value = 'hidden-row'
+        sheet.getRow(4).hidden = true
+      },
+      {
+        'xl/worksheets/sheet1.xml': (xml) =>
+          xml.replace(
+            '</sheetData>',
+            `</sheetData><autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${overLimit}"/></filters></filterColumn></autoFilter>`,
+          ),
+      },
+    )
+    expect(overLong.lost).toEqual([{ kind: 'filters', count: 1 }])
+    expect(overLong.book.sheets[0]!.filter).toEqual({ range: 'A1:A4' })
+    expect(sheetCsv(overLong.book, overLong.book.sheets[0]!)).toBe('Code\r\nmatched-long\r\n12\r\n')
+    const overLongXml = await (
+      await JSZip.loadAsync(await workbookXlsx('Test', overLong.book))
+    )
+      .file('xl/worksheets/sheet1.xml')!
+      .async('string')
+    expect(overLongXml).not.toMatch(/<row r="2"[^>]*hidden="1"/)
+    expect(overLongXml).not.toMatch(/<row r="3"[^>]*hidden="1"/)
+    expect(overLongXml).toMatch(/<row r="4"[^>]*hidden="1"/)
+  })
 
   it('reports each unsupported filter column and drops all of its criteria', async () => {
     const overLimit = 'a'.repeat(SHEET_LIMITS.filterValue + 1)

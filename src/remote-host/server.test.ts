@@ -33,6 +33,10 @@ import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@sh
 import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { tempFolder } from '../agent-host/testing/temp'
+import type { TerminalContract } from '@shared/terminal-host'
+import { ProjectRegistry } from '../terminal-host/projects'
+import { TerminalManager } from '../terminal-host/terminals'
+import { validators } from '../terminal-host/validate'
 import { ActivityLog } from './activity'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
@@ -3115,6 +3119,125 @@ describe('ending a request of the account that was approved', () => {
   })
 })
 
+describe('paired device terminal access', () => {
+  it.each([true, false])('revokes active access with terminals set to %s', async (enabled) => {
+    const t = await setup({ withAgent: true })
+    t.server.setTerminal(enabled)
+    const device = await t.connect()
+    await device.first
+    const projectPath = t.agent.project
+    const { id: sessionId } = await device.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath,
+    })
+    const projects = new ProjectRegistry('darwin', async (path) => path)
+    projects.set([projectPath])
+    const write = vi.fn()
+    const noop = (): void => {}
+    const manager = new TerminalManager({
+      projects,
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/zsh' },
+      findOnPath: async () => null,
+      sink: { data: noop, replay: noop, info: noop, removed: noop },
+      loadPty: async () => () => ({
+        pid: 4242,
+        process: 'zsh',
+        onData: () => ({ dispose: noop }),
+        onExit: () => ({ dispose: noop }),
+        write,
+        resize: noop,
+        kill: noop,
+        pause: noop,
+        resume: noop,
+      }),
+    })
+    cleanups.push(() => manager.dispose())
+    vi.spyOn(t.agent.host, 'terminalCall').mockImplementation((call) => manager.agentCall(call))
+    const { id: terminalId } = await manager.create('window', {
+      projectPath,
+      sessionId,
+      cols: 80,
+      rows: 24,
+    })
+    const target = { sessionId, terminalId }
+    await manager.agentCall({ kind: 'allow', ...target, allowed: true })
+    const input = { kind: 'input', ...target, text: 'ls', enter: true } as const
+    await manager.agentCall(input)
+    expect(write).toHaveBeenCalledOnce()
+    expect(await manager.list()).toMatchObject([{ agentAllowed: true, control: { kind: 'agent' } }])
+
+    await device.port.request('terminals.revokeAccess', target)
+    expect(await manager.list()).toMatchObject([{ agentAllowed: false, control: { kind: 'idle' } }])
+    expect(await manager.agentCall(input)).toMatchObject({ result: { kind: 'ask' } })
+    expect(await manager.agentCall({ kind: 'read', ...target, lines: 5 })).toMatchObject({
+      result: { kind: 'ask' },
+    })
+    expect(write).toHaveBeenCalledOnce()
+  })
+
+  it('routes every terminal host method through the owner switch', async () => {
+    const t = await setup()
+    const [port, terminal] = memoryPorts()
+    t.server.options.openTerminalPort = async () => port
+    const received: unknown[] = []
+    terminal.onMessage((message) => {
+      const { id } = message as { id: number }
+      if (id >= 0) received.push(message)
+      terminal.send({ type: 'response', id, result: [] })
+    })
+    const device = await t.connect()
+    await device.first
+    const size = { cols: 80, rows: 24 }
+    const term = { id: 'term' }
+    const params = {
+      'terminals.create': { ...size, projectPath: t.dir },
+      'terminals.signIn': { ...size, command: 'login' },
+      'terminals.list': {},
+      'terminals.assign': { projectPath: t.dir, sessionId: 's' },
+      'terminals.attach': term,
+      'terminals.detach': term,
+      'terminals.input': { ...term, data: 'ls' },
+      'terminals.resize': { ...term, ...size },
+      'terminals.ack': { ...term, chars: 1 },
+      'terminals.kill': term,
+      'terminals.restart': term,
+      'terminals.rename': { ...term, name: 'Shell' },
+      'terminals.takeOver': term,
+      'terminals.handBack': term,
+    } satisfies { [M in keyof TerminalContract]: TerminalContract[M]['params'] }
+    expect(Object.keys(params).sort()).toEqual(Object.keys(validators).sort())
+    const requests = Object.entries(params).map(([method, params], i) => ({
+      type: 'request',
+      id: i + 1,
+      method,
+      params,
+    }))
+    for (const request of requests) await device.send(request)
+    await expect.poll(() => received).toEqual(requests)
+    t.server.setTerminal(false)
+    for (const request of requests) await device.send({ ...request, id: request.id + 100 })
+    await expect
+      .poll(() => device.messages)
+      .toEqual(
+        expect.arrayContaining(
+          requests.map(({ id }) =>
+            expect.objectContaining({
+              type: 'error',
+              id: id + 100,
+              error: expect.objectContaining({ code: 'terminal_not_allowed' }),
+            }),
+          ),
+        ),
+      )
+    expect(t.forwarded).toEqual([])
+    await expect(device.port.request('terminals.unknown' as HostMethod, {})).rejects.toMatchObject({
+      code: 'unknown_method',
+    })
+  })
+})
+
 describe('a device name', () => {
   function fileOptions(store: DeviceStore | ActivityLog): JsonFileOptions<unknown> {
     return (store as unknown as { file: { options: JsonFileOptions<unknown> } }).file.options
@@ -3185,6 +3308,173 @@ describe('a device name', () => {
     expect(activity.list(t.phone.id).filter((event) => event.kind === 'renamed')).toMatchObject([
       { kind: 'renamed', from: 'Phone', to: 'Pocket', by: 'device' },
     ])
+  })
+
+  async function openTerminalWithPendingSave(options?: { startRename?: boolean }) {
+    const t = await setup()
+    const [port, terminal] = memoryPorts()
+    t.server.options.openTerminalPort = async () => port
+    terminal.onMessage((message) => {
+      const { id, method } = message as { id: number; method: string }
+      const result = method === 'terminals.list' ? [] : { id: 'term', projectPath: t.dir }
+      terminal.send({ type: 'response', id, result })
+    })
+    const device = await t.connect()
+    await device.first
+    await t.devices.flush()
+    await t.activity.flush()
+
+    let deviceClosed = false
+    void device.closing.then(() => {
+      deviceClosed = true
+    })
+    const realSetTimeout = globalThis.setTimeout
+    const realTick = (): Promise<void> => new Promise((resolve) => realSetTimeout(resolve, 2))
+    const pumpUntil = async (check: () => boolean, maxFakeMs = 80): Promise<void> => {
+      for (let step = 0; step < maxFakeMs && !check(); step++) {
+        await realTick()
+        if (!check()) await vi.advanceTimersByTimeAsync(1)
+      }
+    }
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const snapshots: Array<Array<{ kind: string; from?: string; to?: string }>> = []
+    const firstWrite = Promise.withResolvers<void>()
+    fileOptions(t.activity).writeFile = async (file, contents) => {
+      const parsed = JSON.parse(contents) as {
+        devices: Record<string, Array<{ kind: string; from?: string; to?: string }>>
+      }
+      snapshots.push(parsed.devices?.[t.phone.id] ?? [])
+      await writeFileAtomic(file, contents)
+      firstWrite.resolve()
+    }
+
+    let release = (): void => {}
+    try {
+      await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
+      await pumpUntil(() => t.activity.list(t.phone.id)[0]?.kind === 'terminal-opened')
+      expect(t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
+      // Leave exactly 100ms on the 500ms scheduled activity save timer.
+      await vi.advanceTimersByTimeAsync(400)
+      expect(snapshots).toHaveLength(0)
+
+      if (options?.startRename !== false) {
+        const writing = Promise.withResolvers<void>()
+        const gate = Promise.withResolvers<void>()
+        release = () => gate.resolve()
+        fileOptions(t.devices).writeFile = async (file, contents) => {
+          writing.resolve()
+          await gate.promise
+          await writeFileAtomic(file, contents)
+        }
+        void t.server.renameDevice(t.phone.id, 'Pocket', 'device')
+        await writing.promise
+      }
+      const waitClosed = async (): Promise<void> => {
+        await pumpUntil(() => deviceClosed)
+        expect(deviceClosed).toBe(true)
+        await realTick()
+      }
+      return { t, snapshots, firstWrite: firstWrite.promise, release, waitClosed, realTick }
+    } catch (error) {
+      release()
+      vi.useRealTimers()
+      delete fileOptions(t.devices).writeFile
+      delete fileOptions(t.activity).writeFile
+      throw error
+    }
+  }
+
+  it('merges pending open, quick rename, and terminal closure into one first activity write on shutdown', async () => {
+    const { t, snapshots, release, waitClosed, realTick } = await openTerminalWithPendingSave()
+    try {
+      const stopped = t.server.stop('remote_off')
+      await waitClosed()
+      // Advances past the 500ms timer from terminal-opened (~100ms left) while rename still runs.
+      await vi.advanceTimersByTimeAsync(150)
+      await realTick()
+      expect(snapshots).toHaveLength(0)
+      release()
+      await stopped
+    } finally {
+      release()
+      vi.useRealTimers()
+      delete fileOptions(t.devices).writeFile
+      delete fileOptions(t.activity).writeFile
+    }
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]?.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'renamed', 'terminal-closed']),
+    )
+    const persisted = (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)
+    expect(persisted.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'renamed', 'terminal-closed']),
+    )
+  })
+
+  it('still flushes dirty activity when rename wait times out, stop throws, or stop is called concurrently', async () => {
+    // 1. Slow rename times out at 500ms after pausing the scheduled save.
+    const timedOut = await openTerminalWithPendingSave()
+    try {
+      const stopped = timedOut.t.server.stop('remote_off')
+      await timedOut.waitClosed()
+      await vi.advanceTimersByTimeAsync(500)
+      await timedOut.firstWrite
+      expect(timedOut.snapshots).toHaveLength(1)
+      expect(timedOut.snapshots[0]?.map((event) => event.kind)).toEqual(
+        expect.arrayContaining(['terminal-opened', 'terminal-closed']),
+      )
+      timedOut.release()
+      await stopped
+    } finally {
+      timedOut.release()
+      vi.useRealTimers()
+      delete fileOptions(timedOut.t.devices).writeFile
+      delete fileOptions(timedOut.t.activity).writeFile
+    }
+    const afterTimeout = (await ActivityLog.load(timedOut.t.dir, () => {})).list(
+      timedOut.t.phone.id,
+    )
+    expect(afterTimeout.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'terminal-closed', 'renamed']),
+    )
+
+    // 2. An error thrown during stop() still flushes paused dirty activity in finally.
+    const failed = await openTerminalWithPendingSave({ startRename: false })
+    try {
+      failed.t.server.options.pairing.stop = () => {
+        throw new Error('pairing stop failed')
+      }
+      await expect(failed.t.server.stop('remote_off')).rejects.toThrow('pairing stop failed')
+    } finally {
+      vi.useRealTimers()
+      delete fileOptions(failed.t.activity).writeFile
+    }
+    expect(failed.snapshots).toHaveLength(1)
+    const afterThrow = (await ActivityLog.load(failed.t.dir, () => {})).list(failed.t.phone.id)
+    expect(afterThrow.map((event) => event.kind)).toContain('terminal-opened')
+
+    // 3. Concurrent stop() calls share shutdown and flush once without retiring before rename completes.
+    const repeated = await openTerminalWithPendingSave()
+    try {
+      const first = repeated.t.server.stop('remote_off')
+      const second = repeated.t.server.stop('stopping')
+      await repeated.waitClosed()
+      await vi.advanceTimersByTimeAsync(150)
+      await repeated.realTick()
+      expect(repeated.snapshots).toHaveLength(0)
+      repeated.release()
+      await Promise.all([first, second])
+    } finally {
+      repeated.release()
+      vi.useRealTimers()
+      delete fileOptions(repeated.t.devices).writeFile
+      delete fileOptions(repeated.t.activity).writeFile
+    }
+    expect(repeated.snapshots).toHaveLength(1)
+    expect(repeated.snapshots[0]?.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'renamed', 'terminal-closed']),
+    )
   })
 
   it('changes from the owner and from the device, each telling the device', async () => {

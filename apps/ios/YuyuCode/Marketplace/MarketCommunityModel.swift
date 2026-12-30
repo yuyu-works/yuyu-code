@@ -189,7 +189,7 @@ extension MarketplaceModel {
       guard let kept = keptCommunitySkill(listingId) else { return nil }
       installed = kept.version
     case "workflow":
-      guard case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin else { return nil }
+      guard let version = listingWorkflow(listingId)?.settledCommunityVersion else { return nil }
       installed = version
     case "agent-plugin":
       guard let plugin = kettuPlugins.plugin(ofListing: listingId) else { return nil }
@@ -361,12 +361,7 @@ extension MarketplaceModel {
       communityInstalled = read
       await loadListing(listingId, fresh: true)
       await WorkflowLibrary.of(host).load()
-      let current: String? =
-        if case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin {
-          version
-        } else {
-          installedVersion
-        }
+      let current = listingWorkflow(listingId)?.settledCommunityVersion ?? installedVersion
       reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: current)
     } catch {
       show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)
@@ -472,11 +467,19 @@ extension MarketplaceModel {
     busy.insert(key)
     defer { busy.remove(key) }
     do {
-      let entry = try await host.client.addCommunityWorkflow(listingId, approve: approve ? true : nil)
+      let shouldApprove = approve && !update
+      let entry = try await host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)
       WorkflowLibrary.of(host).keep(entry)
       await loadCommunityInstalled(refresh: true)
       if announce {
-        if entry.usable {
+        if update, let staged = entry.pending {
+          let version = staged.version ?? ""
+          if !version.isEmpty {
+            show(String(localized: "\(entry.shownName) updated to \(version). Approve the new version to use it."))
+          } else {
+            show(String(localized: "Added \(entry.shownName). Approve it to start tasks with it."))
+          }
+        } else if entry.usable {
           show(
             update
               ? String(localized: "\(entry.shownName) updated and ready to use.")

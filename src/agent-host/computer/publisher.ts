@@ -10,9 +10,11 @@ import {
   type ComputerApp,
 } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { powerShellScriptArgs } from '@shared/windows-shell'
 import { resolveWindowsPowerShellPath } from '../load/windows-network'
 
 const SIGNATURE_PROBE_TIMEOUT_MS = 8_000
+const PUBLISHER_CACHE_LIMIT = 128
 const MAX_BUFFER_BYTES = 64 * 1024
 const SIGNATURE_TARGET_ENV = 'YUYU_AUTHENTICODE_TARGET'
 
@@ -106,7 +108,7 @@ export async function readWindowsAuthenticodePublisher(
   try {
     const { stdout } = await execFileFn(
       resolveWindowsPowerShellPath(env),
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', WINDOWS_AUTHENTICODE_SCRIPT],
+      powerShellScriptArgs(WINDOWS_AUTHENTICODE_SCRIPT),
       execOptions,
     )
     return parseAuthenticodePublisher(stdout)
@@ -134,11 +136,19 @@ export function createPublisherCache(
       // Reuse the path's first result while metadata is unavailable.
     }
     const known = cache.get(key)
-    if (known && (!version || known.version === version)) return known.result
+    if (known) cache.delete(key)
+    if (known && (!version || known.version === version)) {
+      cache.set(key, known)
+      return known.result
+    }
     const result = Promise.resolve()
       .then(() => probe(trimmed, platform))
       .catch(() => undefined)
     cache.set(key, { version, result })
+    if (cache.size > PUBLISHER_CACHE_LIMIT) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
     return result
   }
 }

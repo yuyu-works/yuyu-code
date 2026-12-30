@@ -48,6 +48,7 @@ import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
 import { formatFileCount, gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from './BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface BranchRow {
   kind: 'commit' | 'incoming' | 'moreLocal' | 'morePushed' | 'push' | 'base';
@@ -1179,11 +1180,15 @@ export struct ChangesPage {
                   YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.control });
                 }
                 .width(40).height(40).justifyContent(FlexAlign.Center).enabled(!this.busy)
+                .responseRegion({ x: -4, y: -4, width: 48, height: 48 })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
                 .accessibilityText(yuyuUiCopy(this.language).gitRefresh)
                 .onClick((): void => { void this.reloadAll(); });
 
                 Button(this.copy().fetch)
-                  .height(30).fontSize(12.5).fontColor(this.palette.control)
+                  .constraintSize({ minHeight: 34 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .responseRegion(minTouchRegion(34))
+                  .fontSize(12.5).fontColor(this.palette.control)
                   .backgroundColor(this.palette.controlTint).borderRadius(10)
                   .enabled(!this.busy && this.status.remote !== null)
                   .onClick((): void => {
@@ -1242,7 +1247,9 @@ export struct ChangesPage {
                     .fontSize(12).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
 
                   Button(this.copy().discardEllipsis)
-                    .height(28).fontSize(12).fontColor(this.palette.danger)
+                    .constraintSize({ minHeight: 34 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                    .responseRegion(minTouchRegion(34))
+                    .fontSize(12).fontColor(this.palette.danger)
                     .backgroundColor(this.palette.dangerTint).borderRadius(8)
                     .enabled(!this.busy && this.tickedPaths().length > 0 && this.status.operation === null)
                     .onClick((): void => this.confirmDiscard(this.tickedPaths(), version));

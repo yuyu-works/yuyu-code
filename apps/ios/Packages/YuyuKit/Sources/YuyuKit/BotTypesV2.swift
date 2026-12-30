@@ -771,6 +771,59 @@ public struct BotChatStart: Codable, Hashable, Sendable {
 
 /// Bot 原生权限模式上限校验与默认模式映射（与桌面端 `permission-modes.ts` 保持一致）。
 public enum BotPermissionMode {
+  private static let fullAccessModes: Set<String> = [
+    "bypassPermissions",
+    "fullAccess",
+    "agent-full-access",
+    "danger-full-access",
+    "dangerously-skip-permissions",
+    "yolo",
+    "full-access",
+    "bypass_permissions",
+  ]
+
+  private static let unrestrictedSandboxModes: Set<String> = [
+    "danger-full-access-ask",
+  ]
+
+  private static let unrankedFullAccessAliases: Set<String> = Set(
+    fullAccessModes.map { $0.lowercased() }
+  ).union([
+    "full_access",
+    "fullaccess",
+    "full access",
+    "always-approve",
+    "always_approve",
+    "bypass",
+  ])
+
+  private static let safeUnrankedModes: Set<String> = [
+    "default",
+    "ask",
+    "read-only",
+    "read_only",
+    "readonly",
+    "plan",
+  ]
+
+  private static let botGatedHarnesses: Set<String> = [
+    "claude-code",
+    "codex",
+    "pi",
+  ]
+
+  private static let qoderRanks: [String: Int] = [
+    "default": 1,
+    "dontAsk": 1,
+    "acceptEdits": 2,
+    "auto": 3,
+    "yolo": 4,
+  ]
+
+  private static let qoderModeOrder: [String] = [
+    "default", "acceptEdits", "auto", "yolo",
+  ]
+
   private static let rankedModes: [String: [String: Int]] = [
     "claude-code": [
       "plan": 1,
@@ -784,6 +837,7 @@ public enum BotPermissionMode {
       "read-only": 1,
       "workspace-write": 2,
       "agent": 3,
+      "danger-full-access-ask": 3,
       "agent-full-access": 4,
     ],
     "deepseek": [
@@ -792,16 +846,137 @@ public enum BotPermissionMode {
       "workspace-write": 2,
       "danger-full-access": 4,
     ],
+    "qoder": qoderRanks,
+    "qoder-cn": qoderRanks,
+    "codebuddy": [
+      "plan": 1,
+      "default": 1,
+      "dontAsk": 1,
+      "acceptEdits": 2,
+      "auto": 3,
+      "bypassPermissions": 4,
+      "fullAccess": 4,
+    ],
     "antigravity": [
       "default": 1,
       "plan": 1,
       "accept-edits": 2,
       "auto": 3,
+      "dangerously-skip-permissions": 4,
+    ],
+    "grok": [
+      "plan": 1,
+      "default": 1,
+      "auto": 3,
+      "bypassPermissions": 4,
+    ],
+    "pi": [
+      "default": 1,
+      "accept-edits": 2,
+      "auto": 3,
+      "plan": 1,
       "full-access": 4,
+    ],
+    "omp": [
+      "default": 1,
+      "auto": 3,
+      "plan": 1,
+      "full-access": 4,
+    ],
+    "droid": [
+      "spec": 1,
+      "normal": 1,
+      "auto-low": 2,
+      "auto-medium": 2,
+      "auto-high": 3,
     ],
   ]
 
-  /// 剥离账号后缀（如 `claude-code~work` -> `claude-code`）。
+  private static let rankedModeOrder: [String: [String]] = [
+    "claude-code": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+    "codex": ["read-only", "workspace-write", "agent", "agent-full-access"],
+    "deepseek": ["plan", "read-only", "workspace-write", "danger-full-access"],
+    "qoder": qoderModeOrder,
+    "qoder-cn": qoderModeOrder,
+    "codebuddy": ["default", "acceptEdits", "plan", "auto", "bypassPermissions"],
+    "antigravity": ["default", "accept-edits", "auto", "plan", "dangerously-skip-permissions"],
+    "grok": ["default", "auto", "plan", "bypassPermissions"],
+    "pi": ["default", "accept-edits", "auto", "plan", "full-access"],
+    "omp": ["default", "auto", "plan", "full-access"],
+    "droid": ["normal", "auto-low", "auto-medium", "spec", "auto-high"],
+  ]
+
+  private static let rankedFullAccessIds: [String: String] = [
+    "claude-code": "bypassPermissions",
+    "codex": "agent-full-access",
+    "deepseek": "danger-full-access",
+    "qoder": "yolo",
+    "qoder-cn": "yolo",
+    "codebuddy": "bypassPermissions",
+    "antigravity": "dangerously-skip-permissions",
+    "grok": "bypassPermissions",
+    "pi": "full-access",
+    "omp": "full-access",
+  ]
+
+  private static let modeTierAliases: [String: Int] = [
+    "ask": 1,
+    "default": 1,
+    "read-only": 1,
+    "read_only": 1,
+    "readonly": 1,
+    "accept-edits": 2,
+    "accept_edits": 2,
+    "accept edits": 2,
+    "acceptedits": 2,
+    "workspace-write": 2,
+    "workspace_write": 2,
+    "auto": 3,
+    "agent": 3,
+    "full-access": 4,
+    "full_access": 4,
+    "full access": 4,
+    "fullaccess": 4,
+    "bypasspermissions": 4,
+    "bypass-permissions": 4,
+    "bypass_permissions": 4,
+    "always-approve": 4,
+    "always_approve": 4,
+    "agent-full-access": 4,
+    "danger-full-access": 4,
+  ]
+
+  private static let harnessModeRulesSince: [String: String] = [
+    "droid": "0.2.19",
+    "doubao": "0.2.19",
+  ]
+
+  private static func usesModeRules(harness: String, hostVersion: String?) -> Bool {
+    guard let floor = harnessModeRulesSince[harness] else { return true }
+    return !ModelPickerNoModelsNotice.isKnownOlderThan(hostVersion, floor)
+  }
+
+  private static let scopeAskingModes: [String: [String: String]] = [
+    "claude-code": ["read": "default", "edit": "default", "commands": "default"],
+    "codex": ["read": "read-only", "edit": "workspace-write", "commands": "workspace-write"],
+    "qoder": ["read": "default", "edit": "default", "commands": "default"],
+    "qoder-cn": ["read": "default", "edit": "default", "commands": "default"],
+    "codebuddy": ["read": "default", "edit": "default", "commands": "default"],
+    "antigravity": ["read": "default", "edit": "default", "commands": "default"],
+    "grok": ["read": "default", "edit": "default", "commands": "default"],
+    "pi": ["read": "default", "edit": "default", "commands": "default"],
+    "omp": ["read": "plan", "edit": "default", "commands": "default"],
+    "deepseek": ["read": "read-only", "edit": "workspace-write", "commands": "workspace-write"],
+    "opencode": ["read": "plan", "edit": "build", "commands": "build"],
+    "zcode": ["read": "plan", "edit": "edit", "commands": "build"],
+    "trae": ["read": "plan", "edit": "default", "commands": "default"],
+    "doubao": ["read": "plan", "edit": "default", "commands": "default"],
+    "gitlab-duo": ["read": "plan", "edit": "build", "commands": "build"],
+    "cline": ["read": "plan"],
+    "fake-agent": ["read": "ask", "edit": "ask", "commands": "ask"],
+  ]
+
+  /// Strips any account suffix (e.g. `claude-code~work` -> `claude-code`).
   public static func harness(of agentId: String) -> String {
     let base = agentId.split(separator: "~", maxSplits: 1).first.map(String.init) ?? agentId
     return base.lowercased()
@@ -819,12 +994,67 @@ public enum BotPermissionMode {
     return ["bypass", "full", "yolo", "danger"].contains { text.contains($0) }
   }
 
-  /// 校验指定原生权限模式是否在入口权限上限（`read` / `write` / `commands` / `full`）允许范围内。
-  public static func isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel) -> Bool {
+  /// Exact host full-access check matching `src/shared/agents.ts:isFullAccessMode` (no substring guesses).
+  static func isExactFullAccess(_ mode: String, agentId: String = "") -> Bool {
+    if mode == "auto" && harness(of: agentId) == "kimi" { return true }
+    return fullAccessModes.contains(mode)
+  }
+
+  private static func isUnrestrictedSandbox(_ mode: String) -> Bool {
+    unrestrictedSandboxModes.contains(mode)
+  }
+
+  private static func isUnrankedFullAccess(_ mode: String, agentId: String) -> Bool {
+    let lower = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return isExactFullAccess(lower, agentId: agentId) || unrankedFullAccessAliases.contains(lower)
+  }
+
+  private static func isSafeUnranked(_ mode: String) -> Bool {
+    safeUnrankedModes.contains(mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+  }
+
+  private static func widestAllowedRankedMode(
+    harness: String,
+    ceiling: Int,
+    allowFullAccess: Bool,
+    choices: Set<String>?
+  ) -> String? {
+    guard let ordered = rankedModeOrder[harness], let ranks = rankedModes[harness] else { return nil }
+    var best: String?
+    for mode in ordered {
+      if mode == "plan" || (harness == "droid" && mode == "spec") { continue }
+      guard let rank = ranks[mode], rank <= ceiling else { continue }
+      if !allowFullAccess && rank == 4 { continue }
+      if let choices, !choices.contains(mode) { continue }
+      best = mode
+    }
+    return best
+  }
+
+  /// Normalizes cross-harness aliases on ranked harnesses to the harness's native mode ID.
+  public static func normalizeModeAlias(harness: String, value: String) -> String {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let ranks = rankedModes[harness] else { return trimmed }
+    if ranks[trimmed] != nil { return trimmed }
+    guard let tier = modeTierAliases[trimmed.lowercased()] else { return trimmed }
+    if tier == 4 { return rankedFullAccessIds[harness] ?? trimmed }
+    return widestAllowedRankedMode(harness: harness, ceiling: tier, allowFullAccess: false, choices: nil) ?? trimmed
+  }
+
+  /// Checks whether native permission `mode` is within `ceiling`, matching `botModeAllowedByCeiling`.
+  public static func isAllowed(
+    agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = nil
+  ) -> Bool {
     if ceiling == .full { return true }
-    if isFullAccess(mode, agentId: agentId) { return false }
     let harnessId = harness(of: agentId)
-    if let table = rankedModes[harnessId] {
+    if harnessId == "kimi" {
+      if isUnrankedFullAccess(mode, agentId: agentId) { return false }
+      return isSafeUnranked(mode)
+    }
+    if isExactFullAccess(mode, agentId: agentId) || isUnrestrictedSandbox(mode) { return false }
+    let unrankedAllowed =
+      ceiling != .read || mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
+    if let table = rankedModes[harnessId], usesModeRules(harness: harnessId, hostVersion: hostVersion) {
       let maxRank: Int =
         switch ceiling {
         case .read: 1
@@ -832,37 +1062,222 @@ public enum BotPermissionMode {
         case .commands: 3
         case .full: 4
         }
-      if let rank = table[mode] { return rank <= maxRank }
-      return ceiling != .read
+      return table[mode].map { $0 <= maxRank } ?? (ceiling != .read)
     }
-    if ceiling == .read {
-      let lower = mode.lowercased()
-      return lower == "plan" || lower == "read" || lower == "read-only" || lower == "ask"
-        || lower == "default"
-    }
-    return true
+    return unrankedAllowed
   }
 
-  /// 根据 Bot 对话预设级别，为尚未启动的空白对话挑选与后端一致的默认原生模式值。
+  /// Picks the host-consistent fallback native permission mode for an unstarted Bot chat at `level`,
+  /// matching Step 3 of `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
   public static func defaultMode(
-    choices: [ConfigOption.Choice], level: BotGrantLevel, agentId: String = ""
+    choices: [ConfigOption.Choice], level: BotGrantLevel, agentId: String = "", hostVersion: String? = nil
   ) -> String? {
-    // Kimi has no level-to-mode mapping. Keep the host's value until the user chooses one.
-    guard harness(of: agentId) != "kimi" else { return nil }
+    let harnessId = harness(of: agentId)
+    guard harnessId != "kimi" else { return nil }
+    let choiceSet = Set(choices.map(\.value))
+    let usesRules = usesModeRules(harness: harnessId, hostVersion: hostVersion)
+    let ranked = usesRules && rankedModes[harnessId] != nil
+    let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
     func firstMatching(_ predicate: (String) -> Bool) -> String? {
       choices.first(where: { predicate($0.value) })?.value
     }
+
+    if level == .full {
+      if let full = firstMatching({ isExactFullAccess($0, agentId: agentId) }) { return full }
+      if ranked,
+        let clamped = widestAllowedRankedMode(
+          harness: harnessId, ceiling: 4, allowFullAccess: false, choices: choiceSet
+        ),
+        choiceSet.contains(clamped)
+      {
+        return clamped
+      }
+      return nil
+    }
+
+    let scopeKey = level == .read ? "read" : (level == .write ? "edit" : "commands")
+    if botGatedHarnesses.contains(harnessId) {
+      if let asking = scopeAskingModes[harnessId]?[scopeKey], choiceSet.contains(asking) {
+        return asking
+      }
+      return nil
+    }
+
+    if ranked {
+      let rank = level == .read ? 1 : (level == .write ? 2 : 3)
+      if let mapped = widestAllowedRankedMode(
+        harness: harnessId, ceiling: rank, allowFullAccess: offersFullAccess, choices: choiceSet
+      ), choiceSet.contains(mapped) {
+        return mapped
+      }
+      return nil
+    }
+
+    if usesRules, let asking = scopeAskingModes[harnessId]?[scopeKey], choiceSet.contains(asking) {
+      return asking
+    }
     switch level {
-    case .full:
-      return firstMatching { isFullAccess($0, agentId: agentId) }
     case .commands:
-      return firstMatching { $0 == "auto" || $0 == "agent" }
+      return firstMatching { $0 == "auto" || $0 == "agent" || $0 == "workspace-write" || $0 == "build" }
     case .write:
-      return firstMatching { $0 == "accept-edits" || $0 == "acceptEdits" || $0 == "workspace-write" }
+      return firstMatching {
+        $0 == "accept-edits" || $0 == "acceptEdits" || $0 == "workspace-write" || $0 == "edit" || $0 == "build"
+      }
     case .read:
-      return firstMatching { $0 == "default" || $0 == "read-only" || $0 == "ask" }
+      return firstMatching { $0 == "default" || $0 == "read-only" || $0 == "ask" || $0 == "plan" }
+    case .full:
+      return nil
     }
   }
+
+  /// Whether a Bot chat inherits the selected agent's configured default `startMode`.
+  /// Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+  /// the Bot pins an explicit permission level.
+  public static func shouldInheritAgentStartMode(bot: BotView, chat: BotChat?) -> Bool {
+    if let chat, chat.kind == .channel || chat.isOutsideGroup { return false }
+    return chat?.level == nil && bot.chatLevel == nil
+  }
+
+  /// Resolves the displayed permission mode value before a Bot chat's first message, matching
+  /// `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
+  public static func resolveEmptyMode(
+    agentId: String,
+    bot: BotView,
+    chat: BotChat?,
+    choices: [ConfigOption.Choice],
+    explicitMode: String?,
+    agentStartMode: String?,
+    fallbackValue: String?,
+    hostVersion: String? = nil
+  ) -> String? {
+    let harnessId = harness(of: agentId)
+    let ranked = usesModeRules(harness: harnessId, hostVersion: hostVersion) && rankedModes[harnessId] != nil
+    let outside = chat?.isOutsideGroup == true
+    let ceiling = bot.chatCeiling(for: chat)
+    let choiceSet = Set(choices.map(\.value))
+    let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
+
+    // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
+    if let rawExplicit = explicitMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawExplicit.isEmpty {
+      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawExplicit) : rawExplicit
+      if choiceSet.contains(normalized),
+        !outside || isAllowed(agentId: agentId, mode: normalized, ceiling: ceiling, hostVersion: hostVersion)
+      {
+        return normalized
+      }
+    }
+
+    // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+    if shouldInheritAgentStartMode(bot: bot, chat: chat),
+      let rawStart = agentStartMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStart.isEmpty
+    {
+      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawStart) : rawStart
+      if choiceSet.contains(normalized) {
+        return normalized
+      }
+      if ranked, isExactFullAccess(normalized, agentId: agentId), !offersFullAccess,
+        let clamped = widestAllowedRankedMode(
+          harness: harnessId, ceiling: 4, allowFullAccess: false, choices: choiceSet
+        ), choiceSet.contains(clamped)
+      {
+        return clamped
+      }
+    }
+
+    // 3. Kimi preserves the host-reported value until the user explicitly chooses another mode.
+    if harnessId == "kimi" {
+      return fallbackValue
+    }
+
+    // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+    return defaultMode(
+      choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: agentId, hostVersion: hostVersion
+    ) ?? fallbackValue
+  }
+
+  /// Whether following the agent's default permission mode runs with (or could run with) Full access.
+  /// Unlisted and unrecognized defaults are treated conservatively as possibly Full access.
+  public static func isAgentDefaultFullAccess(
+    agentId: String,
+    agentOptions: AgentOptions?
+  ) -> Bool {
+    guard let entry = agentOptions else { return false }
+    let harnessId = harness(of: agentId)
+    let ranked = rankedModes[harnessId] != nil
+    let modeOption = entry.config.first { $0.category == .mode && !$0.isBoolean }
+    let choices = modeOption?.choices ?? []
+    let choiceSet = Set(choices.map(\.value))
+    let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
+    let fallback = modeOption?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+    func isDangerousMode(_ value: String) -> Bool {
+      isExactFullAccess(value, agentId: agentId)
+        || isUnrestrictedSandbox(value)
+        || (!ranked && isUnrankedFullAccess(value, agentId: agentId))
+    }
+
+    if let rawStart = entry.startMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStart.isEmpty {
+      let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawStart) : rawStart
+      if choiceSet.contains(normalized) {
+        return isDangerousMode(normalized)
+      }
+      if ranked, let rank = rankedModes[harnessId]?[normalized] {
+        if choices.isEmpty { return isDangerousMode(normalized) }
+        if isExactFullAccess(normalized, agentId: agentId) && !offersFullAccess {
+          return false
+        }
+        if isDangerousMode(normalized) { return true }
+        if rank < 4 {
+          let resolved = defaultMode(choices: choices, level: .commands, agentId: agentId) ?? fallback
+          return !resolved.isEmpty && isDangerousMode(resolved)
+        }
+      }
+      return true
+    }
+
+    guard !fallback.isEmpty else { return false }
+    if harnessId == "kimi" {
+      if choiceSet.contains(fallback) { return isExactFullAccess(fallback, agentId: agentId) }
+      return !isSafeUnranked(fallback)
+    }
+    let resolved = defaultMode(choices: choices, level: .commands, agentId: agentId) ?? fallback
+    guard !resolved.isEmpty else { return false }
+    if choiceSet.contains(resolved) { return isDangerousMode(resolved) }
+    if ranked, let rank = rankedModes[harnessId]?[resolved] {
+      return rank == 4 || isUnrestrictedSandbox(resolved)
+    }
+    return !isSafeUnranked(resolved)
+  }
+
+  /// Action taken when choosing a Bot's chat level in settings (`nil` = Follow agent default).
+  public static func chatLevelSelectionAction(
+    current: BotGrantLevel?,
+    target: BotGrantLevel?,
+    agentId: String,
+    agentOptions: AgentOptions?
+  ) -> BotChatLevelSelectionAction {
+    if target == current { return .ignore }
+    guard let target else {
+      guard agentOptions != nil else { return .ignore }
+      let changes = BotChanges(clearChatLevel: true)
+      if current != .full && isAgentDefaultFullAccess(agentId: agentId, agentOptions: agentOptions) {
+        return .confirmFullAccess(changes)
+      }
+      return .apply(changes)
+    }
+    let changes = BotChanges(chatLevel: target)
+    if target == .full {
+      return .confirmFullAccess(changes)
+    }
+    return .apply(changes)
+  }
+}
+
+/// Decision for a chat-level selection in Bot settings.
+public enum BotChatLevelSelectionAction: Equatable, Sendable {
+  case ignore
+  case apply(BotChanges)
+  case confirmFullAccess(BotChanges)
 }
 
 /// `bots.newChat` 返回的新对话 ID 与刷新后的 Bot 快照。
@@ -1312,9 +1727,12 @@ public struct BotDelivery: Codable, Hashable, Sendable {
   public var cleanedAt: Double?
   public var empty: Bool?
   public var stoppedAt: Double?
+  /// When a stuck rule-based delivery is being triaged by the Bot's owning chat via its work report.
+  public var triaging: Bool?
   /// When its result was handed on or the user moved on in chat instead of picking an action on the
   /// card; nil on older hosts.
   public var passedAt: Double?
+  public var passedInChat: Bool?
   public var reportedAt: Double
 
   /// Whether the delivery's change has already been merged according to its `merge` step.
@@ -1327,15 +1745,32 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     steps.contains { $0.kind != .cleanup }
   }
 
-  /// Whether something may still be decided on it: the user has not gone on in the chat, and it is not
-  /// merged, discarded or cleaned up.
-  private var isOpen: Bool {
-    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && !isMerged
+  /// Whether the delivery already opened a pull request (by completed `pr` step or recorded number).
+  public var hasPr: Bool {
+    steps.contains { $0.kind == .pr && ($0.state == .done || $0.pr != nil) }
   }
 
-  /// Whether the user went on in the chat, or its session is back at work, so nothing is answered on it any more.
+  /// Whether something may still be decided on it: the user has not gone on in the chat, the Bot
+  /// chat is not triaging it, and it is not merged, discarded or cleaned up.
+  private var isOpen: Bool {
+    empty != true && choice != .discard && cleanedAt == nil && passedAt == nil && passedInChat != true
+      && triaging != true && !isMerged
+  }
+
+  /// The delivery is no longer waiting for the user.
   public var isPassed: Bool {
-    passedAt != nil && choice != .discard && cleanedAt == nil && !isMerged
+    (passedAt != nil || passedInChat == true) && choice != .discard && cleanedAt == nil && !isMerged
+  }
+
+  /// Only an explicit chat handoff leaves the card actionable without restoring the reminder.
+  public var canActAfterChat: Bool {
+    isPassed && passedInChat == true && empty != true && triaging != true
+      && (stoppedAt != nil || !steps.contains { $0.state == .running })
+  }
+
+  /// A recorded PR may be closed. The work session checks it when the user chooses Push & PR.
+  public func canAct(workActive: Bool) -> Bool {
+    !workActive && (waits || canActAfterChat)
   }
 
   /// First non-cleanup step that failed, or (after `stoppedAt`) remains unfinished while not held.
@@ -1385,7 +1820,8 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     summary: String, checks: [BotDeliveryCheck] = [], checksMs: Double? = nil, rule: String? = nil,
     steps: [BotDeliveryStep] = [], base: String? = nil, added: Int? = nil, removed: Int? = nil,
     files: Int? = nil, held: Bool? = nil, choice: BotDeliveryChoice? = nil, cleanedAt: Double? = nil,
-    empty: Bool? = nil, stoppedAt: Double? = nil, passedAt: Double? = nil, reportedAt: Double = 0
+    empty: Bool? = nil, stoppedAt: Double? = nil, triaging: Bool? = nil, passedAt: Double? = nil,
+    passedInChat: Bool? = nil, reportedAt: Double = 0
   ) {
     self.summary = summary
     self.checks = checks
@@ -1401,7 +1837,9 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     self.cleanedAt = cleanedAt
     self.empty = empty
     self.stoppedAt = stoppedAt
+    self.triaging = triaging
     self.passedAt = passedAt
+    self.passedInChat = passedInChat
     self.reportedAt = reportedAt
   }
 
@@ -1421,7 +1859,9 @@ public struct BotDelivery: Codable, Hashable, Sendable {
     cleanedAt = try c.decodeIfPresent(Double.self, forKey: .cleanedAt)
     empty = try c.decodeIfPresent(Bool.self, forKey: .empty)
     stoppedAt = try c.decodeIfPresent(Double.self, forKey: .stoppedAt)
+    triaging = try c.decodeIfPresent(Bool.self, forKey: .triaging)
     passedAt = try c.decodeIfPresent(Double.self, forKey: .passedAt)
+    passedInChat = try c.decodeIfPresent(Bool.self, forKey: .passedInChat)
     reportedAt = try c.decodeIfPresent(Double.self, forKey: .reportedAt) ?? 0
   }
 }
@@ -2118,11 +2558,31 @@ public enum BotTargetAccessDecision: String, Codable, Hashable, Sendable {
   case allowPermanent = "allow_permanent"
 }
 
+/// Permanent access checked after an incomplete registration, independent of the saved level.
+public struct BotRegistrationStatus: Hashable, Sendable {
+  public var availableLevel: BotGrantLevel?
+  public var archived: Bool
+
+  public init(availableLevel: BotGrantLevel? = nil, archived: Bool = false) {
+    self.availableLevel = availableLevel
+    self.archived = archived
+  }
+}
+
+/// Unconfirmed project-registration state attached to an allowed `bot_target_access` outcome.
+public struct BotIncompleteRegistration: Hashable, Sendable {
+  public var status: BotRegistrationStatus?
+
+  public init(status: BotRegistrationStatus? = nil) {
+    self.status = status
+  }
+}
+
 /// Settled outcome recorded on a `bot_target_access` thread entry.
 public enum BotTargetAccessOutcome: Hashable, Sendable {
   case allowed(
     permanent: Bool, projectMode: BotHostProjectMode, projectPaths: [String], level: BotGrantLevel?,
-    promotedProject: Bool = false)
+    promotedProject: Bool = false, incompleteRegistration: BotIncompleteRegistration? = nil)
   case declined
   case expired
   case ended
@@ -2135,14 +2595,40 @@ public enum BotTargetAccessOutcome: Hashable, Sendable {
       let paths: [String] = (try? (json["projectPaths"] ?? .array([])).decode()) ?? []
       let level = (json["level"]?.stringValue).flatMap(BotGrantLevel.init(rawValue:))
       let promotedProject = json["promotedProject"]?.boolValue == true
+      let incompleteRegistration: BotIncompleteRegistration? =
+        json["registrationIncomplete"]?.boolValue == true
+        ? BotIncompleteRegistration(status: Self.parseRegistrationStatus(json["registrationStatus"]))
+        : nil
       self = .allowed(
         permanent: decision == "allow_permanent", projectMode: mode, projectPaths: paths, level: level,
-        promotedProject: promotedProject)
+        promotedProject: promotedProject, incompleteRegistration: incompleteRegistration)
     case "decline": self = .declined
     case "expired": self = .expired
     case "ended": self = .ended
     default: return nil
     }
+  }
+
+  private static func parseRegistrationStatus(_ value: JSONValue?) -> BotRegistrationStatus? {
+    guard let obj = value?.objectValue, let levelVal = obj["availableLevel"] else { return nil }
+    let availableLevel: BotGrantLevel?
+    switch levelVal {
+    case .null:
+      availableLevel = nil
+    case .string(let raw):
+      guard let parsed = BotGrantLevel(rawValue: raw) else { return nil }
+      availableLevel = parsed
+    default:
+      return nil
+    }
+    let archived: Bool
+    if let archivedVal = obj["archived"] {
+      guard case .bool(let flag) = archivedVal else { return nil }
+      archived = flag
+    } else {
+      archived = false
+    }
+    return BotRegistrationStatus(availableLevel: availableLevel, archived: archived)
   }
 }
 

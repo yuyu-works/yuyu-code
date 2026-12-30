@@ -29,8 +29,6 @@ import com.anzhiyu.yuyucode.kit.client.agentInboxReopen
 import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
-import java.time.LocalDate
-import java.time.ZoneId
 
 class AgentInboxProtocolAndWorkbenchTest {
 
@@ -222,9 +220,13 @@ class AgentInboxProtocolAndWorkbenchTest {
             .handle("agentInbox.answer") { buildJsonObject { put("item", answeredItemJson) } }
             .handle("agentInbox.markRead") { buildJsonObject { put("item", reopenedItemJson) } }
             .handle("agentInbox.markAllRead") { buildJsonObject { put("count", 3) } }
-            .handle("agentInbox.later") { buildJsonObject { put("item", reopenedItemJson) } }
+            .handle("agentInbox.later") {
+                buildJsonObject { put("item", JsonObject(reopenedItemJson + ("laterAt" to JsonPrimitive(9999L)))) }
+            }
             .handle("agentInbox.reopen") { buildJsonObject { put("item", reopenedItemJson) } }
-            .handle("agentInbox.archive") { buildJsonObject { put("item", answeredItemJson) } }
+            .handle("agentInbox.archive") {
+                buildJsonObject { put("item", sampleItemJson("inb-1", status = "done", doneAnswerJson = JsonPrimitive("archive"))) }
+            }
             .handle("agentInbox.archiveReports") { buildJsonObject { put("count", 2) } }
             .handle("sessions.resumeInterrupted") { buildJsonObject { put("ok", true) } }
 
@@ -234,6 +236,7 @@ class AgentInboxProtocolAndWorkbenchTest {
         assertEquals(1, listed.size)
         assertEquals("agentInbox.list", channel.lastRequest?.method)
         assertEquals("all", channel.lastRequest?.params?.str("status"))
+        assertEquals(JsonPrimitive(50), channel.lastRequest?.params?.get("limit"))
 
         val answered = client.agentInboxAnswer(
             id = "inb-1",
@@ -246,21 +249,23 @@ class AgentInboxProtocolAndWorkbenchTest {
         assertEquals("Ship it", channel.lastRequest?.params?.get("answer")?.jsonObject?.str("text"))
         assertEquals("Choose A", channel.lastRequest?.params?.str("label"))
 
-        client.agentInboxMarkRead("inb-1", unread = false)
+        assertFalse(client.agentInboxMarkRead("inb-1", unread = false).unread)
         assertEquals("agentInbox.markRead", channel.lastRequest?.method)
+        assertEquals(JsonPrimitive(false), channel.lastRequest?.params?.get("unread"))
         assertEquals("inb-1", channel.lastRequest?.params?.str("id"))
 
         assertEquals(3, client.agentInboxMarkAllRead())
         assertEquals("agentInbox.markAllRead", channel.lastRequest?.method)
 
-        client.agentInboxLater("inb-1", untilMs = 9999L)
+        assertEquals(9999L, client.agentInboxLater("inb-1", untilMs = 9999L).laterAtMs)
         assertEquals("agentInbox.later", channel.lastRequest?.method)
+        assertEquals(JsonPrimitive(9999L), channel.lastRequest?.params?.get("until"))
         assertEquals("inb-1", channel.lastRequest?.params?.str("id"))
 
-        client.agentInboxReopen("inb-1")
+        assertEquals(AgentInboxStatus.OPEN, client.agentInboxReopen("inb-1").status)
         assertEquals("agentInbox.reopen", channel.lastRequest?.method)
 
-        client.agentInboxArchive("inb-1")
+        assertEquals(AgentInboxAnswer.Archive, client.agentInboxArchive("inb-1").done?.answer)
         assertEquals("agentInbox.archive", channel.lastRequest?.method)
         assertEquals("inb-1", channel.lastRequest?.params?.str("id"))
 
@@ -426,16 +431,8 @@ class AgentInboxProtocolAndWorkbenchTest {
     }
 
     // ------------------------------------------------------------------------
-    // 5. 3-tier decision grouping, smart landing tab, Bot deliveries & day buckets
+    // 5. 3-tier decision grouping, Bot deliveries & day buckets
     // ------------------------------------------------------------------------
-
-    @Test
-    fun `resolveDefaultOverviewTab lands on REVIEW when open items exist and PANORAMA when empty`() {
-        assertEquals(OverviewTab.REVIEW, resolveDefaultOverviewTab(3))
-        assertEquals(OverviewTab.REVIEW, resolveDefaultOverviewTab(1))
-        assertEquals(OverviewTab.PANORAMA, resolveDefaultOverviewTab(0))
-        assertEquals(OverviewTab.PANORAMA, resolveDefaultOverviewTab(-1))
-    }
 
     @Test
     fun `3-tier decision grouping partitions blocking, delivery, and failure accurately`() {
@@ -521,34 +518,5 @@ class AgentInboxProtocolAndWorkbenchTest {
         assertFalse(isPendingBotWorktreeDelivery(emptyWorktree))
         assertFalse(isPendingBotWorktreeDelivery(running))
         assertFalse(isPendingBotWorktreeDelivery(archived))
-    }
-
-    @Test
-    fun `groupResolvedByDay classifies Today, Yesterday, and Earlier preserving order`() {
-        val zone = ZoneId.of("UTC")
-        val todayNoon = LocalDate.of(2026, 12, 17).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
-        val todayMorning = LocalDate.of(2026, 12, 17).atTime(8, 30).atZone(zone).toInstant().toEpochMilli()
-        val yesterdayEvening = LocalDate.of(2026, 12, 16).atTime(21, 0).atZone(zone).toInstant().toEpochMilli()
-        val threeDaysAgo = LocalDate.of(2026, 12, 14).atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
-
-        val entries = listOf(
-            "today-late" to todayNoon,
-            "today-early" to todayMorning,
-            "yesterday" to yesterdayEvening,
-            "earlier" to threeDaysAgo,
-        )
-        val grouped = groupResolvedByDay(
-            items = entries,
-            nowMs = todayNoon + 1_000L,
-            zoneId = zone,
-            atMsOf = { it.second },
-        )
-        assertEquals(
-            listOf(ResolvedDayBucket.TODAY, ResolvedDayBucket.YESTERDAY, ResolvedDayBucket.EARLIER),
-            grouped.map { it.bucket },
-        )
-        assertEquals(listOf("today-late", "today-early"), grouped[0].items.map { it.first })
-        assertEquals(listOf("yesterday"), grouped[1].items.map { it.first })
-        assertEquals(listOf("earlier"), grouped[2].items.map { it.first })
     }
 }

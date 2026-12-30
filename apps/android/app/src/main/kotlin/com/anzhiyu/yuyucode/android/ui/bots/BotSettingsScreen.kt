@@ -100,7 +100,9 @@ import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.routines
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
+import com.anzhiyu.yuyucode.kit.model.BotChatLevelSelectionAction
 import com.anzhiyu.yuyucode.kit.model.BotChannelMode
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCollab
@@ -109,6 +111,7 @@ import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotHandoffEntry
 import com.anzhiyu.yuyucode.kit.model.BotNotify
+import com.anzhiyu.yuyucode.kit.model.BotPermissionMode
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSpaceList
 import com.anzhiyu.yuyucode.kit.model.BotSshGrantLevel
@@ -123,6 +126,12 @@ import com.anzhiyu.yuyucode.kit.remote.BOT_MOVE_KEEPS_CHATS_FEATURE
 import java.util.Locale
 
 private val DELIVERY_SECTION_REGEX = Regex("(?im)^#{1,3}\\s*(delivery|交付|交付规则)")
+
+private data class PendingBotChatLevelConfirm(
+    val expectedAgentId: String,
+    val expectedChatLevel: BotGrantLevel?,
+    val changes: BotChanges,
+)
 
 /**
  * Unified single-page 8-section Bot Settings screen matching Desktop 12-08 hi-fi & iOS PR #222:
@@ -179,7 +188,7 @@ fun BotSettingsScreen(
     var roleEditorOpen by remember { mutableStateOf(false) }
     var addResourceOpen by remember { mutableStateOf(false) }
     var pendingFullConfirm by remember { mutableStateOf<BotGrant?>(null) }
-    var pendingFullChatLevelConfirm by remember { mutableStateOf(false) }
+    var pendingFullChatLevelConfirm by remember { mutableStateOf<PendingBotChatLevelConfirm?>(null) }
     var newWebhookOpen by remember { mutableStateOf(false) }
     var secretResult by remember { mutableStateOf<BotWebhookSecretResult?>(null) }
     var confirmMoveHost by remember { mutableStateOf<HostModel?>(null) }
@@ -219,12 +228,17 @@ fun BotSettingsScreen(
             host.refreshBotTargets(botId)
             host.refreshSshServers()
             host.refreshBotChannels()
-            if (hostState.agentOptions.isEmpty()) {
-                host.refreshAgentOptions()
-            }
+            host.refreshAgentOptions()
             host.botSpaceList(botId).onSuccess { spaceSummary = it }
             runCatching { host.client.routines() }
                 .onSuccess { list -> botRoutines = list.routines.filter { it.botId == botId } }
+        }
+    }
+
+    LaunchedEffect(isOnline, bot?.agentId) {
+        val currentBot = bot
+        if (isOnline && currentBot != null && hostState.agentOptions.none { it.agentId == currentBot.agentId }) {
+            host.refreshAgentOptions()
         }
     }
 
@@ -337,13 +351,23 @@ fun BotSettingsScreen(
             return
         }
 
+        suspend fun saveChanges(changes: BotChanges, successToast: String? = null) {
+            val edit = if (changes.grants == null) changes else changes.copy(baseGrants = bot.effectiveGrants)
+            host.updateBot(bot.id, edit)
+                .onSuccess { if (successToast != null) app.showToast(successToast) }
+                .onFailure {
+                    if (edit.grants != null && it is HostRpcException && (it.code == "conflict" || it.code == "stale")) {
+                        app.showToast(YuyuStrings.t("This request changed. Review it and confirm again."))
+                        host.refreshBot(bot.id)
+                    } else {
+                        app.showToast(it.message ?: YuyuStrings.t("Save failed"))
+                    }
+                }
+        }
+
         fun instantUpdate(changes: BotChanges, successToast: String? = null) {
             if (!isOnline) return
-            scope.launch {
-                host.updateBot(bot.id, changes)
-                    .onSuccess { if (successToast != null) app.showToast(successToast) }
-                    .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
-            }
+            scope.launch { saveChanges(changes, successToast) }
         }
 
         suspend fun saveSshGrant(grant: BotGrant.Ssh, shown: BotSshTarget?) {
@@ -360,8 +384,7 @@ fun BotSettingsScreen(
                 return
             }
             val next = BotGrant.merging(bot.effectiveGrants, listOf(grant))
-            host.updateBot(bot.id, BotChanges(grants = next))
-                .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
+            saveChanges(BotChanges(grants = next))
         }
 
         LazyColumn(
@@ -398,7 +421,13 @@ fun BotSettingsScreen(
                     hostState = hostState,
                     bot = bot,
                     isOnline = isOnline,
-                    onRequestFullChatLevel = { pendingFullChatLevelConfirm = true },
+                    onRequestFullChatLevel = { changes ->
+                        pendingFullChatLevelConfirm = PendingBotChatLevelConfirm(
+                            expectedAgentId = bot.agentId,
+                            expectedChatLevel = bot.chatLevel,
+                            changes = changes,
+                        )
+                    },
                     onUpdate = ::instantUpdate,
                 )
             }
@@ -855,9 +884,9 @@ fun BotSettingsScreen(
             )
         }
 
-        if (pendingFullChatLevelConfirm) {
+        pendingFullChatLevelConfirm?.let { pending ->
             AlertDialog(
-                onDismissRequest = { pendingFullChatLevelConfirm = false },
+                onDismissRequest = { pendingFullChatLevelConfirm = null },
                 containerColor = colors.card,
                 title = { Text(YuyuStrings.t("Grant Full access?"), style = YuyuType.navTitle, color = colors.dangerStrong) },
                 text = {
@@ -868,7 +897,7 @@ fun BotSettingsScreen(
                     )
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingFullChatLevelConfirm = false }) {
+                    TextButton(onClick = { pendingFullChatLevelConfirm = null }) {
                         Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                     }
                 },
@@ -877,8 +906,17 @@ fun BotSettingsScreen(
                         onClick = {
                             scope.launch {
                                 if (!app.lock.mayChooseFullAccess()) return@launch
-                                pendingFullChatLevelConfirm = false
-                                instantUpdate(BotChanges(chatLevel = BotGrantLevel.FULL), null)
+                                pendingFullChatLevelConfirm = null
+                                val latest = host.state.value
+                                val latestBot = latest.bot(bot.id)
+                                if (latest.effectiveLinkVisual() != HostLinkVisual.Online ||
+                                    latestBot == null ||
+                                    latestBot.agentId != pending.expectedAgentId ||
+                                    latestBot.chatLevel != pending.expectedChatLevel
+                                ) {
+                                    return@launch
+                                }
+                                instantUpdate(pending.changes, null)
                             }
                         },
                     ) {
@@ -1402,7 +1440,7 @@ private fun BotModelSettingsCard(
     hostState: HostUiState,
     bot: BotView,
     isOnline: Boolean,
-    onRequestFullChatLevel: () -> Unit,
+    onRequestFullChatLevel: (BotChanges) -> Unit,
     onUpdate: (BotChanges, String?) -> Unit,
 ) {
     val colors = Palette.colors
@@ -1584,7 +1622,9 @@ private fun BotModelSettingsCard(
         // Persistent Default chat level (Desktop #4807)
         HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
         Box {
-            val curLevel = bot.chatLevel ?: BotView.DEFAULT_CHAT_LEVEL
+            val followEnabled = isOnline && agentEntry != null
+            val followWidensToFull = bot.chatLevel != BotGrantLevel.FULL &&
+                BotPermissionMode.isAgentDefaultFullAccess(bot.agentId, agentEntry)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1595,14 +1635,58 @@ private fun BotModelSettingsCard(
             ) {
                 Text(text = YuyuStrings.t("Default chat level"), style = YuyuType.facts, color = colors.ink3)
                 Spacer(Modifier.weight(1f))
-                BotGrantLevelPill(curLevel)
+                val pinnedLevel = bot.chatLevel
+                if (pinnedLevel != null) {
+                    BotGrantLevelPill(pinnedLevel)
+                } else {
+                    Text(
+                        text = YuyuStrings.t("Follow agent default"),
+                        style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                    )
+                }
                 YuyuIconView(icon = YuyuIcon.ChevronDown, size = 14.dp, tint = colors.ink3)
+            }
+            fun applyChatLevelSelection(target: BotGrantLevel?) {
+                when (
+                    val action = BotPermissionMode.chatLevelSelectionAction(
+                        current = bot.chatLevel,
+                        target = target,
+                        agentId = bot.agentId,
+                        agentOptions = agentEntry,
+                    )
+                ) {
+                    BotChatLevelSelectionAction.Ignore -> Unit
+                    is BotChatLevelSelectionAction.Apply -> onUpdate(action.changes, null)
+                    is BotChatLevelSelectionAction.ConfirmFullAccess -> onRequestFullChatLevel(action.changes)
+                }
             }
             DropdownMenu(
                 expanded = levelMenuOpen,
                 onDismissRequest = { levelMenuOpen = false },
                 containerColor = colors.raised,
             ) {
+                DropdownMenuItem(
+                    enabled = followEnabled,
+                    text = {
+                        Text(
+                            text = YuyuStrings.t("Follow agent default"),
+                            style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                            color = when {
+                                !followEnabled -> colors.disabled
+                                followWidensToFull -> colors.dangerStrong
+                                else -> colors.ink
+                            },
+                        )
+                    },
+                    trailingIcon = if (bot.chatLevel == null) {
+                        { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
+                    } else null,
+                    onClick = {
+                        levelMenuOpen = false
+                        applyChatLevelSelection(null)
+                    },
+                )
                 BotGrantLevel.entries.forEach { lvl ->
                     DropdownMenuItem(
                         text = {
@@ -1615,16 +1699,12 @@ private fun BotModelSettingsCard(
                                 Text(text = BotV2Labels.grantLevelSummary(lvl), style = YuyuType.tag, color = colors.ink3)
                             }
                         },
-                        trailingIcon = if (lvl == curLevel) {
+                        trailingIcon = if (lvl == bot.chatLevel) {
                             { YuyuIconView(icon = YuyuIcon.Check, size = 14.dp, tint = colors.control) }
                         } else null,
                         onClick = {
                             levelMenuOpen = false
-                            if (lvl == BotGrantLevel.FULL && curLevel != BotGrantLevel.FULL) {
-                                onRequestFullChatLevel()
-                            } else {
-                                onUpdate(BotChanges(chatLevel = lvl), null)
-                            }
+                            applyChatLevelSelection(lvl)
                         },
                     )
                 }

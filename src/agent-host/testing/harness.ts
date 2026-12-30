@@ -290,6 +290,7 @@ export interface TestHostOptions {
   settings?: HostSettings
   git?: HostOptions['git']
   agentTimings?: Partial<AgentTimings>
+  limitsRequests?: HostOptions['limitsRequests']
   sessionTimings?: Partial<SessionTimings>
   routineTimings?: Partial<RoutineTimings>
   routineClock?: RoutineClock
@@ -508,14 +509,15 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
               })
               return
             }
+            const name = call.name.trim()
             const id = addedAgentId(
               call.harnessId,
-              call.name,
+              name,
               testSettings.addedAgents.map((a) => a.id),
             )
             const added: AddedAgent = {
               id,
-              name: call.name,
+              name,
               configDir: call.configDir,
               created: false,
             }
@@ -567,7 +569,10 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
           }
           answer()
         })
-      } else if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
+      } else if (
+        message.type === 'host:bot-remote-call' &&
+        (message.call.kind === 'list_targets' || message.call.kind === 'list_remote_bots')
+      ) {
         const { callId } = message
         queueMicrotask(() => started?.botRemoteResult(callId, { ok: true, data: [] }))
       }
@@ -660,6 +665,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     protocols,
     ...(options.drivers ? { drivers: options.drivers } : {}),
     agentTimings: options.agentTimings ?? {},
+    ...(options.limitsRequests ? { limitsRequests: options.limitsRequests } : {}),
     sessionTimings: options.sessionTimings ?? {},
     ...(options.routineTimings ? { routineTimings: options.routineTimings } : {}),
     ...(options.routineClock ? { routineClock: options.routineClock } : {}),

@@ -53,13 +53,21 @@ import {
   clearAllPartialForProject,
   clearPartialForFiles,
   collectPartialFileCommits,
+  reconcilePartialSelections,
   usePartialSelections,
 } from '@renderer/stores/git-partial-selection'
 import { GitBar } from '../parts/bar'
 import { GitIconButton } from '../parts/button'
 import { CommitSplitButton } from '../parts/commit-split-button'
 import { pushNow, runStep } from '../steps'
-import { canScopeGitWrite, lastLine, stepOf } from '../sync'
+import {
+  canScopeGitWrite,
+  hostSupportsGit,
+  lastLine,
+  stepOf,
+  useGitOlderHostReason,
+  useHostSupportsGit,
+} from '../sync'
 import {
   afterCommit,
   checkCommit,
@@ -163,7 +171,18 @@ export function CommitBox({
   }, [])
 
   const blocked = !!status.operation || status.changes.conflicted > 0
-  const actionPlan = planCommitActions({ status, pr, gh, glab, remembered })
+  const supportsAmend = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
+  const rawActionPlan = planCommitActions({ status, pr, gh, glab, remembered })
+  const actionPlan = supportsAmend
+    ? rawActionPlan
+    : {
+        ...rawActionPlan,
+        items: { ...rawActionPlan.items, amend: { enabled: false, reason: null } },
+        active: (rawActionPlan.active === 'amend'
+          ? 'commit'
+          : rawActionPlan.active) as CommitAction,
+      }
   const message = box.message.trim()
   const { subject, body } = splitCommitMessage(box.message)
   const commitPlan = planCommit({
@@ -234,7 +253,6 @@ export function CommitBox({
     await generateCommitMessage(projectPath, commitPlan.paths, {
       isVisible: () => alive.current,
       onConflict: () => refreshFiles(projectPath),
-      ...(partialFiles.length > 0 ? { partialFiles } : {}),
     })
   }
 
@@ -256,6 +274,10 @@ export function CommitBox({
       if (!commitPlan.canCommit || busy || writing || !files || changesError !== null) return
       if (!actionPlan.items[action].enabled) return
       if (action === 'amend') {
+        if (!hostSupportsGit(projectPath)) {
+          updateCommitBox(projectPath, { problem: olderHostReason })
+          return
+        }
         if (!status.head.oid || !canAmendHead(status)) {
           updateCommitBox(projectPath, { problem: t('pane.stale') })
           return
@@ -289,6 +311,9 @@ export function CommitBox({
         refuse(errorMessage(failure))
         return
       }
+      await reconcilePartialSelections(projectPath, now, [
+        ...new Set(ticked.map((file) => file.path)),
+      ])
       if (action === 'amend') {
         const current = useGitStore.getState().status[projectPath]
         if (
@@ -336,17 +361,19 @@ export function CommitBox({
             },
         { quietFailure: true, noNext: action === 'push' || action === 'pr' },
       )
-      settle()
       if (!done) {
         if (partialFiles.length > 0) {
           refreshFiles(projectPath)
           refreshGitProject(projectPath)
+          await reconcilePartialSelections(projectPath, undefined, paths)
         }
+        settle()
         updateCommitBox(projectPath, {
           problem: gitFailureText(useGitStore.getState().failed[projectPath], t('failure.busy')),
         })
         return
       }
+      settle()
       // If Amend fell back to Commit (e.g. after pushing HEAD), keep Commit as the remembered
       // action so the button does not unexpectedly jump back to Amend on the fresh local commit.
       if (remembered === 'amend' && action === 'commit') {
@@ -366,6 +393,7 @@ export function CommitBox({
       files,
       changesError,
       actionPlan.items,
+      olderHostReason,
       sameTarget,
       status,
       projectPath,

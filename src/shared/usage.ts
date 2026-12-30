@@ -19,6 +19,8 @@ export interface UsageSummaryFilter {
 export interface UsageFigures {
   /** The rows summed: one per request in an agent's log, or Kettu's rows. */
   requests: number
+  /** Requests whose reported usage was unknown or estimated and excluded from totals. */
+  unknownRequests?: number
   /**
    * Kettu's turns, one per turn whatever its models; 0 for imported logs. Of one model, the turns
    * that used it, so a summary's `models` can add up to more than its days.
@@ -216,6 +218,9 @@ type Amounts = Omit<TokenParts, 'currencies'>
 
 function addAmounts(sum: Amounts, add: Amounts): void {
   for (const key of COUNTS) sum[key] += add[key]
+  if (sum.unknownRequests !== undefined || add.unknownRequests !== undefined) {
+    sum.unknownRequests = (sum.unknownRequests ?? 0) + (add.unknownRequests ?? 0)
+  }
   sum.cost = addCost(sum.cost, add.cost)
 }
 
@@ -224,6 +229,7 @@ export function currencyParts(parts: TokenParts): readonly CurrencyParts[] {
   if (parts.currencies) return parts.currencies
   const dollars = { currency: DOLLARS, cost: parts.cost } as CurrencyParts
   for (const key of COUNTS) dollars[key] = parts[key]
+  if (parts.unknownRequests !== undefined) dollars.unknownRequests = parts.unknownRequests
   return [dollars]
 }
 
@@ -248,4 +254,5 @@ export function addTokenParts(sum: TokenParts, add: TokenParts): void {
   addAmounts(sum, add)
 }
 
-const isEmpty = (parts: TokenParts): boolean => parts.requests === 0 && partsTotal(parts) === 0
+const isEmpty = (parts: TokenParts): boolean =>
+  parts.requests === 0 && !parts.unknownRequests && partsTotal(parts) === 0

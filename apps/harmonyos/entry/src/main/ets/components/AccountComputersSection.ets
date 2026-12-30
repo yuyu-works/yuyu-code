@@ -30,6 +30,7 @@ import { HostMarkTile, platformDisplayName } from './HostIcon';
 import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct AccountComputersSection {
@@ -298,11 +299,12 @@ export struct AccountComputersSection {
                     .onClick((): void => this.toggle(computer));
                 } else if (computer.state.kind === 'connect') {
                   Button(this.strings.acctConnect)
-                    .height(32)
+                    .constraintSize({ minHeight: 36 })
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primaryInk)
-                    .padding({ left: 14, right: 14 })
+                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .responseRegion(minTouchRegion(36))
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(999)
                     .onClick(() => {
@@ -486,11 +488,12 @@ export struct AccountComputersSection {
 
                 if (computer.state.kind === 'connect') {
                   Button(this.strings.acctConnect)
-                    .height(32)
+                    .constraintSize({ minHeight: 36 })
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primaryInk)
-                    .padding({ left: 14, right: 14 })
+                    .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+                    .responseRegion(minTouchRegion(36))
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(999)
                     .onClick(() => {

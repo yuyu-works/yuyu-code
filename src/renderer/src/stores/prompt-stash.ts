@@ -11,7 +11,6 @@ import {
   applyRestoreRemovedStashedPrompts,
   applySwapStashedPrompt,
   botEmptyPromptStashScopeKey,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,
@@ -48,7 +47,6 @@ import { useAccountStore } from './account'
 
 export {
   botEmptyPromptStashScopeKey,
-  countStashedMentions,
   filterStashedPromptsForScope,
   formatStashedPromptFullText,
   formatStashedPromptPreview,
@@ -205,6 +203,18 @@ export const usePromptStashStore = create<PromptStashStore>()(() => ({
   items: allItems.filter(visible),
 }))
 
+export interface StashUndo {
+  scopeKey: string
+  kind: 'removed' | 'cleared'
+  order: number
+  entries: readonly StashedPrompt[]
+}
+
+/** In memory only. Pending removals still own their attachments until their undo expires. */
+export const useStashUndoStore = create<{
+  byScope: Readonly<Record<string, readonly StashUndo[] | undefined>>
+}>()(() => ({ byScope: {} }))
+
 useAccountStore.subscribe((next, previous) => {
   if (botStashAccountId(next) !== botStashAccountId(previous)) {
     refreshStashVisibility()
@@ -256,10 +266,16 @@ export function stashedPrompts(): readonly StashedPrompt[] {
   return usePromptStashStore.getState().items
 }
 
-/** Cleanup must leave attachments referenced by hidden stashes alone. */
+/** Cleanup must leave attachments referenced by hidden or recoverable stashes alone. */
 export function retainStashedAttachmentIds(ids: Set<string>): void {
-  for (const entry of allItems) {
-    for (const item of entry.attachments) ids.add(item.attachment.id)
+  const retain = (entries: readonly StashedPrompt[]) => {
+    for (const entry of entries) {
+      for (const item of entry.attachments) ids.add(item.attachment.id)
+    }
+  }
+  retain(allItems)
+  for (const pending of Object.values(useStashUndoStore.getState().byScope)) {
+    for (const undo of pending ?? []) retain(undo.entries)
   }
 }
 
@@ -563,9 +579,15 @@ export function clearStashedPromptsForScope(scopeKey: string): {
   removed: StashedPrompt[]
   persisted: boolean
 } {
+  // A second window can add drafts before its storage event reaches the menu.
+  // Remove only entries shown here that still belong to this scope after the reread.
+  const shown = new Set(stashedPromptsForScope(scopeKey).map((item) => item.id))
   const current = latestItems()
-  const { remaining, removed } = partitionClearStashedPromptsForScope(current, scopeKey)
+  const { removed: eligible } = partitionClearStashedPromptsForScope(current, scopeKey)
+  const removed = eligible.filter((item) => shown.has(item.id))
   if (removed.length === 0) return { removed: [], persisted: true }
+  const clearing = new Set(removed)
+  const remaining = current.filter((item) => !clearing.has(item))
   const { kept, persisted } = persistItems(remaining, { allowEviction: false })
   if (!persisted) return { removed: [], persisted: false }
   commitItems(kept, persisted)

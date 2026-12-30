@@ -275,6 +275,8 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
   const office = target.officeFile ?? null
   if (office) {
     const blocked = saveBackBlocked(office)
+    const writeBack = (selected: number, sync: boolean) =>
+      saveBack(target.id, selected, office, sync, target.latest ? selected : target.versions)
     exports.push(
       {
         key: 'save-back',
@@ -283,12 +285,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         divider: true,
         disabled: blocked !== undefined,
         note: blocked,
-        run: () =>
-          takeVersion(
-            taken,
-            (version) => saveBack(target.id, version, office, office.sync),
-            failed,
-          ),
+        run: () => takeVersion(taken, (version) => writeBack(version, office.sync), failed),
       },
       {
         key: 'save-back-sync',
@@ -301,7 +298,7 @@ export function useEntries(target: MenuTarget, options: MenuOptions): Entry[] {
         run: () =>
           office.sync
             ? stopSaveBackSync(target.id, office)
-            : takeVersion(taken, (version) => saveBack(target.id, version, office, true), failed),
+            : takeVersion(taken, (version) => writeBack(version, true), failed),
       },
     )
   }

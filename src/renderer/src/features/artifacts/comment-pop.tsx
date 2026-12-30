@@ -179,18 +179,27 @@ function sameAttempt(a: CommentAttempt, b: CommentAttempt): boolean {
  */
 export function CommentDraft({
   artifactId,
+  initialText,
+  onTextChange,
   anchor,
   at,
   liveAnchor = null,
   onReturnToAnchor = null,
   inline = false,
   sends = false,
+  canSave = true,
+  disabledReason = null,
+  note = null,
   waiting = null,
   onCancel,
   onSave,
   onSaved,
 }: {
   artifactId?: string
+  /** Optional restored draft text that overrides any artifact-level stash on mount. */
+  initialText?: string
+  /** Called whenever the draft text changes (typing, clearing, or settling a save). */
+  onTextChange?: (text: string) => void
   anchor: CommentAnchor
   /** What it is beside; null for the middle of the content area. */
   at: Box | null
@@ -202,6 +211,12 @@ export function CommentDraft({
    * save it, never Enter or a press outside.
    */
   sends?: boolean
+  /** False keeps the box and draft open while disabling submission until sending is available. */
+  canSave?: boolean
+  /** Explanation shown above the actions when submitting is disabled. */
+  disabledReason?: string | null
+  /** Supplemental note shown inside the box (e.g. older-host whole-page fallback). */
+  note?: string | null
   /** Said while the computer is away: the comment is saved once it is back. */
   waiting?: string | null
   onCancel: () => void
@@ -211,7 +226,7 @@ export function CommentDraft({
 }) {
   const { t } = useTranslation('artifacts')
   const [draft, setDraft] = useState<CommentDraftState>(() => {
-    const stashed = artifactId ? getStashedDraft(artifactId) : ''
+    const stashed = initialText ?? (artifactId ? getStashedDraft(artifactId) : '')
     const base = createCommentDraftState()
     return stashed ? editCommentDraft(base, stashed) : base
   })
@@ -234,13 +249,17 @@ export function CommentDraft({
     el.focus()
     if (el.value) el.select()
   }, [])
+  const onTextChangeRef = useRef(onTextChange)
   const updateDraft = (next: CommentDraftState) => {
     draftRef.current = next
     setDraft(next)
+    onTextChangeRef.current?.(next.text)
   }
   const busy = draft.inFlight !== null
+  const saveBlocked = !canSave || Boolean(disabledReason)
 
   const save = () => {
+    if (saveBlocked) return
     const { state: started, submission } = beginCommentDraftSubmit(
       draftRef.current,
       ++submitSeq.current,
@@ -280,6 +299,7 @@ export function CommentDraft({
   useLayoutEffect(() => {
     saveRef.current = save
     onCancelRef.current = onCancel
+    onTextChangeRef.current = onTextChange
   })
 
   // Pressing outside with text saves it automatically (continuous writing without losing words).
@@ -353,7 +373,7 @@ export function CommentDraft({
               if (plainEnter || sendKey(event)) {
                 event.preventDefault()
                 event.stopPropagation()
-                if (draftRef.current.text.trim()) save()
+                if (!saveBlocked && draftRef.current.text.trim()) save()
               }
             }}
             className="k-av-text k-vt-field"
@@ -368,12 +388,27 @@ export function CommentDraft({
               {t('comments.savedEarlier', { text: snippet(draft.savedBody) })}
             </p>
           )}
-          {waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
+          {disabledReason && (
+            <p role="status" className="k-vt-waiting">
+              {disabledReason}
+            </p>
+          )}
+          {!disabledReason && waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
+          {note && (
+            <p role="status" className="k-vt-waiting">
+              {note}
+            </p>
+          )}
           <span className="k-vt-pop__foot">
             <Button variant="ghost" size="sm" onClick={cancelAndStash}>
               {t('comments.cancel')}
             </Button>
-            <Button size="sm" disabled={!draft.text.trim()} loading={busy} onClick={save}>
+            <Button
+              size="sm"
+              disabled={saveBlocked || !draft.text.trim()}
+              loading={busy}
+              onClick={save}
+            >
               {draft.error ? t('viewer.retry') : t(sends ? 'comments.comment' : 'comments.keep')}
               <kbd className="k-vt-kbd">{sends ? formatShortcut('Mod+Enter') : '↵'}</kbd>
             </Button>

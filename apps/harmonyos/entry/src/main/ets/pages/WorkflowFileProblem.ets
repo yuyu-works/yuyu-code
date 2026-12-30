@@ -50,7 +50,12 @@ export struct WorkflowFileProblem {
   }
 
   private canRemove(row?: UnreadableWorkflow): boolean {
-    return !this.closed && !this.unsupported && !!row?.removable && !!row.id &&
+    if (!row?.removable || !row.id) return false;
+    if (row.fileProblems?.some((problem: WorkflowProblem): boolean =>
+      problem.hostMessage?.key === 'workflowFile.fileGone')) {
+      return false;
+    }
+    return !this.closed && !this.unsupported &&
       this.store.isHostConnected(this.hostId) &&
       hostRemovesBrokenWorkflowFileSafely(this.store.hostById(this.hostId)?.version) &&
       !this.store.workflowFor(this.hostId, row.id) &&

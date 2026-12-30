@@ -2,7 +2,18 @@
 // file or folder.
 
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, rm, stat } from 'node:fs/promises'
+import { constants as fsConstants, type Stats } from 'node:fs'
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  rm,
+  type FileHandle,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -30,19 +41,354 @@ import type {
   ArtifactEmbeddedDiagramsResult,
 } from '@shared/host-control'
 import { safeName } from '@shared/file-name'
+import type { Platform } from '@shared/platform'
 import { PortRequestError } from '@shared/port-rpc'
-import { copyExportFileAtomic, writeExportFileAtomic } from '../export-write'
+import { copyExportFileAtomic, type ExportFileHandle, writeExportFileAtomic } from '../export-write'
 import { t } from '../i18n'
-import { canvasExportOf, writeArtifactFolder, writeExportFolder } from './overview'
+import {
+  canvasExportOf,
+  writeArtifactFolder,
+  type WriteArtifactFolderDeps,
+  writeExportFolder,
+} from './overview'
 import { isInside, isStored } from './protocol'
 
 const MAX_PROJECT_CHARS = 4_096
+const COPY_BUFFER_BYTES = 256 * 1024
+const CHMOD_UNSUPPORTED: ReadonlySet<string> = new Set([
+  'EPERM',
+  'ENOTSUP',
+  'EOPNOTSUPP',
+  'EINVAL',
+  'ENOSYS',
+])
 const HTML_FILTER = { name: 'HTML', extensions: ['html', 'htm'] }
 const SHEET_FILTER = { name: 'Excel, CSV', extensions: ['xlsx', 'csv'] }
 const SLIDES_FILTER = { name: 'PowerPoint', extensions: ['pptx'] }
 const IMPORT_FILTER = {
   name: 'HTML, Excel, CSV, PowerPoint',
   extensions: ['html', 'htm', 'xlsx', 'csv', 'pptx'],
+}
+
+/** Raised when an open-external/reveal staging directory or target fails symlink, ownership, or permission checks. */
+export class UnsafeArtifactStagingError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnsafeArtifactStagingError'
+  }
+}
+
+interface StagingSecurityOptions {
+  platform: Platform
+  expectedUid?: number
+}
+
+function currentPlatform(): Platform {
+  if (process.platform === 'win32') return 'win32'
+  if (process.platform === 'darwin') return 'darwin'
+  return 'linux'
+}
+
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException | null)?.code ?? ''
+}
+
+function isNoFollowErrno(error: unknown): boolean {
+  const code = errorCode(error)
+  return code === 'ELOOP' || code === 'EMLINK'
+}
+
+function noFollowFlag(platform: Platform): number {
+  return platform !== 'win32' && typeof fsConstants.O_NOFOLLOW === 'number'
+    ? fsConstants.O_NOFOLLOW
+    : 0
+}
+
+function resolveExpectedPosixUid(options: StagingSecurityOptions): number | undefined {
+  if (options.platform === 'win32') return undefined
+  if (options.expectedUid !== undefined) return options.expectedUid
+  return typeof process.getuid === 'function' ? process.getuid() : undefined
+}
+
+/**
+ * Ensures `dir` exists as a non-symlink directory owned by the current user and not group- or
+ * world-writable on POSIX. Owner-only-writable directories with permissive read/execute bits
+ * (e.g. `0755`) are tightened to owner-only permissions (`mode & 0o700`) and re-verified.
+ */
+export async function ensurePrivateStagingDir(
+  dir: string,
+  options: { platform?: Platform; expectedUid?: number } = {},
+): Promise<void> {
+  const security: StagingSecurityOptions = {
+    platform: options.platform ?? currentPlatform(),
+    ...(options.expectedUid !== undefined ? { expectedUid: options.expectedUid } : {}),
+  }
+  const expectedUid = resolveExpectedPosixUid(security)
+  let st: Stats | null = null
+  try {
+    st = await lstat(dir)
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error
+  }
+
+  if (!st) {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    st = await lstat(dir)
+  }
+
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new UnsafeArtifactStagingError(
+      `Unsafe artifact staging directory (must be a non-symlink directory): ${dir}`,
+    )
+  }
+
+  if (security.platform !== 'win32') {
+    if (expectedUid !== undefined && st.uid !== expectedUid) {
+      throw new UnsafeArtifactStagingError(
+        `Unsafe artifact staging directory (unexpected owner): ${dir}`,
+      )
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new UnsafeArtifactStagingError(
+        `Unsafe artifact staging directory (group/world-writable mode ${(st.mode & 0o777).toString(8)}): ${dir}`,
+      )
+    }
+    if ((st.mode & 0o077) !== 0) {
+      await chmod(dir, st.mode & 0o700)
+      const verified = await lstat(dir)
+      if (
+        verified.isSymbolicLink() ||
+        !verified.isDirectory() ||
+        (expectedUid !== undefined && verified.uid !== expectedUid) ||
+        (verified.mode & 0o077) !== 0
+      ) {
+        throw new UnsafeArtifactStagingError(
+          `Unsafe artifact staging directory after permission tighten: ${dir}`,
+        )
+      }
+    }
+  }
+}
+
+async function inspectExistingStagedEntry(
+  entryPath: string,
+  expectedKind: 'file' | 'dir',
+  options: StagingSecurityOptions,
+): Promise<Stats | null> {
+  let st: Stats
+  try {
+    st = await lstat(entryPath)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') return null
+    throw error
+  }
+  if (st.isSymbolicLink()) {
+    throw new UnsafeArtifactStagingError(`Refusing symlink artifact staging path: ${entryPath}`)
+  }
+  const kindOk = expectedKind === 'file' ? st.isFile() : st.isDirectory()
+  if (!kindOk) {
+    throw new UnsafeArtifactStagingError(
+      `Refusing non-${expectedKind === 'file' ? 'regular' : 'directory'} artifact staging path: ${entryPath}`,
+    )
+  }
+  const expectedUid = resolveExpectedPosixUid(options)
+  if (options.platform !== 'win32') {
+    if (expectedUid !== undefined && st.uid !== expectedUid) {
+      throw new UnsafeArtifactStagingError(
+        `Refusing artifact staging path owned by unexpected user: ${entryPath}`,
+      )
+    }
+    if (expectedKind === 'dir' && (st.mode & 0o022) !== 0) {
+      throw new UnsafeArtifactStagingError(
+        `Refusing group/world-writable artifact staging folder: ${entryPath}`,
+      )
+    }
+  }
+  return st
+}
+
+async function assertSafeExistingStagedTree(
+  dir: string,
+  options: StagingSecurityOptions,
+): Promise<boolean> {
+  const rootStat = await inspectExistingStagedEntry(dir, 'dir', options)
+  if (!rootStat) return false
+  const expectedUid = resolveExpectedPosixUid(options)
+  const queue = [dir]
+  while (queue.length > 0) {
+    const current = queue.pop()!
+    const entries = await readdir(current)
+    for (const name of entries) {
+      const full = path.join(current, name)
+      let st: Stats
+      try {
+        st = await lstat(full)
+      } catch (error) {
+        if (errorCode(error) === 'ENOENT') continue
+        throw error
+      }
+      if (st.isSymbolicLink()) {
+        throw new UnsafeArtifactStagingError(
+          `Refusing symlink inside artifact staging folder: ${full}`,
+        )
+      }
+      if (options.platform !== 'win32' && expectedUid !== undefined && st.uid !== expectedUid) {
+        throw new UnsafeArtifactStagingError(
+          `Refusing foreign-owned entry inside artifact staging folder: ${full}`,
+        )
+      }
+      if (st.isDirectory()) {
+        if (options.platform !== 'win32' && (st.mode & 0o022) !== 0) {
+          throw new UnsafeArtifactStagingError(
+            `Refusing group/world-writable subfolder inside artifact staging folder: ${full}`,
+          )
+        }
+        queue.push(full)
+      } else if (!st.isFile()) {
+        throw new UnsafeArtifactStagingError(
+          `Refusing non-regular entry inside artifact staging folder: ${full}`,
+        )
+      }
+    }
+  }
+  return true
+}
+
+/**
+ * Copies `sourcePath` into `targetPath` without following symlinks (`lstat` pre-check, POSIX
+ * `O_NOFOLLOW`, and post-open `fstat` regular-file/owner verification before truncating).
+ */
+async function copyStagedFileNoFollow(
+  sourcePath: string,
+  targetPath: string,
+  options: StagingSecurityOptions,
+): Promise<void> {
+  await inspectExistingStagedEntry(targetPath, 'file', options)
+  const expectedUid = resolveExpectedPosixUid(options)
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | noFollowFlag(options.platform)
+
+  const srcHandle = await open(sourcePath, fsConstants.O_RDONLY)
+  let dstHandle: FileHandle | null = null
+  try {
+    try {
+      dstHandle = await open(targetPath, flags, 0o600)
+    } catch (error) {
+      if (isNoFollowErrno(error)) {
+        throw new UnsafeArtifactStagingError(
+          `Refusing symlink artifact staging target: ${targetPath}`,
+        )
+      }
+      throw error
+    }
+    const st = await dstHandle.stat()
+    if (
+      !st.isFile() ||
+      (options.platform !== 'win32' && expectedUid !== undefined && st.uid !== expectedUid)
+    ) {
+      throw new UnsafeArtifactStagingError(
+        `Refusing unsafe opened artifact staging file: ${targetPath}`,
+      )
+    }
+    if (options.platform !== 'win32' && (st.mode & 0o777) !== 0o600) {
+      await dstHandle.chmod(0o600).catch((err) => {
+        if (!CHMOD_UNSUPPORTED.has(errorCode(err))) throw err
+      })
+    }
+    await dstHandle.truncate(0)
+    const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES)
+    let offset = 0
+    for (;;) {
+      const { bytesRead } = await srcHandle.read(buffer, 0, buffer.length, null)
+      if (bytesRead === 0) break
+      let written = 0
+      while (written < bytesRead) {
+        const { bytesWritten } = await dstHandle.write(
+          buffer,
+          written,
+          bytesRead - written,
+          offset + written,
+        )
+        if (
+          !Number.isInteger(bytesWritten) ||
+          bytesWritten <= 0 ||
+          bytesWritten > bytesRead - written
+        ) {
+          throw new Error(
+            `Short write while staging artifact file (${bytesRead - written} bytes remaining)`,
+          )
+        }
+        written += bytesWritten
+      }
+      offset += written
+    }
+  } finally {
+    if (dstHandle) await dstHandle.close().catch(() => {})
+    await srcHandle.close().catch(() => {})
+  }
+}
+
+function stagedFolderDeps(options: StagingSecurityOptions): WriteArtifactFolderDeps {
+  const expectedUid = resolveExpectedPosixUid(options)
+  const flags =
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollowFlag(options.platform)
+  return {
+    platform: options.platform,
+    mkdir: (dirPath) => mkdir(dirPath, { mode: 0o700 }),
+    stat: async (dirPath) => {
+      const st = await lstat(dirPath)
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new UnsafeArtifactStagingError(
+          `Refusing symlink or non-directory artifact staging folder: ${dirPath}`,
+        )
+      }
+      if (options.platform !== 'win32') {
+        if (expectedUid !== undefined && st.uid !== expectedUid) {
+          throw new UnsafeArtifactStagingError(
+            `Refusing artifact staging folder owned by unexpected user: ${dirPath}`,
+          )
+        }
+        if ((st.mode & 0o022) !== 0) {
+          throw new UnsafeArtifactStagingError(
+            `Refusing group/world-writable artifact staging folder: ${dirPath}`,
+          )
+        }
+      }
+      return st
+    },
+    openWrite: async (filePath) => {
+      let handle: FileHandle
+      try {
+        handle = await open(filePath, flags, 0o600)
+      } catch (error) {
+        if (isNoFollowErrno(error)) {
+          throw new UnsafeArtifactStagingError(
+            `Refusing symlink artifact staging target: ${filePath}`,
+          )
+        }
+        throw error
+      }
+      try {
+        const st = await handle.stat()
+        if (
+          !st.isFile() ||
+          (options.platform !== 'win32' && expectedUid !== undefined && st.uid !== expectedUid)
+        ) {
+          throw new UnsafeArtifactStagingError(
+            `Refusing unsafe opened artifact staging file: ${filePath}`,
+          )
+        }
+        if (options.platform !== 'win32' && (st.mode & 0o777) !== 0o600) {
+          await handle.chmod(0o600).catch((err) => {
+            if (!CHMOD_UNSUPPORTED.has(errorCode(err))) throw err
+          })
+        }
+        return handle as unknown as ExportFileHandle
+      } catch (error) {
+        await handle.close().catch(() => {})
+        throw error
+      }
+    },
+  }
 }
 
 /** An artifact's reference and a version number from the renderer, checked. */
@@ -153,8 +499,9 @@ async function copyInto(
   folder: string,
   files: readonly ArtifactContentFile[],
   canvasExport: Awaited<ReturnType<typeof canvasExportOf>>,
+  deps?: WriteArtifactFolderDeps,
 ): Promise<void> {
-  await writeArtifactFolder(folder, files, canvasExport)
+  await writeArtifactFolder(folder, files, canvasExport, deps)
 }
 
 export interface ArtifactFilesDeps {
@@ -167,8 +514,12 @@ export interface ArtifactFilesDeps {
   remoteDir?: string
   /** Has the host make an artifact of a file or folder, in a project, or No project when null. */
   importFile(path: string, project: string | null): Promise<NonNullable<ArtifactImportResult>>
-  /** Where the copies for the browser go. */
+  /** Where the copies for the browser go. Defaults to a private per-instance `mkdtemp` folder. */
   tempDir?: string
+  /** Optional first choice for automatic staging only. Explicit tempDir always wins. */
+  preferredTempDir?: string
+  /** Override expected POSIX UID for staging directory ownership verification (defaults to `process.getuid()`). */
+  expectedUid?: number
   /** Checks whether a Markdown export also includes rendered embedded diagrams. */
   embeddedDiagrams?(id: string, version: number | null): Promise<ArtifactEmbeddedDiagramsResult>
 }
@@ -181,8 +532,13 @@ export type ConvertVersion = (
 ) => Promise<ExportedFile[]>
 
 /** Whether a file made to send on is as it was written: one opened from there may have been edited. */
-async function isUntouched(made: { file: string; writtenAt: number }): Promise<boolean> {
-  return (await stat(made.file).catch(() => null))?.mtimeMs === made.writtenAt
+async function isUntouched(
+  made: { file: string; writtenAt: number },
+  security: StagingSecurityOptions,
+): Promise<boolean> {
+  await ensurePrivateStagingDir(path.dirname(made.file), security)
+  const entry = await inspectExistingStagedEntry(made.file, 'file', security)
+  return entry?.mtimeMs === made.writtenAt
 }
 
 interface FoundVersion {
@@ -193,17 +549,75 @@ interface FoundVersion {
 }
 
 export class ArtifactFiles {
-  private readonly tempDir: string
+  private readonly configuredTempDir: string | undefined
+  private allocatedTempDir: Promise<string> | null = null
   /** The files made to send on in this run, by where they lie. */
   private readonly sent = new Map<string, Promise<{ file: string; writtenAt: number }>>()
 
   constructor(private readonly deps: ArtifactFilesDeps) {
-    this.tempDir = deps.tempDir ?? path.join(os.tmpdir(), 'kettu-artifacts')
+    this.configuredTempDir = deps.tempDir
+  }
+
+  private securityOptions(): StagingSecurityOptions {
+    return {
+      platform: currentPlatform(),
+      ...(this.deps.expectedUid !== undefined ? { expectedUid: this.deps.expectedUid } : {}),
+    }
   }
 
   /**
-   * `artifact:open-external`: a copy of the version in the system's temporary folder, opened; a
-   * version of several files in a folder of its own.
+   * Verifies the required directory, or chooses a private folder once per instance and
+   * checks it again on every use.
+   */
+  private async resolveStagingDir(): Promise<string> {
+    const security = this.securityOptions()
+    if (this.configuredTempDir !== undefined) {
+      await ensurePrivateStagingDir(this.configuredTempDir, security)
+      return this.configuredTempDir
+    }
+    if (this.allocatedTempDir !== null) {
+      const existing = await this.allocatedTempDir
+      try {
+        await lstat(existing)
+        await ensurePrivateStagingDir(existing, security)
+        return existing
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error
+        this.allocatedTempDir = null
+      }
+    }
+    const pending = (async () => {
+      if (this.deps.preferredTempDir !== undefined) {
+        try {
+          await ensurePrivateStagingDir(this.deps.preferredTempDir, security)
+          // A private directory can still be read-only on a restored profile or volume.
+          await access(this.deps.preferredTempDir, fsConstants.W_OK | fsConstants.X_OK)
+          return this.deps.preferredTempDir
+        } catch {
+          // yuyu: the profile volume may not support a private directory. Stage elsewhere.
+        }
+      }
+      const created = await mkdtemp(path.join(os.tmpdir(), 'kettu-artifacts-'))
+      try {
+        await ensurePrivateStagingDir(created, security)
+        return created
+      } catch (error) {
+        await rm(created, { recursive: true, force: true }).catch(() => {})
+        throw error
+      }
+    })()
+    this.allocatedTempDir = pending
+    try {
+      return await pending
+    } catch (error) {
+      if (this.allocatedTempDir === pending) this.allocatedTempDir = null
+      throw error
+    }
+  }
+
+  /**
+   * `artifact:open-external`: a copy of the version in a private per-user staging folder, opened;
+   * a version of several files in a folder of its own.
    */
   async openExternal(id: unknown, version: unknown): Promise<void> {
     await shell.openExternal(pathToFileURL(await this.copyOut(id, version)).href)
@@ -217,27 +631,44 @@ export class ArtifactFiles {
     shell.showItemInFolder(await this.copyOut(id, version))
   }
 
-  /** Copies the version's files into the temporary folder; the page that opens it. */
+  /** Copies the version's files into the private staging folder; returns the page that opens it. */
   private async copyOut(id: unknown, version: unknown): Promise<string> {
     const found = await this.find(id, version)
-    await mkdir(this.tempDir, { recursive: true, mode: 0o700 })
+    const security = this.securityOptions()
+    const stagingDir = await this.resolveStagingDir()
     const name = copyOutName(found.id, found.version)
     const canvasExport = await canvasExportOf(found.files, found.title)
     let page: string
     if (found.files.length === 1 && !canvasExport) {
-      page = path.join(this.tempDir, `${name}.html`)
-      if (!isInside(this.tempDir, page)) {
+      page = path.join(stagingDir, `${name}.html`)
+      if (!isInside(stagingDir, page)) {
         throw new Error(`Refused a path outside the temporary folder: ${name}`)
       }
-      await copyFile(found.files[0]!.file, page)
+      await copyStagedFileNoFollow(found.files[0]!.file, page, security)
     } else {
-      const folder = path.join(this.tempDir, name)
-      if (!isInside(this.tempDir, folder)) {
+      const folder = path.join(stagingDir, name)
+      if (!isInside(stagingDir, folder)) {
         throw new Error(`Refused a path outside the temporary folder: ${name}`)
       }
-      await rm(folder, { recursive: true, force: true })
-      await copyInto(folder, found.files, canvasExport)
-      page = path.join(folder, ARTIFACT_ENTRY)
+      const existed = await assertSafeExistingStagedTree(folder, security)
+      if (existed) {
+        await rm(folder, { recursive: true, force: true })
+      }
+      await mkdir(folder, { mode: 0o700 })
+      try {
+        await ensurePrivateStagingDir(folder, security)
+        await copyInto(folder, found.files, canvasExport, stagedFolderDeps(security))
+        page = path.join(folder, ARTIFACT_ENTRY)
+        const entryStat = await inspectExistingStagedEntry(page, 'file', security)
+        if (!entryStat) {
+          throw new UnsafeArtifactStagingError(`Missing staged artifact entry file: ${page}`)
+        }
+      } catch (error) {
+        if (!(error instanceof UnsafeArtifactStagingError)) {
+          await rm(folder, { recursive: true, force: true }).catch(() => {})
+        }
+        throw error
+      }
     }
     return page
   }
@@ -341,19 +772,25 @@ export class ArtifactFiles {
       found,
       typed ? EXPORT_FORMATS[typed.name][0] : 'pdf',
     )
-    const folder = path.join(this.tempDir, `${copyOutName(wanted.id, wanted.version)}-send`)
+    const stagingDir = await this.resolveStagingDir()
+    const folder = path.join(stagingDir, `${copyOutName(wanted.id, wanted.version)}-send`)
+    const security = this.securityOptions()
     const name = safeName(resolved.title, wanted.id)
     // An agent often titles a workbook by its file, extension included.
     const extension = `.${EXPORT_EXTENSIONS[checkedFormat]}`
     const named = name.toLowerCase().endsWith(extension) ? name : `${name}${extension}`
     const target = path.join(folder, named)
     const known = this.sent.get(target)
-    if (known && (await known.then(isUntouched, () => false))) return target
+    if (known) {
+      const made = await known.catch(() => null)
+      if (made && (await isUntouched(made, security))) return target
+    }
     const written = make(wanted, resolved.type ?? null, checkedFormat).then(async (files) => {
       if (files.length !== 1) throw new Error(t('artifacts.hostExportFailed'))
-      await mkdir(folder, { recursive: true, mode: 0o700 })
-      await writeExportFileAtomic(target, files[0]!.bytes)
-      return { file: target, writtenAt: (await stat(target)).mtimeMs }
+      await ensurePrivateStagingDir(folder, security)
+      await inspectExistingStagedEntry(target, 'file', security)
+      await writeExportFileAtomic(target, files[0]!.bytes, { mode: 0o600 })
+      return { file: target, writtenAt: (await lstat(target)).mtimeMs }
     })
     this.sent.set(target, written)
     return (await written).file

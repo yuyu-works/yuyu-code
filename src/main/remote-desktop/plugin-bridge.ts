@@ -560,30 +560,19 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
   }
 
   async probe(): Promise<RemoteDesktopPluginState> {
-    if (!this.proc) {
-      throw new PortRequestError({
-        code: 'unavailable',
-        message: 'Remote Desktop helper is not running',
-        data: desktopReason('rd_helper_not_running', 'helper_not_running'),
-      })
-    }
+    const proc = this.proc
     const reply = await this.sendStdioRequest('rd.probe', {})
-    this.applyStateFields(reply)
+    // The helper can exit after writing its reply but before we resume.
+    if (this.proc === proc) this.applyStateFields(reply)
     return this.state
   }
 
   async requestPermission(
     permission: RemoteDesktopPermissionKind,
   ): Promise<RemoteDesktopPluginState> {
-    if (!this.proc) {
-      throw new PortRequestError({
-        code: 'unavailable',
-        message: 'Remote Desktop helper is not running',
-        data: desktopReason('rd_helper_not_running', 'helper_not_running'),
-      })
-    }
+    const proc = this.proc
     const reply = await this.sendStdioRequest('rd.requestPermission', { permission })
-    this.applyStateFields(reply)
+    if (this.proc === proc) this.applyStateFields(reply)
     return this.state
   }
 

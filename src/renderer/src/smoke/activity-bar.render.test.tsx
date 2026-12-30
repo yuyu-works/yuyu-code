@@ -5,6 +5,7 @@ import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { newSession } from '@renderer/app/actions'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -20,6 +21,7 @@ import { mountGuard, seedStores, settle } from './fixtures'
 
 afterEach(() => {
   cleanup()
+  useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
 })
 
 function setupActivityEnv(locale: 'en' | 'zh-CN' = 'en') {
@@ -88,6 +90,26 @@ function quietAllSessionsAndBots() {
 }
 
 describe('ActivityBar Sessions button', () => {
+  it('keeps Overview first in the page list and keyboard order without messages', async () => {
+    setupActivityEnv('en')
+    const { container, guard } = renderActivityBar()
+    try {
+      await settle()
+      const items = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-ab-item]'))
+      expect(items[2]?.dataset.abItem).toBe('overview')
+      const sessions = container.querySelector<HTMLButtonElement>('[data-ab-item="sessions"]')!
+      const nav = container.querySelector<HTMLElement>('.kettu-ab-bar')!
+      act(() => {
+        sessions.focus()
+        fireEvent.keyDown(nav, { key: 'ArrowDown' })
+      })
+      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('overview')
+      guard.expectNoCrash('Overview navigation')
+    } finally {
+      guard.restore()
+    }
+  })
+
   it('places Sessions right after New session before pages and handles all 4 clicks + fallback', async () => {
     setupActivityEnv('en')
 
@@ -104,7 +126,36 @@ describe('ActivityBar Sessions button', () => {
       )
       expect(items[0]).toBe('newSession')
       expect(items[1]).toBe('sessions')
-      expect(items[2]).toBe('overview')
+      // yuyu: Overview stays between Sessions and Artifacts, even without Inbox messages.
+      expect(items.slice(2, 4)).toEqual(['overview', 'artifacts'])
+      expect(items.filter((item) => item === 'overview')).toHaveLength(1)
+
+      act(() => {
+        useAgentInboxStore.setState({
+          byId: {
+            'ab-msg-1': {
+              id: 'ab-msg-1',
+              sessionId: session.id,
+              kind: 'report',
+              renderKind: 'report',
+              title: 'First message arrived',
+              taskTitle: 'Session',
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              unread: true,
+              status: 'open',
+            },
+          },
+          hosts: { 'ab-msg-1': null },
+          loadedHosts: { local: true },
+          loaded: true,
+        })
+      })
+      await settle()
+      const itemsWithInbox = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[data-ab-item]'),
+      ).map((el) => el.dataset.abItem)
+      expect(itemsWithInbox[2]).toBe('overview')
 
       const sessionsBtn = container.querySelector<HTMLButtonElement>('[data-ab-item="sessions"]')!
       expect(sessionsBtn.hasAttribute('data-page')).toBe(false)
@@ -314,6 +365,15 @@ describe('ActivityBar Sessions button', () => {
       expect(document.activeElement).toBe(sessionsBtn)
       act(() => {
         fireEvent.keyDown(nav, { key: 'ArrowDown' })
+      })
+      // yuyu: keyboard navigation follows the persistent Overview entry, too.
+      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('overview')
+      act(() => {
+        fireEvent.keyDown(nav, { key: 'ArrowDown' })
+      })
+      expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('artifacts')
+      act(() => {
+        fireEvent.keyDown(nav, { key: 'ArrowUp' })
       })
       expect((document.activeElement as HTMLElement | null)?.dataset.abItem).toBe('overview')
       act(() => {

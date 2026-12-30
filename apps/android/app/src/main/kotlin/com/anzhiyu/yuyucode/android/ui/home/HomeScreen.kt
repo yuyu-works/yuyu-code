@@ -102,6 +102,7 @@ import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
+import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.share.pendingSharesForHome
 import com.anzhiyu.yuyucode.android.app.isBotPinned
 import com.anzhiyu.yuyucode.android.app.resolveTaskQuestionSessionTarget
@@ -386,15 +387,15 @@ fun HomeScreen(
             summaryResolver = { hostId, sessionId ->
                 val hostState = allHostStates[hostId]
                 val hostName = hostState?.name
+                val ans = answersByHost[hostId]?.get(sessionId) ?: com.anzhiyu.yuyucode.android.app.SessionAnswers()
                 val suggestion = requestSnapshot.suggestionFor(hostId, sessionId)
-                if (suggestion != null) {
-                    YuyuStrings.tf("Suggests a workflow: %@", suggestion.title ?: suggestion.task)
+                if (suggestion != null && suggestion.id !in ans.hidden) {
+                    HomeRequestPreview(suggestion.id, YuyuStrings.tf("Suggests a workflow: %@", suggestion.title ?: suggestion.task))
                 } else {
-                    val ans = answersByHost[hostId]?.get(sessionId) ?: com.anzhiyu.yuyucode.android.app.SessionAnswers()
                     val liveBotReqs = hostState?.botRequests.orEmpty()
                     val ask = requestSnapshot.waitingRequestsFor(hostId, sessionId, ans, liveBotReqs).firstOrNull()
                     if (ask != null && hostName != null) {
-                        requestHeadline(ask, hostName)
+                        HomeRequestPreview(ask.answerKey, requestHeadline(ask, hostName))
                     } else {
                         null
                     }

@@ -362,8 +362,11 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
       await vi.advanceTimersByTimeAsync(14_999)
       expect(server.sent('config/read')).toHaveLength(0)
       await vi.advanceTimersByTimeAsync(1)
-      expect(server.sent('config/read')).toEqual([{ includeLayers: false }])
       expect(await opening).toMatchObject({ sessionId: 'thread-1' })
+      expect(server.sent('config/read')).toEqual([
+        { includeLayers: false },
+        { includeLayers: true, cwd: '/tmp/work' },
+      ])
       expect(h.unresponsive).toEqual([])
     } finally {
       vi.useRealTimers()

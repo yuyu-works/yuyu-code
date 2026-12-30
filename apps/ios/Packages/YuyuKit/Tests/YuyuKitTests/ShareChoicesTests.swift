@@ -287,6 +287,27 @@ import Testing
     #expect(removedProject.host(mac.id)?.projectAgents == [:])
   }
 
+  @Test func excludesArchivedShareProjectsAndPreservesLegacyPinOrder() throws {
+    var first = try project("/first", name: "First")
+    first.pinnedAt = 2
+    var second = try project("/second", name: "Second")
+    second.pinnedAt = 1
+    var archived = try project("/archived", name: "Archived")
+    archived.pinnedAt = 0
+    archived.archivedAt = 10
+    let host = ShareChoices.Host(
+      info: mac, projects: [archived, second, first],
+      noProject: NoProject(pinnedProjectOrder: [first.path, archived.path, second.path]))
+    #expect(host.projects.map(\.path) == [first.path, second.path])
+
+    // Older writers could keep archived projects in the extension's snapshot.
+    var legacy = ShareChoices(hosts: [host], sessions: [])
+    legacy.hosts[0].projects = [first, archived, second]
+    let data = try JSONEncoder().encode(legacy)
+    let decoded = try JSONDecoder().decode(ShareChoices.self, from: data)
+    #expect(decoded.online.orderedProjects().map(\.project.path) == [first.path, second.path])
+  }
+
   @Test func ordersPinnedProjectsBeforeRecentAndDropsMissingFolders() throws {
     func makeProject(
       _ path: String, name: String, openedAt: Double, pinnedAt: Double? = nil, missing: Bool = false

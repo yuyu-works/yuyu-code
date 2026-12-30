@@ -22,6 +22,10 @@ import { errorMessage } from '@renderer/lib/host'
 import { formatRemoteDesktopRequestError } from './viewer-error'
 import { platform } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
+import {
+  requestOwnRemoteDesktopPermission,
+  saveOwnRemoteDesktopSettings,
+} from './own-remote-desktop'
 
 type Status = RemoteDesktopHostStatus | null
 
@@ -30,9 +34,7 @@ function useSave(): [string | null, (patch: Partial<RemoteDesktopSettings>) => v
   const [error, setError] = useState<string | null>(null)
   const save = (patch: Partial<RemoteDesktopSettings>): void => {
     setError(null)
-    window.kettu.settings
-      .update({ remoteDesktop: patch })
-      .catch((e: unknown) => setError(errorMessage(e)))
+    saveOwnRemoteDesktopSettings(patch).catch((e: unknown) => setError(errorMessage(e)))
   }
   return [error, save]
 }
@@ -107,11 +109,7 @@ export function Permission({
     setBusy(true)
     setError(null)
     try {
-      onStatus(
-        await window.kettu.remoteDesktop.request('remoteDesktop.requestPermission', {
-          permission: kind,
-        }),
-      )
+      onStatus(await requestOwnRemoteDesktopPermission(kind))
     } catch (e) {
       setError(formatRemoteDesktopRequestError(e, trd))
     } finally {

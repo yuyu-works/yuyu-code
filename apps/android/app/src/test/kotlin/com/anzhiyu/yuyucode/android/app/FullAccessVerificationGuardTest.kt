@@ -186,7 +186,12 @@ class FullAccessVerificationGuardTest {
         val save = extractBalanced(botSettings, botSettings.indexOf('{', saveIdx), '{', '}')
         assertTrue("host.state.value" in save && "shown == null" in save && "shown !=" in save)
         val check = save.indexOf("sshServers.botSshTarget(")
-        assertTrue(check >= 0 && save.indexOf("host.updateBot(") > check)
+        assertTrue(check >= 0 && save.indexOf("saveChanges(") > check)
+        val changesIdx = botSettings.indexOf("fun saveChanges(")
+        assertTrue(changesIdx >= 0)
+        val changes = extractBalanced(botSettings, botSettings.indexOf('{', changesIdx), '{', '}')
+        val base = changes.indexOf("changes.copy(baseGrants = bot.effectiveGrants)")
+        assertTrue(base >= 0 && changes.indexOf("host.updateBot(bot.id, edit)") > base)
 
         val newBot = File(root, "ui/bots/NewBotScreen.kt").readText()
         val newBotAddIdx = newBot.indexOf("BotAddResourceSheet(")

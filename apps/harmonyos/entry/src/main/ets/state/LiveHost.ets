@@ -633,6 +633,10 @@ export class LiveHost {
     return this.link !== null ? this.link.connectionGeneration : 0;
   }
 
+  get welcomeGeneration(): number {
+    return this.link !== null ? this.link.welcomeGeneration : 0;
+  }
+
   get isOwnRelay(): boolean {
     return this.link?.isOwnRelay === true;
   }

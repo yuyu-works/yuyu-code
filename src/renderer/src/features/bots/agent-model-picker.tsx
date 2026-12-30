@@ -7,6 +7,7 @@ import type { AgentId } from '@shared/thread'
 import { AgentModelPicker as SharedAgentModelPicker } from '@renderer/features/agents/agent-model-picker'
 import type { BotAgentChoice } from '@renderer/lib/bot-ui-state'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { useBotChatSpeed } from '@renderer/stores/bot-chat-speed'
 import { useBotAgentChoices } from './bot-page-model'
 
 /** What a Bot runs: the agent, its model and effort (null for the agent's own default). */
@@ -27,6 +28,7 @@ export function AgentModelPicker({
   value,
   owner,
   onChange,
+  allowServiceTier = false,
   side = 'top',
   align = 'end',
   className,
@@ -37,11 +39,14 @@ export function AgentModelPicker({
   /** Whose agent this is, as the picker names it: "Pick a model to switch Dev to Codex". */
   owner: string
   onChange: (next: AgentChoice) => void
+  /** Expose per-chat speed tier / Fast Mode toggle when the selected agent and model support it. */
+  allowServiceTier?: boolean
   side?: 'top' | 'bottom'
   align?: 'start' | 'end'
   className?: string
 }) {
   const agents = useRailAgents(hostId, value.agentId)
+  const supportsSpeed = useBotChatSpeed(hostId)
   return (
     <SharedAgentModelPicker
       surface="bot"
@@ -49,6 +54,7 @@ export function AgentModelPicker({
       agentId={value.agentId}
       agents={agents}
       botChoice={value}
+      allowServiceTier={allowServiceTier && supportsSpeed}
       owner={owner}
       onBotChange={onChange}
       side={side}

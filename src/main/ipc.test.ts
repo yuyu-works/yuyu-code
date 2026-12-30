@@ -97,6 +97,7 @@ const { createDevToolsWindow, markOverlay, markPanel, reloadMainWindow } = await
 const { rendererLoadUrl } = await import('./renderer')
 const { SettingsStore } = await import('./settings')
 const { HostAdmin } = await import('./host-admin')
+const { MarketKeyVersions } = await import('./market-key-version')
 const { answerSettingsCall } = await import('./settings-call')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
@@ -195,6 +196,36 @@ it('validates report offers and forwards only the choice made for each submissio
   ])
 })
 
+it.each(['phone', 'desktop'])(
+  'keeps both disabled accounts when the %s saves first',
+  async (first) => {
+    const settings = await SettingsStore.load(await tempFolder('account-switch-'))
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
+    const admin = new HostAdmin({
+      settings,
+      marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+    } as ConstructorParameters<typeof HostAdmin>[0])
+    const shown = settings.get().disabledAgents
+    const desktop = () =>
+      ipcHandlers.get('settings:update')!(eventFrom(contents), {
+        disabledAgents: [...shown, 'claude-code'],
+        disabledAgentIds: ['claude-code'],
+      })
+    const phone = async () => {
+      const answer = await admin.answer('a'.repeat(32), 'settings.update', {
+        patch: { disabledAgents: [...shown, 'codex'] },
+        disabledAgentIds: ['codex'],
+      })
+      expect(answer).not.toHaveProperty('error')
+    }
+    for (const save of first === 'phone' ? [phone, desktop] : [desktop, phone]) await save()
+    await settings.flush()
+    expect([...settings.get().disabledAgents].sort()).toEqual(['claude-code', 'codex'])
+  },
+)
+
 describe.each(['local', 'paired', 'session'])(
   'MCP project scope edits through %s settings',
   (route) => {
@@ -242,7 +273,10 @@ describe.each(['local', 'paired', 'session'])(
             }
             const admin = new HostAdmin({
               settings,
-              marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+              marketKeys: {
+                versions: new MarketKeyVersions(),
+                editedBy: <T>(_from: string, edit: () => T) => edit(),
+              },
             } as ConstructorParameters<typeof HostAdmin>[0])
             const answer = await admin.answer('a'.repeat(32), 'settings.update', { patch })
             if ('error' in answer) throw new Error(answer.error.message)
@@ -1123,6 +1157,7 @@ describe('mayUse', () => {
       'genui:open-plugin-frame',
       'genui:close-frame',
       'island:retry',
+      'island:displays',
     ]) {
       expect(mayUse(eventFrom(contents), channel)).toBe(false)
     }
@@ -1156,7 +1191,10 @@ describe('mayUse', () => {
       'remote-desktop:system-keys',
       'remote-desktop:open-accessibility',
       'screen-window:target',
+      'screen-window:needs-consent',
       'screen-window:taken',
+      'screen-window:failed',
+      'screen-window:last-frame',
       'screen-window:give-back',
       'screen-window:close-own',
     ]) {
@@ -1374,6 +1412,8 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:set-pending-flush')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:flush-before-quit-done')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-git-menu')).toBe(false)
   })
 
@@ -1382,6 +1422,8 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(mainContents), 'window:color-mode')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:quit-shortcut')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-unsaved-guards')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:set-pending-flush')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:flush-before-quit-done')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-git-menu')).toBe(true)
 
     const panelContents = new FakeContents()
@@ -1391,6 +1433,8 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(panelContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:set-pending-flush')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:flush-before-quit-done')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-git-menu')).toBe(false)
 
     const overlayContents = new FakeContents()
@@ -1398,6 +1442,8 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(overlayContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:set-pending-flush')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:flush-before-quit-done')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-git-menu')).toBe(false)
   })
 

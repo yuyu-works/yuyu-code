@@ -48,6 +48,7 @@ import {
   type ListSelectionState,
 } from '../parts/list-selection'
 import { BranchSwitcherPopover, type BranchFromCommit } from '../switcher'
+import { hostSupportsGit, gitOlderHostReason } from '../sync'
 import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitPeople } from './commit-authors-model'
@@ -557,6 +558,10 @@ export function HistoryPage({
   const compareFirstAndLast = useCallback(
     (commits: readonly BranchGraphCommit[]) => {
       if (commits.length < 2) return
+      if (!hostSupportsGit(status.projectPath)) {
+        toast(gitOlderHostReason(status.projectPath), undefined, { tone: 'warning' })
+        return
+      }
       const newest = commits[0]!
       const oldest = commits[commits.length - 1]!
       void host('git.compareCommits', {
@@ -587,6 +592,10 @@ export function HistoryPage({
 
   const compareCommitWithWorkingTree = useCallback(
     (commit: BranchGraphCommit) => {
+      if (!hostSupportsGit(status.projectPath)) {
+        toast(gitOlderHostReason(status.projectPath), undefined, { tone: 'warning' })
+        return
+      }
       void host('git.compareWorkingTree', {
         projectPath: status.projectPath,
         oid: commit.oid,
@@ -696,9 +705,9 @@ export function HistoryPage({
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && onOpenSearch) {
         event.preventDefault()
-        onOpenSearch?.()
+        onOpenSearch()
         return
       }
       if (event.key === 'Escape') {

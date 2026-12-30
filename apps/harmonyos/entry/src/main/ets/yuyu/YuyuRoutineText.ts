@@ -84,3 +84,17 @@ export function routinePausedRunText(count: number, percent: number, language: s
   }
   return zh ? `先停着 · 套餐额度用了 ${use}` : `On hold · ${use} of the plan limit used`;
 }
+
+/** Localized display name for a standalone routine's session permission mode preset. */
+export function routinePermissionModeLabel(mode: string | undefined, language: string): string | undefined {
+  const preset = (mode ?? '').trim();
+  if (preset.length === 0) return undefined;
+  const zh = language.toLowerCase().startsWith('zh');
+  if (preset === 'ask') return zh ? '每次询问' : 'Ask each time';
+  if (preset === 'accept-edits') return zh ? '接受编辑' : 'Accept edits';
+  if (preset === 'auto') return zh ? '自动' : 'Auto';
+  if (preset === 'full-access' || preset === 'full' || preset === 'bypassPermissions') {
+    return zh ? '完全访问' : 'Full access';
+  }
+  return preset;
+}

@@ -51,15 +51,18 @@ export function CommunityListingPage({
   id,
   tab,
   back,
+  backLabel,
 }: {
   id: string
   tab: MarketplaceTab
   back: () => void
+  backLabel?: string
 }) {
   const { t } = useTranslation('marketplace')
   const { useMarketplaceStore } = useHostScope()
   const page = useCommunityListing(id, true)
-  const way: ItemBack = { label: useBackLabel(tab), onBack: back }
+  const defaultBackLabel = useBackLabel(tab)
+  const way: ItemBack = { label: backLabel ?? defaultBackLabel, onBack: back }
   if (!page.listing) {
     return (
       <ItemFrame back={way}>

@@ -265,17 +265,27 @@ struct RoutineScopeRows: View {
   let projectName: String?
   let timeLimitMinutes: Int
   var botFullAccess: Bool?
+  var permissionMode: String? = nil
   let set: (PermissionScope, Bool?) -> Void
+  var clearPermissionMode: ((PermissionScope) -> Void)? = nil
   let setTimeLimit: (Int) -> Void
 
   private enum Choice: Hashable {
     case level(PermissionScope.Level)
     case full
+    case preset(String)
   }
 
-  private var selected: Choice { botFullAccess == true ? .full : .level(scope.level) }
+  private var selected: Choice {
+    if let permissionMode { return .preset(permissionMode) }
+    return botFullAccess == true ? .full : .level(scope.level)
+  }
   private var title: String {
-    selected == .full ? String(localized: "Full access") : RoutineFormat.levelName(scope.level)
+    switch selected {
+    case .preset(let mode): RoutineFormat.permissionModeName(mode)
+    case .full: String(localized: "Full access")
+    case .level(let level): RoutineFormat.levelName(level)
+    }
   }
   private var fullDetail: String {
     String(
@@ -298,9 +308,23 @@ struct RoutineScopeRows: View {
   private func choose(_ choice: Choice) {
     guard choice != selected else { return }
     switch choice {
+    case .preset: break
     case .full: set(PermissionScope(level: .commands, web: scope.web), true)
     case .level(let level):
-      set(PermissionScope(level: level, web: scope.web), botFullAccess == nil ? nil : false)
+      let next = PermissionScope(level: level, web: scope.web)
+      if permissionMode != nil, let clearPermissionMode {
+        clearPermissionMode(next)
+      } else {
+        set(next, botFullAccess == nil ? nil : false)
+      }
+    }
+  }
+
+  private var noteText: Text? {
+    switch selected {
+    case .preset: nil
+    case .full: Text(fullDetail)
+    case .level: Text(Self.detail(scope.level, projectName: projectName))
     }
   }
 
@@ -318,13 +342,17 @@ struct RoutineScopeRows: View {
           }
         )
       }
+      if let mode = permissionMode {
+        items.append(
+          .row(RoutineFormat.permissionModeName(mode), icon: .shield, on: selected == .preset(mode)) {
+            choose(.preset(mode))
+          }
+        )
+      }
       return items
     } label: {
       HStack(spacing: 12) {
-        TwoLineLabel(
-          title: Text(title),
-          note: Text(selected == .full ? fullDetail : Self.detail(scope.level, projectName: projectName)),
-          icon: .shield)
+        TwoLineLabel(title: Text(title), note: noteText, icon: .shield)
         Spacer(minLength: 0)
         Image(icon: .upDown).font(Typography.icon(14)).foregroundStyle(Palette.faint)
       }
@@ -333,7 +361,7 @@ struct RoutineScopeRows: View {
     }
     .accessibilityLabel(Text("Permissions"))
     .accessibilityValue(Text(title))
-    if selected == .full {
+    if selected == .full || selected == .preset("full-access") {
       Label {
         Text(Self.fullWarning).font(Typography.facts)
       } icon: {

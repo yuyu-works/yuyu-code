@@ -72,7 +72,7 @@ class FakeUtilityHost {
 
   start(): void {
     this.state = 'ready'
-    this.init = this.config.initMessage()
+    this.init = this.config.initMessage(0, false)
     fakeHosts.onStart?.(this)
   }
 
@@ -547,7 +547,10 @@ describe('RemoteHost liveActivity lifecycle', () => {
       const child = fakeHosts.instances.at(-1)!
       host.setLiveActivity(activity)
       expect(child.posted.at(-1)).toMatchObject({ activity: { limit: null } })
-      expect(child.config.initMessage()).toMatchObject({ account, liveActivity: { limit: null } })
+      expect(child.config.initMessage(0, false)).toMatchObject({
+        account,
+        liveActivity: { limit: null },
+      })
 
       const limit = {
         ...activity.limit,
@@ -560,7 +563,7 @@ describe('RemoteHost liveActivity lifecycle', () => {
         ...activity,
         limit: { ...limit, pausedSessions: 3, pauseTimes: [900, 1100, 1300] },
       })
-      expect(child.config.initMessage()).toMatchObject({
+      expect(child.config.initMessage(0, false)).toMatchObject({
         account,
         liveActivity: { limit: { ...limit, pausedSessions: 2, pauseTimes: [1100, 1300] } },
       })
@@ -590,11 +593,11 @@ describe('RemoteHost liveActivity lifecycle', () => {
       },
     }
     host.setLiveActivity(activity)
-    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: activity })
+    expect(child.config.initMessage(0, false)).toMatchObject({ account, liveActivity: activity })
     account = 'two'
     host.accountChanged()
     const safe = { ...activity, limit: null }
-    expect(child.config.initMessage()).toMatchObject({ account, liveActivity: safe })
+    expect(child.config.initMessage(0, false)).toMatchObject({ account, liveActivity: safe })
     // An unrelated host update can repeat the same pause after the restart.
     host.setLiveActivity(activity)
     expect(child.posted.at(-1)).toEqual({ type: 'remote-host:live-activity', activity: safe })
@@ -1610,6 +1613,67 @@ describe('RemoteHost host names in sync', () => {
     expect(host.hosts).toEqual([])
   })
 
+  it('keeps retry available until the serving process reports its recovered hosts', async () => {
+    const hostsKnown = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(Object.assign(new Error('hosts.json'), { code: 'EACCES' }))
+      .mockResolvedValue(true)
+    const { host, hostsChanged } = createRemoteHost({ hostsKnown })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    expect(host.hostsReadFailed).toBe(true)
+
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(child.posted).toContainEqual({ type: 'remote-host:resume', retry: true })
+    expect(host.hosts).toBeNull()
+    expect(host.hostsReadFailed).toBe(true)
+    child.emit({ type: 'remote-host:hosts-read-failed' })
+    expect(host.hostsReadFailed).toBe(true)
+
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(fakeHosts.instances).toHaveLength(1)
+    expect(host.hostsReadFailed).toBe(true)
+    hostsChanged.mockClear()
+    const paired: HostStatus = {
+      ...PAIRED,
+      id: 'a'.repeat(32),
+      addedAt: 1,
+      lastOnlineAt: null,
+      removed: false,
+      connection: { state: 'connecting' },
+    }
+    child.emit({ type: 'remote-host:hosts', hosts: [paired] })
+    expect(host.hosts).toEqual([paired])
+    expect(host.hostsReadFailed).toBe(false)
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+    await host.stop()
+  })
+
+  it('lets an outbound-only process report a read failure after a successful probe', async () => {
+    const { host, hostsChanged } = createRemoteHost({ hostsKnown: async () => true })
+    await host.setEnabled(false)
+    const child = fakeHosts.instances[0]!
+    hostsChanged.mockClear()
+    child.emit({ type: 'remote-host:hosts-read-failed' })
+    expect(host.hosts).toBeNull()
+    expect(host.hostsReadFailed).toBe(true)
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(child.posted).toContainEqual({ type: 'remote-host:resume', retry: true })
+    expect(host.hostsReadFailed).toBe(true)
+    child.emit({ type: 'remote-host:hosts', hosts: [] })
+    await flushChanges(host)
+    expect(host.hostsReadFailed).toBe(false)
+    expect(host.hosts).toEqual([])
+    expect(child.state).toBe('stopped')
+    child.emit({ type: 'remote-host:hosts-read-failed' })
+    expect(host.hostsReadFailed).toBe(false)
+    await host.stop()
+  })
+
   it('keeps hosts unknown while the first hosts read is still in flight', async () => {
     let finish!: (known: boolean) => void
     const { host } = createRemoteHost({
@@ -1685,7 +1749,11 @@ describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => 
     expect(transferred1.received).toEqual([
       {
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       },
     ])
 
@@ -1705,7 +1773,11 @@ describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => 
     expect(transferred2.received).toEqual([
       {
         type: 'error',
-        error: { code: 'unavailable', message: 'Remote host service is not running' },
+        error: {
+          code: 'unavailable',
+          message: 'Remote host service is not running',
+          errorReason: 'failed',
+        },
       },
     ])
 

@@ -6,6 +6,9 @@ import { isForbiddenOwnRelayHost, YUYU_CHINESE_NAME, YUYU_NAME, YUYU_SITE } from
 import type { InstanceTrustMode, TrustedCertificateRecord } from './CertificateVerification';
 import { decodeBase64, encodeBase64 } from '../crypto/BaseEncoding';
 import { isValidTeamSigningKey } from '../crypto/TeamEd25519';
+import { compareStableVersion, parseStableVersionParts, STABLE_VERSION_RE } from './StableVersion';
+
+export { compareStableVersion, parseStableVersionParts };
 
 export const OFFICIAL_INSTANCE_ID: string = 'official';
 export const OFFICIAL_INSTANCE_ORIGIN: string = YUYU_SITE;
@@ -222,7 +225,6 @@ export interface InstanceSwitchTransition {
 }
 
 const UUID_RE: RegExp = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const STABLE_VERSION_RE: RegExp = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/;
 const HOSTNAME_RE: RegExp = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
 const IPV4_RE: RegExp = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const IPV6_BRACKET_RE: RegExp = /^\[([0-9a-f:]+)\]$/;
@@ -524,22 +526,6 @@ function readStringArray(value: Object | undefined, maxItems: number): string[] 
   return out;
 }
 
-/** Parses three-part numeric stable version `major.minor.patch`. */
-export function parseStableVersionParts(raw: string): number[] | null {
-  const clean = raw.trim().replace(/^v/i, '');
-  const hyphen = clean.indexOf('-');
-  const plus = clean.indexOf('+');
-  let cut = clean.length;
-  if (hyphen >= 0 && hyphen < cut) cut = hyphen;
-  if (plus >= 0 && plus < cut) cut = plus;
-  const base = clean.slice(0, cut);
-  const match = STABLE_VERSION_RE.exec(base);
-  if (match === null) {
-    return null;
-  }
-  return [parseInt(match[1], 10), parseInt(match[2], 10), parseInt(match[3], 10)];
-}
-
 /** Strictly checks `major.minor.patch` matching cloud's `validVersion`. */
 export function isValidStableVersion(raw: string): boolean {
   return STABLE_VERSION_RE.test(raw.trim());
@@ -547,21 +533,6 @@ export function isValidStableVersion(raw: string): boolean {
 
 export function isValidInstanceId(raw: string): boolean {
   return UUID_RE.test(raw);
-}
-
-/** Compares two three-part numeric versions: < 0 if a < b, 0 if equal, > 0 if a > b. */
-export function compareStableVersion(a: string, b: string): number {
-  const pa = parseStableVersionParts(a);
-  const pb = parseStableVersionParts(b);
-  if (pa === null || pb === null) {
-    return a === b ? 0 : (a < b ? -1 : 1);
-  }
-  for (let i = 0; i < 3; i++) {
-    if (pa[i] !== pb[i]) {
-      return pa[i] < pb[i] ? -1 : 1;
-    }
-  }
-  return 0;
 }
 
 /** True iff `clientVersion` is strictly below `minimumVersion` (or invalid when floor > 0.0.0). */

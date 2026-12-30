@@ -18,6 +18,7 @@ import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
 import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
 import { host } from '@renderer/lib/host'
+import { useHostSupportsGit } from '@renderer/features/git/sync'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -25,9 +26,16 @@ import { diffId, diffKey, type DiffTarget } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { frameChange, rowsOfChange, type DiffChanges } from './diff-changes'
+import type { StepDirection } from './diff-stepper-registry'
 import type { SplitDiffHandle } from './split-diff'
 
-export type StepDirection = 1 | -1
+export {
+  activeDiffStepper,
+  subscribeDiffStepper,
+  useRegisterDiffStepper,
+  type ActiveDiffStepper,
+  type StepDirection,
+} from './diff-stepper-registry'
 
 /** Room kept above the change gone to, so the lines before it show. */
 const LEAD = 64
@@ -85,6 +93,7 @@ export function useDiffFiles(
     : comparingCommits
       ? `range\0${repository}\0${baseRef}\0${ref}`
       : ''
+  const supportsCompare = useHostSupportsGit(repository)
   const [compareState, setCompareState] = useState<{
     key: string
     files: ChangedFile[] | null
@@ -92,6 +101,7 @@ export function useDiffFiles(
 
   useEffect(() => {
     if (!ref || (!comparingWorkingTree && !comparingCommits)) return
+    if (!supportsCompare) return
     let live = true
     const load = comparingWorkingTree
       ? host('git.compareWorkingTree', { projectPath: repository, oid: ref })
@@ -107,7 +117,16 @@ export function useDiffFiles(
     return () => {
       live = false
     }
-  }, [comparingWorkingTree, comparingCommits, compareKey, baseRef, ref, repository, updatedAt])
+  }, [
+    comparingWorkingTree,
+    comparingCommits,
+    compareKey,
+    baseRef,
+    ref,
+    repository,
+    supportsCompare,
+    updatedAt,
+  ])
 
   const listed = isPrDiff
     ? (prFiles.data?.files ?? null)
@@ -373,103 +392,6 @@ export function useChangeStepper(
 
 const VIEW = '[data-diff-tab]'
 const TERMINAL_SELECTOR = '.xterm, [data-terminal], [data-bottom-terminal]'
-
-export interface ActiveDiffStepper {
-  canPrevious: boolean
-  canNext: boolean
-  step: (direction: StepDirection) => void
-}
-
-interface RegisteredDiffStepper extends ActiveDiffStepper {
-  view: RefObject<HTMLElement | null>
-}
-
-const registeredSteppers = new Set<RegisteredDiffStepper>()
-const stepperListeners = new Set<() => void>()
-
-function notifyDiffSteppers(): void {
-  for (const listener of stepperListeners) listener()
-}
-
-/** Subscribes to changes in mounted diff tabs and their next/previous change availability. */
-export function subscribeDiffStepper(listener: () => void): () => void {
-  stepperListeners.add(listener)
-  return () => {
-    stepperListeners.delete(listener)
-  }
-}
-
-function hasBlockingDialog(ignoreSearch: boolean): boolean {
-  if (!ignoreSearch) return dialogOpen()
-  if (typeof document === 'undefined') return false
-  for (const el of document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="alertdialog"]',
-  )) {
-    if (el.closest('[data-kettu-region="search"]')) continue
-    if (el.checkVisibility({ visibilityProperty: true })) return true
-  }
-  return false
-}
-
-/**
- * Returns the currently visible diff tab's stepper using the same focus and dialog rules as
- * `useStepKeys`, or null when no diff tab can be stepped right now.
- */
-export function activeDiffStepper(options?: { ignoreSearch?: boolean }): ActiveDiffStepper | null {
-  if (typeof document === 'undefined' || registeredSteppers.size === 0) return null
-  const ignoreSearch = options?.ignoreSearch === true
-  const blocking = hasBlockingDialog(ignoreSearch)
-  const candidates: { entry: RegisteredDiffStepper; el: HTMLElement }[] = []
-  for (const entry of registeredSteppers) {
-    const el = entry.view.current
-    if (!el || !el.isConnected || !el.checkVisibility()) continue
-    const inDialog = el.closest('[role=dialog]') !== null
-    if (blocking ? !inDialog : inDialog) continue
-    candidates.push({ entry, el })
-  }
-  if (candidates.length === 0) return null
-  const active = document.activeElement
-  const chosen =
-    (active ? candidates.find(({ el }) => el.contains(active)) : undefined) ?? candidates[0]!
-  return {
-    canPrevious: chosen.entry.canPrevious,
-    canNext: chosen.entry.canNext,
-    step: chosen.entry.step,
-  }
-}
-
-/** Registers a mounted diff preview so the Git menu and command palette can step its changes. */
-export function useRegisterDiffStepper(
-  view: RefObject<HTMLElement | null>,
-  canPrevious: boolean,
-  canNext: boolean,
-  step: (direction: StepDirection) => void,
-): void {
-  const entryRef = useRef<RegisteredDiffStepper | null>(null)
-  useEffect(() => {
-    const entry: RegisteredDiffStepper = { view, canPrevious, canNext, step }
-    entryRef.current = entry
-    registeredSteppers.add(entry)
-    notifyDiffSteppers()
-    return () => {
-      registeredSteppers.delete(entry)
-      if (entryRef.current === entry) entryRef.current = null
-      notifyDiffSteppers()
-    }
-    // Register once per mounted view ref; capability and callback updates run below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- view ref is stable across renders
-  }, [view])
-
-  useEffect(() => {
-    const entry = entryRef.current
-    if (!entry) return
-    const changed = entry.canPrevious !== canPrevious || entry.canNext !== canNext
-    entry.canPrevious = canPrevious
-    entry.canNext = canNext
-    entry.step = step
-    if (changed) notifyDiffSteppers()
-  }, [canPrevious, canNext, step])
-}
 
 /** Next/Previous change shortcuts (F7 / Shift+F7 by default) step through the active diff view. */
 export function useStepKeys(

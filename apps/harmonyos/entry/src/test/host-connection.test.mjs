@@ -2589,7 +2589,7 @@ test('the legacy interface also keeps its pairing identity across restarts', asy
   assert.equal(next.store.hostPairingKey(travel.id), identity);
 });
 
-const { buildUnifiedReviewItems, buildOverviewResolvedEntries } = load('components/OverviewReviewTypes.ets', kit);
+const { buildUnifiedReviewItems } = load('components/OverviewReviewTypes.ets', kit);
 
 async function handledRequests(...hosts) {
   const f = pairedFixture(...hosts);
@@ -2606,7 +2606,7 @@ async function handledRequests(...hosts) {
       title: 'Review change', projectName: 'Project', answerLabel: 'Allowed', declined: false, at: 2,
     };
   };
-  f.handled = (id = null) => buildOverviewResolvedEntries(store, id, 'en').map(row => row.hostName);
+  f.handled = (id = null) => store.overviewResolvedRecords.filter(row => !id || row.hostId === id).map(row => row.hostName);
   f.receipts = hosts.map(receipt);
   for (const row of f.receipts) store.recordOverviewResolved(row);
   assert.equal(f.handled().length, hosts.length);
@@ -3089,7 +3089,7 @@ test('legacy member codes require separate taps and late successes are ignored',
   assert.equal(f.store.pairingReviews.length, 1);
 });
 
-test('only an online connection publishes joined events, never a remove request', t => {
+test('only an online connection publishes joined events, keeps unseen notices until dwelled, and never sends remove', t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5000 });
   const f = sessionFixture();
   const event = { type: 'event', event: { type: 'remote.deviceJoined', via: 'account',
@@ -3099,8 +3099,28 @@ test('only an online connection publishes joined events, never a remove request'
   f.store.setDesktopLocked(true);
   assert.deepEqual(f.store.deviceJoins, []);
   f.store.setDesktopLocked(false);
+  // Leaving the Computers page closed keeps the notice alive past 30 seconds.
   t.mock.timers.tick(30001);
+  assert.equal(f.store.deviceJoins.length, 1);
+  // A brief view shorter than the dwell threshold or while backgrounded does not start expiry.
+  f.store.setDeviceJoinsViewing(true);
+  t.mock.timers.tick(1000);
+  f.store.setDeviceJoinsViewing(false);
+  t.mock.timers.tick(40000);
+  assert.equal(f.store.deviceJoins.length, 1);
+  f.store.setDeviceJoinsViewing(true);
+  f.store.setForeground(false);
+  t.mock.timers.tick(40000);
+  assert.equal(f.store.deviceJoins.length, 1);
+  // Returning to foreground on the Computers page dwells, then expires 30s after dwell completes.
+  f.store.setForeground(true);
+  t.mock.timers.tick(2000);
+  assert.equal(f.store.deviceJoins.length, 1);
+  t.mock.timers.tick(29999);
+  assert.equal(f.store.deviceJoins.length, 1);
+  t.mock.timers.tick(1);
   assert.deepEqual(f.store.deviceJoins, []);
+  f.store.setDeviceJoinsViewing(false);
   f.store.connections.delete(f.host.id);
   f.send(event);
   assert.deepEqual(f.store.deviceJoins, []);

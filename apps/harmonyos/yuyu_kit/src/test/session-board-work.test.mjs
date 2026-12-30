@@ -2,12 +2,44 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
-import { sessionBoardWork } from '../main/ets/model/SessionMenuModel.ts';
+import { exitCodeFromSummary, hostFailureReason, sessionBoardWork } from '../main/ets/model/SessionMenuModel.ts';
 
 const task = { id: 't', kind: 'shell', status: 'running' };
 function agent(id, parentId = 'p', change = {}) {
   return { id: 'h/' + id, hostId: 'h', parentId, status: 'running', origin: 'subagent', pendingRequestCount: 0, ...change };
 }
+
+test('readsOnlyTheTrailingExitCode', () => {
+  assert.equal(exitCodeFromSummary('Background command "x" failed with exit code 1'), 1);
+  assert.equal(exitCodeFromSummary('Background command "x" completed (exit code 0)'), 0);
+  assert.equal(exitCodeFromSummary('(exit code -1)'), -1);
+  assert.equal(exitCodeFromSummary('Failed with exit code 2.'), 2);
+  assert.equal(exitCodeFromSummary('Completed (exit code 0).'), 0);
+  assert.equal(exitCodeFromSummary('Background command "check exit code 3 handling" failed with exit code 1'), 1);
+  assert.equal(exitCodeFromSummary('Background command "explain exit code 3" was stopped'), undefined);
+  assert.equal(exitCodeFromSummary('Check (exit code 3) was stopped'), undefined);
+  assert.equal(exitCodeFromSummary('Command exited with code 1.'), 1);
+  assert.equal(exitCodeFromSummary('Command exited with code 0.'), 0);
+  assert.equal(exitCodeFromSummary('Command exited with code -1.'), -1);
+  assert.equal(exitCodeFromSummary('Command was terminated by signal or canceled.'), undefined);
+  assert.equal(exitCodeFromSummary('Background command "echo exited with code 3" was stopped'), undefined);
+  assert.equal(exitCodeFromSummary('Failed with exit code'), undefined);
+  assert.equal(exitCodeFromSummary(''), undefined);
+  assert.equal(exitCodeFromSummary(undefined), undefined);
+});
+
+test('showsHostReasonOnlyForUnrecognizedFailures', () => {
+  const message = 'The preview server could not start because the port is in use.';
+  assert.equal(hostFailureReason({ ...task, status: 'failed', summary: message }), message);
+  assert.equal(hostFailureReason({ ...task, status: 'failed', summary: 'Background command failed with exit code 1' }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'failed', summary: 'Command exited with code 1.' }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'failed', summary: undefined }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'failed', summary: '' }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'failed', summary: '  \n' }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'stopped', summary: message }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'completed', summary: message }), undefined);
+  assert.equal(hostFailureReason({ ...task, status: 'running', summary: message }), undefined);
+});
 
 test('current thread, host, duplicate updates and reconnect', () => {
   const sessions = [agent('p', 'other', { status: 'ready' }), agent('a'), agent('b', 'p', { hostId: 'other', id: 'other/b' })];
@@ -134,8 +166,10 @@ test('summary-only work follows the selected host and clears without inventing t
 test('the open board follows task, approval, failure and connection changes in place', async () => {
   const { controls, load, textOn } = await import('./ets-page.mjs');
   const kit = await import('../main/ets/index.ts');
+  const { sessionStrings } = load('theme/SessionStrings.ets', kit);
   const { SessionPanelSheet } = load('components/SessionPanelSheets.ets', {
-    ...kit, scaledFont: n => n, sessionStrings: () => ({ stopAction: 'Stop', subagent: 'Worker', newSessionFallback: 'New', boardReview: 'Review', boardWaitingForYou: 'Needs you' }),
+    ...kit, scaledFont: n => n,
+    sessionStrings: language => ({ ...sessionStrings(language), boardWaitingForYou: 'Needs you' }),
     isLargeTextScale: () => false, formatSubagentTook: () => '', formatSubagentTools: () => '',
     subagentStateWord: () => 'Needs you',
   });
@@ -158,6 +192,15 @@ test('the open board follows task, approval, failure and connection changes in p
   store.sessions = [agent('a', 'p', { title: 'Worker', pendingRequestCount: 1 })];
   assert.match(textOn(sheet), /Needs you.*Build.*Completed/);
   assert.ok(!controls(sheet).some(c => c.label === 'Stop'));
+  store.background = [{ ...task, title: 'Build', status: 'failed', summary: 'Command exited with code 1.' }];
+  assert.match(textOn(sheet), /Build.*Failed · Exit 1/);
+  sheet.strings = { language: 'zh-CN' };
+  assert.match(textOn(sheet), /Build.*失败 · 退出码 1/);
+  sheet.strings = { language: 'en' };
+  store.background = [{ ...task, title: 'Build', status: 'failed', summary: '  \n' }];
+  assert.match(textOn(sheet), /Build.*Failed/);
+  store.background = [{ ...task, title: 'Build', status: 'failed', summary: 'Port in use' }];
+  assert.match(textOn(sheet), /Build.*Failed · Port in use/);
   store.live = false;
   assert.match(textOn(sheet), /Disconnected/);
   assert.doesNotMatch(textOn(sheet), /Build|Worker/);

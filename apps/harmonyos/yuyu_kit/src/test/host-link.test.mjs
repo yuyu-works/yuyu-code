@@ -18,7 +18,8 @@ import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { buildTerminalsResizeParams } from '../../../entry/src/main/ets/state/TerminalProtocol.ts';
 import { parseBotView } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import { mayHaveArrived } from '../../../entry/src/main/ets/state/PendingSend.ts';
-import { shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
+import * as kit from '../main/ets/index.ts';
+import { personalAgentCopy, shareFailureText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../../../entry/src/main/ets/state/HostSessions.ts';
 import { GitHubReferences, GitHubReferenceWatch } from '../../../entry/src/main/ets/state/GitHubReferences.ts';
 import { SharePage } from '../../../entry/src/main/ets/yuyu/share/SharePage.ts';
@@ -3949,4 +3950,89 @@ test('a replayable draft does not delay automatic path selection', async t => {
   assert.equal(next.requests[0].params.source.bytes.$stream, 3);
   await next.send({ type: 'response', id: next.requests[0].id, result: {} });
   await sending;
+});
+
+test('a project share import pauses between upload chunks on lock and resumes the same upload on the rebuilt sheet', async t => {
+  const payload = kit.normalizeIncomingShareRecords('share-pdf', 1, [
+    { uri: 'file:///staged/spec.pdf', title: 'spec.pdf', utd: 'com.adobe.pdf', mimeType: 'application/pdf' },
+  ]);
+  let record = { owner: 'first', payload, note: '', newSession: true, hostId: '', projectPath: '' };
+  const routes = [];
+  const pdfBytes = Uint8Array.from({ length: MAX_CHANNEL_BYTES + 17 }, (_, i) => i % 251);
+  const { store, peer, connection, securityLock } = await linkedApp(t, {
+    shareOwner: () => 'first',
+    pendingShares: () => [record],
+    savePendingShare: (next) => { record = next; return true; },
+    prepareSharedFile: async () => ({ bytes: pdfBytes, mimeType: 'application/pdf', thumb: null }),
+  });
+  connection.carriesBytes = true;
+  connection.setDesktopLocked = () => {};
+  store.refreshDevices = async () => {};
+  store.readChangingLists = () => {};
+  store.loadHostList = async () => {};
+  store.scheduleNotificationSync = () => {};
+  store.pruneExpiredPairingRequests = () => {};
+  store.hostAgentsByHost = { h1: [{ id: 'pi' }] };
+  store.refreshHostAgents = async () => {};
+
+  const { SystemShareSheet } = load('components/SystemShareSheet.ets', {
+    ...kit, personalAgentCopy, scaledFont: size => size,
+  });
+  const mountSheet = () => open(SystemShareSheet, {
+    store, palette: {}, lang: 'en', payload,
+    saved: () => record, save: (next) => { record = next; return true; },
+    onNewSession: (...args) => routes.push(args),
+  });
+  const firstSheet = mountSheet();
+  let lockedAtChunk = false;
+  let uploadsSeen = 0;
+  peer.onMessage = frame => {
+    if (frame.kind === 'bytes' && !lockedAtChunk) {
+      lockedAtChunk = true;
+      securityLock.isLocked = true;
+      securityLock.lockCount++;
+      store.setDesktopLocked(true);
+      firstSheet.aboutToDisappear();
+      return;
+    }
+    const req = frame.value;
+    if (req?.type !== 'request') return;
+    if (req.method === 'projects.list') {
+      return peer.send({ type: 'response', id: req.id, result: [{ name: 'Repo', path: '/p' }] });
+    }
+    if (req.method === 'attachments.add') {
+      uploadsSeen++;
+      return peer.send({
+        type: 'response', id: req.id,
+        result: { id: 'up-pdf-1', type: 'file', name: 'spec.pdf', mimeType: 'application/pdf' },
+      });
+    }
+  };
+
+  await firstSheet.loadProjects('h1');
+  firstSheet.pickProject('/p');
+  const pending = firstSheet.submitSaveDraft();
+  await until(() => lockedAtChunk);
+  await delay(10);
+  // While locked: stream stopped after chunk 1, no attachments.add sent, nothing written to draft.
+  assert.equal(peer.wireMessages.filter(m => m.kind === 'bytes').length, 1);
+  assert.equal(uploadsSeen, 0);
+  assert.equal(store.hasSharedDraft('share-pdf'), false);
+  assert.deepEqual(routes, []);
+
+  // Rebuilt sheet mounts on unlock and takes over the in-flight submission without re-uploading.
+  const rebuiltSheet = mountSheet();
+  assert.equal(rebuiltSheet.submitting, true);
+  securityLock.isLocked = false;
+  store.setDesktopLocked(false);
+  await pending;
+
+  const chunks = peer.wireMessages.filter(m => m.kind === 'bytes');
+  assert.deepEqual(chunks.map(m => m.stream), [1, 1]);
+  assert.deepEqual(Buffer.concat(chunks.map(m => m.data)), Buffer.from(pdfBytes));
+  assert.equal(uploadsSeen, 1);
+  assert.equal(rebuiltSheet.submitting, false);
+  assert.equal(store.hasSharedDraft('share-pdf'), true);
+  assert.deepEqual(routes, [['h1', '/p', 'share-pdf']]);
+  assert.equal(store.sharedDraftForDiscard('share-pdf').attachments[0].id, 'up-pdf-1');
 });

@@ -73,24 +73,20 @@ export class DeliveryChecks {
     >,
     fresh: boolean,
   ): Promise<void> {
-    const git = this.deps.git()
-    if (!git) return
     // A sibling may have checked this repository before the current work was delivered.
     const since = Math.max(record.botDelivery?.reportedAt ?? 0, record.lastTurn?.endedAt ?? 0)
     await fetchSessionWorktreeRepositories(
-      { fetch: (repo) => this.fetchOne(repo, () => git.fetch(repo), fresh, since) },
+      { fetch: (repo) => this.fetchProject(repo, fresh, since) },
       record,
       this.deps.platform,
       (level, message) => this.deps.diagnostics.log(level, message),
     )
   }
 
-  private async fetchOne(
-    repo: string,
-    fetch: () => Promise<unknown>,
-    fresh: boolean,
-    since: number,
-  ): Promise<void> {
+  /** Local delivery sweeps and incoming merge checks share the same repository window. */
+  async fetchProject(repo: string, fresh = false, since = 0): Promise<void> {
+    const git = this.deps.git()
+    if (!git) return
     const key = pathKey(repo, this.deps.platform)
     const now = this.now()
     this.prune(now)
@@ -106,7 +102,8 @@ export class DeliveryChecks {
 
     const entry: Repository = { started: now }
     this.repos.set(key, entry)
-    entry.pending = fetch()
+    entry.pending = git
+      .fetch(repo)
       .then(() => {
         entry.fetched = true
       })
@@ -121,16 +118,20 @@ export class DeliveryChecks {
     return entry.pending
   }
 
-  private async refs(repo: string): Promise<DeliveryRefs | null> {
+  private async refs(repo: string, stale?: DeliveryRefs): Promise<DeliveryRefs | null> {
     const key = pathKey(repo, this.deps.platform)
     const now = this.now()
     let entry = this.repos.get(key)
     if (entry?.failed !== undefined || entry?.pending) return null
-    // Local sweeps fetch the project once themselves. Share their ref listing too.
+    // A checkout can also be inspected before the first scheduled fetch.
     if (!entry || now < entry.started || now - entry.started >= FETCH_MS) {
       entry = { started: now }
       this.repos.set(key, entry)
     }
+    // Removing a tracked branch can rewrite config or packed-refs. Replace only the
+    // invalid snapshot, keeping the fetch window and sharing any concurrent rebuild.
+    const listing = entry.refs
+    if (stale && listing && (await listing) === stale && entry.refs === listing) delete entry.refs
     return (entry.refs ??= this.deps.worktrees?.deliveryRefs?.(repo) ?? Promise.resolve(null))
   }
 
@@ -140,7 +141,12 @@ export class DeliveryChecks {
     const result = []
     for (const part of parts) {
       const refs = await this.refs(part.repo)
-      const input = await refs?.fingerprint({ ...part, branch: tree.branch }, into)
+      const work = { ...part, branch: tree.branch }
+      let input = await refs?.fingerprint(work, into)
+      if (!input && refs?.stale) {
+        const fresh = await this.refs(part.repo, refs)
+        input = await fresh?.fingerprint(work, into)
+      }
       if (!input) return null
       result.push(input)
     }

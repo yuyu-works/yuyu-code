@@ -1522,6 +1522,7 @@ function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
       path,
       agent,
       canComment: comment.canComment && !file.agent,
+      commentDisabledReason: file.agent ? null : comment.disabledReason,
       queued: comment.queued,
       onSelect: (passage: FilePassage | null) =>
         passage ? readerPassages.set(key, passage) : readerPassages.delete(key),

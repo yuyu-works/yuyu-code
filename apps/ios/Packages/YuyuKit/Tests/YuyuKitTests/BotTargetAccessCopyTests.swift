@@ -197,7 +197,7 @@ import Testing
       let extra = fields.isEmpty ? "" : ",\(fields)"
       let raw = #"{"id":"ta-legacy","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","requestedProjectPath":"/project","requestedProjectName":"project","level":"\#(cardLevel)"\#(extra),"outcome":\#(outcome)}"#
       let entry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(raw.utf8))
-      guard case .allowed(let permanent, _, _, let level, let promotedProject) = entry.outcome else {
+      guard case .allowed(let permanent, _, _, let level, let promotedProject, _) = entry.outcome else {
         Issue.record("Expected allowed outcome")
         return (entry, .init(registered: false, migrated: false, level: nil))
       }
@@ -287,6 +287,7 @@ import Testing
           struct Unit: Decodable { let value: String? }
           let stringUnit: Unit?
         }
+        let extractionState: String?
         let localizations: [String: Localization]?
       }
       let strings: [String: Entry]
@@ -296,6 +297,153 @@ import Testing
       from: Data(try read("YuyuCode/Resources/Localizable.xcstrings").utf8))
     #expect(catalog.strings[pinnedEn]?.localizations?["zh-Hans"]?.stringUnit?.value == "你新开的对话从这个权限开始。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。")
     #expect(catalog.strings[unpinnedEn]?.localizations?["zh-Hans"]?.stringUnit?.value == "现在跟随各智能体自己的权限模式，选一个就固定成它。你自己派到已授权项目的活，按对话权限和项目授权中较高的一个执行，单次可以选更低的；定时任务、群聊、外部渠道和其他 Bot 转来的活，不超过项目授权。")
-    #expect(catalog.strings["New chats of your own start at this level. Project work never goes beyond what you granted."] == nil)
+    for retired in [
+      "Direct chats start at this default permission level; dispatched project work stays within Access.",
+      "New chats of your own start at this level. Project work never goes beyond what you granted.",
+    ] {
+      #expect(!settings.contains(retired))
+      #expect(catalog.strings[retired]?.extractionState == "stale")
+      #expect(catalog.strings[retired]?.localizations?["zh-Hans"]?.stringUnit?.value?.isEmpty == false)
+    }
+  }
+
+  @Test func incompleteRegistrationReceiptsMatchDesktopInEnglishAndChineseAndTolerateBadFields() async throws {
+    func decodeOutcome(
+      _ outcomeJson: String,
+      extraFields: String = ""
+    ) throws -> (BotTargetAccessEntry, Bool, BotHostProjectMode, [String], BotGrantLevel?, Bool, BotIncompleteRegistration?) {
+      let extra = extraFields.isEmpty ? "" : ",\(extraFields)"
+      let raw = #"{"id":"ta-inc","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","platform":"darwin","requestedProjectPath":"/work/demo","requestedProjectName":"demo","registerProjectOnly":true,"grantsChecked":true,"level":"write"\#(extra),"outcome":\#(outcomeJson)}"#
+      let entry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(raw.utf8))
+      guard case .allowed(let permanent, let mode, let paths, let level, let promoted, let incomplete) = entry.outcome else {
+        Issue.record("Expected allowed outcome")
+        return (entry, false, .selectedProjects, [], nil, false, nil)
+      }
+      return (entry, permanent, mode, paths, level, promoted, incomplete)
+    }
+
+    // 1. registrationStatus.archived
+    let arch = try decodeOutcome(#"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":null,"archived":true}}"#)
+    #expect(arch.6 == BotIncompleteRegistration(status: BotRegistrationStatus(availableLevel: nil, archived: true)))
+    #expect(BotTargetAccessCopy.receipt(for: arch.0, permanent: arch.1, level: arch.4, promotedProject: arch.5, incompleteRegistration: arch.6) == .init(registered: false, migrated: false, level: .write))
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: arch.0, permanent: arch.1, projectMode: arch.2, projectPaths: arch.3, level: arch.4, promotedProject: arch.5, incompleteRegistration: arch.6)
+          == "“demo” is archived. To show it in the sidebar, restore it from Archived projects in Settings."
+      )
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: arch.0, permanent: arch.1, projectMode: arch.2, projectPaths: arch.3, level: arch.4, promotedProject: arch.5, incompleteRegistration: arch.6)
+          == "“demo”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。"
+      )
+    }
+
+    // 2. registrationStatus.availableLevel
+    let avail = try decodeOutcome(#"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":"commands"}}"#)
+    #expect(avail.6 == BotIncompleteRegistration(status: BotRegistrationStatus(availableLevel: .commands, archived: false)))
+    #expect(!BotTargetAccessCopy.receipt(for: avail.0, permanent: avail.1, level: avail.4, promotedProject: avail.5, incompleteRegistration: avail.6).registered)
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: avail.0, permanent: avail.1, projectMode: avail.2, projectPaths: avail.3, level: avail.4, promotedProject: avail.5, incompleteRegistration: avail.6)
+          == "Couldn’t confirm project registration. The Bot can still access demo (Read-write + commands). Try adding the project again."
+      )
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: avail.0, permanent: avail.1, projectMode: avail.2, projectPaths: avail.3, level: avail.4, promotedProject: avail.5, incompleteRegistration: avail.6)
+          == "未能确认项目已添加。Bot 仍可访问“demo”（读写 + 命令），请重试添加项目。"
+      )
+    }
+
+    // 3. registrationStatus with availableLevel: null
+    let unavail = try decodeOutcome(#"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":null}}"#)
+    #expect(unavail.6 == BotIncompleteRegistration(status: BotRegistrationStatus(availableLevel: nil, archived: false)))
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: unavail.0, permanent: unavail.1, projectMode: unavail.2, projectPaths: unavail.3, level: unavail.4, promotedProject: unavail.5, incompleteRegistration: unavail.6)
+          == "Couldn’t confirm project registration. The Bot can’t access demo yet. Try adding the project again."
+      )
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: unavail.0, permanent: unavail.1, projectMode: unavail.2, projectPaths: unavail.3, level: unavail.4, promotedProject: unavail.5, incompleteRegistration: unavail.6)
+          == "未能确认项目已添加。Bot 暂时无法访问“demo”，请重试添加项目。"
+      )
+    }
+
+    // 4. registrationIncomplete only (hidden char + multi-path comma join)
+    let inc = try decodeOutcome(
+      #"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/a","/work/b"],"level":"write","registrationIncomplete":true}"#,
+      extraFields: #""availableProjects":[{"path":"/work/a","name":"Alpha\u202E"},{"path":"/work/b","name":"Beta"}]"#
+    )
+    #expect(inc.6 == BotIncompleteRegistration(status: nil))
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: inc.0, permanent: inc.1, projectMode: inc.2, projectPaths: inc.3, level: inc.4, promotedProject: inc.5, incompleteRegistration: inc.6)
+          == "The grant for Alpha⟨U+202E⟩, Beta (Read-write files) was saved. Project registration and current folder access are unconfirmed."
+      )
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: inc.0, permanent: inc.1, projectMode: inc.2, projectPaths: inc.3, level: inc.4, promotedProject: inc.5, incompleteRegistration: inc.6)
+          == "已保存“Alpha⟨U+202E⟩, Beta”的授权记录（读写文件）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。"
+      )
+    }
+
+    // 4b. registrationIncomplete without saved level falls back to unknown-level wording
+    let unknownRaw = #"{"id":"ta-inc-unk","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","platform":"darwin","requestedProjectPath":"/work/demo","requestedProjectName":"demo","registerProjectOnly":true,"outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"registrationIncomplete":true}}"#
+    let unknownEntry = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(unknownRaw.utf8))
+    guard case .allowed(let uPerm, let uMode, let uPaths, let uLevel, let uPromoted, let uInc) = unknownEntry.outcome else {
+      Issue.record("Expected allowed outcome for unknown-level incomplete registration")
+      return
+    }
+    await ShownLanguageTestGate.withLanguage("en") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: unknownEntry, permanent: uPerm, projectMode: uMode, projectPaths: uPaths, level: uLevel, promotedProject: uPromoted, incompleteRegistration: uInc)
+          == "The grant for demo (Access level unknown. Check on that computer.) was saved. Project registration and current folder access are unconfirmed."
+      )
+    }
+    await ShownLanguageTestGate.withLanguage("zh-Hans") {
+      #expect(
+        BotTargetAccessCopy.registrationReceiptMessage(for: unknownEntry, permanent: uPerm, projectMode: uMode, projectPaths: uPaths, level: uLevel, promotedProject: uPromoted, incompleteRegistration: uInc)
+          == "已保存“demo”的授权记录（档位未知，请到那台电脑上看）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。"
+      )
+    }
+
+    // 5. Missing registrationIncomplete keeps existing receipt unchanged
+    let normal = try decodeOutcome(#"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write"}"#)
+    #expect(normal.6 == nil)
+    #expect(BotTargetAccessCopy.receipt(for: normal.0, permanent: normal.1, level: normal.4, promotedProject: normal.5, incompleteRegistration: normal.6) == .init(registered: true, migrated: false, level: .write))
+    #expect(BotTargetAccessCopy.registrationReceiptMessage(for: normal.0, permanent: normal.1, projectMode: normal.2, projectPaths: normal.3, level: normal.4, promotedProject: normal.5, incompleteRegistration: normal.6) == nil)
+
+    // 6. Malformed field types never drop the card
+    for badFlag in [#""true""#, "1", "null", "{}", "[]", "false"] {
+      let decoded = try decodeOutcome(#"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write","registrationIncomplete":\#(badFlag),"registrationStatus":{"availableLevel":"read"}}"#)
+      #expect(decoded.6 == nil)
+    }
+    for badStatus in [#""bad""#, "123", "null", "[]", "{}", #"{"availableLevel":"admin"}"#, #"{"availableLevel":123}"#, #"{"availableLevel":null,"archived":"true"}"#, #"{"availableLevel":null,"archived":1}"#] {
+      let decoded = try decodeOutcome(#"{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write","registrationIncomplete":true,"registrationStatus":\#(badStatus)}"#)
+      #expect(decoded.6 == BotIncompleteRegistration(status: nil))
+    }
+
+    for badOperationRaw in [
+      #"{"id":"ta-bad-reg","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","registerProjectOnly":"true","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"level":"write"}}"#,
+      #"{"id":"ta-bad-unreg","botId":"b1","botName":"Dev","botHandle":"dev","hostName":"Mac","unregisterProjectOnly":"true","requestedProjectName":"demo","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/demo"],"unregisteredProjects":true}}"#,
+    ] {
+      #expect(throws: (any Error).self) {
+        _ = try JSONDecoder().decode(BotTargetAccessEntry.self, from: Data(badOperationRaw.utf8))
+      }
+    }
+
+    // 7. BotTargetAccessLine renders incomplete registration as wrapping error row
+    let botCardsV2 = try read("YuyuCode/Bots/BotThreadCardsV2.swift")
+    let lineStart = try #require(botCardsV2.range(of: "struct BotTargetAccessLine:"))
+    let sshStart = try #require(botCardsV2.range(of: "struct BotSshAccessCard:"))
+    let lineSource = String(botCardsV2[lineStart.lowerBound..<sshStart.lowerBound])
+    #expect(lineSource.contains("BotTargetAccessCopy.registrationReceiptMessage("))
+    #expect(lineSource.contains("Image(icon: .xCircle)"))
+    #expect(lineSource.contains("Palette.dangerStrong"))
+    #expect(lineSource.contains(".fixedSize(horizontal: false, vertical: true)"))
   }
 }
