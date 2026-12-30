@@ -11,13 +11,18 @@ import { baselineSessionContext, isUnknownGapRow } from './unknown-usage'
 
 /** Starts the key of every row that fills a gap in Claude Code's logs. */
 export const GAP_PREFIX = 'claude-gap:'
-/** Starts the key of a row that shows one of Kettu's own small requests among the logs. */
+/** Starts the key of a row of Kettu's record that is shown among the logs, which do not hold it. */
 export const HIDDEN_PREFIX = 'hidden-gap:'
 
 /** Kettu's own requests: a suggestion, a side question, or a small task such as a commit message. */
-const HIDDEN_KEY = /^ob:.*:(?:suggest|side|task)-/
+const HIDDEN_KINDS = ['suggest', 'side', 'task']
+const HIDDEN_KEY = new RegExp(`^ob:.*:(?:${HIDDEN_KINDS.join('|')})-`)
 
 export const isHiddenKey = (key: string): boolean => HIDDEN_KEY.test(key)
+
+/** The same said of a column in SQL. */
+export const hiddenKeySql = (column: string): string =>
+  `(${HIDDEN_KINDS.map((kind) => `${column} GLOB 'ob:*:${kind}-*'`).join(' OR ')})`
 
 /** Whether an agent's hidden sessions are never written to its logs, whatever they are. */
 export const leavesNoLog = (agentId: AgentId): boolean => {
