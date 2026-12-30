@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -17,9 +18,11 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
+import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
@@ -190,6 +193,84 @@ class MarketplaceCancelledLoadTest {
         waiting.join()
         assertFalse(waitingRefreshRan)
         assertEquals(2, holder.state.value.settings.skills.size)
+    }
+
+    @Test
+    fun `leaving during a skill download finishes registration without touching the closed page`() = runTest {
+        val routes = host.state.value.marketRoutes
+        for (key in listOf("skill:two", null)) {
+            val holder = MarketplaceStateHolder()
+            holder.keepFor(routes)
+            val download = CompletableDeferred<Unit>()
+            channel.handle("market.addSkill") {
+                download.await()
+                Json.parseToJsonElement(secondSkill)
+            }.respondJson("settings.get", oneInstalled).respondJson("settings.update", bothInstalled)
+            var showedNotice = false
+            val page = launch(start = CoroutineStart.UNDISPATCHED) {
+                holder.installPageSkill(host, routes, SkillSource.Catalog("two"), key) { true }
+                    .onSuccess { showedNotice = true }
+            }
+            if (key != null) assertTrue(key in holder.state.value.installingKeys)
+            page.cancel()
+            download.complete(Unit)
+            page.join()
+
+            assertFalse(showedNotice)
+            assertNull(holder.state.value.error)
+            holder.onEnter(MarketTabKind.Discover, initialFilter = null, isReturningFromChild = true)
+            assertEquals(listOf("one", "two"), holder.state.value.settings.skills.map { it.id })
+            assertTrue(holder.state.value.installingKeys.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a failed registration after leaving is visible on return and the card can retry`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        val reply = CompletableDeferred<Unit>()
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", oneInstalled)
+            .handle("settings.update") {
+                reply.await()
+                error("Registration rejected")
+            }
+        suspend fun install() = holder.installPageSkill(host, routes, SkillSource.Catalog("two"), "skill:two") { true }
+        val page = launch(start = CoroutineStart.UNDISPATCHED) { install() }
+        page.cancel()
+        reply.complete(Unit)
+        page.join()
+
+        holder.onEnter(MarketTabKind.Discover, initialFilter = null, isReturningFromChild = false)
+        assertEquals(skillInstallError(SkillSaveFailed()), holder.state.value.error)
+        assertTrue(holder.state.value.installingKeys.isEmpty())
+        channel.respondJson("settings.update", bothInstalled)
+        assertTrue(install().isSuccess)
+        assertNull(holder.state.value.error)
+        assertTrue(holder.state.value.installingKeys.isEmpty())
+    }
+
+    @Test
+    fun `switching computers during a skill download stops registration without a failure`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        var selected = true
+        var registered = false
+        channel.handle("market.addSkill") {
+            selected = false
+            Json.parseToJsonElement(secondSkill)
+        }.respondJson("settings.get", oneInstalled).handle("settings.update") {
+            registered = true
+            Json.parseToJsonElement(bothInstalled)
+        }
+        launch {
+            holder.installPageSkill(host, routes, SkillSource.Catalog("two"), "skill:two") { selected }
+        }.join()
+        assertFalse(selected)
+        assertFalse(registered)
+        assertNull(holder.state.value.error)
+        assertTrue(holder.state.value.installingKeys.isEmpty())
     }
 
     @Test

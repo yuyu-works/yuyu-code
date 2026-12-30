@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -83,7 +84,6 @@ import com.anzhiyu.yuyucode.android.ui.common.isSystemAnimationEnabled
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.addSkill
-import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
@@ -443,17 +443,11 @@ fun MarketplaceScreen(
     }
 
     fun quickInstallSkill(entry: DiscoverEntry, source: SkillSource) {
-        fun current() = latestActiveHostId.value == activeHost.id && activeHost.state.value.marketRoutes === routes
-        marketStore.updateFor(routes) { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
-        scope.launch {
-            try {
-                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source, ::current)
-                marketStore.updateFor(routes) { it.copy(settings = updated) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            marketStore.installPageSkill(activeHost, routes, source, entry.key) {
+                activeHostId == activeHost.id && app.hostById(activeHost.id) === activeHost
+            }.onSuccess { (_, saved) ->
                 modals.snackbarState = saved.installedMessage(entry.title) to { modals.skillAgentsTargetId = saved.id }
-            } catch (error: Exception) {
-                if (current()) marketStore.updateFor(routes) { it.copy(error = skillInstallError(error)) }
-            } finally {
-                marketStore.updateFor(routes) { it.copy(installingKeys = it.installingKeys - entry.key) }
             }
         }
     }

@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
@@ -80,7 +81,6 @@ import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
-import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.bundleCancel
 import com.anzhiyu.yuyucode.kit.client.bundlePrepare
 import com.anzhiyu.yuyucode.kit.client.communityListing
@@ -220,7 +220,11 @@ fun MarketItemScreen(
     val state by activeHost.state.collectAsState()
     // Dispose the old preview, file sheets and pending installs together on account changes.
     key(state.marketRoutes) {
-        MarketItemContent(app, activeHost, itemKind, itemId, onBack, onNavigate) { targetHostId = it.id }
+        MarketItemContent(
+            app, activeHost, itemKind, itemId, onBack, onNavigate,
+            isSelectedHost = { targetHostId == activeHost.id && app.hostById(activeHost.id) === activeHost },
+            onSelectHost = { targetHostId = it.id },
+        )
     }
 }
 
@@ -233,6 +237,7 @@ private fun MarketItemContent(
     itemId: String,
     onBack: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
+    isSelectedHost: () -> Boolean,
     onSelectHost: (HostModel) -> Unit,
 ) {
     val _lang = LocalLanguageVersion.current
@@ -491,17 +496,19 @@ private fun MarketItemContent(
     fun installSkill(source: SkillSource, name: String) {
         busy = true
         error = null
-        scope.launch {
-            runCatchingActive {
-                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source) {
-                    activeHost.state.value.marketRoutes === routes
-                }
-                settings = updated
-                activeHost.marketplaceState.markInstalledDirty()
-                snackbarState = saved.installedMessage(name) to { showSkillAgentsSheet = saved.id }
-                skillFilesData = runCatchingActive { activeHost.client.skillFiles(saved.id, kind = "installed") }.getOrNull()
-            }.onFailure { if (activeHost.state.value.marketRoutes === routes) error = skillInstallError(it) }
-            busy = false
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                activeHost.marketplaceState.installPageSkill(activeHost, routes, source, isSelected = isSelectedHost)
+                    .onSuccess { (updated, saved) ->
+                        settings = updated
+                        snackbarState = saved.installedMessage(name) to { showSkillAgentsSheet = saved.id }
+                        skillFilesData = runCatchingActive {
+                            activeHost.client.skillFiles(saved.id, kind = "installed")
+                        }.getOrNull()
+                    }.onFailure { error = skillInstallError(it) }
+            } finally {
+                busy = false
+            }
         }
     }
 
