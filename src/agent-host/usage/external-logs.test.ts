@@ -535,6 +535,51 @@ describe('Antigravity fallback & custom/third-party paths', () => {
     }
   })
 
+  const checkPermissions = process.platform !== 'win32' && process.getuid?.() !== 0
+  it.each(['missing', 'file', ...(checkPermissions ? ['unreadable'] : [])])(
+    'keeps both Antigravity logs when the external directory is %s',
+    async (condition) => {
+      const { home, work, write, store, manager, inputs } = antigravityAccounts()
+      const disk = path.join(home, 'disk')
+      const brain = path.join(disk, '.gemini', 'antigravity-cli', 'brain')
+      const offline = path.join(home, 'offline')
+      write(home, 1, 100)
+      write(disk, 2, 300)
+      write(work.home, 3, 200)
+      const check = async (workInput: number) => {
+        expect(await inputs()).toEqual({ antigravity: 400, [work.agentId]: workInput })
+        const stats = await store.stats()
+        expect(stats.find((row) => row.agentId === 'antigravity')).toMatchObject({ rows: 2 })
+      }
+      try {
+        await store.ready
+        await manager.setLogOptions([], { antigravity: [brain] })
+        await manager.sync()
+        await check(200)
+        if (condition === 'unreadable') {
+          chmodSync(brain, 0o000)
+        } else {
+          renameSync(brain, offline)
+          if (condition === 'file') writeFileSync(brain, 'offline')
+        }
+        write(work.home, 3, 220)
+        await manager.reimport('antigravity')
+        await check(220)
+        if (condition === 'unreadable') {
+          chmodSync(brain, 0o700)
+        } else {
+          if (condition === 'file') rmSync(brain)
+          renameSync(offline, brain)
+        }
+        await manager.sync()
+        await check(220)
+      } finally {
+        if (condition === 'unreadable') chmodSync(brain, 0o700)
+        await manager.close()
+      }
+    },
+  )
+
   it('keeps offline Antigravity accounts while refreshing readable directories', async () => {
     const { home, work, old, write, store, manager, inputs } = antigravityAccounts()
     write(home, 1, 100)

@@ -971,7 +971,7 @@ export class UsageManager {
     }
     const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
     const reader = this.readerById.get(agentId)
-    const readable = await reader?.readableAccounts?.({
+    const directories = await reader?.readableDirectories?.({
       env: await this.deps.env(agentId),
       home: this.deps.home,
       platform: this.deps.platform,
@@ -979,10 +979,10 @@ export class UsageManager {
     })
     if (!this.canReimport(agentId)) return
     const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])].filter(
-      (id) => !readable || readable.has(id),
+      (id) => !directories || directories.has(id),
     )
     if (accounts.length === 0) return
-    const removed = await store.removeLogs(agentId, { accounts, codexPeers })
+    const removed = await store.removeLogs(agentId, { accounts, codexPeers, directories })
     if (removed === false || this.stopped || !this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()

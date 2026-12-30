@@ -325,7 +325,20 @@ export function startUsageService(
             })
           }
           if (cancelled || !current(request.agentId)) return false
-          store.removeLogs(request.agentId, request.removal)
+          const { directories, accounts = [request.agentId], codexPeers } = request.removal ?? {}
+          const clear = new Set(accounts)
+          if (directories) {
+            // A missing layout matters only if this account actually imported files from it.
+            // Keep the whole account when any old folder is outside the readable set.
+            for (const id of accounts) if (!directories.get(id)?.length) clear.delete(id)
+            for (const { id, agentId } of store.cursorsOf(request.agentId)) {
+              if (!clear.has(agentId)) continue
+              if (!directories.get(agentId)?.some((dir) => isInside(id, dir, process.platform))) {
+                clear.delete(agentId)
+              }
+            }
+          }
+          store.removeLogs(request.agentId, { accounts: [...clear], codexPeers })
           said.clear()
           // Reset cached reader state (such as Codex deferred rollouts) before re-import.
           const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))

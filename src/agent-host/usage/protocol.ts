@@ -46,6 +46,7 @@ export interface OwnTurn {
 export interface LogRemoval {
   accounts?: readonly AgentId[]
   codexPeers?: readonly AgentId[]
+  directories?: ReadonlyMap<AgentId, readonly string[]>
 }
 
 export type UsageRequest =

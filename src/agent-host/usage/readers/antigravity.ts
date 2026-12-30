@@ -1579,8 +1579,8 @@ export const antigravityReader: LogReader = {
     ]
   },
 
-  async readableAccounts({ env, home, platform, extraPaths }) {
-    const readable = new Set<AgentId>()
+  async readableDirectories({ env, home, platform, extraPaths }) {
+    const readable = new Map<AgentId, string[]>()
     const blocked = new Set<AgentId>()
     const p = pathModule(platform)
     for (const { agentId, root } of await productRoots(env, home, platform, extraPaths)) {
@@ -1589,14 +1589,16 @@ export const antigravityReader: LogReader = {
         try {
           if (!(await stat(dir)).isDirectory()) continue
           await access(dir, constants.R_OK | constants.X_OK)
-          readable.add(agentId)
+          const dirs = readable.get(agentId) ?? []
+          dirs.push(dir)
+          readable.set(agentId, dirs)
         } catch (error) {
           // Most accounts use only one layout. A denied directory may hold other history.
           if (!isMissing(error)) blocked.add(agentId)
         }
       }
     }
-    for (const id of blocked) readable.delete(id)
+    for (const id of blocked) if (readable.has(id)) readable.set(id, [])
     return readable
   },
 
