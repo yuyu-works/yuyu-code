@@ -883,6 +883,13 @@ public enum BotPermissionMode {
       "plan": 1,
       "full-access": 4,
     ],
+    "droid": [
+      "spec": 1,
+      "normal": 1,
+      "auto-low": 2,
+      "auto-medium": 2,
+      "auto-high": 3,
+    ],
   ]
 
   private static let rankedModeOrder: [String: [String]] = [
@@ -896,6 +903,7 @@ public enum BotPermissionMode {
     "grok": ["default", "auto", "plan", "bypassPermissions"],
     "pi": ["default", "accept-edits", "auto", "plan", "full-access"],
     "omp": ["default", "auto", "plan", "full-access"],
+    "droid": ["normal", "auto-low", "auto-medium", "spec", "auto-high"],
   ]
 
   private static let rankedFullAccessIds: [String: String] = [
@@ -938,6 +946,16 @@ public enum BotPermissionMode {
     "danger-full-access": 4,
   ]
 
+  private static let harnessModeRulesSince: [String: String] = [
+    "droid": "0.2.19",
+    "doubao": "0.2.19",
+  ]
+
+  private static func usesModeRules(harness: String, hostVersion: String?) -> Bool {
+    guard let floor = harnessModeRulesSince[harness] else { return true }
+    return !ModelPickerNoModelsNotice.isKnownOlderThan(hostVersion, floor)
+  }
+
   private static let scopeAskingModes: [String: [String: String]] = [
     "claude-code": ["read": "default", "edit": "default", "commands": "default"],
     "codex": ["read": "read-only", "edit": "workspace-write", "commands": "workspace-write"],
@@ -952,6 +970,8 @@ public enum BotPermissionMode {
     "opencode": ["read": "plan", "edit": "build", "commands": "build"],
     "zcode": ["read": "plan", "edit": "edit", "commands": "build"],
     "trae": ["read": "plan", "edit": "default", "commands": "default"],
+    "doubao": ["read": "plan", "edit": "default", "commands": "default"],
+    "gitlab-duo": ["read": "plan", "edit": "build", "commands": "build"],
     "cline": ["read": "plan"],
     "fake-agent": ["read": "ask", "edit": "ask", "commands": "ask"],
   ]
@@ -1002,7 +1022,7 @@ public enum BotPermissionMode {
     guard let ordered = rankedModeOrder[harness], let ranks = rankedModes[harness] else { return nil }
     var best: String?
     for mode in ordered {
-      if mode == "plan" { continue }
+      if mode == "plan" || (harness == "droid" && mode == "spec") { continue }
       guard let rank = ranks[mode], rank <= ceiling else { continue }
       if !allowFullAccess && rank == 4 { continue }
       if let choices, !choices.contains(mode) { continue }
@@ -1022,7 +1042,9 @@ public enum BotPermissionMode {
   }
 
   /// Checks whether native permission `mode` is within `ceiling`, matching `botModeAllowedByCeiling`.
-  public static func isAllowed(agentId: String, mode: String, ceiling: BotGrantLevel) -> Bool {
+  public static func isAllowed(
+    agentId: String, mode: String, ceiling: BotGrantLevel, hostVersion: String? = nil
+  ) -> Bool {
     if ceiling == .full { return true }
     let harnessId = harness(of: agentId)
     if harnessId == "kimi" {
@@ -1030,7 +1052,9 @@ public enum BotPermissionMode {
       return isSafeUnranked(mode)
     }
     if isExactFullAccess(mode, agentId: agentId) || isUnrestrictedSandbox(mode) { return false }
-    if let table = rankedModes[harnessId] {
+    let unrankedAllowed =
+      ceiling != .read || mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
+    if let table = rankedModes[harnessId], usesModeRules(harness: harnessId, hostVersion: hostVersion) {
       let maxRank: Int =
         switch ceiling {
         case .read: 1
@@ -1038,24 +1062,21 @@ public enum BotPermissionMode {
         case .commands: 3
         case .full: 4
         }
-      if let rank = table[mode] { return rank <= maxRank }
-      return ceiling != .read
+      return table[mode].map { $0 <= maxRank } ?? (ceiling != .read)
     }
-    if ceiling == .read {
-      return mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
-    }
-    return true
+    return unrankedAllowed
   }
 
   /// Picks the host-consistent fallback native permission mode for an unstarted Bot chat at `level`,
   /// matching Step 3 of `src/shared/bots.ts:resolveBotEmptyPermissionMode`.
   public static func defaultMode(
-    choices: [ConfigOption.Choice], level: BotGrantLevel, agentId: String = ""
+    choices: [ConfigOption.Choice], level: BotGrantLevel, agentId: String = "", hostVersion: String? = nil
   ) -> String? {
     let harnessId = harness(of: agentId)
     guard harnessId != "kimi" else { return nil }
     let choiceSet = Set(choices.map(\.value))
-    let ranked = rankedModes[harnessId] != nil
+    let usesRules = usesModeRules(harness: harnessId, hostVersion: hostVersion)
+    let ranked = usesRules && rankedModes[harnessId] != nil
     let offersFullAccess = choices.contains { isExactFullAccess($0.value, agentId: agentId) }
     func firstMatching(_ predicate: (String) -> Bool) -> String? {
       choices.first(where: { predicate($0.value) })?.value
@@ -1092,7 +1113,7 @@ public enum BotPermissionMode {
       return nil
     }
 
-    if let asking = scopeAskingModes[harnessId]?[scopeKey], choiceSet.contains(asking) {
+    if usesRules, let asking = scopeAskingModes[harnessId]?[scopeKey], choiceSet.contains(asking) {
       return asking
     }
     switch level {
@@ -1126,10 +1147,11 @@ public enum BotPermissionMode {
     choices: [ConfigOption.Choice],
     explicitMode: String?,
     agentStartMode: String?,
-    fallbackValue: String?
+    fallbackValue: String?,
+    hostVersion: String? = nil
   ) -> String? {
     let harnessId = harness(of: agentId)
-    let ranked = rankedModes[harnessId] != nil
+    let ranked = usesModeRules(harness: harnessId, hostVersion: hostVersion) && rankedModes[harnessId] != nil
     let outside = chat?.isOutsideGroup == true
     let ceiling = bot.chatCeiling(for: chat)
     let choiceSet = Set(choices.map(\.value))
@@ -1139,7 +1161,7 @@ public enum BotPermissionMode {
     if let rawExplicit = explicitMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawExplicit.isEmpty {
       let normalized = ranked ? normalizeModeAlias(harness: harnessId, value: rawExplicit) : rawExplicit
       if choiceSet.contains(normalized),
-        !outside || isAllowed(agentId: agentId, mode: normalized, ceiling: ceiling)
+        !outside || isAllowed(agentId: agentId, mode: normalized, ceiling: ceiling, hostVersion: hostVersion)
       {
         return normalized
       }
@@ -1168,8 +1190,9 @@ public enum BotPermissionMode {
     }
 
     // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
-    return defaultMode(choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: agentId)
-      ?? fallbackValue
+    return defaultMode(
+      choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: agentId, hostVersion: hostVersion
+    ) ?? fallbackValue
   }
 
   /// Whether following the agent's default permission mode runs with (or could run with) Full access.

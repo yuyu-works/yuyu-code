@@ -538,4 +538,18 @@ class HostSettingsSwitcherStateTest {
         assertEquals("flash", syncedProvider.modelDraft)
         assertFalse(syncedProvider.canSave)
     }
+
+    @Test
+    fun `applyStartModeSelection ignores tapping the already selected mode including Follow and Full access`() {
+        var calls = 0
+        applyStartModeSelection(currentMode = null, chosenValue = null) { calls += 1 }
+        applyStartModeSelection(currentMode = "bypassPermissions", chosenValue = "bypassPermissions") { calls += 1 }
+        applyStartModeSelection(currentMode = "auto", chosenValue = "auto") { calls += 1 }
+        assertEquals(0, calls)
+
+        applyStartModeSelection(currentMode = null, chosenValue = "auto") { calls += 1 }
+        applyStartModeSelection(currentMode = "auto", chosenValue = null) { calls += 1 }
+        applyStartModeSelection(currentMode = "default", chosenValue = "bypassPermissions") { calls += 1 }
+        assertEquals(3, calls)
+    }
 }

@@ -1125,6 +1125,7 @@ fun BotChatScreen(
         sessionState?.configOptions,
         sessionState?.pendingSwitchOptions,
         hostState.agentOptions,
+        hostState.effectiveVersion,
         preSessionState.agentId,
         preSessionState.preSessionPicks,
     ) {
@@ -1136,6 +1137,7 @@ fun BotChatScreen(
                 agentOptions = hostState.agentOptions,
                 preSessionPicks = sessionState?.pendingSwitchOptions.orEmpty(),
                 preSessionAgentId = switchTargetId,
+                hostVersion = hostState.effectiveVersion,
             )
         } else {
             resolveBotModeOption(
@@ -1145,6 +1147,7 @@ fun BotChatScreen(
                 agentOptions = hostState.agentOptions,
                 preSessionPicks = preSessionState.preSessionPicks,
                 preSessionAgentId = preSessionState.agentId,
+                hostVersion = hostState.effectiveVersion,
             )
         }
     }
@@ -3433,7 +3436,14 @@ fun BotChatScreen(
             option = resolvedModeOption,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
-                { mode -> BotPermissionMode.isAllowed(composerAgentId, mode, ceiling) }
+                { mode ->
+                    BotPermissionMode.isAllowed(
+                        composerAgentId,
+                        mode,
+                        ceiling,
+                        hostVersion = hostState.effectiveVersion,
+                    )
+                }
             } else {
                 null
             },

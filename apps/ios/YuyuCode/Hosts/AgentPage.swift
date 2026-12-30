@@ -559,7 +559,7 @@ struct AgentPage: View {
   /// The agent's own modes from its cached options, Full access included.
   private func modeChoices(_ agent: AgentStatus) -> [ConfigOption.Choice] {
     guard let entry = host.agentOptions.first(where: { $0.agentId == agent.id }) else { return [] }
-    return admin.settings?.startModeChoices(entry) ?? []
+    return admin.settings?.startModeChoices(entry, hostVersion: admin.details?.version ?? host.info.version) ?? []
   }
 
   private static func modeIcon(_ value: String, agentId: String) -> ImageResource {

@@ -782,6 +782,7 @@ export struct ComposerMenuLayer {
   @Prop commands: SessionCommand[] = [];
   @Prop canAttach: boolean = false;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop hostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
   onModeFooterAction: () => void = () => {};
@@ -881,6 +882,7 @@ export struct ComposerMenuLayer {
             heading: this.strings.nsPermissionMode,
             botAgentId: this.agentId,
             botChatCeiling: this.botChatCeiling,
+            hostVersion: this.hostVersion.length > 0 ? this.hostVersion : (this.host?.version ?? ''),
             footerNote: this.modeFooterNote,
             footerActionTitle: this.modeFooterActionTitle,
             onFooterAction: (): void => {

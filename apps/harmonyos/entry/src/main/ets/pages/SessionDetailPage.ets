@@ -301,6 +301,7 @@ export struct SessionDetailPage {
   @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop botHostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
   /** Whether the Swarm panel is currently visible for this session. */
@@ -4275,6 +4276,7 @@ export struct SessionDetailPage {
       ComposerMenuLayer({
         canAttach: this.canAttach(),
         botChatCeiling: this.botChatCeiling,
+        hostVersion: this.botHostVersion,
         modeFooterNote: this.modeFooterNote,
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),

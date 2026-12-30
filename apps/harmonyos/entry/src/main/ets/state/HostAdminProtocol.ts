@@ -4,6 +4,7 @@
 
 import { PLUGIN_NOTICE_KINDS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type {
+  AutoCompactThresholdValue,
   CloudflareAccountChoice,
   CloudflareConnectionResult,
   ComputerUseAllowedApp,
@@ -208,10 +209,19 @@ function parseHostSettingsAgents(agents: WireObject | undefined): Record<string,
   if (agents === undefined) return undefined;
   const out = new Map<string, HostSettingsAgent>();
   for (const [id, item] of Object.entries(agents)) {
-    const raw = obj(item)?.autoCompactThreshold;
-    if (raw === false || (typeof raw === 'number' && Number.isInteger(raw) &&
-      raw >= AGY_AUTO_COMPACT_MIN_PERCENT && raw <= AGY_AUTO_COMPACT_MAX_PERCENT)) {
-      const agent: HostSettingsAgent = { autoCompactThreshold: raw };
+    const entry = obj(item);
+    if (entry === undefined) continue;
+    const raw = entry.autoCompactThreshold;
+    const autoCompactThreshold: AutoCompactThresholdValue | undefined =
+      raw === false || (typeof raw === 'number' && Number.isInteger(raw) &&
+        raw >= AGY_AUTO_COMPACT_MIN_PERCENT && raw <= AGY_AUTO_COMPACT_MAX_PERCENT)
+        ? raw
+        : undefined;
+    const permissionModes = optBool(entry.permissionModes);
+    if (autoCompactThreshold !== undefined || permissionModes !== undefined) {
+      const agent: HostSettingsAgent = {};
+      if (autoCompactThreshold !== undefined) agent.autoCompactThreshold = autoCompactThreshold;
+      if (permissionModes !== undefined) agent.permissionModes = permissionModes;
       out.set(id, agent);
     }
   }

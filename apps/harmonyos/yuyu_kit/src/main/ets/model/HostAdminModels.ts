@@ -364,6 +364,8 @@ export type AutoCompactThresholdPatch = number | false | null;
 export interface HostSettingsAgent {
   /** Antigravity post-turn context threshold (%) or `false` to disable; undefined when unset. */
   autoCompactThreshold?: AutoCompactThresholdValue;
+  /** Whether Kettu-managed permission modes are enabled for this harness (Pi only). */
+  permissionModes?: boolean;
 }
 
 export interface HostSettingsIdleSessions {
