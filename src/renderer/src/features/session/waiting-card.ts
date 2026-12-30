@@ -1,4 +1,5 @@
-import { isSshExecWaiting, type ThreadEntry } from '@shared/thread'
+import type { ThreadEntry } from '@shared/thread'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import type { PermissionConfirmKey } from '@renderer/components/affect/permission-request'
 import { ANSWER_PAUSE_MS, type AnswerPause } from '@renderer/lib/answer-pause'
 import {
@@ -17,32 +18,9 @@ function* waiting(sessionId: string): Generator<ThreadEntry> {
   if (!state) return
   for (const id of state.order) {
     const entry = state.byId[id]
-    const waits =
-      (entry?.kind === 'tool' && !!entry.permission) ||
-      (entry?.kind === 'bot_work_request' && !!entry.permission) ||
-      (entry?.kind === 'browser_origin' && entry.decision === null) ||
-      (entry?.kind === 'device_access' && entry.decision === null) ||
-      (entry?.kind === 'surface_access' && entry.decision === null) ||
-      (entry?.kind === 'computer_app' && entry.decision === null) ||
-      (entry?.kind === 'project_mcp' && !entry.notice && entry.decision === null) ||
-      (entry?.kind === 'project_hooks' && entry.decision === null) ||
-      (entry?.kind === 'computer_setup' && entry.outcome === null) ||
-      (entry?.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) ||
-      (entry?.kind === 'control_ask' && entry.outcome === null) ||
-      (entry?.kind === 'market_publish' && entry.outcome === null) ||
-      (entry?.kind === 'settings_change' && entry.outcome === null) ||
-      (entry?.kind === 'routine_change' && entry.outcome === null) ||
-      (entry?.kind === 'mcp_change' && entry.outcome === null) ||
-      (entry?.kind === 'extension_change' && entry.outcome === null) ||
-      (entry?.kind === 'bot_change' && entry.outcome === null) ||
-      (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
-      (entry?.kind === 'bot_ssh_access' && entry.outcome === null) ||
-      (entry?.kind === 'ssh_access' && entry.outcome === null) ||
-      (entry?.kind === 'ssh_exec' && isSshExecWaiting(entry)) ||
-      (entry?.kind === 'genui' && entry.status === 'waiting') ||
-      (entry?.kind === 'decision' && entry.status === 'waiting') ||
-      (entry?.kind === 'bot_channel_reply' && entry.state === 'waiting')
-    if (entry && waits) yield entry
+    // Memory proposals and problem reports have their own controls, outside the card shortcuts.
+    if (!entry || entry.kind === 'memory' || entry.kind === 'problem_report') continue
+    if (isEntryWaiting(entry)) yield entry
   }
   // A suggestion to start a task waits below the work, so the requests above go first.
   const suggestion = openSuggestion(state)

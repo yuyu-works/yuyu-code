@@ -7,6 +7,7 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import type { Item } from '@shared/thread-items'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import type { HistoryGap, Replica } from './threads'
 
 // Joins the latest page of a thread to what the window had loaded before it, so a refresh asks for
@@ -24,6 +25,7 @@ export interface JoinedPage extends Loaded {
    * since they were loaded, in the order to read them again.
    */
   unsure: Set<string>
+  waiting: Set<string>
 }
 
 export const MAX_REREADS = 16
@@ -32,7 +34,10 @@ const REREAD_PAUSE_MS = 250
 type Viewport = () => readonly Item[]
 const viewports = new Map<string, Set<Viewport>>()
 /** One queue per snapshot, shared by all panes showing the same session. */
-export const rereads = new Map<string, { pending: Set<string>; schedule?: () => void }>()
+export const rereads = new Map<
+  string,
+  { pending: Set<string>; waiting: Set<string>; schedule?: () => void }
+>()
 
 export function registerThreadViewport(
   sessionId: string,
@@ -66,47 +71,63 @@ function visibleEntries(sessionId: string): Set<string> {
   return visible
 }
 
-function prioritize(sessionId: string, candidates: string[], verifyTail: boolean): Set<string> {
-  if (!viewports.has(sessionId) || candidates.length < 2) return new Set(candidates)
-  const visible = visibleEntries(sessionId)
+function prioritize(
+  sessionId: string,
+  candidates: string[],
+  waiting: Set<string>,
+  verifyTail: boolean,
+): Set<string> {
   // Verify the boundary first: a rewind there invalidates the entire kept prefix.
   const selected = new Set<string>(verifyTail ? [candidates[0]!] : [])
-  for (const id of candidates) {
-    if (visible.has(id)) selected.add(id)
-    if (selected.size === MAX_REREADS) break
+  for (const id of waiting) selected.add(id)
+  if (selected.size < MAX_REREADS && viewports.has(sessionId)) {
+    const visible = visibleEntries(sessionId)
+    for (const id of candidates) {
+      if (visible.has(id)) selected.add(id)
+      if (selected.size === MAX_REREADS) break
+    }
   }
   for (const id of candidates) selected.add(id)
   return selected
 }
 
-/** After the first batch, only revisit pending entries still on screen when scrolling settles. */
+/** Waiting cards also drive the inbox and shortcuts, even when no pane shows the thread. */
 export function startRereads(sessionId: string, read: (batch: string[]) => Promise<void>): void {
   const queue = rereads.get(sessionId)
   if (!queue) return
-  const { pending } = queue
+  const { pending, waiting } = queue
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   function schedule(delay = SCROLL_SETTLE_MS): void {
-    if (running || !viewports.has(sessionId)) return
+    if (running || (!waiting.size && !viewports.has(sessionId))) return
+    if (waiting.size && timer !== undefined) return
     clearTimeout(timer)
     timer = setTimeout(() => void run(true), delay)
   }
-  async function run(visibleOnly: boolean): Promise<void> {
-    if (rereads.get(sessionId) !== queue) return
-    const batch: string[] = []
-    for (const id of visibleOnly ? visibleEntries(sessionId) : pending) {
-      if (pending.has(id)) batch.push(id)
-      if (batch.length === MAX_REREADS) break
+  async function run(followUp: boolean): Promise<void> {
+    timer = undefined
+    if (rereads.get(sessionId) !== queue || !queue?.schedule) return
+    const batch = new Set<string>()
+    for (const id of followUp ? waiting : pending) {
+      if (pending.has(id)) batch.add(id)
+      if (batch.size === MAX_REREADS) break
     }
-    if (!batch.length) return
+    if (followUp && batch.size < MAX_REREADS) {
+      for (const id of visibleEntries(sessionId)) {
+        if (pending.has(id)) batch.add(id)
+        if (batch.size === MAX_REREADS) break
+      }
+    }
+    if (!batch.size) return
     const before = pending.size
     running = true
     try {
-      await read(batch)
+      await read([...batch])
     } finally {
       running = false
     }
-    if (rereads.get(sessionId) !== queue) return
+    if (rereads.get(sessionId) !== queue || !queue.schedule) return
+    for (const id of batch) if (!pending.has(id)) waiting.delete(id)
     if (!pending.size) rereads.delete(sessionId)
     else if (pending.size < before) schedule(REREAD_PAUSE_MS)
   }
@@ -127,6 +148,7 @@ export function joinLatestPage(
     gap: null,
     page: null,
     unsure: new Set(),
+    waiting: new Set(),
   }
   const first = latest.order[0]
   if (!previous?.state || first === undefined || snapshot.older === null) return alone
@@ -162,12 +184,15 @@ export function joinLatestPage(
   // With no entry in common, the last one kept tells whether the host took any of them back.
   const last = kept.at(-1)!
   if (joint < 0 && unsure.at(-1) !== last) unsure.push(last)
+  unsure.reverse()
+  const waiting = new Set(unsure.filter((id) => isEntryWaiting(byId[id]!)))
   return {
     state: prependEntries(latest, entries),
     older: previous.older,
     gap,
     page: { entryId: first, older: snapshot.older },
-    unsure: prioritize(snapshot.session.id, unsure.reverse(), joint < 0),
+    unsure: prioritize(snapshot.session.id, unsure, waiting, joint < 0),
+    waiting,
   }
 }
 

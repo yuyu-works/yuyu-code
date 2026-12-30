@@ -575,7 +575,7 @@ function receiveSnapshot(
   let { state, older, gap } = joined
   const { unsure, page } = joined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
-  if (unsure.size > 0) rereads.set(sessionId, { pending: unsure })
+  if (unsure.size > 0) rereads.set(sessionId, { pending: unsure, waiting: joined.waiting })
   else rereads.delete(sessionId)
   if (page && !gap) pageBoundaries.set(sessionId, [page])
   else pageBoundaries.delete(sessionId)
@@ -705,7 +705,11 @@ async function rereadKept(
     } catch (error: unknown) {
       if (!current()) return
       const code = errorCode(error)
-      if (code !== 'not_found' && code !== 'unknown_method') return refreshFailed(sessionId, error)
+      if (code !== 'not_found' && code !== 'unknown_method') {
+        // Keep the unread ids for the next snapshot without retrying a failed batch on a timer.
+        delete rereads.get(sessionId)!.schedule
+        return refreshFailed(sessionId, error)
+      }
       flushFrame()
       if (!current()) return
       const action = classifyMissingKeptEntry(
