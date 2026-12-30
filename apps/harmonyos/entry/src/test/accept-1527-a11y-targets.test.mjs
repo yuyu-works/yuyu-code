@@ -224,27 +224,34 @@ test('YuyuShellTabs badge caps font scale at 1', () => {
   assert.equal(badge.attrs.get('maxFontScale')?.trim(), '1');
 });
 
-test('YuyuOverviewFlowViews graph labels cap font scale and step list rows are >= 48 tall', () => {
+test('YuyuOverviewFlowViews graph labels scale with font size, ellipsize, and step list rows are >= 48 tall', () => {
   const src = readEts('yuyu/parity/YuyuOverviewFlowViews.ets');
   const nodeTexts = [...components(src, 'Text')].filter(
     n => n.args.includes('this.numberOnly(node)') || n.args.includes('overviewStepState(node.step'),
   );
   assert.equal(nodeTexts.length, 2);
   for (const t of nodeTexts) {
-    assert.equal(t.attrs.get('maxFontScale')?.trim(), '1', `Flow node Text L${t.line} needs maxFontScale(1)`);
+    assert.equal(t.attrs.has('maxFontScale'), false, `Flow node Text L${t.line} should scale with system font`);
     assert.equal(t.attrs.get('maxLines')?.trim(), '1', `Flow node Text L${t.line} needs maxLines(1)`);
     assert.ok(t.attrs.has('textOverflow'), `Flow node Text L${t.line} needs textOverflow`);
   }
   const edgeLbl = [...components(src, 'Text')].find(n => n.args === 'edge.label');
-  assert.ok(edgeLbl && edgeLbl.attrs.get('maxFontScale')?.trim() === '1');
+  assert.ok(edgeLbl && !edgeLbl.attrs.has('maxFontScale') && edgeLbl.attrs.has('textOverflow'));
   const endLbl = [...components(src, 'Text')].find(n => n.args === 'end.title');
-  assert.ok(endLbl && endLbl.attrs.get('maxFontScale')?.trim() === '1');
+  assert.ok(endLbl && !endLbl.attrs.has('maxFontScale') && endLbl.attrs.has('textOverflow'));
   const stepRow = [...components(src, 'Row')].find(
     n => n.children.includes('overviewStepName(step)') && n.attrs.has('onClick'),
   );
   assert.ok(stepRow, 'Accessible step row not found');
   assert.ok(minDim(stepRow.attrs, 'height') >= 48, 'Accessible step row needs minHeight >= 48');
   assert.equal(stepRow.attrs.get('accessibilityGroup')?.trim(), 'true');
+
+  const atv = readEts('pages/ArtifactsTabView.ets');
+  const writingText = [...components(atv, 'Text')].find(n => n.args === 'this.copy().writing');
+  assert.ok(writingText, 'ArtifactsTabView writing status Text not found');
+  assert.equal(writingText.attrs.has('maxFontScale'), false, 'ArtifactsTabView writing status should scale with font');
+  assert.equal(writingText.attrs.get('maxLines')?.trim(), '1');
+  assert.ok(writingText.attrs.has('textOverflow'));
 });
 
 test('YuyuOverviewView card action chips wrap on narrow screens', () => {

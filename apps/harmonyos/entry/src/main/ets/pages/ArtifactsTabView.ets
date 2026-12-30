@@ -613,9 +613,15 @@ export struct ArtifactsTabView {
           if (a.writing) {
             Row({ space: 5 }) {
               TurnDots({ phase: 'write', color: this.palette.fox, dotGridSize: 9, reduceMotion: this.store.reduceMotion });
-              Text(this.copy().writing).fontSize(11).maxFontScale(1).fontWeight(FontWeight.Medium).fontColor(this.palette.fox);
+              Text(this.copy().writing)
+                .fontSize(scaledFont(11, this.store.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.fox)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1);
             }
-            .constraintSize({ minHeight: 20 }).padding({ left: 6, right: 8, top: 2, bottom: 2 }).borderRadius(10)
+            .constraintSize({ minHeight: 20, maxWidth: '92%' }).padding({ left: 6, right: 8, top: 2, bottom: 2 }).borderRadius(10)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
             .margin(6);
