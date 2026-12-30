@@ -598,6 +598,7 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
       env: Record<string, string | undefined>,
       extraPaths?: string[],
       scanPlatform = platform,
+      ignoreCursor = false,
     ) => {
       const committedIds: string[] = []
       let plannedFiles = 0
@@ -607,7 +608,9 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
         env,
         ...(extraPaths ? { extraPaths } : {}),
         signal: new AbortController().signal,
-        cursor: (id) => store.cursor(id),
+        cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
+        stored: (id) => store.cursor(id),
+        storedCursors: () => store.cursorsOf('antigravity'),
         commit: (rows, cursor) => {
           committedIds.push(cursor.id)
           store.write(rows, cursor)
@@ -625,7 +628,8 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
           id: string
           agent_id: string
         }[]
-        return { committedIds, plannedFiles, cursors }
+        const usage = raw.prepare('SELECT agent_id, input FROM usage ORDER BY agent_id').all()
+        return { committedIds, plannedFiles, cursors, usage }
       } finally {
         raw.close()
       }
@@ -747,6 +751,90 @@ describe('Antigravity shared directory and file deduplication (#12304)', () => {
     expect(result.plannedFiles).toBe(2)
     expect(result.committedIds).toEqual([primaryDb, primaryTranscript])
     expect(result.cursors).toHaveLength(2)
+  })
+
+  function sameSessionAccounts(shared: 'files' | 'directory' | 'none') {
+    const h = createHarness()
+    const extraHome = path.join(h.base, 'second')
+    const extraRoot = path.join(extraHome, '.gemini', 'antigravity-cli')
+    const env = {
+      [AGY_EXTRA_HOMES_ENV]: JSON.stringify([{ agentId: 'antigravity~work', home: extraHome }]),
+    }
+    const primaryConv = path.join(h.primaryRoot, 'conversations')
+    const extraConv = path.join(extraRoot, 'conversations')
+    const db = path.join(primaryConv, `${SID}.db`)
+    createConversationDb(db, SID, 100)
+    const transcript = (root: string) =>
+      path.join(root, 'brain', SID, '.system_generated', 'logs', 'transcript.jsonl')
+    const log = transcript(extraRoot)
+    mkdirSync(path.dirname(log), { recursive: true })
+    // Same usage as step 0 in the database, but the transcript numbers it differently.
+    const line = JSON.stringify({ step_index: 7, input_tokens: 100, output_tokens: 10 }) + '\n'
+    if (shared === 'files') {
+      mkdirSync(extraConv, { recursive: true })
+      symlinkSync(db, path.join(extraConv, `${SID}.db`))
+      const primaryLog = transcript(h.primaryRoot)
+      mkdirSync(path.dirname(primaryLog), { recursive: true })
+      writeFileSync(primaryLog, line)
+      symlinkSync(primaryLog, log)
+    } else {
+      if (shared === 'directory') symlinkSync(primaryConv, extraConv, DIR_LINK_TYPE)
+      writeFileSync(log, line)
+    }
+    return { ...h, env, db, log, primaryConv }
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'counts a shared database once even when the linked transcript uses different step IDs',
+    async () => {
+      const h = sameSessionAccounts('files')
+      const first = await h.runScan(h.env)
+      expect(first.committedIds).toEqual([h.db])
+      expect(first.usage).toEqual([{ agent_id: 'antigravity', input: 100 }])
+      expect((await h.runScan(h.env)).plannedFiles).toBe(0)
+    },
+  )
+
+  it('covers independent transcripts of accounts sharing only conversations', async () => {
+    const h = sameSessionAccounts('directory')
+    expect((await h.runScan(h.env)).committedIds).toEqual([h.db])
+    expect((await h.runScan(h.env)).plannedFiles).toBe(0)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'uses the saved cursor for every file alias while the shared database is not ready',
+    async () => {
+      const h = sameSessionAccounts('files')
+      await h.runScan({})
+      writeFileSync(`${h.db}-journal`, Buffer.alloc(64, 1))
+      const next = await h.runScan(h.env, undefined, process.platform, true)
+      expect(next.committedIds).toEqual([])
+      expect(next.usage).toEqual([{ agent_id: 'antigravity', input: 100 }])
+    },
+  )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'covers every account when a shared conversations directory cannot be listed',
+    async () => {
+      const h = sameSessionAccounts('directory')
+      await h.runScan({})
+      chmodSync(h.primaryConv, 0o000)
+      try {
+        expect((await h.runScan(h.env)).committedIds).toEqual([])
+      } finally {
+        chmodSync(h.primaryConv, 0o700)
+      }
+    },
+  )
+
+  it('still counts a transcript with the same session ID in an independent account', async () => {
+    const h = sameSessionAccounts('none')
+    const result = await h.runScan(h.env)
+    expect(result.committedIds).toEqual([h.db, h.log])
+    expect(result.usage).toEqual([
+      { agent_id: 'antigravity', input: 100 },
+      { agent_id: 'antigravity~work', input: 100 },
+    ])
   })
 
   it('deduplicates case-variant paths on win32 and darwin while preserving case-sensitive paths on linux', async () => {

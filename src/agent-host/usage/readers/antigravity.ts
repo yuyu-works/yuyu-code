@@ -1684,10 +1684,12 @@ export const antigravityReader: LogReader = {
     )
     let foundAnyRoot = false
     const pendingDbs: PendingDb[] = []
-    const unreadableConvDirs: { agentId: AgentId; dir: string }[] = []
+    const unreadableConvDirs = new Map<string, Set<AgentId>>()
     const dbSessionsWithUsage = new Set<string>()
-    const seenConvDirs = new Set<string>()
-    const seenDbFiles = new Set<string>()
+    const seenConvDirs = new Map<string, Set<AgentId>>()
+    const seenDbFiles = new Map<string, string>()
+    const dbFilesWithUsage = new Set<string>()
+    const dbRefs: { file: string; agentIds: Set<AgentId>; sessionId: string }[] = []
     const sessionKeyOf = (agentId: AgentId, sessionId: string): string => `${agentId}:${sessionId}`
     const storedCursorFor = (file: string, agentId: AgentId): FileCursor | null => {
       const saved = (context.stored ?? context.cursor)(file)
@@ -1699,12 +1701,19 @@ export const antigravityReader: LogReader = {
       const convDir = p.join(root, 'conversations')
       const canonicalConvDir = await resolveCanonical(convDir, context.platform)
       const convKey = canonicalPathKey(canonicalConvDir, context.platform)
-      if (seenConvDirs.has(convKey)) continue
-      seenConvDirs.add(convKey)
+      // Keep the live set on each DB reference: another account can share this directory.
+      const owners = seenConvDirs.get(convKey)
+      if (owners) {
+        owners.add(agentId)
+        continue
+      }
+      const agentIds = new Set([agentId])
+      seenConvDirs.set(convKey, agentIds)
       const listed = await safeReaddir(convDir, context.log)
       if (listed.kind !== 'missing') foundAnyRoot = true
       if (listed.kind === 'error') {
-        unreadableConvDirs.push({ agentId, dir: convDir })
+        const key = await canonicalLocationKey(convDir, context.home, context.platform)
+        unreadableConvDirs.set(key, agentIds)
         continue
       }
       if (listed.kind !== 'ok') continue
@@ -1714,18 +1723,21 @@ export const antigravityReader: LogReader = {
         const match = SESSION_DB_RE.exec(entry.name)
         if (!match?.[1]) continue
         const sessionId = match[1].toLowerCase()
-        const sessionKey = sessionKeyOf(agentId, sessionId)
         const file = p.join(convDir, entry.name)
         const canonicalFile =
           entry.isFile() && !entry.isSymbolicLink()
             ? p.join(canonicalConvDir, entry.name)
             : await resolveCanonical(file, context.platform)
         const fileKey = canonicalPathKey(canonicalFile, context.platform)
-        if (seenDbFiles.has(fileKey)) continue
-        seenDbFiles.add(fileKey)
+        // A file link can also join otherwise independent directories. Only its first path
+        // owns the read and cursor, even when the link uses a different session name.
+        const firstFile = seenDbFiles.get(fileKey)
+        dbRefs.push({ file: firstFile ?? file, agentIds, sessionId })
+        if (firstFile !== undefined) continue
+        seenDbFiles.set(fileKey, file)
         if (!isSqliteReadyForRead(file)) {
           if (cursorHasSteps(storedCursorFor(file, agentId)?.state)) {
-            dbSessionsWithUsage.add(sessionKey)
+            dbFilesWithUsage.add(file)
           }
           continue
         }
@@ -1733,7 +1745,7 @@ export const antigravityReader: LogReader = {
         const info = await statSqliteWithWal(file)
         if (!info) {
           if (cursorHasSteps(storedCursorFor(file, agentId)?.state)) {
-            dbSessionsWithUsage.add(sessionKey)
+            dbFilesWithUsage.add(file)
           }
           continue
         }
@@ -1743,13 +1755,13 @@ export const antigravityReader: LogReader = {
         if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
           const prevState = parseConversationCursorState(effectiveCursor?.state)
           if (prevState) {
-            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionKey)
+            if (prevState.totalSteps > 0) dbFilesWithUsage.add(file)
             continue
           }
         }
         if (failed.waits(file, info)) {
           if (cursorHasSteps((effectiveCursor ?? storedCursorFor(file, agentId))?.state)) {
-            dbSessionsWithUsage.add(sessionKey)
+            dbFilesWithUsage.add(file)
           }
           continue
         }
@@ -1795,7 +1807,7 @@ export const antigravityReader: LogReader = {
           if (read !== null) {
             const nextState = parseConversationCursorState(read.state)
             if (read.rows.length > 0 || (nextState !== null && nextState.totalSteps > 0)) {
-              dbSessionsWithUsage.add(sessionKeyOf(item.agentId, item.sessionId))
+              dbFilesWithUsage.add(item.file)
             }
             context.commit(read.rows, {
               id: item.file,
@@ -1819,7 +1831,7 @@ export const antigravityReader: LogReader = {
           read === null &&
           cursorHasSteps((item.cursor ?? storedCursorFor(item.file, item.agentId))?.state)
         ) {
-          dbSessionsWithUsage.add(sessionKeyOf(item.agentId, item.sessionId))
+          dbFilesWithUsage.add(item.file)
         }
         context.done(item.stat.bytes)
         // Yield between databases so interactive queries can run.
@@ -1827,23 +1839,18 @@ export const antigravityReader: LogReader = {
       }
     }
 
-    // When a conversations directory could not be listed, look up saved database cursors under
-    // those directories so transcript fallback never double-counts sessions already read from DB.
-    if (unreadableConvDirs.length > 0 && context.storedCursors) {
-      const unreadableByAgent = new Map<AgentId, Set<string>>()
-      for (const { agentId, dir } of unreadableConvDirs) {
-        const key = await canonicalLocationKey(dir, context.home, context.platform)
-        let dirs = unreadableByAgent.get(agentId)
-        if (!dirs) {
-          dirs = new Set<string>()
-          unreadableByAgent.set(agentId, dirs)
-        }
-        dirs.add(key)
-      }
+    // Expand coverage only after all aliases and DB results are known. An unrelated account
+    // may have a transcript with the same session ID and no database of its own.
+    for (const { file, agentIds, sessionId } of dbRefs) {
+      if (!dbFilesWithUsage.has(file)) continue
+      for (const id of agentIds) dbSessionsWithUsage.add(sessionKeyOf(id, sessionId))
+    }
+
+    // When a conversations directory could not be listed, recover coverage from saved cursors.
+    if (unreadableConvDirs.size > 0 && context.storedCursors) {
       const parentKeyCache = new Map<string, string>()
       for (const cursor of context.storedCursors()) {
-        const dirs = unreadableByAgent.get(cursor.agentId)
-        if (!dirs || !cursorHasSteps(cursor.state)) continue
+        if (!cursorHasSteps(cursor.state)) continue
         const match = SESSION_DB_RE.exec(p.basename(cursor.id))
         if (!match?.[1]) continue
         const parentDir = p.dirname(cursor.id)
@@ -1852,9 +1859,10 @@ export const antigravityReader: LogReader = {
           dirKey = await canonicalLocationKey(parentDir, context.home, context.platform)
           parentKeyCache.set(parentDir, dirKey)
         }
-        if (dirs.has(dirKey)) {
-          dbSessionsWithUsage.add(sessionKeyOf(cursor.agentId, match[1].toLowerCase()))
-        }
+        const owners = unreadableConvDirs.get(dirKey)
+        if (!owners?.has(cursor.agentId)) continue
+        const sessionId = match[1].toLowerCase()
+        for (const id of owners) dbSessionsWithUsage.add(sessionKeyOf(id, sessionId))
       }
     }
 
