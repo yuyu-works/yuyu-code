@@ -50,6 +50,14 @@ async function withIndex<T>(
     if (!ran || /could not open directory/i.test(result.stderr)) {
       throw new HostError('git_error', commandFailureText(`git ${args[0]}`, result))
     }
+    if (
+      args.includes('--ignored=matching') &&
+      (result.stderr.trim() ||
+        result.stdout.includes('\uFFFD') ||
+        (result.stdout && !result.stdout.endsWith('\0')))
+    ) {
+      throw new Error('Incomplete ignored file list')
+    }
     return result.stdout.split('\0').filter((item) => item !== '')
   }
   try {
@@ -153,4 +161,20 @@ function emptyWithout(error: unknown): string[] {
   const { code } = error as NodeJS.ErrnoException
   if (code === 'ENOENT' || code === 'ENOTDIR') return []
   throw error
+}
+
+/** A partial removal can leave ignored files after Git has dropped the worktree entry. */
+export function ignoredInLeftover(at: UnlistedFolder, head: string | null): Promise<string[]> {
+  return withIndex(at, head, async (git) => {
+    const lines = await git([
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--no-renames',
+      '--ignored=matching',
+      '--untracked-files=normal',
+      '--ignore-submodules=dirty',
+    ])
+    return lines.filter((line) => line.startsWith('!! ')).map((line) => line.slice(3))
+  })
 }

@@ -198,6 +198,7 @@ export class SessionWorktrees {
     if (typeof manager.copyLocalFiles === 'function') {
       await manager.copyLocalFiles(record.projectPath, fresh)
     }
+    await manager.restoreLocalFiles?.(record.projectPath, previous, fresh)
     if (live.closing || this.host.live.get(live.id) !== live) {
       if (!this.host.has(live.id)) {
         void this.discardWorktree(record.projectPath, fresh)

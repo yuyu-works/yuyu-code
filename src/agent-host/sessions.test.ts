@@ -36250,6 +36250,12 @@ describe('recreate gone worktree on user send (#4503)', () => {
       copyLocalFiles: vi.fn(async (projectPath, record) => {
         copyCalls.push({ projectPath, worktreePath: record.path })
       }),
+      restoreLocalFiles: vi.fn(async (projectPath, previous, fresh) => {
+        expect(copyCalls).toHaveLength(1)
+        expect(previous.path).toBe(oldWt)
+        expect(projectPath).toBe(repo)
+        await writeFile(path.join(fresh.path, '.env.local'), 'draft')
+      }),
     }
 
     const agent = makeInteractiveAgent({ initialConfig: modelConfig })
@@ -36288,6 +36294,7 @@ describe('recreate gone worktree on user send (#4503)', () => {
     })
     expect(createCalls[0]!.request.base).toBeUndefined()
     expect(copyCalls).toEqual([{ projectPath: repo, worktreePath: newWt }])
+    expect(await readFile(path.join(newWt, '.env.local'), 'utf8')).toBe('draft')
 
     // 不按旧目录 resumeSession，而是以新工作树目录开启全新会话并恢复发消息前修改的模型配置。
     expect(agent.resumeCalls).toHaveLength(0)

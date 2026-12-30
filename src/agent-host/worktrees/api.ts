@@ -303,6 +303,8 @@ export interface WorktreeGit {
   isGone?(projectPath: string, record: WorktreeRecord): Promise<boolean>
   /** Drops the refs of removed commits whose time is over. */
   sweepSaved?(repoPath: string): Promise<void>
+  sweepLocalFiles?(): Promise<void>
+  restoreLocalFiles?(project: string, previous: WorktreeRecord, next: WorktreeRecord): Promise<void>
   /**
    * Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. Rejects when
    * nothing tells whether that is still theirs.

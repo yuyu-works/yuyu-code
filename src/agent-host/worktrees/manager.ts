@@ -401,6 +401,15 @@ export class WorktreeManager {
       record.agentCopies = [...kept, ...copies]
     }
     await this.copyLocalFiles(projectPath, record)
+    await this.restoreLocalFiles(projectPath, record, record)
+  }
+
+  async restoreLocalFiles(
+    projectPath: string,
+    previous: WorktreeRecord,
+    next: WorktreeRecord,
+  ): Promise<void> {
+    await this.deps.git.restoreLocalFiles?.(projectPath, previous, next)
   }
 
   prune(projectPath: string, record: WorktreeRecord): Promise<void> {
@@ -415,6 +424,7 @@ export class WorktreeManager {
 
   /** Drops the refs of removed commits whose time is over, one repository after another. */
   async sweepSaved(repositories: readonly string[]): Promise<void> {
+    await this.deps.git.sweepLocalFiles?.().catch(() => {})
     for (const repo of repositories) await this.deps.git.sweepSaved?.(repo).catch(() => {})
   }
 
