@@ -2003,7 +2003,8 @@ describe("a skill's projects", () => {
     const withMeta = { ...skill, displayName: 'PDF Reader', projects }
     const own = {
       ...skill,
-      id: 'plugin:p0123456789ab:pdf',
+      id: 'plugin:p0123456789ab:plugin-pdf',
+      name: 'plugin-pdf',
       source: 'plugin' as const,
       origin: 'kit',
     }
