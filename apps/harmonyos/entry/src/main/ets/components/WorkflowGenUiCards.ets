@@ -3,12 +3,14 @@
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  createGenUiStateCoordinator,
   GENUI_HTML_STATE_SAVE_DEBOUNCE_MS,
   GENUI_STATE_SAVE_DEBOUNCE_MS,
+  genUiDraftKey,
   genUiStateValues,
   parseGenUiStateJson,
   parseMarkdown,
+  sharedGenUiStateCoordinator,
+  stableGenUiStateJson,
 } from '@yuyu/kit';
 import type {
   GenUiChartPoint,
@@ -17,13 +19,13 @@ import type {
   GenUiKvItem,
   GenUiNode,
   GenUiOption,
-  GenUiStateCoordinator,
   GenUiStateMap,
   GenUiStateScalar,
   GenUiStateSession,
   GenUiTabItem,
   GenUiTableColumn,
 } from '@yuyu/kit';
+import { APP_INACTIVE_PRIVACY_KEY, HOST_FOREGROUND_KEY } from '../entryability/EntryAbility';
 import type { AppStore } from '../state/AppStore';
 import { webview } from '@kit.ArkWeb';
 import type { ThemePalette } from '../theme/Palette';
@@ -215,10 +217,20 @@ function chunkGenUiChildren(children: GenUiNode[], cols: number): GenUiNode[][] 
   return rows;
 }
 
-const genUiDraftCoordinator: GenUiStateCoordinator = createGenUiStateCoordinator();
+interface BoundDraftMeta {
+  readonly sessionId: string;
+  readonly hostId: string;
+  readonly entryId: string;
+  readonly store: AppStore | undefined;
+  fallbackEntry: GenUiEntry;
+  onlineProp: boolean;
+  save: (entryId: string, state: GenUiStateMap) => Promise<boolean | void>;
+  readLiveEntry: ((sessionId: string, entryId: string) => GenUiEntry | undefined) | undefined;
+}
 
-function genUiDraftKey(sessionId: string, entryId: string): string {
-  return `${sessionId}\n${entryId}`;
+interface BoundDraft {
+  readonly meta: BoundDraftMeta;
+  readonly session: GenUiStateSession;
 }
 
 @Component
@@ -230,6 +242,8 @@ export struct GenUiCard {
   readLiveEntry?: (sessionId: string, entryId: string) => GenUiEntry | undefined;
   onOpenArtifactLink?: (url: string) => void;
   @Prop @Watch('onOnlineChanged') online: boolean = true;
+  @StorageProp(HOST_FOREGROUND_KEY) @Watch('onForegroundChanged') hostForeground: boolean = true;
+  @StorageProp(APP_INACTIVE_PRIVACY_KEY) @Watch('onForegroundChanged') appInactive: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -242,12 +256,14 @@ export struct GenUiCard {
   @State promotedId: string = '';
   @State htmlDynamicHeight: number = 0;
   private boundKey: string = '';
+  private boundDraft: BoundDraft | undefined = undefined;
   private draftSession: GenUiStateSession | undefined = undefined;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
   private webController: webview.WebviewController = new webview.WebviewController();
   private hostPort: webview.WebMessagePort | null = null;
+  private lastWebStateJson: string = '';
   onSaveState: (entryId: string, state: GenUiStateMap) => Promise<boolean | void> = async (): Promise<boolean> => true;
   onSubmitAction: (entryId: string, action: string, state: GenUiStateMap, label?: string, summary?: string) => Promise<boolean | void> = async (): Promise<boolean> => true;
   onDismiss: (entryId: string) => Promise<boolean | void> = async (): Promise<boolean> => true;
@@ -261,6 +277,14 @@ export struct GenUiCard {
     return `${this.fieldAnchorPrefix}:genui:${key}`;
   }
 
+  private isHostOnlineFor(meta: BoundDraftMeta): boolean {
+    if (!meta.onlineProp) return false;
+    const store = meta.store;
+    if (store === undefined) return true;
+    if (meta.hostId.length === 0) return false;
+    return store.isHostConnected(meta.hostId);
+  }
+
   private isHostOnlineNow(): boolean {
     if (!this.online) return false;
     const store = this.store;
@@ -268,6 +292,24 @@ export struct GenUiCard {
     const hostId = this.hostId.length > 0 ? this.hostId : this.sessionId.split('/')[0];
     if (hostId.length === 0) return false;
     return store.isHostConnected(hostId);
+  }
+
+  private latestEntryFor(meta: BoundDraftMeta, fallbackToProp: boolean): GenUiEntry | undefined {
+    if (meta.sessionId.length > 0 && meta.entryId.length > 0) {
+      const store = meta.store;
+      if (store !== undefined) {
+        const fromThread = store.liveThreadGenUiEntry(meta.sessionId, meta.entryId);
+        if (fromThread !== undefined) {
+          return fromThread;
+        }
+      }
+      if (meta.readLiveEntry !== undefined) {
+        const live = meta.readLiveEntry(meta.sessionId, meta.entryId);
+        if (live !== undefined) return live;
+        if (!fallbackToProp) return undefined;
+      }
+    }
+    return fallbackToProp ? meta.fallbackEntry : undefined;
   }
 
   private latestEntry(fallbackToProp: boolean): GenUiEntry | undefined {
@@ -293,31 +335,53 @@ export struct GenUiCard {
     return this.latestEntry(true) ?? this.entry;
   }
 
-  private canSaveState(): boolean {
-    const current = this.latestEntry(true);
-    return this.online && current !== undefined &&
+  private canSaveStateFor(meta: BoundDraftMeta): boolean {
+    const current = this.latestEntryFor(meta, true);
+    return meta.onlineProp && current !== undefined &&
       (current.status === 'waiting' || current.status === 'active');
   }
 
-  private syncLiveEntryForSave(): boolean {
-    const store = this.store;
-    const reader = this.readLiveEntry;
+  private syncLiveEntryFor(meta: BoundDraftMeta, session: GenUiStateSession): boolean {
+    const store = meta.store;
+    const reader = meta.readLiveEntry;
     if (store === undefined && reader === undefined) return true;
-    const entryId = this.entry?.id ?? '';
-    if (entryId.length === 0 || this.sessionId.length === 0) return false;
-    const live = this.latestEntry(reader === undefined);
+    if (meta.entryId.length === 0 || meta.sessionId.length === 0) return false;
+    const live = this.latestEntryFor(meta, reader === undefined);
     if (live === undefined) return false;
-    this.draftSession?.syncRemote(parseGenUiStateJson(live.stateJson), live.status);
+    session.syncRemote(parseGenUiStateJson(live.stateJson), live.status);
     if (live.status !== 'waiting' && live.status !== 'active') return false;
     if (reader !== undefined) {
-      const bound = reader(this.sessionId, entryId);
+      const bound = reader(meta.sessionId, meta.entryId);
       if (bound === undefined) return false;
       if (bound.status !== 'waiting' && bound.status !== 'active') {
-        this.draftSession?.syncRemote(parseGenUiStateJson(bound.stateJson), bound.status);
+        session.syncRemote(parseGenUiStateJson(bound.stateJson), bound.status);
         return false;
       }
     }
     return true;
+  }
+
+  private pushStateToWeb(state: GenUiStateMap): void {
+    if (this.hostPort === null) return;
+    const canonical = stableGenUiStateJson(state);
+    if (canonical === this.lastWebStateJson) return;
+    try {
+      this.hostPort.postMessageEvent(JSON.stringify({ type: 'state', state }));
+      this.lastWebStateJson = canonical;
+    } catch { /* ignore */ }
+  }
+
+  private disposeBoundDraft(flush: boolean): void {
+    const prev = this.boundDraft;
+    this.boundDraft = undefined;
+    this.draftSession = undefined;
+    if (prev !== undefined) {
+      const nowOnline = this.isHostOnlineFor(prev.meta);
+      prev.session.setOnline(nowOnline);
+      const canFlush = flush && nowOnline && this.canSaveStateFor(prev.meta) &&
+        this.syncLiveEntryFor(prev.meta, prev.session);
+      prev.session.dispose(canFlush);
+    }
   }
 
   private openDraftSession(): void {
@@ -326,54 +390,103 @@ export struct GenUiCard {
     this.boundKey = nextKey;
     this.promotedId = this.entry?.artifactId ?? '';
     if (nextKey.length === 0) {
+      this.boundDraft = undefined;
       this.draftSession = undefined;
       this.terminalLocked = false;
       this.stateJson = this.entry?.stateJson ?? '{}';
+      this.lastWebStateJson = stableGenUiStateJson(parseGenUiStateJson(this.stateJson));
       return;
     }
-    const current = this.latestEntry(true) ?? this.entry;
+    const boundSessionId = this.sessionId;
+    const boundHostId = this.hostId.length > 0 ? this.hostId : boundSessionId.split('/')[0];
+    const meta: BoundDraftMeta = {
+      sessionId: boundSessionId,
+      hostId: boundHostId,
+      entryId,
+      store: this.store,
+      fallbackEntry: this.entry,
+      onlineProp: this.online,
+      save: this.onSaveState,
+      readLiveEntry: this.readLiveEntry,
+    };
+    const current = this.latestEntryFor(meta, true) ?? this.entry;
     const delayMs = this.entry.mode === 'html'
       ? GENUI_HTML_STATE_SAVE_DEBOUNCE_MS
       : GENUI_STATE_SAVE_DEBOUNCE_MS;
-    const session = genUiDraftCoordinator.open({
+    let openedSession: GenUiStateSession | undefined = undefined;
+    const session = sharedGenUiStateCoordinator.open({
       key: nextKey,
       initialState: parseGenUiStateJson(current.stateJson),
       status: current.status,
       delayMs,
-      online: this.isHostOnlineNow(),
-      save: (state: GenUiStateMap): Promise<boolean | void> => this.onSaveState(entryId, state),
-      canSave: (): boolean => this.isHostOnlineNow() && this.canSaveState() && this.syncLiveEntryForSave(),
+      online: this.isHostOnlineFor(meta),
+      save: (state: GenUiStateMap): Promise<boolean | void> => meta.save(meta.entryId, state),
+      canSave: (): boolean => openedSession !== undefined &&
+        this.isHostOnlineFor(meta) &&
+        this.canSaveStateFor(meta) &&
+        this.syncLiveEntryFor(meta, openedSession),
       onChange: (draft: GenUiStateMap): void => {
+        if (openedSession === undefined || this.draftSession !== openedSession) return;
         const nextJson = JSON.stringify(draft);
         if (nextJson !== this.stateJson) {
           this.stateJson = nextJson;
         }
+        this.pushStateToWeb(draft);
       },
     });
+    openedSession = session;
+    this.boundDraft = { meta, session };
     this.draftSession = session;
     this.terminalLocked = session.isTerminalSettled();
-    this.stateJson = JSON.stringify(session.currentDraft());
+    const initialDraft = session.currentDraft();
+    this.stateJson = JSON.stringify(initialDraft);
+    this.lastWebStateJson = stableGenUiStateJson(initialDraft);
     session.attach();
   }
 
-  private scheduleSave(delayMs: number): void {
+  private applyHtmlBridgeState(nextValues: GenUiStateMap, forSubmit: boolean): void {
+    const canonical = stableGenUiStateJson(nextValues);
     const session = this.draftSession;
-    if (session === undefined) return;
-    session.setOnline(this.isHostOnlineNow());
-    const next = session.replaceState(parseGenUiStateJson(this.stateJson), delayMs);
-    if (next !== null) {
-      this.stateJson = JSON.stringify(next);
+    if (session !== undefined) {
+      const bound = this.boundDraft;
+      const nowOnline = bound !== undefined ? this.isHostOnlineFor(bound.meta) : this.isHostOnlineNow();
+      if (!forSubmit || !nowOnline) {
+        session.setOnline(nowOnline);
+      }
+      this.lastWebStateJson = canonical;
+      const next = session.replaceState(nextValues, GENUI_HTML_STATE_SAVE_DEBOUNCE_MS);
+      if (next !== null) {
+        this.stateJson = JSON.stringify(next);
+      }
+      return;
     }
+    this.lastWebStateJson = canonical;
+    this.stateJson = JSON.stringify(nextValues);
   }
 
   onOnlineChanged(): void {
-    const session = this.draftSession;
-    if (session === undefined) return;
-    const nowOnline = this.isHostOnlineNow();
+    const bound = this.boundDraft;
+    if (bound === undefined) return;
+    const entryId = this.entry?.id ?? '';
+    const currentKey = entryId.length > 0 ? genUiDraftKey(this.sessionId, entryId) : '';
+    if (currentKey !== this.boundKey) return;
+    bound.meta.onlineProp = this.online;
+    const nowOnline = this.isHostOnlineFor(bound.meta);
     if (nowOnline) {
-      this.syncLiveEntryForSave();
+      this.syncLiveEntryFor(bound.meta, bound.session);
     }
-    session.setOnline(nowOnline);
+    bound.session.setOnline(nowOnline);
+  }
+
+  onForegroundChanged(): void {
+    const bound = this.boundDraft;
+    if (bound === undefined) return;
+    if (!this.hostForeground || this.appInactive) {
+      if (!this.isHostOnlineFor(bound.meta)) {
+        bound.session.setOnline(false);
+      }
+      void bound.session.flushIfScheduled();
+    }
   }
 
   aboutToAppear(): void {
@@ -381,20 +494,14 @@ export struct GenUiCard {
   }
 
   aboutToDisappear(): void {
-    const session = this.draftSession;
-    if (session !== undefined) {
-      const nowOnline = this.isHostOnlineNow();
-      session.setOnline(nowOnline);
-      const canFlush = nowOnline && this.canSaveState() && this.syncLiveEntryForSave();
-      session.dispose(canFlush);
-      this.draftSession = undefined;
-    }
+    this.disposeBoundDraft(true);
     this.boundKey = '';
     this.pendingActions.dispose();
     if (this.hostPort !== null) {
       try { this.hostPort.close(); } catch { /* ignore */ }
       this.hostPort = null;
     }
+    this.lastWebStateJson = '';
   }
 
   private isBusy(): boolean {
@@ -413,23 +520,37 @@ export struct GenUiCard {
     const entryId = this.entry?.id ?? '';
     const nextKey = entryId.length > 0 ? genUiDraftKey(this.sessionId, entryId) : '';
     if (nextKey !== this.boundKey) {
-      if (this.draftSession !== undefined) {
-        this.draftSession.dispose(false);
-        this.draftSession = undefined;
+      this.disposeBoundDraft(true);
+      this.pendingActions.reset();
+      this.activeTabByNode = {};
+      this.htmlDynamicHeight = 0;
+      if (this.hostPort !== null) {
+        try { this.hostPort.close(); } catch { /* ignore */ }
+        this.hostPort = null;
       }
+      this.lastWebStateJson = '';
       this.openDraftSession();
+      if (this.entry?.mode === 'html' && (this.entry.html?.length ?? 0) > 0) {
+        try { this.webController.loadUrl('https://genui.invalid/'); } catch { /* ignore */ }
+      }
       return;
     }
-    const session = this.draftSession;
-    if (session !== undefined) {
-      const current = this.latestEntry(true) ?? this.entry;
-      session.syncRemote(parseGenUiStateJson(current.stateJson), current.status);
-      const nextJson = JSON.stringify(session.currentDraft());
+    const bound = this.boundDraft;
+    if (bound !== undefined) {
+      bound.meta.fallbackEntry = this.entry;
+      bound.meta.onlineProp = this.online;
+      bound.meta.save = this.onSaveState;
+      bound.meta.readLiveEntry = this.readLiveEntry;
+      const current = this.latestEntryFor(bound.meta, true) ?? this.entry;
+      bound.session.syncRemote(parseGenUiStateJson(current.stateJson), current.status);
+      const nextDraft = bound.session.currentDraft();
+      const nextJson = JSON.stringify(nextDraft);
       if (nextJson !== this.stateJson) {
         this.stateJson = nextJson;
       }
-      this.terminalLocked = session.isTerminalSettled();
-      session.setOnline(this.isHostOnlineNow());
+      this.pushStateToWeb(nextDraft);
+      this.terminalLocked = bound.session.isTerminalSettled();
+      bound.session.setOnline(this.isHostOnlineFor(bound.meta));
     }
     if (this.entry.artifactId !== undefined && this.entry.artifactId.length > 0) {
       this.promotedId = this.entry.artifactId;
@@ -442,13 +563,16 @@ export struct GenUiCard {
         try { this.hostPort.close(); } catch { /* ignore */ }
       }
       const ports = this.webController.createWebMessagePorts();
-      this.hostPort = ports[0];
-      ports[0].onMessageEvent((msg: webview.WebMessage): void => {
+      const port = ports[0];
+      this.hostPort = port;
+      port.onMessageEvent((msg: webview.WebMessage): void => {
+        if (this.hostPort !== port) return;
         if (typeof msg === 'string') {
           this.handleBridgeMessage(msg);
         }
       });
       this.webController.postMessage('__kettu_genui_port__', [ports[1]], '*');
+      this.pushStateToWeb(parseGenUiStateJson(this.stateJson));
     } catch {
       // Non-fatal if ArkWeb message port is unavailable.
     }
@@ -469,16 +593,21 @@ export struct GenUiCard {
       }
       return;
     }
+    if (this.isLocked()) return;
     if (parsed.type !== 'saveState' && parsed.type !== 'submit' && parsed.type !== 'dismiss') return;
-    if (parsed.type !== 'dismiss' && parsed.state !== undefined) {
-      if (parsed.state === null || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) return;
-      this.stateJson = JSON.stringify(genUiStateValues(parsed.state));
-    }
-    if (parsed.type === 'saveState' && parsed.state !== undefined) {
-      this.scheduleSave(300);
+    if (this.pendingActions.isGroupPending('genui')) return;
+    if (parsed.type === 'saveState') {
+      if (parsed.state === undefined || parsed.state === null || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) {
+        return;
+      }
+      this.applyHtmlBridgeState(genUiStateValues(parsed.state), false);
       return;
     }
     if (parsed.type === 'submit') {
+      if (parsed.state !== undefined) {
+        if (parsed.state === null || typeof parsed.state !== 'object' || Array.isArray(parsed.state)) return;
+        this.applyHtmlBridgeState(genUiStateValues(parsed.state), true);
+      }
       const act = typeof parsed.action === 'string' && parsed.action.length > 0 ? parsed.action : 'submit';
       void this.triggerSubmit(act, parsed.label, parsed.summary);
       return;
@@ -489,6 +618,7 @@ export struct GenUiCard {
   }
 
   private preparedHtml(): string {
+    this.lastWebStateJson = stableGenUiStateJson(parseGenUiStateJson(this.stateJson));
     return buildGenUiHtmlDocument(
       this.entry.html ?? '',
       this.stateJson,
@@ -649,22 +779,28 @@ export struct GenUiCard {
   }
 
   private isLocked(): boolean {
-    return this.isSettled() || this.terminalLocked;
+    return this.isSettled() || this.terminalLocked || (this.draftSession?.isTerminalSettled() ?? false);
   }
 
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
     if (!this.online || this.isLocked() || this.pendingActions.isGroupPending('genui')) return;
     const session = this.draftSession;
+    const actionBoundKey = this.boundKey;
+    const submitEntryId = this.boundDraft?.meta.entryId ?? this.entry.id;
+    const submitState = session !== undefined ? session.currentDraft() : this.stateMap();
+    const submitAction = this.onSubmitAction;
     session?.beginTerminalAction();
     let succeeded = false;
     let ended = false;
     const res = await this.pendingActions.run(
       `genui:submit:${action}`,
       async (): Promise<void> => {
-        const result = await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
+        const result = await submitAction(submitEntryId, action, submitState, label, summary);
         succeeded = result !== false;
         if (succeeded) {
-          this.terminalLocked = true;
+          if (this.draftSession === session && this.boundKey === actionBoundKey) {
+            this.terminalLocked = true;
+          }
           if (ended) {
             session?.endTerminalAction(true);
           }
@@ -673,13 +809,15 @@ export struct GenUiCard {
       {
         groupKey: 'genui',
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          if (this.draftSession === session && this.boundKey === actionBoundKey) {
+            showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          }
         },
       },
     );
     if (res.status !== 'deduped') {
       ended = true;
-      if (succeeded) {
+      if (succeeded && this.draftSession === session && this.boundKey === actionBoundKey) {
         this.terminalLocked = true;
       }
       session?.endTerminalAction(succeeded);
@@ -689,16 +827,21 @@ export struct GenUiCard {
   private async triggerDismiss(): Promise<void> {
     if (!this.online || this.isLocked() || this.pendingActions.isGroupPending('genui')) return;
     const session = this.draftSession;
+    const actionBoundKey = this.boundKey;
+    const dismissEntryId = this.boundDraft?.meta.entryId ?? this.entry.id;
+    const dismissAction = this.onDismiss;
     session?.beginTerminalAction();
     let succeeded = false;
     let ended = false;
     const res = await this.pendingActions.run(
       'genui:dismiss',
       async (): Promise<void> => {
-        const result = await this.onDismiss(this.entry.id);
+        const result = await dismissAction(dismissEntryId);
         succeeded = result !== false;
         if (succeeded) {
-          this.terminalLocked = true;
+          if (this.draftSession === session && this.boundKey === actionBoundKey) {
+            this.terminalLocked = true;
+          }
           if (ended) {
             session?.endTerminalAction(true);
           }
@@ -707,13 +850,15 @@ export struct GenUiCard {
       {
         groupKey: 'genui',
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          if (this.draftSession === session && this.boundKey === actionBoundKey) {
+            showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          }
         },
       },
     );
     if (res.status !== 'deduped') {
       ended = true;
-      if (succeeded) {
+      if (succeeded && this.draftSession === session && this.boundKey === actionBoundKey) {
         this.terminalLocked = true;
       }
       session?.endTerminalAction(succeeded);
@@ -722,16 +867,24 @@ export struct GenUiCard {
 
   private async triggerPromote(): Promise<void> {
     if (!this.online) return;
+    const session = this.draftSession;
+    const actionBoundKey = this.boundKey;
+    const promoteEntryId = this.boundDraft?.meta.entryId ?? this.entry.id;
+    const promoteAction = this.onPromote;
     await this.pendingActions.run(
       'genui:promote',
       async (): Promise<void> => {
-        const id = await this.onPromote(this.entry.id);
-        if (id !== undefined && id.length > 0) this.promotedId = id;
+        const id = await promoteAction(promoteEntryId);
+        if (id !== undefined && id.length > 0 && this.draftSession === session && this.boundKey === actionBoundKey) {
+          this.promotedId = id;
+        }
       },
       {
         groupKey: 'genui',
         onError: (err: Error, timedOut: boolean): void => {
-          showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          if (this.draftSession === session && this.boundKey === actionBoundKey) {
+            showAppToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert-circle', 2.8);
+          }
         },
       },
     );
