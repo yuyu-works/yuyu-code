@@ -137,6 +137,7 @@ import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError, type MarketKeys } from './market-keys'
 import { setDeviceKeys, settingsWithKeyVersions } from './market-key-version'
+import { withKeptBrowserProxy } from './phone-settings'
 import { SshSecretsError } from './ssh-secrets'
 import type { SettingsStore } from './settings'
 import { applyRemoteSettingsChange, writesHostSettings } from './settings-call'
@@ -799,7 +800,8 @@ export class HostAdmin {
         return this.hostPart()
       case 'settings.update': {
         const { patch, disabledAgentIds: targets } = fields(params)
-        const record = fields(patch)
+        const device = this.deviceOf(deviceId)
+        const record = withKeptBrowserProxy(fields(patch), settings.get(), device)
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
         if (readOnly.length > 0) {
