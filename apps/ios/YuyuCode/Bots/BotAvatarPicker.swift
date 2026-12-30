@@ -207,7 +207,7 @@ struct BotAvatarPicker: View {
     .drawerDismissDisabled(uploading)
     .interactiveDismissDisabled(uploading)
     .onDisappear {
-      uploadGate.dismiss()
+      uploadGate.cancelInFlight()
       uploadTask?.cancel()
       uploadTask = nil
     }

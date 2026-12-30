@@ -60,7 +60,7 @@ struct BotAvatarImageTests {
     }
   }
 
-  @Test("Upload gate prevents double-tap, drops stale tokens and dismissed runs, and blocks Done on failed preview")
+  @Test("Upload gate prevents double-tap, invalidates canceled runs, allows subsequent picks, and blocks Done on failed preview")
   func uploadGateLifecycle() throws {
     var gate = BotAvatarUploadGate()
     let first = try #require(gate.begin())
@@ -83,11 +83,20 @@ struct BotAvatarImageTests {
     #expect(!gate.isCurrent(first))
     #expect(gate.isCurrent(retry))
 
-    // Dismissing invalidates the in-flight run and prevents late writes or new starts.
-    gate.dismiss()
+    // Canceling in-flight invalidates the active run (e.g. when a full-screen system picker
+    // covers the drawer or the drawer closes), yet allows a new pick once the user returns.
+    gate.cancelInFlight()
     #expect(!gate.isCurrent(retry))
     #expect(!gate.inFlight)
-    #expect(gate.begin() == nil)
+
+    let afterCancel = try #require(gate.begin())
+    #expect(afterCancel != retry)
+    #expect(!gate.isCurrent(retry))
+    #expect(gate.isCurrent(afterCancel))
+    // Late finish from the invalidated run must not clear the new turn.
+    gate.finish(retry)
+    #expect(gate.inFlight)
+    #expect(gate.isCurrent(afterCancel))
   }
 
   private static func makeLargePhoto(

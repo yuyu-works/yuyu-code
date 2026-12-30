@@ -207,13 +207,12 @@ public enum BotAvatarImage {
 public struct BotAvatarUploadGate: Equatable, Sendable {
   public private(set) var sequence: Int = 0
   public private(set) var inFlight: Bool = false
-  public private(set) var dismissed: Bool = false
 
   public init() {}
 
-  /// Begins a new pick/upload/retry turn if idle and not dismissed; returns its token or `nil`.
+  /// Begins a new pick/upload/retry turn if idle; returns its token or `nil`.
   public mutating func begin() -> Int? {
-    guard !inFlight, !dismissed else { return nil }
+    guard !inFlight else { return nil }
     sequence &+= 1
     inFlight = true
     return sequence
@@ -221,7 +220,7 @@ public struct BotAvatarUploadGate: Equatable, Sendable {
 
   /// Whether an in-flight step with `token` is still active and permitted to send or mutate UI state.
   public func isCurrent(_ token: Int) -> Bool {
-    !dismissed && inFlight && token == sequence
+    inFlight && token == sequence
   }
 
   /// Ends the active turn when `token` matches the current sequence.
@@ -231,9 +230,9 @@ public struct BotAvatarUploadGate: Equatable, Sendable {
     }
   }
 
-  /// Invalidates any in-flight turn when the picker disappears.
-  public mutating func dismiss() {
-    dismissed = true
+  /// Invalidates any in-flight turn when the picker disappears or is covered by a full-screen
+  /// system sheet, without blocking later picks once the user returns.
+  public mutating func cancelInFlight() {
     sequence &+= 1
     inFlight = false
   }
