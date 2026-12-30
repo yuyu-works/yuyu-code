@@ -8880,6 +8880,41 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(view.held()).toEqual(host.entries('S'))
       })
 
+      it('keeps a long reply intact and cancels an in-flight trim when reading starts', async () => {
+        const { leaveThread } = await import('@renderer/features/session/reading-position')
+        const host = farHost()
+        const view = await shown('S', 1)
+        const entries = texts('e', 0, 2600)
+        for (const i of [0, 550]) {
+          entries[i] = { kind: 'user', id: `u${i}`, content: [{ type: 'text', text: 'go' }], at: i }
+        }
+        const append = (batch: ThreadEntry[]) => {
+          const from = host.seq('S') + 1
+          host.add('S', batch)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+        }
+        append(entries.slice(0, 900))
+        append(entries.slice(900, 1800))
+        append(entries.slice(1800))
+        expect(host.asked.at(-1)).toMatchObject({ method: 'sessions.pageWindow', entryId: 'u550' })
+        leaveThread('S', { item: 'u0', entry: 'u0', from: 'u0', older: null, offset: 3 })
+        try {
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(view.order()).toEqual(host.ids('S'))
+        } finally {
+          leaveThread('S', null)
+        }
+        append(texts('new', 0, 1))
+        append(texts('new', 1, 1))
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(view.replica().older).toBe(550)
+        expect(view.order()).toEqual(host.ids('S').slice(550))
+      })
+
       it('keeps the live history on hosts without page windows', async () => {
         const host = farHost()
         host.unsupported.add('sessions.pageWindow')

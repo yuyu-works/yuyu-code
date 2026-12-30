@@ -50,10 +50,7 @@ function candidate(sessionId: string, replica: Replica | undefined, boundary?: s
   // Only a normal prompt starts a new reply group. A turn_end can be a continuation, and
   // steered messages still share a copy action and a changes card with the original prompt.
   const signature = signatureOf(state)
-  const cut =
-    boundary === undefined
-      ? signature.indexOf('u', Math.floor(limit / PAGE) * PAGE)
-      : order.indexOf(boundary)
+  const cut = boundary === undefined ? signature.lastIndexOf('u', limit) : order.indexOf(boundary)
   if (cut < PAGE || cut > limit || signature[cut] !== 'u') return
   const entryId = order[cut]!
   if (!isValidEntryId(entryId) || isOptimisticSendingId(entryId)) return
