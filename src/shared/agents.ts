@@ -274,9 +274,9 @@ export function filterValidAgentStatuses<T extends { id: AgentId }>(value: unkno
 
 // Keep a short, stable tag when folding to ASCII would discard part of the name.
 // Combining accents and ordinary separators alone should not change existing slugs.
-function agentNameTag(name: string): string {
+function agentNameTag(name: string, hasEmoji: boolean): string {
   const omitted = name.replace(/[a-z0-9]/g, '')
-  if (!/[\p{L}\p{N}\p{Extended_Pictographic}\p{Emoji_Presentation}\u20e3]/u.test(omitted)) return ''
+  if (!hasEmoji && !/[\p{L}\p{N}]/u.test(omitted)) return ''
   let hash = 0x811c9dc5
   for (let i = 0; i < name.length; i++) {
     hash = Math.imul(hash ^ name.charCodeAt(i), 0x01000193)
@@ -286,13 +286,15 @@ function agentNameTag(name: string): string {
 
 /** The id an added agent gets from its name, unique among `taken`. */
 export function addedAgentId(harness: HarnessId, name: string, taken: readonly string[]): AgentId {
+  // NFKD turns some emoji into ordinary punctuation, such as ‼ into !!.
+  const hasEmoji = /[\p{Extended_Pictographic}\p{Emoji_Presentation}\u20e3]/u.test(name)
   const normalized = name.normalize('NFKD').toLowerCase()
   const base =
     normalized
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 32) || 'agent'
-  const tag = agentNameTag(normalized)
+  const tag = agentNameTag(normalized, hasEmoji)
   const used = new Set(taken)
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? tag : `${tag}-${n}`

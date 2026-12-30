@@ -16,6 +16,16 @@ describe('addedAgentId', () => {
     }
   })
 
+  it('distinguishes emoji that decompose into ASCII punctuation', () => {
+    const plain = addedAgentId('codex', '2', [])
+    const double = addedAgentId('codex', '‼️2', [])
+    const mixed = addedAgentId('codex', '⁉️2', [])
+    expect(plain).toBe('codex~2')
+    expect(double).toMatch(/^codex~2-[a-f0-9]{6}$/)
+    expect(mixed).toMatch(/^codex~2-[a-f0-9]{6}$/)
+    expect(new Set([plain, double, mixed]).size).toBe(3)
+  })
+
   it('preserves familiar slugs and collision numbers', () => {
     expect(addedAgentId('codex', 'Work 42', [])).toBe('codex~work-42')
     expect(addedAgentId('codex', 'Work 42', ['codex~work-42'])).toBe('codex~work-42-2')
