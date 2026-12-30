@@ -151,6 +151,8 @@ export class HostedRelay {
   private relayAccountId: string | null | undefined = undefined
   private poolAccountId: string | null | undefined = undefined
   private relayOnly = false
+  private firstDirectory: Promise<void> | null = null
+  private login = new AbortController()
   private relayEpoch = 0
   private exchanging: Promise<string | null> | null = null
   private exchangeRetryAt = 0
@@ -279,7 +281,7 @@ export class HostedRelay {
     })
     await this.readFeatures()
     if (this.features?.includes(RELAY_TOKENS_FEATURE)) await this.token()
-    if (this.features?.includes(REGIONS_FEATURE)) this.source.start()
+    if (this.features?.includes(REGIONS_FEATURE)) this.startDirectory()
     setInterval(() => {
       void this.readFeatures()
       void this.times.measure(this.measurableTargets())
@@ -303,6 +305,11 @@ export class HostedRelay {
     }
     if (visible()) this.devices.resumeRetries()
     setTimeout(() => void this.report(), 60_000)
+  }
+
+  private startDirectory(): Promise<void> {
+    this.source.start()
+    return (this.firstDirectory ??= this.source.refresh())
   }
 
   /** Current client-side relay preference. */
@@ -329,8 +336,8 @@ export class HostedRelay {
       await this.token()
     }
     if (this.features?.includes(REGIONS_FEATURE) || this.source.list !== null) {
-      this.source.start()
-      await this.source.refresh()
+      if (this.firstDirectory) await this.source.refresh()
+      else await this.startDirectory()
     }
     const targets = this.measurableTargets()
     const toProbe = targets.length > 0 ? targets : [{ id: 'main', url: this.main }]
@@ -427,6 +434,8 @@ export class HostedRelay {
 
   private resetAccountRelay(nextAccountId: string | null | undefined, keepRefusals = false): void {
     // yuyu: a late exchange must not affect a new sign-in, even to the same account.
+    this.login.abort()
+    this.login = new AbortController()
     this.relayEpoch++
     this.exchanging = null
     if (!nextAccountId || nextAccountId !== this.poolAccountId) {
@@ -475,6 +484,38 @@ export class HostedRelay {
     return node && this.usable(node) && this.bindings.accept(region, node) ? node.token : null
   }
 
+  private lateNodes(named: string[], current: () => boolean) {
+    if (
+      !this.relayOnly ||
+      !this.nodes ||
+      this.relay?.validUntil !== undefined ||
+      this.source.list ||
+      !this.features?.includes(REGIONS_FEATURE)
+    )
+      return null
+    const missing = named.filter(
+      (url) => url !== this.main && this.isOfficialUrl(url) && !this.source.regionByUrl(url),
+    )
+    if (!missing.length) return null
+
+    // Links carry origins, grants carry IDs. Only the signed list can match them.
+    const ids = new Set<string>()
+    for (const [id, node] of Object.entries(this.nodes)) {
+      if (!node.retained && node.validUntil === undefined && this.usable(node)) ids.add(id)
+    }
+    if (!ids.size) return null
+    return {
+      ready: this.startDirectory(),
+      tokenFor: (url: string) => {
+        if (!current() || !missing.includes(url)) return null
+        const region = this.source.list?.regions.find((entry) => entry.url === url)
+        if (!region || !ids.has(region.id) || region.pin || region.state !== 'active') return null
+        if (this.source.regionByUrl(url)?.id !== region.id) return null
+        return this.nodeToken(url)
+      },
+    }
+  }
+
   /** A delayed socket must never send the previous login or a grant for another region. */
   credentials(read: () => string | null) {
     const epoch = this.relayEpoch
@@ -487,6 +528,8 @@ export class HostedRelay {
     const current = () => epoch === this.relayEpoch && this.account.accountId === this.poolAccountId
     return {
       current,
+      login: this.login.signal,
+      directory: (named: string[]) => (current() ? this.lateNodes(named, current) : null),
       renewal: () => (current() ? this.exchanging : null),
       peer: (url: string) => {
         const region = this.source.regionByUrl(url)

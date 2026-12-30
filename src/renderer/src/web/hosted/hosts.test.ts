@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RelayProblem } from '@shared/remote/hosts'
 import { FakeRelays, FakeSocket } from '@shared/remote/fake-relay'
 import type { HostRelay } from '@shared/remote/relay'
+import vectors from '@shared/remote/relay-vectors.json'
 import { RelayHost } from '@shared/remote/relay-host'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 
@@ -21,7 +22,228 @@ const OWN = 'https://own.example.com'
 const OWN_ACCESS_KEY = 'krk_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8'
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+describe('hosted pairing with a late directory', () => {
+  const hk = 'https://hk-1.relay.kettu.sh'
+  const node = 'kr2.eyJuIjoiaGstMSJ9.sig'
+  const target = { id: 'a'.repeat(26), urls: [hk] }
+
+  async function pairing(urls = target.urls, extended = false, silent = false) {
+    vi.useFakeTimers()
+    const page = new EventTarget()
+    vi.stubGlobal('window', page)
+    const controller = new AbortController()
+    const directory = Promise.withResolvers<Response>()
+    const expiresAt = Date.now() + 3_600_000
+    const deadline = { expiresAt, ...(extended && { validUntil: expiresAt + 3_600_000 }) }
+    const fetchList = vi.fn(() => directory.promise)
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/v1/regions')) return fetchList()
+      if (url.endsWith('/v1/ping')) return new Response(null, { status: 204 })
+      if (url.endsWith('/v1'))
+        return Response.json({ relay: 'kettu', protocol: 1, features: ['regions', 'relay-tokens'] })
+      return Response.json({
+        token: 'main',
+        ...deadline,
+        nodeTokens: { 'hk-1': { token: node, ...deadline } },
+      })
+    })
+    let invalidate: () => void = () => {}
+    const account = {
+      accountId: 'first',
+      accessToken: async () => 'access',
+      onRelayInvalidated: (listener: () => void) => {
+        invalidate = listener
+      },
+    }
+    const regions = new HostedRelay(
+      account as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      { [vectors.regions.key.id]: vectors.regions.key.publicKey },
+      null,
+    )
+    const opened: FakeSocket[] = []
+    class Socket extends FakeSocket {
+      constructor(url: string) {
+        super(url)
+        opened.push(this)
+        if (!silent && opened.length > 1) this.onSend = () => this.receive('{"type":"joined"}')
+        queueMicrotask(() => this.opened())
+      }
+    }
+    vi.stubGlobal('WebSocket', Socket)
+    await regions.token()
+    regions.source.start()
+    const reading = regions.source.refresh()
+    const publish = async () => {
+      directory.resolve(Response.json(vectors.regions.signed))
+      await reading
+      expect(fetchList).toHaveBeenCalledOnce()
+    }
+    const missed = vi.fn()
+    const dial = relayDial(
+      { ...target, urls },
+      () => regions.token(),
+      missed,
+      prioritizeRelays(regions, urls),
+      controller.signal,
+    )
+    const outcome = vi.fn()
+    const done = dial().then(
+      (transport) => {
+        transport.close()
+        outcome('joined')
+      },
+      (error) => outcome(error instanceof RelayMiss ? error.problem : error.name),
+    )
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opened).toHaveLength(1)
+    const main = opened[0]!
+    expect(main.url).toContain('wss://relay.kettu.sh/')
+    expect(main.sent).toHaveLength(1)
+    const stop = (reason: string) => {
+      if (reason === 'cancel') controller.abort()
+      else if (reason === 'pagehide') page.dispatchEvent(new Event('pagehide'))
+      else {
+        account.accountId = 'second'
+        invalidate()
+      }
+    }
+    return { regions, opened, main, publish, stop, missed, outcome, done }
+  }
+
+  it.each(['before', 'after'])('joins a named node verified %s the main miss', async (when) => {
+    const t = await pairing()
+    if (when === 'before') await t.publish()
+    t.main.closed(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    if (when === 'after') {
+      expect(t.outcome).not.toHaveBeenCalled()
+      await t.publish()
+    }
+    await t.done
+    expect(t.outcome).toHaveBeenCalledWith('joined')
+    expect(t.missed.mock.calls).toEqual([[null]])
+    expect(t.opened).toHaveLength(2)
+    expect(t.opened[1]!.url).toContain('wss://hk-1.relay.kettu.sh/')
+    expect(JSON.parse(String(t.opened[1]!.sent[0])).token).toBe(node)
+  })
+
+  it('returns a main join without waiting for the directory', async () => {
+    const t = await pairing()
+    t.main.receive('{"type":"joined"}')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.outcome).toHaveBeenCalledWith('joined')
+    await t.publish()
+    expect(t.opened).toHaveLength(1)
+  })
+
+  it.each(['missing', 'pinned', 'refused', 'expired'])('skips a %s late node', async (reason) => {
+    const t = await pairing(reason === 'missing' ? ['https://absent.relay.kettu.sh'] : [hk])
+    t.main.closed(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.outcome).not.toHaveBeenCalled()
+    if (reason === 'refused') t.regions.refused(hk, node)
+    if (reason === 'expired') vi.setSystemTime(Date.now() + 3_600_001)
+    if (reason === 'pinned') {
+      const lookup = t.regions.source.regionByUrl.bind(t.regions.source)
+      vi.spyOn(t.regions.source, 'regionByUrl').mockImplementation((url) => {
+        const entry = lookup(url)
+        const pin = vectors.regions.list.regions[1]!.pin!
+        return entry && url === hk ? { ...entry, pin } : entry
+      })
+    }
+    await t.publish()
+    await t.done
+    expect(t.outcome).toHaveBeenCalledWith('host_offline')
+    expect(t.opened).toHaveLength(1)
+  })
+
+  it.each(['cancel', 'pagehide', 'login'])('ends a directory wait on %s', async (reason) => {
+    const t = await pairing()
+    t.main.closed(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.outcome).not.toHaveBeenCalled()
+    t.stop(reason)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.outcome).toHaveBeenCalledWith('AbortError')
+    await t.publish()
+    expect(t.opened).toHaveLength(1)
+    expect(t.missed).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original miss at the original deadline', async () => {
+    const t = await pairing()
+    await vi.advanceTimersByTimeAsync(10_000)
+    t.main.closed(4404)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(t.outcome).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.outcome).toHaveBeenCalledWith('host_offline')
+    await t.publish()
+    expect(t.opened).toHaveLength(1)
+  })
+
+  it('gives a late socket only the remaining dial budget', async () => {
+    const t = await pairing([hk], false, true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    t.main.closed(4404)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await t.publish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.opened).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(t.outcome).toHaveBeenCalledWith('unreachable')
+  })
+
+  it('does not defer a miss for an extended grant', async () => {
+    const t = await pairing([hk], true)
+    t.main.closed(4404)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.outcome).toHaveBeenCalledWith('host_offline')
+    await t.publish()
+    expect(t.opened).toHaveLength(1)
+  })
+
+  it.each(['cancel', 'pagehide', 'timeout'])('ends one renewal wait on %s', async (why) => {
+    vi.useFakeTimers()
+    const page = new EventTarget()
+    vi.stubGlobal('window', page)
+    const controller = new AbortController()
+    const pending = Promise.withResolvers<string | null>()
+    const opened = vi.fn()
+    vi.stubGlobal('WebSocket', opened)
+    const renewal = vi.fn(() => pending.promise)
+    const dial = relayDial(
+      target,
+      async () => null,
+      () => {},
+      {
+        credentials: (read) => ({ tokenFor: read, renewal, refused: () => {} }),
+        endpoints: () => [{ url: MAIN }],
+        dialed: () => {},
+        drained: () => {},
+      },
+      controller.signal,
+    )
+    const outcome = vi.fn()
+    void dial().catch((error) => outcome(error.name))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(renewal).toHaveBeenCalledOnce()
+    if (why === 'cancel') controller.abort()
+    if (why === 'pagehide') page.dispatchEvent(new Event('pagehide'))
+    await vi.advanceTimersByTimeAsync(why === 'timeout' ? 15_000 : 0)
+    expect(outcome).toHaveBeenCalledWith(why === 'timeout' ? 'RelayMiss' : 'AbortError')
+    expect(vi.getTimerCount()).toBe(0)
+    pending.resolve('renewed')
+    await expect(pending.promise).resolves.toBe('renewed')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(opened).not.toHaveBeenCalled()
+  })
 })
 
 describe('hosted relayDial when signed out', () => {

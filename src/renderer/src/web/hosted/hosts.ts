@@ -142,6 +142,11 @@ export class RelayMiss extends Error {
 export interface DialRegions {
   credentials?(token: () => string | null): {
     current?(): boolean
+    login?: AbortSignal
+    directory?(named: string[]): {
+      ready: Promise<void>
+      tokenFor(url: string): string | null
+    } | null
     renewal?(): Promise<string | null> | null
     peer?: RelayPeer
     tokenFor(url: string): string | null
@@ -183,6 +188,35 @@ export function prioritizeRelays(regions: DialRegions, confirmed: readonly strin
   }
 }
 
+/** Stop waiting for this dial without cancelling the shared operation. */
+async function waitForDial<T>(
+  pending: Promise<T>,
+  deadline: number,
+  signal?: AbortSignal,
+  login?: AbortSignal,
+): Promise<T | undefined> {
+  const abort = () => new DOMException('The request was aborted', 'AbortError')
+  if (signal?.aborted || login?.aborted) throw abort()
+  const remaining = deadline - performance.now()
+  if (remaining <= 0) return undefined
+  const wait = Promise.withResolvers<T | undefined>()
+  const cancel = () => wait.reject(abort())
+  const timer = setTimeout(() => wait.resolve(undefined), Math.ceil(remaining))
+  const page = typeof window === 'undefined' ? null : window
+  page?.addEventListener('pagehide', cancel)
+  signal?.addEventListener('abort', cancel)
+  login?.addEventListener('abort', cancel)
+  try {
+    void pending.then(wait.resolve, wait.reject)
+    return await wait.promise
+  } finally {
+    clearTimeout(timer)
+    page?.removeEventListener('pagehide', cancel)
+    signal?.removeEventListener('abort', cancel)
+    login?.removeEventListener('abort', cancel)
+  }
+}
+
 /**
  * Dials the host through its relays, the project's main one included, with the token `token`
  * gives; `missed` hears why a try did not join. `regions` says which relays that token may go to,
@@ -202,6 +236,7 @@ export function relayDial(
     const credentials = regions.credentials?.(() => access)
     access = await token()
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
+    const deadline = performance.now() + RELAY_TIMEOUT_MS
     // Asked after the token, which says which relays may get it.
     // A node grant may outlive the main grant. Own relays always dial without either one.
     const candidates = () =>
@@ -213,26 +248,39 @@ export function relayDial(
     let usable = candidates()
     const pending = usable.length === 0 && credentials?.renewal?.()
     if (pending) {
-      access = await pending
+      access = (await waitForDial(pending, deadline, signal, credentials?.login)) ?? null
       if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
-      usable = candidates()
+      if (performance.now() < deadline) usable = candidates()
     }
     if (!access && usable.length === 0) {
       missed('signed_out')
       throw new RelayMiss('signed_out')
     }
     let joined: Transport | null = null
-    const result = await dialRelay({
-      relays: usable,
-      id: relay.id,
-      token: access,
-      ...credentials,
-      openSocket: (url) => new WebSocket(url),
-      timeoutMs: RELAY_TIMEOUT_MS,
-      attempted: (url, outcome) => regions.dialed(url, outcome),
-      drained: (url) => regions.drained(url, () => joined?.close()),
-      ...(signal ? { signal } : {}),
-    })
+    const attempt = (relays: RelayEndpoint[], tokenFor = credentials?.tokenFor) =>
+      dialRelay({
+        relays,
+        id: relay.id,
+        token: access,
+        ...credentials,
+        tokenFor,
+        openSocket: (url) => new WebSocket(url),
+        timeoutMs: deadline - performance.now(),
+        attempted: (url, outcome) => regions.dialed(url, outcome),
+        drained: (url) => regions.drained(url, () => joined?.close()),
+        ...(signal ? { signal } : {}),
+      })
+    const late = credentials?.directory?.(
+      named.filter((url) => !usable.some((endpoint) => endpoint.url === url)),
+    )
+    let result = await attempt(usable)
+    if (late && result.kind !== 'joined' && result.kind !== 'aborted') {
+      await waitForDial(late.ready, deadline, signal, credentials?.login)
+      if (performance.now() < deadline) {
+        const extra = candidates().filter(({ url, node }) => node && late.tokenFor(url))
+        if (extra.length) result = await attempt(extra, late.tokenFor)
+      }
+    }
     if (result.kind === 'aborted') {
       throw new DOMException('The request was aborted', 'AbortError')
     }
