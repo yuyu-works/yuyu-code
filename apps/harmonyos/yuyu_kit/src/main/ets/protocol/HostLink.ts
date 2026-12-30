@@ -247,6 +247,7 @@ export class HostLink {
   private localDisconnect: HostConnection | null = null;
   private relaySince: number | undefined;
   private controlGeneration: number = 0;
+  private welcomedGeneration: number = 0;
   signal: HostSignal = 'connecting';
   private signalReason: string | undefined;
 
@@ -309,6 +310,10 @@ export class HostLink {
 
   get connectionGeneration(): number {
     return this.controlGeneration;
+  }
+
+  get welcomeGeneration(): number {
+    return this.welcomedGeneration;
   }
 
   get isOwnRelay(): boolean {
@@ -1435,6 +1440,7 @@ export class HostLink {
       this.resume = link.resumeCursor;
       if (read !== undefined) this.carryDesktop(link);
       this.controlGeneration++;
+      this.welcomedGeneration++;
       this.setSignal('connected');
       this.callbacks.onConnected(next, read !== undefined, link.deviceId);
       this.desktopListeners.forEach(listener => listener(false));
