@@ -711,7 +711,7 @@ function Pending({ card, agent, confirmKey }: SuggestionCardProps) {
   const warningNote = !starting && (noWorktreeRepos || (!failed && blocked.length > 0))
 
   return (
-    <div ref={root} className="min-w-0">
+    <div ref={root} data-entry-session={card.sessionId} className="min-w-0">
       <ProtectedSurface surface="permission" scope="thread" elevated={waiting || failed}>
         <ApprovalCard
           className={cn('ks-suggest', editing && waiting && 'ks-suggest--editing')}

@@ -3,8 +3,10 @@ import { isEntryWaiting } from '@shared/thread-waiting'
 import type { PermissionConfirmKey } from '@renderer/components/affect/permission-request'
 import { ANSWER_PAUSE_MS, type AnswerPause } from '@renderer/lib/answer-pause'
 import {
+  belongsToSession,
   collectAncestorClipRects,
   findHiddenProtectedEntry,
+  ownerSessionIdOf,
   queryProtectedEntryControl,
 } from '@renderer/lib/protected-surface'
 import { resolveClippedVisibleRect } from '@renderer/lib/protected-surface-core'
@@ -86,11 +88,19 @@ export function waitingCardConfirmKey(
   return kind === 'project_mcp' || kind === 'project_hooks' ? 'mod-enter' : 'enter'
 }
 
-function findOffscreenEntry(entryId: string, target: HTMLElement): HTMLElement | null {
-  const hidden = findHiddenProtectedEntry(entryId)
+function findOffscreenEntry(
+  sessionId: string,
+  entryId: string,
+  target: HTMLElement,
+): HTMLElement | null {
+  const hidden = findHiddenProtectedEntry(entryId, sessionId)
   if (hidden) return hidden
   if (target.getRootNode() !== document) return null
-  const anchor = target.closest<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`) ?? target
+  if (!belongsToSession(target, sessionId)) return null
+  const closestEntry = target.closest<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`)
+  const closestOwner = ownerSessionIdOf(closestEntry)
+  const anchor =
+    closestEntry && (closestOwner === null || closestOwner === sessionId) ? closestEntry : target
   const rect = anchor.getBoundingClientRect()
   if (rect.width <= 0 && rect.height <= 0) return null
   const viewport = { width: window.innerWidth, height: window.innerHeight }
@@ -135,8 +145,8 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
   const selector = `${scope} ${controlSelector}`
   const target =
     [...document.querySelectorAll<HTMLElement>(selector)].find(
-      (el) => !isOutOfReach(el) && el.checkVisibility(),
-    ) ?? queryProtectedEntryControl(id, controlSelector)
+      (el) => belongsToSession(el, sessionId) && !isOutOfReach(el) && el.checkVisibility(),
+    ) ?? queryProtectedEntryControl(id, controlSelector, sessionId)
   if (!target) return false
   // Any primary control marked `data-confirm-key="mod-enter"` refuses bare Enter.
   if (key === 'enter' && target.getAttribute('data-confirm-key') === 'mod-enter') {
@@ -150,7 +160,7 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
     return true
   }
   if (key === 'enter' || key === 'confirm') {
-    const hiddenAnchor = findOffscreenEntry(id, target)
+    const hiddenAnchor = findOffscreenEntry(sessionId, id, target)
     if (hiddenAnchor) {
       hiddenAnchor.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
       revealPauses.set(sessionId, { entryId: id, until: performance.now() + ANSWER_PAUSE_MS })
