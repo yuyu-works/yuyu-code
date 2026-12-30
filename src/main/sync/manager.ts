@@ -1036,6 +1036,7 @@ const NOTHING_BESIDE = {
   editedModels: undefined,
   presetOrigins: undefined,
   keyTargets: undefined,
+  mcpClears: undefined,
 } satisfies Partial<PersistedItemState>
 
 function withoutPending(entry: PersistedItemState): PersistedItemState {
@@ -6312,7 +6313,7 @@ export class ConfigSyncManager {
           ...(models ? { editedModels: [...models.edited] } : {}),
           ...(presetOrigins ? { presetOrigins } : {}),
           ...(entry.keyTargets ? { keyTargets: entry.keyTargets } : {}),
-          ...(domain === 'secrets' ? mcpInputs.proof(local, itemId) : {}),
+          ...(domain === 'secrets' ? mcpInputs.proof(local, entry) : {}),
         }),
         sending: () => this.noteSending(state, entry),
         isSame: (remote) =>

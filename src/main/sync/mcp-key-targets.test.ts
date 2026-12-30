@@ -792,6 +792,38 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it.each([false, true])(
+    'carries a clear across another edit until the input is refilled (%s)',
+    async (refill) => {
+      const { a, b, gateway, round, settle } = await computers()
+      put(a, command(['same'], [input('ALT', true)]))
+      await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, ALT: OTHER_KEY } })
+      await round()
+      await a.keys.set({ serverId: ID, values: { ALT: null } })
+      await settle(a.sync)
+      expect(a.keys.mcpClears()).toEqual([])
+      const again = manager({ ...a.device, adapter: a.adapter }, gateway, 'dev-a', {
+        enabledDomains: ALL,
+      })
+      await type(a, OTHER_KEY, 'NOTES_KEY')
+      if (refill) await type(a, 'fixture-new', 'ALT')
+      await settle(again, b.sync, again, b.sync)
+      expect(b.keys.values()[ID]?.NOTES_KEY).toBe(OTHER_KEY)
+      expect(b.keys.values()[ID]?.ALT).toBe(refill ? 'fixture-new' : undefined)
+      const { itemId, schemaVersion, blob } = gateway.item('acc', 'mcp-values')
+      const { masterKey } = (await a.device.keys.loadKey('acc'))!
+      const data = decryptSyncJson<{ mcpClears: string[] }>({
+        domain: 'secrets',
+        itemId,
+        schemaVersion,
+        masterKey,
+        accountId: 'acc',
+        ciphertext: blob,
+      })
+      expect(data.mcpClears).toEqual(refill ? [] : ['ALT'])
+    },
+  )
+
   it('does not turn a synced server removal into a local input clear', async () => {
     const { a } = await computers()
     put(a, at(ONE))

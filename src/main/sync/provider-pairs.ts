@@ -107,14 +107,14 @@ export interface BesideItem {
   presetOrigins?: string[]
   /** What each value of an MCP server was given for, from everyone who gave it. */
   keyTargets?: KeyTargets
+  /** Previously cleared MCP inputs, carried alongside the encrypted snapshot. */
+  mcpClears?: string[]
 }
 
 /** What stands beside an item from the cloud. */
 export function besideItem(payload: object): BesideItem {
-  const { keyFollows, keyOrigins, editedModels, presetOrigins, keyTargets } = payload as Record<
-    string,
-    unknown
-  >
+  const { keyFollows, keyOrigins, editedModels, presetOrigins, keyTargets, mcpClears } =
+    payload as Record<string, unknown>
   const texts = (value: unknown): string[] | undefined =>
     Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : undefined
   return {
@@ -123,6 +123,7 @@ export function besideItem(payload: object): BesideItem {
     ...(texts(editedModels) ? { editedModels: texts(editedModels) } : {}),
     ...(texts(presetOrigins) ? { presetOrigins: texts(presetOrigins) } : {}),
     ...(keyTargets === undefined ? {} : { keyTargets: targetsIn(keyTargets) }),
+    ...(Array.isArray(mcpClears) ? { mcpClears: texts(mcpClears) } : {}),
   }
 }
 

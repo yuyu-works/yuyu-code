@@ -37,8 +37,12 @@ export function remember(state: PersistedSyncState, local: Vault) {
       !entry.conflictHold &&
       !entry.pendingUpload &&
       entry.record.checksum === computeSyncChecksum(value)
-    )
+    ) {
       entry.mcpNames = Object.keys(fields)
+      const cleared = clearedNames(local, entry, fields)
+      if (cleared.length) entry.mcpClears = cleared
+      else delete entry.mcpClears
+    }
   }
   return local.mcpClears.filter(({ serverId, name }) => {
     const id = prefix + serverId
@@ -95,10 +99,19 @@ export function subset(here: unknown, remote: unknown): boolean {
   return !!cloud && Object.entries(inputs(here) ?? {}).every(([name, v]) => cloud[name] === v)
 }
 
-// The payload is still an ordinary values item for older clients. Advertise the
-// names explicitly cleared in this edit outside the portable value and its checksum.
-export function proof(local: Vault, id: string) {
-  return id.startsWith(prefix) ? { mcpClears: clearsFor(local, id) } : {}
+// Receipts in the vault expire on delivery. A peer that skipped this revision
+// still needs the explicit names on later snapshots. Bound them by the live spec.
+function clearedNames(local: Vault, entry: Entry, fields: Record<string, string>) {
+  const id = entry.record.itemId
+  const cleared = new Set([...(entry.mcpClears ?? []), ...clearsFor(local, id)])
+  return declared(local.exported.mcp[serverOf(id)]).filter(
+    (name) => cleared.has(name) && !Object.hasOwn(fields, name),
+  )
+}
+
+export function proof(local: Vault, entry: Entry) {
+  const fields = inputs(entry.record.value)
+  return fields ? { mcpClears: clearedNames(local, entry, fields) } : {}
 }
 
 export function hold(
