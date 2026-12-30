@@ -1783,7 +1783,7 @@ test('leaving SSH confirmation releases the next edit even without a native dism
     }
     await setImmediate();
     assert.equal(sent.length, 1, change);
-    assert.deepEqual(sent[0].slice(0, 3), ['h1', 'bot', { grants: [folder] }]);
+    assert.deepEqual(sent[0].slice(0, 3), ['h1', 'bot', { grants: [folder], baseGrants: [grant, folder] }]);
     dialog.secondaryButton.action();
     await setImmediate();
     assert.equal(lock.prompts, 0);

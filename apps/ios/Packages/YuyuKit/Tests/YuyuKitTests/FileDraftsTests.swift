@@ -15,6 +15,79 @@ struct FileDraftsTests {
     return false
   }
 
+  @Test func leavingAfterAnUploadKeepsVoiceAndTheUploadedFile() async {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let editor = UUID()
+    store.saveNewSession(SessionDraft(text: "typed"), on: nil, editor: editor)
+    let started = store.newSessionRevision
+    let photo = YuyuKit.Attachment(id: "photo", type: "image", name: "sample.jpg")
+    var draft = SessionDraft(text: "typed", items: [.init(attachment: photo)])
+    store.saveNewSession(draft, on: "desk", editor: editor)
+    #expect(!store.clearNewSession(ifUnchanged: started))
+    draft.text = "typed and dictated"
+    #expect(store.saveNewSession(draft, on: "desk", ifUnchanged: started, editor: editor))
+    store.flushNow()
+    let saved = DraftStore(folder: folder, inbox: nil).newSessionDraft()
+    #expect(saved?.draft == draft)
+    #expect(saved?.hostId == "desk")
+
+    let next = store.newSessionRevision
+    let flushed = await store.saveNewSessionAndFlush(draft, on: "desk", ifUnchanged: next, editor: editor)
+    #expect(flushed)
+    draft.text += " again"
+    #expect(store.saveNewSession(draft, on: "desk", ifUnchanged: next, editor: editor))
+    store.flushNow()
+  }
+
+  @Test func anOlderRecordingCannotWriteAfterReplacementOrSuccessfulSend() {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let editor = UUID()
+    let draft = SessionDraft(text: "same")
+    let late = SessionDraft(text: "late voice")
+    let started = store.newSessionRevision
+    store.saveNewSession(draft, on: "desk", editor: editor)
+    store.saveNewSession(draft, on: "desk", editor: UUID())
+    #expect(!store.saveNewSession(late, on: "desk", ifUnchanged: started, editor: editor))
+    #expect(store.newSessionDraft()?.draft == draft)
+    store.saveNewSession(draft, on: "desk", editor: editor)
+    #expect(store.clearNewSession(ifUnchanged: store.newSessionRevision))
+    #expect(!store.saveNewSession(late, on: "desk", ifUnchanged: started, editor: editor))
+    #expect(store.newSessionDraft() == nil)
+    store.flushNow()
+  }
+
+  @Test func departingVoiceCannotReplaceANewerNewSessionDraft() {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let before = store.newSessionRevision
+    let original = SessionDraft(text: "typed and dictated")
+    #expect(store.saveNewSession(original, on: nil, ifUnchanged: before))
+    store.flushNow()
+    #expect(DraftStore(folder: folder, inbox: nil).newSessionDraft()?.draft == original)
+    let last = store.newSessionRevision
+    store.saveNewSession(SessionDraft(text: "other session"), on: "other")
+    #expect(!store.saveNewSession(original, on: nil, ifUnchanged: last))
+    #expect(store.newSessionDraft()?.draft.text == "other session")
+    #expect(store.newSessionDraft()?.hostId == "other")
+    store.flushNow()
+  }
+
+  @Test func removingTheUploadHostRetiresTheRecordingWriter() {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let editor = UUID()
+    let started = store.newSessionRevision
+    let photo = YuyuKit.Attachment(id: "photo", type: "image", name: "sample.jpg")
+    let draft = SessionDraft(text: "typed", items: [.init(attachment: photo)])
+    store.saveNewSession(draft, on: "desk", editor: editor)
+    store.remove(host: "desk")
+    #expect(!store.saveNewSession(draft, on: "desk", ifUnchanged: started, editor: editor))
+    #expect(store.newSessionDraft()?.draft == SessionDraft(text: "typed"))
+    store.flushNow()
+  }
+
   @Test func unsavedTextComesBackAfterARestartWithTheVersionItStartedFrom() async throws {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = DraftStore(folder: folder, delay: 60)

@@ -219,6 +219,9 @@ import type {
   UpdateStatus,
 } from './updates'
 
+/** The edited switches travel with the patch, but are never stored as settings. */
+export type SettingsUpdate = SettingsPatch & { disabledAgentIds?: AgentId[] }
+
 /** Optional configuration passed when creating an added agent. */
 export interface AddAgentOptions {
   sharedConfig?: boolean
@@ -519,7 +522,7 @@ export interface IpcInvokeContract
   'app:restart': { args: []; result: void }
   'settings:get': { args: []; result: SettingsFile }
   'settings:test-proxy': { args: [url: string]; result: ProxyTestResult }
-  'settings:update': { args: [patch: SettingsPatch]; result: SettingsFile }
+  'settings:update': { args: [patch: SettingsUpdate]; result: SettingsFile }
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
   'themes:refresh': { args: []; result: ThemesState }
@@ -2168,7 +2171,7 @@ export interface YuyuApi
   settings: {
     get(): Promise<SettingsFile>
     testProxy(url: string): Promise<ProxyTestResult>
-    update(patch: SettingsPatch): Promise<SettingsFile>
+    update(patch: SettingsUpdate): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
     /** Adds an agent to a multi-agent harness, in a folder from `chooseAgentFolder` or a new one. */
     addAgent(

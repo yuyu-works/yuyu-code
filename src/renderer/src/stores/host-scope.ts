@@ -846,7 +846,7 @@ function createScope(hostId: string): OtherScope {
   const settings = create<SettingsStore>()(() => ({
     settings: merged(),
     loaded: false,
-    async update(patch) {
+    async update({ disabledAgentIds, ...patch }) {
       const readOnly = readOnlyHostKeys(patch as Record<string, unknown>)
       if (readOnly.length > 0) {
         throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
@@ -857,7 +857,10 @@ function createScope(hostId: string): OtherScope {
         pending.push(sent)
         follow()
         try {
-          const answer = await admin('settings.update', { patch: sent })
+          const answer = await admin('settings.update', {
+            patch: sent,
+            ...(disabledAgentIds && { disabledAgentIds }),
+          })
           pending.splice(pending.indexOf(sent), 1)
           takePart(answer)
         } catch (error) {

@@ -326,8 +326,16 @@ public final class DraftStore: Sendable {
     var generations: [String: Int] = [:]
     var cleared = 0
     var newSessionRevision = 0
+    var newSessionEditor: UUID?
+    var newSessionHost: String?
     /// Once discarded (as when its server is removed), nothing is scheduled or written again.
     var discarded = false
+
+    mutating func editedNewSession(by editor: UUID?, on host: String?) {
+      newSessionRevision += 1
+      newSessionEditor = editor
+      newSessionHost = host
+    }
   }
 
   private struct File: Codable {
@@ -567,7 +575,7 @@ public final class DraftStore: Sendable {
       guard !state.discarded, state.pending[file] == nil, state.writing[file] == nil,
         !FileManager.default.fileExists(atPath: file.path)
       else { return false }
-      state.newSessionRevision += 1
+      state.editedNewSession(by: nil, on: hostId)
       state.pending[file] = Pending(
         hostId: hostId, generation: state.generations[hostId, default: 0], draft: draft, consuming: share.id)
       return true
@@ -584,21 +592,28 @@ public final class DraftStore: Sendable {
   }
 
   /// Keeps New session's draft, its attachments added on the chosen host. An empty one removes it.
-  public func saveNewSession(_ draft: SessionDraft, on hostId: String?) {
-    put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId)
+  public func saveNewSession(_ draft: SessionDraft, on hostId: String?, editor: UUID? = nil) {
+    put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId, editor: editor)
+  }
+
+  /// An upload from the same editor may have completed since dictation began.
+  public func saveNewSession(
+    _ draft: SessionDraft, on hostId: String?, ifUnchanged revision: Int, editor: UUID? = nil
+  ) -> Bool {
+    put(draft, in: newSessionFile, hostId: hostId, immediate: true, expectedRevision: revision, editor: editor)
   }
 
   @discardableResult
   public func saveNewSessionAndFlush(
-    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil
+    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil, editor: UUID? = nil
   ) async -> Bool {
-    await saveAndFlush(draft, in: newSessionFile, hostId: hostId, expectedRevision: revision)
+    await saveAndFlush(draft, in: newSessionFile, hostId: hostId, expectedRevision: revision, editor: editor)
   }
 
   /// A later write or host removal can empty the queue too. Only acknowledge our own write.
   private func saveAndFlush(
     _ draft: SessionDraft, in file: URL, hostId: String, matching expected: SessionDraft? = nil,
-    expectedRevision: Int? = nil
+    expectedRevision: Int? = nil, editor: UUID? = nil
   )
     async -> Bool
   {
@@ -607,7 +622,7 @@ public final class DraftStore: Sendable {
         guard !state.discarded, expectedRevision == nil || expectedRevision == state.newSessionRevision,
           expected == nil || latest(file, state: state) == expected
         else { return nil }
-        if file == newSessionFile { state.newSessionRevision += 1 }
+        if file == newSessionFile { state.editedNewSession(by: editor, on: hostId) }
         let item = Pending(
           receipt: UUID(), hostId: hostId, generation: state.generations[hostId, default: 0],
           draft: draft.isEmpty ? nil : draft)
@@ -634,13 +649,17 @@ public final class DraftStore: Sendable {
   @discardableResult
   private func put(
     _ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false,
-    replacing original: SessionDraft? = nil, moving: Bool = false, expectedRevision: Int? = nil
+    replacing original: SessionDraft? = nil, moving: Bool = false, expectedRevision: Int? = nil, editor: UUID? = nil
   ) -> Bool {
     // A draft that went must not wait: an app closed before the write would open with it again.
     let immediate = immediate || draft == nil || draft?.localFiles.isEmpty == false
     enum Action { case refused, none, immediate, delayed }
     let action = state.withLock { state -> Action in
-      guard !state.discarded, expectedRevision == nil || expectedRevision == state.newSessionRevision else {
+      guard !state.discarded else { return .refused }
+      // Only a closing editor supplies both arguments. A send receipt always needs the exact revision.
+      if let expectedRevision, expectedRevision != state.newSessionRevision,
+        editor == nil || editor != state.newSessionEditor
+      {
         return .refused
       }
       if let original {
@@ -650,7 +669,7 @@ public final class DraftStore: Sendable {
           return .refused
         }
       }
-      if file == newSessionFile { state.newSessionRevision += 1 }
+      if file == newSessionFile { state.editedNewSession(by: editor, on: hostId) }
       let consuming = state.pending[file]?.consuming
       state.written[file] = nil
       state.pending[file] = Pending(
@@ -707,6 +726,7 @@ public final class DraftStore: Sendable {
     let active = state.withLock { state -> Bool in
       guard !state.discarded else { return false }
       state.generations[hostId, default: 0] += 1
+      if state.newSessionHost == hostId { state.editedNewSession(by: nil, on: nil) }
       // Keep the slots occupied until the writer exits, but hide the retired host's contents.
       for (file, item) in state.writing where item.hostId == hostId {
         state.writing[file] =
