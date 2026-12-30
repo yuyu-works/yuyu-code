@@ -40,13 +40,16 @@ import {
   insertMentionSign,
   orderPinnedProjects,
   optionTakes,
+  phoneStepPick,
   picksFullAccess,
   isBooleanOption,
   resolveDraftSessionConfig,
   sanitizeDraftPicks,
   smartSwitchComputerSelection,
+  startConfigOptions,
   startValues,
   workflowEntryShownName,
+  workflowStartOptions,
   workflowStepDisplayName,
 } from '@yuyu/kit';
 import type { AttachmentSource } from '../state/AttachmentPicker';
@@ -1765,7 +1768,15 @@ export struct NewSessionPage {
       }
       const cached = new Set<string>();
       const config = this.effectiveConfig(true, cached);
-      const options = startValues(config.filter((o: SessionConfig): boolean => !cached.has(o.id)), this.picks);
+      const usedConfig = config.filter((o: SessionConfig): boolean => !cached.has(o.id));
+      const baseOptions = startValues(usedConfig, this.picks);
+      const known = this.knownAgentOptions();
+      const givenConfig = known !== undefined
+        ? startConfigOptions(known.config, new Map(), known.levels, known.noLevels, known.remembered, known.startMode)
+        : [];
+      const options = wf !== undefined
+        ? workflowStartOptions(baseOptions, this.picks, givenConfig, agent, host.version, usedConfig)
+        : baseOptions;
       const preparedId = this.currentPreparedConfig() !== undefined ? this.preparedId : '';
       const current = (): boolean => accountCurrent() && this.draftWriteCurrent(options) &&
         (!readOnlySession || this.preparedReadOnly(preparedId));
@@ -1775,11 +1786,9 @@ export struct NewSessionPage {
           this.selectAccount(agent, false);
           this.keepOptions();
         }
-        const mergedPins: Record<string, StepPick> = {};
-        const wfKeys = Object.keys(wf.pins);
-        for (let i = 0; i < wfKeys.length; i++) mergedPins[wfKeys[i]] = wf.pins[wfKeys[i]];
+        const taskPins: Record<string, StepPick> = {};
         const ovKeys = Object.keys(this.taskPins);
-        for (let i = 0; i < ovKeys.length; i++) mergedPins[ovKeys[i]] = this.taskPins[ovKeys[i]];
+        for (let i = 0; i < ovKeys.length; i++) taskPins[ovKeys[i]] = this.taskPins[ovKeys[i]];
         const input: TaskStartInput = {
           projectPath: projectPath ?? '',
           workflowId: wf.id,
@@ -1787,7 +1796,7 @@ export struct NewSessionPage {
           pace: this.taskPace,
           agentId: agent,
           options,
-          pins: Object.keys(mergedPins).length > 0 ? mergedPins : undefined,
+          pins: ovKeys.length > 0 ? taskPins : undefined,
           worktree,
         };
         const started = await this.store.startTask(host.id, input, trial ? undefined : this.draftId(), current);
@@ -2655,9 +2664,10 @@ export struct NewSessionPage {
             const wf = this.selectedWorkflow();
             this.pickingStep = undefined;
             if (target === undefined) return;
-            this.setStepPin(target.id, pick);
+            const wfPin = wf?.pins[target.id];
+            this.setStepPin(target.id, phoneStepPick(pick, null, wfPin));
             if (pinForEveryTask && wf !== undefined) {
-              void this.store.pinWorkflowStep(this.hostId, wf.id, target.id, pick);
+              void this.store.pinWorkflowStep(this.hostId, wf.id, target.id, phoneStepPick(pick, wfPin));
             }
           },
         });

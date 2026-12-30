@@ -119,10 +119,100 @@ export interface WorkflowOrigin {
   slug?: string;
 }
 
+export type StepPickExtraValue = Object | null;
+export type StepPickExtra = Record<string, StepPickExtraValue>;
+
+export const STEP_PICK_EXTRA_KEYS: string[] = [
+  'fast',
+  'serviceTier',
+  'host',
+  'project',
+  'permissionMode',
+];
+
+const STEP_PICK_PLACE_KEYS: string[] = ['host', 'project', 'permissionMode'];
+const STEP_PICK_SPEED_KEYS: string[] = ['fast', 'serviceTier'];
+
 export interface StepPick {
   agentId: string;
   model: string | null;
   effort: string | null;
+  extra?: StepPickExtra;
+}
+
+export function readStepPickExtra(raw: Object | null | undefined): StepPickExtra | undefined {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, StepPickExtraValue | undefined>;
+  const keys = Object.keys(obj);
+  const extra: StepPickExtra = {};
+  let count = 0;
+  for (let i = 0; i < STEP_PICK_EXTRA_KEYS.length; i++) {
+    const key = STEP_PICK_EXTRA_KEYS[i];
+    if (keys.includes(key) && obj[key] !== undefined) {
+      extra[key] = obj[key] as StepPickExtraValue;
+      count++;
+    }
+  }
+  return count > 0 ? extra : undefined;
+}
+
+export function phoneStepPick(
+  pick: StepPick | null,
+  own: StepPick | null | undefined,
+  workflow?: StepPick | null,
+): StepPick | null {
+  if (pick === null) return null;
+  const extra: StepPickExtra = {};
+  let count = 0;
+  const put = (key: string, value: StepPickExtraValue): void => {
+    if (extra[key] === undefined) count++;
+    extra[key] = value;
+  };
+  const ownExtra = own !== null && own !== undefined ? own.extra : undefined;
+  if (ownExtra !== undefined) {
+    const ownKeys = Object.keys(ownExtra);
+    for (let i = 0; i < STEP_PICK_PLACE_KEYS.length; i++) {
+      const key = STEP_PICK_PLACE_KEYS[i];
+      if (ownKeys.includes(key) && ownExtra[key] !== undefined) {
+        put(key, ownExtra[key]);
+      }
+    }
+  }
+  const speed = own !== null && own !== undefined ? own : workflow;
+  const pickExtra = pick.extra;
+  const pickKeys = pickExtra !== undefined ? Object.keys(pickExtra) : [];
+  const pickHasFast = pickExtra !== undefined && pickKeys.includes('fast') && pickExtra['fast'] !== undefined;
+  const pickHasTier =
+    pickExtra !== undefined && pickKeys.includes('serviceTier') && pickExtra['serviceTier'] !== undefined;
+  const keepsSpeed =
+    speed !== null && speed !== undefined && speed.agentId === pick.agentId && !pickHasFast && !pickHasTier;
+  if (keepsSpeed && speed !== null && speed !== undefined && speed.extra !== undefined) {
+    const speedExtra = speed.extra;
+    const speedKeys = Object.keys(speedExtra);
+    for (let i = 0; i < STEP_PICK_SPEED_KEYS.length; i++) {
+      const key = STEP_PICK_SPEED_KEYS[i];
+      if (speedKeys.includes(key) && speedExtra[key] !== undefined) {
+        put(key, speedExtra[key]);
+      }
+    }
+  }
+  if (pickExtra !== undefined) {
+    for (let i = 0; i < STEP_PICK_EXTRA_KEYS.length; i++) {
+      const key = STEP_PICK_EXTRA_KEYS[i];
+      if (pickKeys.includes(key) && pickExtra[key] !== undefined) {
+        put(key, pickExtra[key]);
+      }
+    }
+  }
+  const result: StepPick = {
+    agentId: pick.agentId,
+    model: pick.model,
+    effort: pick.effort,
+  };
+  if (count > 0) result.extra = extra;
+  return result;
 }
 
 /** Kept out of the picker and detail routes. A damaged list record only permits a retry. */
