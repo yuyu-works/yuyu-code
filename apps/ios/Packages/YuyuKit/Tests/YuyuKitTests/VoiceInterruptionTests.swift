@@ -459,6 +459,17 @@ import Testing
     #expect(cancel.contains("pausedTranscript.cancel()"))
   }
 
+  @Test func aFailedFinishShowsTheErrorOnlyToTheOriginalSpeaker() throws {
+    let failure = try controller(from: "private func fail(_ issue:", to: "private func autoFinish(")
+    let check = try #require(failure.range(of: "let showError = canContinue"))
+    let rescue = try #require(failure.range(of: "interrupt()"))
+    let report = try #require(failure.range(of: "if showError { phase = .error(issue) }"))
+    #expect(check.upperBound <= rescue.lowerBound && rescue.upperBound <= report.lowerBound)
+    #expect(!failure.contains("return interrupt()"))
+    // A changed account must not fall through to the unconditional error for other failures.
+    #expect(failure[report.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("return"))
+  }
+
   @MainActor
   @Test(arguments: [false, true])
   func interruptedSpeechUsesOnlyTheSpeakersEditor(failedFinish: Bool) throws {

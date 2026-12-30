@@ -397,14 +397,17 @@ final class VoiceInputController {
 
   private func fail(_ issue: VoiceInputIssue) {
     // System, analyzer and streaming failures may all beat the pending finish callback.
-    if let partial = pausedTranscript.take() {
-      transcript = partial
-      return interrupt()
-    }
-    if phase == .finalizing, recording != nil,
-      !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let partial = pausedTranscript.take()
+    if let partial { transcript = partial }
+    if partial != nil
+      || (phase == .finalizing && recording != nil
+        && !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     {
-      return interrupt()
+      // Interruption clears the owner, so check the speaker before returning the words.
+      let showError = canContinue
+      interrupt()
+      if showError { phase = .error(issue) }
+      return
     }
     // Keep words from an active editor, but clear preparation and consent state on early failures.
     if phase.isActive { leavePage() } else { cancel() }
