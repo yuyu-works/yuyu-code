@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -12,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { UsageDb } from './db'
@@ -626,6 +628,227 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       } finally {
         chmodSync(brain, 0o700)
         await manager.close()
+      }
+    },
+  )
+
+  it('keeps external Antigravity history visible when normal sync runs with all directories offline', async () => {
+    const { home, work, old, at, write, store, manager, inputs } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(old.home, 3, 300)
+    const defaultGemini = path.join(home, '.gemini')
+    const defaultOffline = path.join(home, 'default-offline')
+    const workOffline = path.join(home, 'work-offline')
+    const oldOffline = path.join(home, 'old-offline')
+    try {
+      await store.ready
+      // Add a Kettu-recorded row so falling back from 'log' to 'kettu' would visibly change totals.
+      await store.write([
+        {
+          key: 'ob:main:turn-1:gemini-3-pro',
+          source: 'kettu',
+          agentId: 'antigravity',
+          sessionId: 'main',
+          project: null,
+          model: 'gemini-3-pro',
+          at,
+          input: 50,
+          output: 0,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200, [old.agentId]: 300 })
+      expect(manager.status().logs[0]).toMatchObject({ found: true, rows: 3, error: null })
+
+      renameSync(defaultGemini, defaultOffline)
+      renameSync(work.home, workOffline)
+      renameSync(old.home, oldOffline)
+
+      await manager.reimport('antigravity')
+      await manager.sync()
+
+      expect(manager.status().logs[0]).toMatchObject({ found: null, rows: 3, error: null })
+      expect(manager.sources('computer')).toMatchObject({
+        antigravity: 'log',
+        [work.agentId]: 'log',
+        [old.agentId]: 'log',
+      })
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200, [old.agentId]: 300 })
+      expect((await manager.total(at, at + QUARTER_MS)).total).toBe(600)
+
+      renameSync(defaultOffline, defaultGemini)
+      renameSync(workOffline, work.home)
+      renameSync(oldOffline, old.home)
+      await manager.sync()
+      expect(manager.status().logs[0]).toMatchObject({ found: true, rows: 3, error: null })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  function openAntigravityHost(options: { dbFile: string; home: string; platform: Platform }) {
+    const readers = [antigravityReader]
+    const store = new UsageStore({
+      file: options.dbFile,
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      platform: options.platform,
+      home: options.home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    const inputs = async (atMs: number) => {
+      const totals = await store.totals(0, atMs + 86_400_000, manager.sources('computer'))
+      return Object.fromEntries(totals.map((row) => [row.agentId, row.input]))
+    }
+    return { store, manager, inputs }
+  }
+
+  function writeFixedTranscript(dir: string, index: number, input: number, atIso: string): string {
+    const sid = `11111111-2222-3333-4444-55555555555${index}`
+    const logs = path.join(
+      dir,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      sid,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logs, { recursive: true })
+    const file = path.join(logs, 'transcript.jsonl')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        created_at: atIso,
+        model: 'gemini-3-pro',
+        input_tokens: input,
+        output_tokens: 0,
+      }) + '\n',
+    )
+    utimesSync(file, new Date(atIso), new Date(atIso))
+    return file
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'reimports Antigravity accounts when stored cursors use a symlink alias',
+    async () => {
+      const root = tempDir()
+      const realHome = path.join(root, 'real-home')
+      const aliasHome = path.join(root, 'alias-home')
+      const dbFile = path.join(root, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+      mkdirSync(realHome, { recursive: true })
+      symlinkSync(realHome, aliasHome, 'dir')
+      writeFixedTranscript(realHome, 1, 100, atIso)
+
+      const first = openAntigravityHost({ dbFile, home: aliasHome, platform: process.platform })
+      try {
+        await first.store.ready
+        await first.manager.sync()
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 100 })
+      } finally {
+        await first.manager.close()
+      }
+
+      // Same-size, same-mtime replacement requires reimport to clear the old cursor first.
+      writeFixedTranscript(realHome, 1, 110, atIso)
+
+      const second = openAntigravityHost({ dbFile, home: realHome, platform: process.platform })
+      try {
+        await second.store.ready
+        await second.manager.reimport('antigravity')
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 110 })
+      } finally {
+        await second.manager.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'reimports Antigravity accounts on macOS when stored cursors differ in path case',
+    async () => {
+      const home = tempDir()
+      const dbFile = path.join(home, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+      const file = writeFixedTranscript(home, 1, 100, atIso)
+
+      const first = openAntigravityHost({ dbFile, home, platform: 'darwin' })
+      try {
+        await first.store.ready
+        await first.manager.sync()
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 100 })
+      } finally {
+        await first.manager.close()
+      }
+
+      const cased = file.replace('.gemini/antigravity-cli/brain', '.Gemini/Antigravity-CLI/Brain')
+      expect(cased).not.toBe(file)
+      const raw = new DatabaseSync(dbFile)
+      try {
+        const updated = raw.prepare('UPDATE cursors SET id = ? WHERE id = ?').run(cased, file)
+        expect(updated.changes).toBe(1)
+      } finally {
+        raw.close()
+      }
+
+      writeFixedTranscript(home, 1, 110, atIso)
+
+      const second = openAntigravityHost({ dbFile, home, platform: 'darwin' })
+      try {
+        await second.store.ready
+        await second.manager.reimport('antigravity')
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 110 })
+      } finally {
+        await second.manager.close()
+      }
+
+      // A cursor outside the readable directory (even with a matching prefix) must still block clearing.
+      const outside = file.replace(
+        '.gemini/antigravity-cli/brain',
+        '.gemini/antigravity-cli/brain-other',
+      )
+      const rawCheck = new DatabaseSync(dbFile)
+      try {
+        const inserted = rawCheck
+          .prepare(
+            'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) SELECT ?, agent_id, size, mtime_ns, offset, tail, state, seen_at FROM cursors WHERE id = ?',
+          )
+          .run(outside, file)
+        expect(inserted.changes).toBe(1)
+      } finally {
+        rawCheck.close()
+      }
+
+      writeFixedTranscript(home, 1, 120, atIso)
+
+      const third = openAntigravityHost({ dbFile, home, platform: 'darwin' })
+      try {
+        await third.store.ready
+        await third.manager.reimport('antigravity')
+        expect(await third.inputs(atMs)).toEqual({ antigravity: 110 })
+      } finally {
+        await third.manager.close()
       }
     },
   )

@@ -773,9 +773,11 @@ export class UsageManager {
             if (result.error === null) this.pendingFullScan.delete(result.agentId)
           }
         }
+        await this.loadStats()
+        if (!this.fromComputer || this.stopped) return null
         this.applyResults(outcome.results)
         this.syncWatchers()
-        await this.refreshStats()
+        this.publish()
         return null
       })
       .catch((error: unknown) => {
@@ -900,7 +902,11 @@ export class UsageManager {
       ) {
         continue
       }
-      this.logs.set(result.agentId, { found: result.found, syncedAt: at, error: result.error })
+      // Unreachable folders may be an offline or unmounted disk; never flip existing
+      // imported history to not-found or fall back to Kettu's own record.
+      const found =
+        result.found === false && this.hasLogRows(result.agentId) ? null : result.found
+      this.logs.set(result.agentId, { found, syncedAt: at, error: result.error })
     }
   }
 
@@ -961,10 +967,19 @@ export class UsageManager {
     return peers
   }
 
+  private async ensureReady(): Promise<boolean> {
+    const { store } = this.deps
+    if (!store || this.stopped || this.unavailable) return false
+    const status = await store.ready
+    if (unusable(status)) this.unavailable = true
+    return !this.stopped && !this.unavailable
+  }
+
   /** Forgets an agent's imported history and reads its logs again. */
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
     if (!store || !this.canReimport(agentId)) return
+    if (!(await this.ensureReady()) || !this.canReimport(agentId)) return
     while (this.scanning) {
       await this.scanning
       if (!this.canReimport(agentId)) return
@@ -979,10 +994,16 @@ export class UsageManager {
     })
     if (!this.canReimport(agentId)) return
     const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])].filter(
-      (id) => !directories || directories.has(id),
+      (id) => !directories || (directories.get(id)?.length ?? 0) > 0,
     )
     if (accounts.length === 0) return
-    const removed = await store.removeLogs(agentId, { accounts, codexPeers, directories })
+    const removed = await store.removeLogs(agentId, {
+      accounts,
+      codexPeers,
+      directories,
+      home: this.deps.home,
+      platform: this.deps.platform,
+    })
     if (removed === false || this.stopped || !this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()
@@ -993,8 +1014,10 @@ export class UsageManager {
   }
 
   async clearRecord(): Promise<void> {
+    if (!(await this.ensureReady())) return
+    await this.deps.store!.clearRecord()
     this.agySubagents.clear()
-    await this.deps.store?.clearRecord()
+    if (this.stopped) return
     await this.refreshStats()
     this.deps.changed()
   }
@@ -1015,7 +1038,7 @@ export class UsageManager {
     this.publish()
   }
 
-  private async refreshStats(): Promise<void> {
+  private async loadStats(): Promise<void> {
     const { store } = this.deps
     if (!store) return
     try {
@@ -1023,6 +1046,10 @@ export class UsageManager {
     } catch {
       // The database is not open; the status says so.
     }
+  }
+
+  private async refreshStats(): Promise<void> {
+    await this.loadStats()
     this.publish()
   }
 

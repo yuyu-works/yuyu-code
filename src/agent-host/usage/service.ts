@@ -2,10 +2,11 @@
 // Requests are answered in order; a scan runs in the background, so queries keep being answered
 // while the logs are read.
 
+import { realpath as fsRealpath } from 'node:fs/promises'
 import { harnessOf } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { ScanProgress } from '@shared/usage'
-import { isInside } from '../paths'
+import { isAbsolutePath, isInside } from '../paths'
 import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
 import { FailedReads } from './failed-reads'
@@ -13,6 +14,7 @@ import { canonicalLocationKey } from './locations'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
+import { logPathKey } from './readers/omp'
 
 /** How often progress notices go out while a scan writes. */
 export const NOTICE_MS = 200
@@ -325,19 +327,52 @@ export function startUsageService(
               peerFolders: checkPeers ? peerFolders : undefined,
             })
           }
-          if (cancelled || !current(request.agentId)) return false
-          const { directories, accounts = [request.agentId], codexPeers } = request.removal ?? {}
+          const aborted = () =>
+            closed || !store.open || cancelAllGen !== queuedAllGen || !current(request.agentId)
+          if (aborted()) return false
+          const {
+            directories,
+            accounts = [request.agentId],
+            codexPeers,
+            home = '',
+            platform = process.platform,
+          } = request.removal ?? {}
           const clear = new Set(accounts)
           if (directories) {
+            const resolveRealpath =
+              (platform === 'win32') === (process.platform === 'win32') ? fsRealpath : undefined
+            const normalize = async (value: string): Promise<string | null> => {
+              if (!isAbsolutePath(value, platform)) return null
+              const canonical = await canonicalLocationKey(value, home, platform, resolveRealpath)
+              return logPathKey(canonical, platform)
+            }
             // A missing layout matters only if this account actually imported files from it.
             // Keep the whole account when any old folder is outside the readable set.
-            for (const id of accounts) if (!directories.get(id)?.length) clear.delete(id)
+            const readableRoots = new Map<AgentId, string[]>()
+            for (const id of accounts) {
+              const dirs = directories.get(id)
+              if (!dirs?.length) {
+                clear.delete(id)
+                continue
+              }
+              const roots = (await Promise.all(dirs.map(normalize))).filter(
+                (root): root is string => root !== null,
+              )
+              if (roots.length === 0) clear.delete(id)
+              else readableRoots.set(id, roots)
+            }
+            if (aborted()) return false
             for (const { id, agentId } of store.cursorsOf(request.agentId)) {
               if (!clear.has(agentId)) continue
-              if (!directories.get(agentId)?.some((dir) => isInside(id, dir, process.platform))) {
+              const cursorKey = await normalize(id)
+              if (
+                !cursorKey ||
+                !readableRoots.get(agentId)?.some((dir) => isInside(cursorKey, dir, platform))
+              ) {
                 clear.delete(agentId)
               }
             }
+            if (aborted()) return false
           }
           store.removeLogs(request.agentId, { accounts: [...clear], codexPeers })
           said.clear()

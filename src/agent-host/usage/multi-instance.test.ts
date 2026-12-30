@@ -1701,4 +1701,200 @@ describe('reimport guards', () => {
       await manager.close()
     }
   })
+
+  it('ignores clearRecord after stop without deleting stored rows or firing changed', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const at = Date.UTC(2026, 11, 18, 12, 0, 0)
+    let changedCalls = 0
+    const store = new UsageStore({
+      file: path.join(root, 'state', 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, [claudeReader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [claudeReader],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {
+        changedCalls++
+      },
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    try {
+      await store.ready
+      await store.write([
+        {
+          key: 'ob:s1:t1:claude-sonnet-4-6',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's1',
+          project: null,
+          model: 'claude-sonnet-4-6',
+          at,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'kettu', rows: 1 }),
+        ]),
+      )
+
+      manager.stop()
+      changedCalls = 0
+      await manager.clearRecord()
+
+      expect(changedCalls).toBe(0)
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'kettu', rows: 1 }),
+        ]),
+      )
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('ignores clearRecord while unavailable without clearing Antigravity subagent cache', async () => {
+    const home = tempDir()
+    const childId = '33333333-4444-5555-6666-777777777777'
+    const logDir = path.join(
+      home,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      childId,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      path.join(logDir, 'transcript.jsonl'),
+      JSON.stringify({
+        created_at: '2026-12-18T11:00:00.000Z',
+        model: 'gemini-3-pro',
+        input_tokens: 400,
+        output_tokens: 100,
+      }) + '\n',
+      'utf8',
+    )
+
+    let unavailable = false
+    let writeCalls = 0
+    let clearRecordCalls = 0
+    let changedCalls = 0
+    const store = {
+      ready: Promise.resolve('ok' as const),
+      write: async (rows: unknown[]) => {
+        writeCalls++
+        return rows.length
+      },
+      clearRecord: async () => {
+        clearRecordCalls++
+        if (unavailable) throw new Error('The usage database is not open')
+      },
+      stats: async () => [],
+      cancel: async () => {},
+      close: async () => {},
+    } as unknown as UsageStore
+
+    const manager = new UsageManager({
+      store,
+      readers: [],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {
+        changedCalls++
+      },
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+
+    const target = {
+      agentId: 'antigravity' as const,
+      excludeSessionIds: ['00000000-0000-0000-0000-000000000000'],
+      childSessionIds: [childId],
+      includeDescendants: false,
+    }
+    try {
+      await manager.recordAntigravitySubagents(target)
+      expect(writeCalls).toBe(1)
+
+      unavailable = true
+      manager.storeStatus('unavailable')
+      await Promise.resolve()
+      await Promise.resolve()
+      changedCalls = 0
+
+      await expect(manager.clearRecord()).resolves.toBeUndefined()
+      expect(clearRecordCalls).toBe(0)
+      expect(changedCalls).toBe(0)
+
+      // Subagent signature cache must still be intact once the database recovers.
+      unavailable = false
+      manager.storeStatus('ok')
+      await manager.recordAntigravitySubagents(target)
+      expect(writeCalls).toBe(1)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('returns silently when reimport or clearRecord runs during startup before an unavailable database settles', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    // Passing a directory as the SQLite file forces UsageDb.open to fail asynchronously.
+    const dbDir = path.join(root, 'not-a-db-file')
+    mkdirSync(dbDir, { recursive: true })
+    const store = new UsageStore({
+      file: dbDir,
+      createWorker: (file) => inUsageWorker(file, [claudeReader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [claudeReader],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false, firstScanMs: 60_000 },
+    })
+    try {
+      manager.start()
+      await expect(
+        Promise.all([manager.reimport('claude-code'), manager.clearRecord()]),
+      ).resolves.toEqual([undefined, undefined])
+      expect(manager.status().unavailable).toBe(true)
+    } finally {
+      await manager.close()
+    }
+  })
 })
