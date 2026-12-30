@@ -1186,7 +1186,7 @@ test('#2387: GenUiCard retries failed saves, keeps offline reset, syncs dual mou
 
 function terminalSubmitHarness(t) {
   const GenUiCard = interactiveCard();
-  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
+  const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, ...requestFeedback, GenUiCard });
   const scope = {
     ...parts,
     ...requests,
@@ -1454,19 +1454,23 @@ test('#2387: failed GenUiCard submit or dismiss in RequestSheet keeps form edita
       assert.equal(h.submits.length, 1, mode);
     }
 
+    // Failed online submit/dismiss backs up the unsaved draft immediately once.
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, true]], mode);
+
     // Form must remain editable after a failed submit/dismiss.
     all(first.page, 'TextInput')[1].onChange[0]('beta');
     assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
 
-    // Go offline and close: draft stays owed without flushing offline.
+    // Go offline and close: newer draft stays owed without flushing offline.
     h.setConnected(false);
     first.unmount();
-    assert.equal(h.saves.length, 0, mode);
+    assert.equal(h.saves.length, 1, mode);
 
     // Reopen while still offline: draft is preserved.
     const offlineView = h.mountThread(h.blockingForm(id, '{}'), { online: false });
     assert.deepEqual(JSON.parse(offlineView.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
-    assert.equal(h.saves.length, 0, mode);
+    assert.equal(h.saves.length, 1, mode);
     offlineView.unmount();
 
     // Reconnect and reopen sheet: draft is still there and owed save flushes to host.
@@ -1474,7 +1478,10 @@ test('#2387: failed GenUiCard submit or dismiss in RequestSheet keeps form edita
     const reopened = h.mountSheet(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
-    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { first: 'alpha' }, true],
+      ['chat/bot', id, { first: 'alpha', second: 'beta' }, true],
+    ], mode);
     reopened.unmount();
   }
 });
@@ -1575,18 +1582,24 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
       assert.equal(h.submits.length, 1, mode);
     }
 
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, true]], mode);
+
     all(first.page, 'TextInput')[1].onChange[0]('beta');
     assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
 
     h.setConnected(false);
     first.unmount();
-    assert.equal(h.saves.length, 0, mode);
+    assert.equal(h.saves.length, 1, mode);
 
     h.setConnected(true);
     const reopened = h.mountOverview(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
-    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { first: 'alpha' }, true],
+      ['chat/bot', id, { first: 'alpha', second: 'beta' }, true],
+    ], mode);
     reopened.unmount();
   }
 
@@ -2384,11 +2397,13 @@ test('#2414: HTML direct submit preserves draft on failure/offline, clears on su
     html: '<html><body><form></form></body></html>',
   });
 
-  // 1. Direct HTML submit (no prior saveState) fails -> text stays in draft, retry works, reconnect flushes once.
+  // 1. Direct HTML submit (no prior saveState) times out online -> backs up immediately once without disconnecting;
+  // if backup also fails, background/lock flushes owed draft once (deduped across signals), and retry submit succeeds without trailing saves.
   {
     const h = terminalSubmitHarness(t);
     const id = 'html-submit-fail';
     h.setSubmitImpl(async () => ({ failure: 'Timed out', failureCode: 'timeout' }));
+    h.setNextSaveOk(false);
 
     const view = h.mountSheet(makeHtmlEntry(id));
     const card = view.card();
@@ -2402,37 +2417,41 @@ test('#2414: HTML direct submit preserves draft on failure/offline, clears on su
 
     assert.equal(h.submits.length, 1);
     assert.deepEqual(h.submits[0][3], { note: 'filled-in-html' });
-    assert.equal(h.saves.length, 0);
+    // Immediate backup save ran right after online timeout (and failed here -> stays owed).
+    assert.deepEqual(h.saves, [['chat/bot', id, { note: 'filled-in-html' }, false]]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), true);
     assert.deepEqual(JSON.parse(card.stateJson), { note: 'filled-in-html' });
     assert.equal(card.isLocked(), false);
 
-    // Go offline and reopen -> draft survives and stays retryable.
-    h.setConnected(false);
-    view.unmount();
-    const offlineView = h.mountThread(makeHtmlEntry(id, '{}'), { online: false });
-    assert.deepEqual(JSON.parse(offlineView.card().stateJson), { note: 'filled-in-html' });
-    assert.equal(h.saves.length, 0);
-    offlineView.unmount();
+    // Background + lock signals back-to-back flush the owed draft exactly once.
+    h.setNextSaveOk(true);
+    card.appInactive = true;
+    card.onForegroundChanged();
+    card.hostForeground = false;
+    card.onForegroundChanged();
+    await settleAsync();
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { note: 'filled-in-html' }, false],
+      ['chat/bot', id, { note: 'filled-in-html' }, true],
+    ]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
 
-    // Reconnect and reopen -> owed draft flushes once, then retry submit succeeds.
-    h.setConnected(true);
+    // Return to foreground, retry submit succeeds -> card locks and never saves again.
+    card.appInactive = false;
+    card.hostForeground = true;
+    card.onForegroundChanged();
     h.setSubmitImpl(async () => ({}));
-    const reopened = h.mountSheet(makeHtmlEntry(id, '{}'));
-    await Promise.resolve();
-    assert.deepEqual(h.saves, [['chat/bot', id, { note: 'filled-in-html' }, true]]);
-    assert.deepEqual(JSON.parse(reopened.card().stateJson), { note: 'filled-in-html' });
-
-    const reopenedCard = reopened.card();
-    reopenedCard.handleBridgeMessage(JSON.stringify({
+    card.handleBridgeMessage(JSON.stringify({
       type: 'submit',
       action: 'approve',
       state: { note: 'filled-in-html' },
     }));
     await settleAsync();
     assert.equal(h.submits.length, 2);
-    assert.equal(reopenedCard.isLocked(), true);
+    assert.equal(card.isLocked(), true);
+    assert.equal(h.saves.length, 2);
     assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
-    reopened.unmount();
+    view.unmount();
   }
 
   // 2. Direct HTML submit while offline records draft and flushes once when back online.
@@ -2897,4 +2916,348 @@ test('#2414: AppStore clears GenUI drafts on session delete, host removal, and s
   } finally {
     kit.clearAllGenUiDrafts();
   }
+});
+
+
+test('#2414 round2: cleared draft on still-mounted native GenUiCard reopens cleanly, skips stale flush on close, and ignores late pre-clear submit', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  // 1. Closing a cleared card that was never edited again must not flush the cleared draft.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-close';
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-v1' })));
+    all(view.page, 'TextInput')[0].onChange[0]('old-cleared');
+    kit.clearGenUiDraftsForHost('chat');
+    view.unmount();
+    t.mock.timers.tick(500);
+    await settleAsync();
+    assert.equal(h.saves.length, 0);
+  }
+
+  // 2. Staying mounted after clear: remote update, edit, save, and submit all work without old-cleared text.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-continue';
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-v1' })));
+    const card = view.card();
+    all(view.page, 'TextInput')[0].onChange[0]('old-cleared');
+    kit.clearGenUiDraftsForHost('chat');
+
+    // Host pushes new state after re-pair.
+    const freshEntry = h.blockingForm(id, JSON.stringify({ first: 'host-v2' }));
+    h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: freshEntry }] };
+    card.entry = freshEntry;
+    card.syncFromEntry();
+    assert.deepEqual(JSON.parse(card.stateJson), { first: 'host-v2' });
+
+    // User types second field -> saves fresh host value + new typing, never old-cleared.
+    card.writeKey('second', 'fresh-typed');
+    t.mock.timers.tick(350);
+    await settleAsync();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'host-v2', second: 'fresh-typed' }, true]]);
+
+    // User submits -> sends only fresh state and locks.
+    await card.triggerSubmit('submit');
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.submits[0][3], { first: 'host-v2', second: 'fresh-typed' });
+    assert.equal(card.isLocked(), true);
+    view.unmount();
+  }
+
+  // 3. Direct submit right after clear (before syncFromEntry) submits host state, never old-cleared draft.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-direct-submit';
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-clean' })));
+    const card = view.card();
+    card.writeKey('first', 'old-cleared');
+    kit.clearGenUiDraftsForHost('chat');
+
+    await card.triggerSubmit('submit');
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.submits[0][3], { first: 'host-clean' });
+    assert.equal(h.saves.length, 0);
+    view.unmount();
+  }
+
+  // 4. Submit in flight when cleared: late success or failure cannot lock, toast, or corrupt the reopened record.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'clear-native-inflight-submit';
+    let resolveOldSubmit;
+    h.setSubmitImpl(() => new Promise(resolve => { resolveOldSubmit = resolve; }));
+
+    const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'host-v1' })));
+    const card = view.card();
+    card.writeKey('first', 'old-cleared');
+    const oldSubmit = card.triggerSubmit('submit');
+    await Promise.resolve();
+
+    // Re-pair clears the draft while oldSubmit is still hanging.
+    kit.clearGenUiDraftsForHost('chat');
+
+    // User edits again -> reopens clean record from host-v1 and clears old spinner.
+    card.writeKey('second', 'fresh-after-clear');
+    assert.equal(card.isBusy(), false);
+    assert.equal(card.isLocked(), false);
+    assert.deepEqual(JSON.parse(card.stateJson), { first: 'host-v1', second: 'fresh-after-clear' });
+
+    // Late resolution of pre-clear submit must not lock the reopened card or clear its owed draft.
+    resolveOldSubmit({});
+    await oldSubmit;
+    await settleAsync();
+    assert.equal(card.isLocked(), false);
+    assert.equal(h.toasts.length, 0);
+
+    t.mock.timers.tick(350);
+    await settleAsync();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'host-v1', second: 'fresh-after-clear' }, true]]);
+
+    h.setSubmitImpl(async () => ({}));
+    await card.triggerSubmit('submit');
+    assert.equal(h.submits.length, 2);
+    assert.deepEqual(h.submits[1][3], { first: 'host-v1', second: 'fresh-after-clear' });
+    assert.equal(card.isLocked(), true);
+    view.unmount();
+  }
+});
+
+test('#2414 round2: cleared draft on still-mounted HTML GenUiCard reopens cleanly, syncs WebView, and never sends old draft', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  const ports = [];
+  class MockWebController {
+    createWebMessagePorts() {
+      const sent = [];
+      let handler = null;
+      const host = {
+        sent,
+        closed: false,
+        onMessageEvent(fn) { handler = fn; },
+        postMessageEvent(raw) { sent.push(JSON.parse(raw)); },
+        close() { host.closed = true; },
+        receive(msg) { handler?.(JSON.stringify(msg)); },
+      };
+      ports.push(host);
+      return [host, {}];
+    }
+    postMessage() {}
+    loadUrl() {}
+  }
+
+  const GenUiCard = interactiveCard({ webview: { WebviewController: MockWebController } });
+  const makeHtml = (id, stateJson) => ({
+    id,
+    title: 'HTML Form',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'html',
+    html: '<html><body></body></html>',
+  });
+
+  // 1. After clear, remote update pushes clean state to WebView; subsequent edit, save, and submit work without stale text.
+  {
+    const saves = [];
+    const submits = [];
+    const card = open(GenUiCard, {
+      ...ui,
+      hostId: 'h1',
+      sessionId: 'h1/s1',
+      entry: makeHtml('clear-html-1', JSON.stringify({ note: 'host-v1' })),
+      online: true,
+      onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+      onSubmitAction: async (entryId, action, state) => { submits.push([entryId, action, state]); return true; },
+    });
+    card.attachGenUiPort();
+    const port = ports.at(-1);
+
+    port.receive({ type: 'saveState', state: { note: 'old-web' } });
+    assert.deepEqual(JSON.parse(card.stateJson), { note: 'old-web' });
+
+    kit.clearGenUiDraftsForHost('h1');
+
+    // Remote sync after clear reopens clean record and pushes fresh host state to WebView.
+    card.entry = makeHtml('clear-html-1', JSON.stringify({ note: 'host-v2' }));
+    card.syncFromEntry();
+    assert.deepEqual(JSON.parse(card.stateJson), { note: 'host-v2' });
+    assert.deepEqual(port.sent, [{ type: 'state', state: { note: 'host-v2' } }]);
+
+    // New WebView edit saves cleanly after 300ms, then submit sends only new value.
+    port.receive({ type: 'saveState', state: { note: 'fresh-web' } });
+    t.mock.timers.tick(300);
+    await settleAsync();
+    assert.deepEqual(saves, [['clear-html-1', { note: 'fresh-web' }]]);
+
+    port.receive({ type: 'submit', action: 'approve', state: { note: 'fresh-web-final' } });
+    await settleAsync();
+    assert.deepEqual(submits, [['clear-html-1', 'approve', { note: 'fresh-web-final' }]]);
+    assert.equal(card.isLocked(), true);
+    card.aboutToDisappear();
+  }
+
+  // 2. Direct HTML submit without state right after clear submits host state (never old-web) and syncs WebView.
+  {
+    const saves = [];
+    const submits = [];
+    const card = open(GenUiCard, {
+      ...ui,
+      hostId: 'h1',
+      sessionId: 'h1/s1',
+      entry: makeHtml('clear-html-2', JSON.stringify({ note: 'host-clean' })),
+      online: true,
+      onSaveState: async (entryId, state) => { saves.push([entryId, state]); return true; },
+      onSubmitAction: async (entryId, action, state) => { submits.push([entryId, action, state]); return true; },
+    });
+    card.attachGenUiPort();
+    const port = ports.at(-1);
+
+    port.receive({ type: 'saveState', state: { note: 'old-web' } });
+    kit.clearGenUiDraftsForHost('h1');
+
+    port.receive({ type: 'submit', action: 'approve' });
+    await settleAsync();
+    assert.deepEqual(port.sent, [{ type: 'state', state: { note: 'host-clean' } }]);
+    assert.deepEqual(submits, [['clear-html-2', 'approve', { note: 'host-clean' }]]);
+    assert.equal(saves.length, 0);
+    card.aboutToDisappear();
+  }
+});
+
+test('#2414 round2: online submit timeout backs up once immediately, background/lock flushes owed once, offline never marks saved, and reconnect submit refreshes online state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+  const settleAsync = async () => {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+  };
+
+  // 1. Native edit inside 350ms window -> online submit timeout -> immediate backup; if backup fails, background/lock flushes once (deduped) and offline does not mark saved.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'native-timeout-backup';
+    h.setSubmitImpl(async () => ({ failure: 'Timed out', failureCode: 'timeout' }));
+    h.setNextSaveOk(false);
+
+    const view = h.mountThread(h.blockingForm(id, '{}'));
+    const card = view.card();
+    card.writeKey('first', 'typed-before-timeout');
+    t.mock.timers.tick(100);
+    assert.equal(h.saves.length, 0);
+
+    await card.triggerSubmit('submit');
+    await settleAsync();
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'typed-before-timeout' }, false]]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), true);
+
+    // Offline background/lock must NOT attempt save or clear owedSave.
+    h.setConnected(false);
+    card.appInactive = true;
+    card.onForegroundChanged();
+    card.hostForeground = false;
+    card.onForegroundChanged();
+    await settleAsync();
+    assert.equal(h.saves.length, 1);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), true);
+
+    // Return to foreground, reconnect without firing onOnlineChanged yet, then lock + background while online -> flushes owed once (not twice).
+    card.appInactive = false;
+    card.hostForeground = true;
+    card.onForegroundChanged();
+    h.setConnected(true);
+    h.setNextSaveOk(true);
+    card.appInactive = true;
+    card.onForegroundChanged();
+    await settleAsync();
+    card.hostForeground = false;
+    card.onForegroundChanged();
+    await settleAsync();
+    assert.deepEqual(h.saves, [
+      ['chat/bot', id, { first: 'typed-before-timeout' }, false],
+      ['chat/bot', id, { first: 'typed-before-timeout' }, true],
+    ]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+    view.unmount();
+  }
+
+  // 2. HTML card edited offline -> host reconnects -> immediate direct submit before onOnlineChanged fires -> timeout still backs up immediately because online state is synced around submit.
+  {
+    const h = terminalSubmitHarness(t);
+    const id = 'html-reconnect-immediate-submit';
+    h.setConnected(false);
+    const htmlEntry = {
+      id,
+      title: 'HTML Form',
+      status: 'waiting',
+      interaction: 'blocking',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'html',
+      html: '<html><body></body></html>',
+    };
+    const view = h.mountThread(htmlEntry, { online: false });
+    const card = view.card();
+    card.handleBridgeMessage(JSON.stringify({ type: 'saveState', state: { note: 'offline-edit' } }));
+    t.mock.timers.tick(350);
+    await settleAsync();
+    assert.equal(h.saves.length, 0);
+
+    // Reconnect and immediately submit before onOnlineChanged runs.
+    h.setConnected(true);
+    card.online = true;
+    h.setSubmitImpl(async () => ({ failure: 'Timed out', failureCode: 'timeout' }));
+    card.handleBridgeMessage(JSON.stringify({
+      type: 'submit',
+      action: 'send',
+      state: { note: 'offline-edit-plus' },
+    }));
+    await settleAsync();
+
+    assert.equal(h.submits.length, 1);
+    assert.deepEqual(h.saves, [['chat/bot', id, { note: 'offline-edit-plus' }, true]]);
+    assert.equal(kit.sharedGenUiStateCoordinator.hasOwedSave(kit.genUiDraftKey('chat/bot', id)), false);
+    view.unmount();
+  }
+});
+
+test('#2414 round2: late waiting snapshot after terminal status never unlocks GenUiCard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => kit.clearAllGenUiDrafts());
+
+  const h = terminalSubmitHarness(t);
+  const id = 'terminal-no-regress';
+  const view = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'v1' })));
+  const card = view.card();
+
+  // Host marks card submitted.
+  const submittedEntry = { ...h.blockingForm(id, JSON.stringify({ first: 'final' })), status: 'submitted' };
+  h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: submittedEntry }] };
+  card.entry = submittedEntry;
+  card.syncFromEntry();
+  assert.equal(card.isLocked(), true);
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'final' });
+
+  // Late out-of-order waiting packet arrives: card stays locked and retains final state.
+  const staleWaiting = h.blockingForm(id, JSON.stringify({ first: 'v1' }));
+  h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: staleWaiting }] };
+  card.entry = staleWaiting;
+  card.syncFromEntry();
+  assert.equal(card.isLocked(), true);
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'final' });
+
+  card.writeKey('first', 'attempt-edit');
+  await card.triggerSubmit('submit');
+  assert.deepEqual(JSON.parse(card.stateJson), { first: 'final' });
+  assert.equal(h.submits.length, 0);
+  view.unmount();
 });

@@ -27,17 +27,19 @@ export interface GenUiStateSessionOptions {
 export interface GenUiStateSession {
   currentDraft(): GenUiStateMap;
   setSave(save?: GenUiSaveHandler): void;
-  setOnline(online: boolean): void;
+  setOnline(online: boolean, flushOwed?: boolean): void;
   editField(key: string, value: GenUiStateScalar): GenUiStateMap | null;
   replaceState(nextState: GenUiStateMap, delayMs?: number): GenUiStateMap | null;
   resetState(initialState: GenUiStateMap): GenUiStateMap | null;
   syncRemote(remoteState: GenUiStateMap, status: GenUiStatus): GenUiStateMap | null;
   flushIfScheduled(): Promise<void>;
   flushIfOwed(): Promise<void>;
+  flushPendingOrOwed(): Promise<void>;
   commitState<T>(action: (state: GenUiStateMap) => Promise<T> | T): Promise<T>;
   beginTerminalAction(): void;
   endTerminalAction(succeeded: boolean): void;
   isTerminalSettled(): boolean;
+  isCleared(): boolean;
   attach(): void;
   dispose(flush?: boolean): void;
 }
@@ -89,7 +91,7 @@ interface CardRecord {
   dirtyKeys: Set<string>;
   pendingSave: PendingSave | null;
   owedSave: boolean;
-  timer: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
   queue: Promise<void>;
   inFlightSaves: InFlightSave[];
   unackedSaves: UnackedSave[];
@@ -172,9 +174,9 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
   let nextHandleId: number = 0;
 
   function clearTimer(record: CardRecord): void {
-    if (record.timer >= 0) {
+    if (record.timer !== undefined) {
       clearTimeout(record.timer);
-      record.timer = -1;
+      record.timer = undefined;
     }
   }
 
@@ -284,7 +286,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
   function armTimer(record: CardRecord, delayMs: number, preferred?: SessionHandle): void {
     clearTimer(record);
     record.timer = setTimeout((): void => {
-      record.timer = -1;
+      record.timer = undefined;
       void dispatchFlush(record, false, preferred);
     }, delayMs);
   }
@@ -467,7 +469,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         dirtyKeys: new Set<string>(),
         pendingSave: null,
         owedSave: false,
-        timer: -1,
+        timer: undefined,
         queue: Promise.resolve(),
         inFlightSaves: [],
         unackedSaves: [],
@@ -485,7 +487,12 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     const record: CardRecord = existing;
 
     function syncRemote(remoteState: GenUiStateMap, status: GenUiStatus): GenUiStateMap | null {
-      const prevStatus = record.status;
+      if (record.cleared) return null;
+      // Never allow a late pre-submit or non-terminal packet to reopen or revert a settled card.
+      if (record.terminalSettled && !isTerminalStatus(status)) {
+        return null;
+      }
+
       record.status = status;
       if (isTerminalStatus(status)) {
         record.terminalSettled = true;
@@ -495,11 +502,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.owedSave = false;
         record.dirtyKeys.clear();
         record.unackedSaves.length = 0;
-      } else if (isTerminalStatus(prevStatus)) {
-        record.terminalSettled = false;
       }
-
-      if (record.cleared) return null;
       const nextRemoteState = cloneGenUiState(remoteState);
       const remoteJson = stableStateJson(nextRemoteState);
 
@@ -692,20 +695,26 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function flushIfOwed(): Promise<void> {
-      if (record.timer >= 0 || record.inFlightSaves.length > 0) {
+      if (record.timer !== undefined || record.inFlightSaves.length > 0) {
         return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve();
       }
       return dispatchFlush(record, true, handle);
     }
 
-    function setOnline(nextOnline: boolean): void {
+    function flushPendingOrOwed(): Promise<void> {
+      return dispatchFlush(record, true, handle);
+    }
+
+    function setOnline(nextOnline: boolean, flushOwed: boolean = true): void {
       online = nextOnline;
       if (
+        flushOwed &&
         !record.cleared &&
+        !record.inTerminalAction &&
         nextOnline &&
         attached &&
         record.owedSave &&
-        record.timer < 0 &&
+        record.timer === undefined &&
         record.inFlightSaves.length === 0
       ) {
         void dispatchFlush(record, true, handle);
@@ -798,6 +807,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function beginTerminalAction(): void {
+      if (record.cleared) return;
       record.epoch++;
       clearTimer(record);
       record.pendingSave = null;
@@ -805,6 +815,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function endTerminalAction(succeeded: boolean): void {
+      if (record.cleared) return;
       record.inTerminalAction = false;
       if (succeeded) {
         record.terminalSettled = true;
@@ -817,6 +828,21 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         if (record.attachedCount === 0) {
           cards.delete(record.key);
         }
+        return;
+      }
+      if (record.terminalSettled || isTerminalStatus(record.status)) {
+        if (record.attachedCount === 0) {
+          cards.delete(record.key);
+        }
+        return;
+      }
+      if (record.draftJson !== record.lastRemoteJson && !hasInFlightCoveringLatest(record)) {
+        record.owedSave = true;
+        if (record.timer === undefined && anyOnline(record, handle) && pickHandle(record, handle)?.getSave() !== undefined) {
+          void dispatchFlush(record, true, handle);
+        }
+      } else if (record.attachedCount === 0 && isRecordClean(record)) {
+        cards.delete(record.key);
       }
     }
 
@@ -831,7 +857,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       if (changeListener !== undefined) {
         record.listeners.set(handleId, changeListener);
       }
-      if (online && record.owedSave && record.timer < 0 && record.inFlightSaves.length === 0) {
+      if (online && record.owedSave && record.timer === undefined && record.inFlightSaves.length === 0) {
         void dispatchFlush(record, true, handle);
       }
     }
@@ -871,10 +897,12 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       syncRemote,
       flushIfScheduled,
       flushIfOwed,
+      flushPendingOrOwed,
       commitState,
       beginTerminalAction,
       endTerminalAction,
       isTerminalSettled: (): boolean => record.terminalSettled,
+      isCleared: (): boolean => record.cleared,
       attach,
       dispose,
     };
