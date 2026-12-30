@@ -1268,6 +1268,7 @@
       "asideServerHides": "What stays private on approved devices",
       "asideServerHides1": "Project names, repository URLs, skills, prompts, and version history",
       "asideServerHides2": "Your personal chats, personal skills, and local files",
+      "retryCreate": "No response from the server. Click Create again to continue without creating a duplicate team.",
       "errCreateFailed": "Couldn’t create the team. Check your connection and try again."
     },
     "members": {

@@ -205,7 +205,11 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         confirmedGroups: buildConfirmedGroups(prepared, answers),
       })
       if (!res.ok || !res.data) {
-        setError(formatTeamError(t, res.ok ? 'service' : res.code))
+        setError(
+          !res.ok && res.code === 'network'
+            ? t('teamWorkspace.create.retryCreate')
+            : formatTeamError(t, res.ok ? 'service' : res.code),
+        )
         return
       }
       await syncAllTeams()

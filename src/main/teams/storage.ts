@@ -322,18 +322,17 @@ function safeInstanceRoot(userDataPath: string, instanceStorageKey: string): str
   return instanceDataDir(userDataPath, instanceStorageKey)
 }
 
+function accountDir(root: string, storageKey: string, accountId: string) {
+  return join(safeInstanceRoot(root, storageKey), 'teams', accountStorageKey(accountId))
+}
+
 export function teamDirPath(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
   teamId: string,
 ): string {
-  return join(
-    safeInstanceRoot(userDataPath, instanceStorageKey),
-    'teams',
-    accountStorageKey(accountId),
-    safeTeamIdSegment(teamId),
-  )
+  return join(accountDir(userDataPath, instanceStorageKey, accountId), safeTeamIdSegment(teamId))
 }
 
 /** Where `../team-tasks/storage` keeps the team's tasks. */
@@ -355,11 +354,7 @@ export async function listLocalTeamIds(
   instanceStorageKey: string,
   accountId: string,
 ): Promise<string[]> {
-  const acctDir = join(
-    safeInstanceRoot(userDataPath, instanceStorageKey),
-    'teams',
-    accountStorageKey(accountId),
-  )
+  const acctDir = accountDir(userDataPath, instanceStorageKey, accountId)
   try {
     const entries = await readdir(acctDir, { withFileTypes: true })
     return entries
@@ -408,7 +403,7 @@ async function ensureTeamDirHierarchy(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
-  teamId: string,
+  teamId?: string,
 ): Promise<string> {
   const root = instancesRootDir(userDataPath)
   await ensurePrivateDir(root)
@@ -418,6 +413,7 @@ async function ensureTeamDirHierarchy(
   await ensurePrivateDir(teamsDir)
   const acctDir = join(teamsDir, accountStorageKey(accountId))
   await ensurePrivateDir(acctDir)
+  if (teamId === undefined) return acctDir
   const dir = join(acctDir, safeTeamIdSegment(teamId))
   await ensurePrivateDir(dir)
   return dir
@@ -447,6 +443,36 @@ export async function readTeamFile(
   return 'damaged'
 }
 
+// Keep an unconfirmed creation beside the team folders. Listing local teams must not
+// publish it, even if the app restarts offline. A damaged record is not an empty slot.
+export const creationFile = teamFile(
+  async (
+    root: string,
+    storageKey: string,
+    accountId: string,
+    cipher: IdentityCipher,
+    value?: string | null,
+  ): Promise<string | null> => {
+    const file = join(accountDir(root, storageKey, accountId), 'creating.enc.json')
+    if (value === null) {
+      await rm(file, { force: true })
+      return null
+    }
+    if (value !== undefined) {
+      if (!(await canProtectSecrets(cipher))) throw new KeyringUnavailableError()
+      await ensureTeamDirHierarchy(root, storageKey, accountId)
+      await seal(file, cipher, value)
+      return null
+    }
+    const read = await readJsonFile(file)
+    if (read.kind === 'missing') return null
+    const envelope = read.kind === 'ok' ? (read.value as Record<string, unknown>) : null
+    if (envelope?.version !== 1 || typeof envelope.ciphertext !== 'string')
+      throw new TeamFileUnreadableError('Cannot read team creation')
+    return unseal(cipher, envelope.ciphertext)
+  },
+)
+
 /** Reads encrypted team secrets from disk; fails closed when keyring protection is unavailable. */
 export const readTeamSecrets = teamFile(readTeamSecretsOnDisk)
 
@@ -460,17 +486,18 @@ async function readTeamSecretsOnDisk(
   const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
   const envelope = await readTeamFile(file, (value) => typeof value.ciphertext === 'string')
   if (envelope === 'missing' || envelope === 'damaged') return null
-  if (!(await canProtectSecrets(cipher))) {
-    throw new KeyringUnavailableError()
-  }
-  let plain: string
+  const plain = await unseal(cipher, envelope.ciphertext as string)
+  return { ...emptyTeamSecrets(), ...(JSON.parse(plain) as StoredTeamSecrets) }
+}
+
+async function unseal(cipher: IdentityCipher, ciphertext: string) {
+  if (!(await canProtectSecrets(cipher))) throw new KeyringUnavailableError()
   try {
-    plain = (await cipher.decrypt(Buffer.from(envelope.ciphertext as string, 'base64'))).result
+    return (await cipher.decrypt(Buffer.from(ciphertext, 'base64'))).result
   } catch {
     // A keyring can report support and still refuse this one item.
     throw new KeyringUnavailableError()
   }
-  return { ...emptyTeamSecrets(), ...(JSON.parse(plain) as StoredTeamSecrets) }
 }
 
 /**
@@ -493,8 +520,16 @@ async function writeTeamSecretsOnDisk(
     throw new KeyringUnavailableError()
   }
   await ensureTeamDirHierarchy(userDataPath, instanceStorageKey, accountId, teamId)
-  const encrypted = await cipher.encrypt(JSON.stringify(secrets))
-  const file = secretsPath(userDataPath, instanceStorageKey, accountId, teamId)
+  await seal(
+    secretsPath(userDataPath, instanceStorageKey, accountId, teamId),
+    cipher,
+    JSON.stringify(secrets),
+    unread,
+  )
+}
+
+async function seal(file: string, cipher: IdentityCipher, value: string, unread = false) {
+  const encrypted = await cipher.encrypt(value)
   if (unread) await quarantineFile(file)
   await writeFileAtomic(
     file,

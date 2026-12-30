@@ -1242,6 +1242,7 @@
       "asideServerHides": "只留在已核准设备上的私密内容",
       "asideServerHides1": "项目名称、仓库地址、技能、提示词和历史版本",
       "asideServerHides2": "你的个人会话、个人技能和本机文件",
+      "retryCreate": "没收到服务器的答复，再按一次会接着做，不会多建一个。",
       "errCreateFailed": "团队没有创建成功，请检查网络后再试。"
     },
     "members": {

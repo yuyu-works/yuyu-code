@@ -60,7 +60,6 @@ import {
   buildPureRotationCommit,
   buildTeamAddMemberAndDeviceCommit,
   buildTeamAddOwnDeviceCommit,
-  buildTeamGenesisCommit,
   buildTeamRemoveMemberCommit,
   buildTeamRevokeDeviceCommit,
   buildTeamRoleChangeCommit,
@@ -167,6 +166,7 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
+import { prepareCreation, storedCommit, TeamCreation, type Creation } from './creation'
 import { BackfillWatch } from './backfill-watch'
 import { finishHandoffs, noteKeyFailure, type KeyWork } from './finish-handoffs'
 import { KeyChanges } from './key-changes'
@@ -182,7 +182,6 @@ import {
   listLocalTeamIds,
   readTeamRepoBindings,
   readTeamSecrets,
-  readTeamState,
   teamDirPath,
   TeamFileUnreadableError,
   wipeTeamSecretsAndCache,
@@ -370,6 +369,8 @@ export interface TeamManagerOptions {
 }
 
 interface RecoveryDraft {
+  started?: SyncScope
+  completed?: string
   kind: 3 | 4
   seed: Uint8Array
   code: string
@@ -1032,7 +1033,7 @@ export class TeamManager {
   ): { ok: true; seed: Uint8Array } | { ok: false; code: TeamErrorCode } {
     this.cleanupExpiredDrafts()
     const draft = this.recoveryDrafts.get(draftToken)
-    if (!draft || draft.kind !== expectedKind) {
+    if (!draft || draft.started || draft.kind !== expectedKind) {
       return { ok: false, code: 'invalid_code' }
     }
     if (!verifyRecoveryGroups(draft.code, confirmedGroups)) {
@@ -1578,13 +1579,12 @@ export class TeamManager {
 
   /** Creates a new team with verified 4-group YTRK backup, genesis commit, and epoch-1 envelopes. */
   createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>> {
-    const teamId = generateUuidV4()
+    // Serialize clicks before choosing an ID. Once chosen, sync also takes the team queue.
     const account = this.syncs.find(input.instanceId)
-    return this.act(teamId, () => this.createTeamAs(teamId, input), account)
+    return this.act('create', () => this.createTeamAs(input), account)
   }
 
   private async createTeamAs(
-    teamId: string,
     input: CreateTeamInput,
   ): Promise<TeamActionResult<{ teamId: string }>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
@@ -1594,7 +1594,7 @@ export class TeamManager {
 
     const ctx = await this.options.resolveTransport(input.instanceId)
     const scope = activeScope()
-    if (!ctx || (scope && (!scope.current() || !sameAccount(ctx, scope.account)))) {
+    if (!ctx || !scope?.current() || !sameAccount(ctx, scope.account)) {
       return { ok: false, code: 'unauthorized' }
     }
     if (input.recoveryMode === 'company') {
@@ -1615,107 +1615,122 @@ export class TeamManager {
       }
     }
 
-    const draft = this.consumeRecoveryDraft(input.recoveryDraftToken, 3, input.confirmedGroups)
-    if (!draft.ok) return draft
+    this.cleanupExpiredDrafts()
+    const token = input.recoveryDraftToken
+    const draft = this.recoveryDrafts.get(token)
+    // An expired draft can no longer sign anything. Its random token can still
+    // identify the exact request that was signed while the code was confirmed.
+    if (!draft)
+      return (await this.resumeCreation(ctx, input, true)) ?? { ok: false, code: 'invalid_code' }
+    if (draft.kind !== 3) return { ok: false, code: 'invalid_code' }
+    if (draft.started && !draft.started.current()) return { ok: false, code: 'unauthorized' }
+    if (draft.completed) return { ok: true, data: { teamId: draft.completed } }
+    if (!verifyRecoveryGroups(draft.code, input.confirmedGroups))
+      return { ok: false, code: 'invalid_code' }
 
-    const ownerDevice = generateDevice()
-    const ownerDeviceId = bytesToUuid(deviceID(ownerDevice))
-    const companyRecoveryKeys: Keys | undefined =
-      input.recoveryMode === 'company' && ctx.companyRecoveryKey
-        ? {
-            sign: fromBase64(ctx.companyRecoveryKey.signPk),
-            kem: fromBase64(ctx.companyRecoveryKey.kemPk),
-          }
-        : undefined
-
-    try {
-      const genesis = await buildTeamGenesisCommit({
-        instanceId: ctx.instanceUuid,
-        teamId,
-        mode: ctx.mode === 'hosted' ? 1 : 2,
-        recoveryMode: input.recoveryMode === 'company' ? 2 : 1,
-        ownerAccountId: ctx.accountId,
-        ownerDevice,
-        ownerDeviceKind: 1,
-        teamRecoverySeed: draft.seed,
-        companyRecoveryKeys,
+    // When the server selector changes, check the original account under its own scope.
+    if (draft.started && !sameAccount(ctx, draft.started.account)) {
+      const previous = draft.started
+      const result = await this.syncs.run(previous, async () => {
+        const old = await this.options.resolveTransport(previous.account.instanceId)
+        if (!old || !sameAccount(old, previous.account))
+          return { ok: false, code: 'unauthorized' } as const
+        return this.resumeCreation(old)
       })
+      if (result) return result
+      draft.started = undefined
+    }
+    const result = await this.resumeCreation(ctx, input)
+    if (result) return result
+    if (draft.completed) return { ok: true, data: { teamId: draft.completed } }
+    if (!scope.current() || this.recoveryDrafts.get(token) !== draft)
+      return { ok: false, code: 'unauthorized' }
+    const pending = await prepareCreation(ctx, input, Uint8Array.from(draft.seed))
+    return this.exclusive(pending.request.id, async () => {
+      await new TeamCreation(this.options, ctx).save(pending)
+      draft.started = scope
+      const result = await this.finishCreation(ctx, pending, false)
+      if (!result) throw new Error('Missing creation result')
+      return result
+    })
+  }
 
-      // Read anew first: a receipt that cannot be checked would leave a new team without its keys.
-      await this.renewReceiptKeys(ctx)
-      if (receiptKeysOf(ctx).length === 0) {
-        return { ok: false, code: 'service' }
-      }
+  private async resumeCreation(
+    ctx: TeamTransportContext,
+    input?: CreateTeamInput,
+    exactOnly = false,
+  ) {
+    const pending = await new TeamCreation(this.options, ctx).pending()
+    if (!pending) return null
+    const { request } = pending
+    const same =
+      input &&
+      pending.token === input.recoveryDraftToken &&
+      request.name === input.name.trim() &&
+      request.recovery === input.recoveryMode &&
+      (request.recovery !== 'company' ||
+        pending.fingerprint === ctx.companyRecoveryKey?.fingerprint)
+    if (exactOnly && !same) return null
+    return this.exclusive(request.id, async () => {
+      // A background sync may already have installed this device while we waited.
+      if (this.recoveryDrafts.get(pending.token)?.completed)
+        return { ok: true, data: { teamId: request.id } } as const
+      return this.finishCreation(ctx, pending, !same)
+    })
+  }
 
-      const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
-      if (!currentSync()) return { ok: false, code: 'unauthorized' }
-      const res = await http.createTeam({
-        id: teamId,
-        name,
-        recovery: input.recoveryMode,
-        teamCommit: encodeEnvelopeJson(genesis),
-        teamEnvelopes: envelopeMapToWire(genesis.envelopes),
-      })
-      if (!res.ok) return mapQuotaError(res, 'team_limit')
+  private async finishCreation(
+    ctx: TeamTransportContext,
+    pending: Creation,
+    checkOnly: boolean,
+  ): Promise<TeamActionResult<{ teamId: string }> | null> {
+    const teamId = pending.request.id
+    await this.renewReceiptKeys(ctx)
+    if (receiptKeysOf(ctx).length === 0) return { ok: false, code: 'service' }
+    const creation = new TeamCreation(this.options, ctx)
+    const result = await creation.resolve(pending, checkOnly)
+    if (!result.ok) return result
+    const first = result.data
+    if (!first) return null
+    await this.withReceiptKeys(ctx, () => this.checkTeamChain(ctx, teamId, [first]))
+    if (!this.matchesCreation(pending, first)) {
+      await creation.save(null)
+      return { ok: false, code: 'service' }
+    }
+    const local = await this.readLocal(ctx, teamId)
+    if (local.keysUnread) throw new KeyringUnavailableError()
+    const previous = local.localState.teamChain[0]
+    if (previous && !this.matchesCreation(pending, previous)) return { ok: false, code: 'service' }
+    if (!previous) local.localState.teamChain = [first]
+    await this.installCreation(ctx, pending, local)
+    if (!currentSync()) return { ok: false, code: 'unauthorized' }
+    this.teamInstances.set(teamId, ctx.instanceId)
+    await this.syncTeam(ctx.instanceId, teamId)
+    if (!currentSync()) return { ok: false, code: 'unauthorized' }
+    this.activeTeamId = teamId
+    this.emit()
+    return { ok: true, data: { teamId } }
+  }
 
-      const teamChain: StoredChainCommit[] = [
-        {
-          seq: 0,
-          hashB64: toBase64(digest('commit-hash', genesis.body)),
-          bodyB64: toBase64(genesis.body),
-          signatureB64: toBase64(genesis.signature),
-          receiptB64: res.data.receipt,
-        },
-      ]
-      await this.checkTeamChain(ctx, teamId, teamChain)
+  private matchesCreation(pending: Creation, first: StoredChainCommit) {
+    const { body, signature } = pending.request.teamCommit
+    return sameBase64(first.bodyB64, body) && sameBase64(first.signatureB64, signature)
+  }
 
-      const secrets = emptyTeamSecrets()
-      secrets.device = {
-        deviceId: ownerDeviceId,
-        kind: 1,
-        seedB64: toBase64(ownerDevice.seed),
-        secretB64: toBase64(ownerDevice.secret),
-        signB64: toBase64(ownerDevice.sign),
-        kemB64: toBase64(ownerDevice.kem),
-      }
-      secrets.teamKeys['1'] = toBase64(genesis.epochKey)
-      await writeTeamSecrets(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-        this.options.cipher,
-        secrets,
-      )
-
-      const localState = await readTeamState(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-      )
-      localState.teamChain = teamChain
-      await writeTeamState(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-        localState,
-      )
-
-      if (!currentSync()) return { ok: false, code: 'unauthorized' }
-      this.teamInstances.set(teamId, ctx.instanceId)
-      await this.syncTeam(ctx.instanceId, teamId)
-      if (!currentSync()) return { ok: false, code: 'unauthorized' }
-      this.activeTeamId = teamId
-      this.emit()
-      return { ok: true, data: { teamId } }
-    } catch (err) {
-      return mapProtocolError(err)
-    } finally {
+  private async installCreation(ctx: TeamTransportContext, pending: Creation, local: LocalTeam) {
+    const teamId = pending.request.id
+    if (!local.secrets?.device) {
+      await this.saveSecrets(ctx, teamId, pending.secrets)
+      local.secrets = pending.secrets
+    }
+    await this.saveState(ctx, teamId, local.localState)
+    await new TeamCreation(this.options, ctx).save(null)
+    const draft = this.recoveryDrafts.get(pending.token)
+    if (draft) {
       draft.seed.fill(0)
-      ownerDevice.seed.fill(0)
-      ownerDevice.secret.fill(0)
+      draft.code = ''
+      draft.verifyGroups = []
+      draft.completed = teamId
     }
   }
 
@@ -2074,6 +2089,19 @@ export class TeamManager {
       pulled.ok ? pulled : { chain, conflict: false },
     )
     if (!replay) return asSaved('online')
+    // Only a verified genesis can finish an interrupted creation. Never POST on startup.
+    if (
+      pulled.ok &&
+      chain[0] &&
+      !local.keysUnread &&
+      meta?.role === 'owner' &&
+      (!local.secrets?.device || !localState.cachedTeamName)
+    ) {
+      const pending = await new TeamCreation(this.options, ctx).pending()
+      if (pending?.request.id === teamId && this.matchesCreation(pending, chain[0])) {
+        await this.installCreation(ctx, pending, local)
+      }
+    }
     if (local.secrets?.pendingRecovery) {
       const settled = reconcileRecovery(local.secrets, replay.verified)
       if (!settled) {
@@ -3064,13 +3092,7 @@ export class TeamManager {
           conflict ||= !sameBase64(chain[c.seq]?.hashB64, c.hash)
           continue
         }
-        chain.push({
-          seq: c.seq,
-          hashB64: c.hash,
-          bodyB64: c.body,
-          signatureB64: c.signature,
-          receiptB64: c.receipt,
-        })
+        chain.push(storedCommit(c))
       }
       const { head } = res.data
       // Invite pages may carry only the commits, with no separate head.

@@ -599,6 +599,7 @@ class FakeTeamServer {
         }
         if (!body.id || !body.name) return this.json(400, { error: 'invalid_request' })
         const teamId = String(body.id)
+        if (this.teams.has(teamId)) return this.json(409, { error: 'team_conflict' })
         const name = String(body.name)
         const commitObj = body.teamCommit as { body: string; signature: string }
         const rawBody = fromBase64(commitObj.body)
@@ -2086,6 +2087,258 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!created.ok) throw new Error(`createTeam failed: ${created.code}`)
     return { teamId: created.data.teamId, ytrkCode: code }
   }
+
+  describe('resuming creation', () => {
+    const create = async (manager: TeamManager) => {
+      const { recoveryDraftToken, confirmedGroups } = await newCode(manager)
+      return {
+        instanceId: server.instanceId,
+        name: 'Studio',
+        recoveryMode: 'members-only' as const,
+        recoveryDraftToken,
+        confirmedGroups,
+      }
+    }
+    const posts = () => said.filter((s) => s.startsWith('{') && s.includes('"teamEnvelopes"'))
+    const reserved = () => (JSON.parse(posts()[0]!) as { id: string }).id
+    const slots = (n: number) => {
+      expect(server.teams.size).toBe(n)
+      expect([...server.teams.values()].filter((team) => team.ownerId === ownerId)).toHaveLength(n)
+    }
+    async function approved(manager: TeamManager, teamId = reserved()) {
+      slots(1)
+      const held = await secretsOf(ownerDir, ownerId, teamId)
+      expect(held?.teamKeys['1']).toBeTruthy()
+      expect(manager.snapshot().byTeamId[teamId]?.summary).toMatchObject({
+        myDeviceId: held?.device?.deviceId,
+        myDeviceStatus: 'approved',
+        myRole: 'owner',
+      })
+    }
+
+    it.each([
+      'network',
+      'lost',
+      503,
+      { status: 401, body: '{"error":"invalid_token"}' },
+      { status: 403, body: '{"error":"reauth_required"}' },
+      { status: 503, body: '{"error":"server_error"}' },
+    ] as const)('resends the original request after %j', async (how) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how }
+      expect(await owner.createTeam(input)).toMatchObject({ ok: false })
+      slots(how === 'lost' ? 1 : 0)
+      drop = null
+      expect(await owner.createTeam(input)).toEqual({ ok: true, data: { teamId: reserved() } })
+      expect(posts()).toEqual([posts()[0], posts()[0]])
+      await approved(owner)
+    })
+
+    it('recovers on restart from the verified first commit without another write', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      expect((await owner.createTeam(input)).ok).toBe(false)
+      owner.stop()
+      drop = null
+      const after = makeManager(ownerDir, ownerId)
+      await after.syncAllTeams()
+      await approved(after)
+      expect(posts()).toHaveLength(1)
+    })
+
+    it('recovers after a crash between receiving a receipt and installing the device', async () => {
+      const cipher = fakeCipher()
+      const owner = makeManager(ownerDir, ownerId, { cipher })
+      const input = await create(owner)
+      const encrypt = cipher.encrypt
+      cipher.encrypt = async (value) => {
+        if (server.teams.size) throw new Error('vault closed')
+        return encrypt(value)
+      }
+      expect((await owner.createTeam(input)).ok).toBe(false)
+      slots(1)
+      owner.stop()
+      const after = makeManager(ownerDir, ownerId)
+      await after.syncAllTeams()
+      await approved(after)
+      expect(posts()).toHaveLength(1)
+    })
+
+    it('does not claim a team when the receipt cannot be verified', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      await owner.createTeam(input)
+      drop = null
+      const first = server.teams.get(reserved())!.commits[0]!
+      const receipt = first.receipt
+      first.receipt = toBase64(randomBytes(64))
+      expect((await owner.createTeam(input)).ok).toBe(false)
+      slots(1)
+      expect((await secretsOf(ownerDir, ownerId, reserved()))?.device).toBeFalsy()
+      first.receipt = receipt
+      expect((await owner.createTeam(input)).ok).toBe(true)
+      await approved(owner)
+    })
+
+    it('keeps a completed result available to the same form after a background sync', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      await owner.createTeam(input)
+      drop = null
+      await owner.syncAllTeams()
+      expect(await owner.createTeam(input)).toEqual({ ok: true, data: { teamId: reserved() } })
+      expect(posts()).toHaveLength(1)
+      await approved(owner)
+    })
+
+    it('does not install its device over another genesis at the same ID', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'network' }
+      await owner.createTeam(input)
+      drop = null
+      const id = reserved()
+      const other = await buildTeamGenesisCommit({
+        instanceId: server.instanceId,
+        teamId: id,
+        mode: 2,
+        recoveryMode: 1,
+        ownerAccountId: ownerId,
+        ownerDevice: generateDevice(),
+        ownerDeviceKind: 1,
+        teamRecoverySeed: randomBytes(32),
+      })
+      const response = await server.fetcherFor(ownerId)(server.origin + '/api/v1/teams', {
+        method: 'POST',
+        body: JSON.stringify({
+          id,
+          name: input.name,
+          recovery: input.recoveryMode,
+          teamCommit: { body: toBase64(other.body), signature: toBase64(other.signature) },
+          teamEnvelopes: [...other.envelopes].map(([deviceId, bytes]) => ({
+            deviceId,
+            envelope: toBase64(bytes),
+          })),
+        }),
+      })
+      expect(response.status).toBe(201)
+      expect(await owner.createTeam(input)).toMatchObject({ ok: false, code: 'service' })
+      expect(posts()).toHaveLength(2)
+      slots(1)
+      expect((await secretsOf(ownerDir, ownerId, id))?.device).toBeFalsy()
+    })
+
+    it.each([
+      [409, 'quota_exceeded', 'team_limit'],
+      [429, 'quota_exceeded', 'team_limit'],
+      [403, 'forbidden', 'unauthorized'],
+      [400, 'invalid_request', 'service'],
+    ] as const)(
+      'drops a refused proposal (%i %s) without consuming the confirmed code',
+      async (status, error, code) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const input = await create(owner)
+        drop = { path: /\/teams$/, how: refusedAs(error, status) }
+        expect(await owner.createTeam(input)).toMatchObject({ ok: false, code })
+        slots(0)
+        drop = null
+        const made = await owner.createTeam(input)
+        if (!made.ok) throw Error(made.code)
+        expect(made.data.teamId).not.toBe(reserved())
+        await approved(owner, made.data.teamId)
+      },
+    )
+
+    it('keeps a pending team out of another account on the same computer', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      await owner.createTeam(input)
+      drop = null
+      owner.stop()
+      const next = makeManager(ownerDir, memberId)
+      expect((await next.syncAllTeams()).teams).toEqual([])
+      expect((await next.createTeam(input)).ok).toBe(false)
+      expect(await secretsOf(ownerDir, memberId, reserved())).toBeNull()
+      slots(1)
+      const back = makeManager(ownerDir, ownerId)
+      await back.syncAllTeams()
+      await approved(back)
+    })
+
+    it('does not send a request until its keys can be saved', async () => {
+      const cipher = fakeCipher()
+      const owner = makeManager(ownerDir, ownerId, { cipher })
+      const input = await create(owner)
+      const encrypt = cipher.encrypt
+      cipher.encrypt = async () => {
+        throw new Error('vault closed')
+      }
+      expect((await owner.createTeam(input)).ok).toBe(false)
+      expect(posts()).toHaveLength(0)
+      slots(0)
+      cipher.encrypt = encrypt
+      expect((await owner.createTeam(input)).ok).toBe(true)
+      await approved(owner)
+    })
+
+    it('returns the same result to both clicks', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      const results = await Promise.all([owner.createTeam(input), owner.createTeam(input)])
+      expect(results).toEqual(Array(2).fill({ ok: true, data: { teamId: reserved() } }))
+      expect(posts()).toHaveLength(1)
+      await approved(owner)
+    })
+
+    it('starts over with a new name only after the old team is confirmed absent', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'network' }
+      await owner.createTeam(input)
+      const changed = { ...input, name: 'New name' }
+      drop = { path: /\/chain\//, how: 'network' }
+      expect((await owner.createTeam(changed)).ok).toBe(false)
+      expect(posts()).toHaveLength(1)
+      slots(0)
+      drop = null
+      const result = await owner.createTeam(changed)
+      if (!result.ok) throw Error(result.code)
+      expect(result.data.teamId).not.toBe(reserved())
+      expect(server.teams.get(result.data.teamId)?.name).toBe(changed.name)
+      await approved(owner, result.data.teamId)
+    })
+
+    it('resumes a signed request even after the unused code lifetime has passed', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'network' }
+      await owner.createTeam(input)
+      clock += 16 * 60_000
+      drop = null
+      expect((await owner.createTeam(input)).ok).toBe(true)
+      expect(posts()).toEqual([posts()[0], posts()[0]])
+      await approved(owner)
+    })
+
+    it('checks an uncertain creation before accepting a different name', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      await owner.createTeam(input)
+      drop = null
+      expect(await owner.createTeam({ ...input, name: 'New name' })).toEqual({
+        ok: true,
+        data: { teamId: reserved() },
+      })
+      expect(posts()).toHaveLength(1)
+      await approved(owner)
+    })
+  })
 
   it('resumes the remaining team epochs after the second batch fails and the sender restarts', async () => {
     const owner = makeManager(ownerDir, ownerId)
