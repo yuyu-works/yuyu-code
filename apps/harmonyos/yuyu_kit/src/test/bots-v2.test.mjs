@@ -1065,21 +1065,21 @@ test('resolveBotEmptyPermissionMode follows agent startMode only for unpinned pe
   );
   assert.equal(
     resolveBotEmptyPermissionMode('claude-code', unpinnedBot, pinnedChat, claudeChoices, undefined, 'bypassPermissions', 'default'),
-    'acceptEdits',
+    'default',
   );
 
   // Outside groups and channel DMs do not inherit startMode; outside groups enforce ceiling.
   assert.equal(
     resolveBotEmptyPermissionMode('claude-code', unpinnedBot, outsideGroup, claudeChoices, undefined, 'bypassPermissions', 'default'),
-    'acceptEdits',
+    'default',
   );
   assert.equal(
     resolveBotEmptyPermissionMode('claude-code', unpinnedBot, outsideGroup, claudeChoices, 'bypassPermissions', 'bypassPermissions', 'default'),
-    'acceptEdits',
+    'default',
   );
   assert.equal(
     resolveBotEmptyPermissionMode('claude-code', unpinnedBot, channelDm, claudeChoices, undefined, 'bypassPermissions', 'default'),
-    'auto',
+    'default',
   );
 
   // Switched agent uses that agent's startMode.
@@ -1104,16 +1104,16 @@ test('resolveBotEmptyPermissionMode follows agent startMode only for unpinned pe
     'auto',
   );
   assert.equal(
-    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, 'unknown-mode', 'default'),
-    'auto',
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, 'unknown-mode', 'auto'),
+    'default',
   );
   assert.equal(
-    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, '   ', 'default'),
-    'auto',
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, '   ', 'auto'),
+    'default',
   );
   assert.equal(
-    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, undefined, 'default'),
-    'auto',
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, undefined, 'auto'),
+    'default',
   );
 
   // Kimi preserves host-reported mode until explicitly picked.
@@ -1125,4 +1125,49 @@ test('resolveBotEmptyPermissionMode follows agent startMode only for unpinned pe
     resolveBotEmptyPermissionMode('kimi~work', unpinnedBot, mainChat, kimiChoices, 'auto', undefined, 'default'),
     'auto',
   );
+});
+
+test('resolveBotEmptyPermissionMode matches every row in shared bot-empty-modes.json fixture', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../../../../../src/shared/yuyu/bot-empty-modes.json', import.meta.url), 'utf8'),
+  );
+  assert.ok(fixture.cases.length > 150);
+  for (const row of fixture.cases) {
+    const bot = makeBot({
+      agentId: row.agentId,
+      chatLevel: row.botChatLevel ?? undefined,
+      channels: row.channelMaxLevel
+        ? { 'plugin:tg:bot': { enabled: true, maxLevel: row.channelMaxLevel } }
+        : undefined,
+    });
+    const chat = row.chatKind === 'none'
+      ? undefined
+      : {
+          id: 'c1',
+          kind: row.chatKind,
+          title: '',
+          archived: false,
+          createdAt: 1,
+          updatedAt: 1,
+          level: row.chatLevel ?? undefined,
+          channel: row.chatKind === 'channel'
+            ? {
+                channelKey: 'plugin:tg:bot',
+                chatId: 'chat-1',
+                direct: row.channelDirect === true ? true : undefined,
+              }
+            : undefined,
+        };
+    const choices = row.choices.map((value) => ({ value, name: value }));
+    const actual = resolveBotEmptyPermissionMode(
+      row.agentId,
+      bot,
+      chat,
+      choices,
+      row.explicitMode ?? undefined,
+      row.startMode ?? undefined,
+      row.fallbackValue,
+    );
+    assert.equal(actual, row.expected, row.name);
+  }
 });

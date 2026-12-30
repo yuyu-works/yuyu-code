@@ -9,11 +9,14 @@ import type { HostMessage } from '../yuyu/HostMessage';
 import {
   botPermissionHarness,
   defaultBotPermissionMode,
+  hasRankedPermissionHarness,
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
-  isBotFullAccessMode,
+  isExactBotFullAccessMode,
   isBotPermissionModeAllowed,
   minBotGrantLevel,
+  normalizeBotPermissionModeAlias,
+  widestAllowedRankedPermissionMode,
 } from './BotModelsV2';
 import type {
   BotDeliverable,
@@ -1313,43 +1316,46 @@ export function resolveBotEmptyPermissionMode(
   agentStartMode: string | undefined,
   fallbackValue: string,
 ): string {
-  const hasChoice = (value: string): boolean => {
-    for (let i = 0; i < choices.length; i++) {
-      if (choices[i].value === value) return true;
-    }
-    return false;
-  };
+  const harnessId = botPermissionHarness(agentId);
+  const ranked = hasRankedPermissionHarness(harnessId);
+  const outside = chat !== undefined && isBotChatOutsideGroup(chat);
   const ceiling = botChatCeiling(bot, chat);
+  const choiceSet: Set<string> = new Set();
+  let offersFullAccess = false;
+  for (let i = 0; i < choices.length; i++) {
+    const val = choices[i].value;
+    choiceSet.add(val);
+    if (isExactBotFullAccessMode(val, agentId)) offersFullAccess = true;
+  }
 
   // 1. Explicit composer pick (outside groups remain capped at entry ceiling).
   const trimmedExplicit = (explicitMode ?? '').trim();
-  if (
-    trimmedExplicit.length > 0 &&
-    hasChoice(trimmedExplicit) &&
-    isBotPermissionModeAllowed(agentId, trimmedExplicit, ceiling)
-  ) {
-    return trimmedExplicit;
+  if (trimmedExplicit.length > 0) {
+    const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedExplicit) : trimmedExplicit;
+    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling))) {
+      return normalized;
+    }
   }
 
   // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
   if (shouldBotChatInheritAgentStartMode(bot, chat)) {
     const trimmedStart = (agentStartMode ?? '').trim();
     if (trimmedStart.length > 0) {
-      if (hasChoice(trimmedStart)) {
-        return trimmedStart;
+      const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedStart) : trimmedStart;
+      if (choiceSet.has(normalized)) {
+        return normalized;
       }
-      if (botPermissionHarness(agentId) !== 'kimi' && isBotFullAccessMode(trimmedStart, agentId)) {
-        for (let i = 0; i < choices.length; i++) {
-          if (isBotFullAccessMode(choices[i].value, agentId, choices[i].name)) {
-            return choices[i].value;
-          }
+      if (ranked && isExactBotFullAccessMode(normalized, agentId) && !offersFullAccess) {
+        const clamped = widestAllowedRankedPermissionMode(harnessId, 4, false, choiceSet);
+        if (clamped !== undefined && choiceSet.has(clamped)) {
+          return clamped;
         }
       }
     }
   }
 
   // 3. Kimi keeps the host-reported value until the user explicitly chooses another mode.
-  if (botPermissionHarness(agentId) === 'kimi') {
+  if (harnessId === 'kimi') {
     return fallbackValue;
   }
 

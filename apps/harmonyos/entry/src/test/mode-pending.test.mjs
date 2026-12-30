@@ -2022,10 +2022,10 @@ test('#2391: BotChatPage effectiveModeValue follows startMode, Bot pins, ceiling
   assert.equal(lock.prompts, 1);
   assert.equal(page.pickedMode, '');
 
-  // Outside group ignores startMode and caps at entry ceiling (write -> acceptEdits).
+  // Outside group ignores startMode and caps at entry ceiling (claude-code gated write -> default).
   bot = { ...bot, chatLevel: undefined };
   page.currentChatId = 'grp';
-  assert.equal(page.effectiveModeValue(), 'acceptEdits');
+  assert.equal(page.effectiveModeValue(), 'default');
 });
 
 test('#2391: BotSettingsPage leaves all four chat-level buttons unselected and shows Follow agent default when chatLevel is unset', async () => {
