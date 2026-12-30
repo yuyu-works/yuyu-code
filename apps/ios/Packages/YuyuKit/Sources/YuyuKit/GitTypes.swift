@@ -375,9 +375,23 @@ extension GitStatus {
   /// A path the repository names, relative to the project instead; nil when it is outside it.
   public func projectRelative(_ path: String) -> String? {
     guard let root = repo?.root else { return nil }
-    if root == projectPath { return path }
-    let full = root + "/" + path
-    let prefix = projectPath + "/"
+    return Self.projectRelative(
+      path,
+      root: Self.normalizeFolderPath(root),
+      project: Self.normalizeFolderPath(projectPath)
+    )
+  }
+
+  static func normalizeFolderPath(_ raw: String) -> String {
+    var path = raw.replacingOccurrences(of: "\\", with: "/")
+    while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
+    return path
+  }
+
+  static func projectRelative(_ path: String, root: String, project: String) -> String? {
+    if root == project { return path }
+    let full = root == "/" ? "/" + path : root + "/" + path
+    let prefix = project == "/" ? "/" : project + "/"
     return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : nil
   }
 }
@@ -412,30 +426,25 @@ public struct FilePreviewDiffTarget: Equatable, Sendable {
     changes: [ChangedFile]
   ) -> FilePreviewDiffTarget {
     let normalized = String(projectRelativePath.drop(while: { $0 == "/" }))
-    let cleanRoot = repoRoot.map(Self.normalizeFolderPath)
-    let cleanProject = projectPath.map(Self.normalizeFolderPath)
+    let cleanRoot = repoRoot.map(GitStatus.normalizeFolderPath)
+    let cleanProject = projectPath.map(GitStatus.normalizeFolderPath)
     let match = changes.first { file in
       if let cleanRoot, let cleanProject {
-        return projectRelative(file.path, root: cleanRoot, project: cleanProject) == normalized
+        return GitStatus.projectRelative(file.path, root: cleanRoot, project: cleanProject) == normalized
       }
       return file.path == normalized
     }
     if let match {
       return FilePreviewDiffTarget(path: match.path, oldPath: match.oldPath)
     }
-    if let cleanRoot, let cleanProject, cleanRoot != cleanProject,
-      cleanProject.hasPrefix(cleanRoot + "/")
-    {
-      let sub = String(cleanProject.dropFirst(cleanRoot.count + 1))
-      return FilePreviewDiffTarget(path: "\(sub)/\(normalized)", oldPath: nil)
+    if let cleanRoot, let cleanProject, cleanRoot != cleanProject {
+      let prefix = cleanRoot == "/" ? "/" : cleanRoot + "/"
+      if cleanProject.hasPrefix(prefix) {
+        let sub = String(cleanProject.dropFirst(prefix.count))
+        return FilePreviewDiffTarget(path: "\(sub)/\(normalized)", oldPath: nil)
+      }
     }
     return FilePreviewDiffTarget(path: normalized, oldPath: nil)
-  }
-
-  private static func normalizeFolderPath(_ raw: String) -> String {
-    var path = raw.replacingOccurrences(of: "\\", with: "/")
-    while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
-    return path
   }
 
   /// Returns `true` when an initial `git.fileDiff(path, oldPath: nil)` response lacks a previous
@@ -485,13 +494,6 @@ public struct FilePreviewDiffTarget: Equatable, Sendable {
     let retried = await fetchDiff(resolvedTarget)
     guard !Task.isCancelled else { return nil }
     return retried ?? initial
-  }
-
-  private static func projectRelative(_ path: String, root: String, project: String) -> String? {
-    if root == project { return path }
-    let full = root + "/" + path
-    let prefix = project + "/"
-    return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : nil
   }
 }
 

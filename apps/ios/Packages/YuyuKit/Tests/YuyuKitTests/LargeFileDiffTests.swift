@@ -717,6 +717,68 @@ struct LargeFileDiffTests {
     #expect(sink.changes == "changes:v3")
   }
 
+  @Test func windowsSubdirectoryProjectNormalizesSeparatorsAndResolvesOldPath() async throws {
+    let winSubStatus = try Self.makeGitStatus(
+      projectPath: "C:\\repo\\apps\\mobile\\",
+      repoRoot: "C:\\repo\\"
+    )
+    #expect(winSubStatus.projectRelative("apps/mobile/renamed.txt") == "renamed.txt")
+    #expect(winSubStatus.projectRelative("notes.txt") == nil)
+
+    let winSameRootStatus = try Self.makeGitStatus(
+      projectPath: "C:\\repo\\",
+      repoRoot: "C:/repo"
+    )
+    #expect(winSameRootStatus.projectRelative("docs/file.txt") == "docs/file.txt")
+
+    let winChanges = [
+      ChangedFile(path: "notes.txt", oldPath: "root-old.txt", status: .renamed, insertions: 1, deletions: 1),
+      ChangedFile(
+        path: "apps/mobile/renamed.txt", oldPath: "apps/legacy/origin.txt", status: .renamed,
+        insertions: 2, deletions: 1),
+    ]
+    #expect(
+      FilePreviewDiffTarget.resolve(
+        projectRelativePath: "renamed.txt",
+        status: winSubStatus,
+        changes: winChanges
+      ) == FilePreviewDiffTarget(path: "apps/mobile/renamed.txt", oldPath: "apps/legacy/origin.txt")
+    )
+    #expect(
+      FilePreviewDiffTarget.resolve(
+        projectRelativePath: "notes.txt",
+        status: winSubStatus,
+        changes: winChanges
+      ) == FilePreviewDiffTarget(path: "apps/mobile/notes.txt", oldPath: nil)
+    )
+
+    let boundedPatch = [
+      "diff --git a/apps/legacy/origin.txt b/apps/mobile/renamed.txt",
+      "@@ -1,1 +1,1 @@",
+      "-old",
+      "+new",
+    ].joined(separator: "\n")
+    var diffCalls: [FilePreviewDiffTarget] = []
+    let result = await FilePreviewDiffTarget.loadDiff(
+      projectRelativePath: "renamed.txt",
+      fetchDiff: { target in
+        diffCalls.append(target)
+        if target == FilePreviewDiffTarget(path: "apps/mobile/renamed.txt", oldPath: "apps/legacy/origin.txt") {
+          return FileDiff(path: target.path, oldText: nil, newText: nil, tooLarge: true, patch: boundedPatch)
+        }
+        return FileDiff(path: target.path, oldText: nil, newText: nil)
+      },
+      fetchStatus: { winSubStatus },
+      fetchChanges: { winChanges }
+    )
+    #expect(
+      diffCalls == [
+        FilePreviewDiffTarget(path: "renamed.txt", oldPath: nil),
+        FilePreviewDiffTarget(path: "apps/mobile/renamed.txt", oldPath: "apps/legacy/origin.txt"),
+      ])
+    #expect(result?.patch == boundedPatch)
+  }
+
   private static func makeGitStatus(projectPath: String, repoRoot: String?) throws -> GitStatus {
     var dict: JSONObject = [
       "projectPath": .string(projectPath),

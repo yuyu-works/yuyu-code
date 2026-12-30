@@ -614,4 +614,68 @@ class FilePreviewSupportTest {
         assertTrue(hasGitDiff)
         assertEquals(CodeChanges(changed = setOf(3)), codeChanges)
     }
+
+    @Test
+    fun `windows subdirectory project normalizes separators and resolves rename oldPath`() = runTest {
+        val winSubStatus = GitStatus(
+            projectPath = "C:\\repo\\apps\\mobile\\",
+            repo = GitStatus.Repository(root = "C:\\repo\\", gitDir = "C:\\repo\\.git"),
+            head = GitStatus.Head(branch = "main", oid = "abc"),
+        )
+        assertEquals("renamed.txt", winSubStatus.projectRelative("apps/mobile/renamed.txt"))
+        assertEquals(null, winSubStatus.projectRelative("notes.txt"))
+
+        val winSameRootStatus = GitStatus(
+            projectPath = "C:\\repo\\",
+            repo = GitStatus.Repository(root = "C:/repo", gitDir = "C:/repo/.git"),
+            head = GitStatus.Head(branch = "main", oid = "abc"),
+        )
+        assertEquals("docs/file.txt", winSameRootStatus.projectRelative("docs/file.txt"))
+
+        val winChanges = listOf(
+            ChangedFile(path = "notes.txt", oldPath = "root-old.txt", status = ChangeStatus.RENAMED),
+            ChangedFile(
+                path = "apps/mobile/renamed.txt",
+                oldPath = "apps/legacy/origin.txt",
+                status = ChangeStatus.RENAMED,
+            ),
+        )
+        assertEquals(
+            FilePreviewDiffTarget(path = "apps/mobile/renamed.txt", oldPath = "apps/legacy/origin.txt"),
+            resolveFilePreviewDiffTarget("renamed.txt", winSubStatus, winChanges),
+        )
+        assertEquals(
+            FilePreviewDiffTarget(path = "apps/mobile/notes.txt", oldPath = null),
+            resolveFilePreviewDiffTarget("notes.txt", winSubStatus, winChanges),
+        )
+
+        val diffCalls = mutableListOf<Pair<String, String?>>()
+        val boundedPatch = listOf(
+            "diff --git a/apps/legacy/origin.txt b/apps/mobile/renamed.txt",
+            "@@ -1,1 +1,1 @@",
+            "-old",
+            "+new",
+        ).joinToString("\n")
+        val resolved = loadFilePreviewDiff(
+            projectRelativePath = "renamed.txt",
+            fetchFileDiff = { path, oldPath ->
+                diffCalls += path to oldPath
+                if (path == "apps/mobile/renamed.txt" && oldPath == "apps/legacy/origin.txt") {
+                    FileDiff(path = path, tooLarge = true, patch = boundedPatch)
+                } else {
+                    FileDiff(path = path, oldText = null, newText = null)
+                }
+            },
+            fetchGitStatus = { winSubStatus },
+            fetchGitChanges = { winChanges },
+        )
+        assertEquals(
+            listOf(
+                "renamed.txt" to null,
+                "apps/mobile/renamed.txt" to "apps/legacy/origin.txt",
+            ),
+            diffCalls,
+        )
+        assertEquals(boundedPatch, resolved?.patch)
+    }
 }
