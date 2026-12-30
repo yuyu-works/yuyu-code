@@ -99,6 +99,7 @@ export * from './model/TargetSight';
 export * from './model/BotModels';
 export * from './model/BotAvatarImage';
 export * from './model/BotModelsV2';
+export * from './model/BotChatPages';
 export * from './model/BotChatsOrder';
 export * from './model/BotNoticeDisplay';
 export * from './model/MarkdownPlainText';

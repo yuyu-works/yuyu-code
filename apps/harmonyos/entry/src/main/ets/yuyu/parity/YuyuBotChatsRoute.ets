@@ -1,4 +1,4 @@
-import type { ArchivedBotFilter, BotHomeHostSnapshot, BotSessionRef, SessionSummary } from '@yuyu/kit';
+import type { ArchivedBotFilter, BotChatsLoadOutcome, BotHomeHostSnapshot, BotSessionRef, SessionSummary } from '@yuyu/kit';
 import { ArchiveWithChildrenSheet, userSubSessionsOf } from '../../components/HomeTreeRows';
 import type { ArchiveChildrenAsk } from '../../components/HomeTreeRows';
 import { stringsFor } from '../../theme/Strings';
@@ -10,12 +10,13 @@ import { ChatSelection, YuyuChatRename } from './YuyuChatActions';
 import type { ChatRename } from './YuyuChatActions';
 import type { ChatAction } from './YuyuBotChatsModel';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
-import { activeProjectOwnerByPath, allBotChats, matchesArchivedBot, projectGroupPath } from '@yuyu/kit';
+import { activeProjectOwnerByPath, allBotChats, chatCursor, matchesArchivedBot, projectGroupPath } from '@yuyu/kit';
+import { accountScopeKey } from '../../state/AccountState';
 import type { AppStore } from '../../state/AppStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import type { ThemePalette } from '../../theme/Palette';
 import type { AppLanguage } from '../../theme/Strings';
-import type { BotChatsInput } from './YuyuBotChatsModel';
+import type { BotChatsInput, BotChatsLoadPhase } from './YuyuBotChatsModel';
 import { YuyuBotChatsPage } from './YuyuBotChatsPage';
 import type { HomeInput, HomeTab } from './YuyuHomeModel';
 import { emptyHome, HomeSource, listSource, openListMember, retryHome } from './YuyuHomeSource';
@@ -31,7 +32,7 @@ export struct YuyuBotChatsRoute {
   @Prop @Watch('reset') botId: string = '';
   @Prop @Watch('reset') workHostId: string = '';
   @Prop @Watch('reset') workPath: string = '';
-  @Prop initialTab: HomeTab = 'chats';
+  @Prop @Watch('reset') initialTab: HomeTab = 'chats';
   @Prop palette: ThemePalette;
   @Prop @Watch('sync') language: AppLanguage = 'en';
   @Prop isDark: boolean = false;
@@ -49,14 +50,20 @@ export struct YuyuBotChatsRoute {
   @State private menuRow: ListRow | null = null;
   @State private menuOpen: boolean = false;
   @State private rename: ChatRename | null = null;
+  @State private activeTab: HomeTab = 'chats';
+  @State private morePhase: BotChatsLoadPhase = 'idle';
   private closed: boolean = false;
   private source: HomeSource = new HomeSource();
   private last?: HomeInput;
   private archived?: Object;
+  private connGen: number = -1;
+  private loadToken: number = 0;
+  private lastAutoKey: string = '';
   @State private input: BotChatsInput = { hostId: '', hostName: '', botId: '', phase: 'reading', home: emptyHome() };
 
   aboutToDisappear(): void {
     this.closed = true;
+    this.stopLoading();
     this.dismiss();
   }
 
@@ -67,22 +74,98 @@ export struct YuyuBotChatsRoute {
     this.rename = null;
   }
 
+  private stopLoading(): void {
+    this.loadToken++;
+    this.morePhase = 'idle';
+  }
+
   aboutToAppear(): void {
     this.closed = false;
+    this.activeTab = this.workPath ? 'sent' : this.initialTab;
+    this.lastAutoKey = '';
+    this.morePhase = 'idle';
     this.sync();
   }
 
   private reset(): void {
     this.dismiss();
+    this.stopLoading();
+    this.activeTab = this.workPath ? 'sent' : this.initialTab;
+    this.lastAutoKey = '';
     this.last = undefined;
+    this.connGen = -1;
     this.sync();
+  }
+
+  private autoLoadKey(): string {
+    if (this.closed || this.workPath.length > 0 || this.activeTab === 'sent') return '';
+    if (this.input.phase !== 'ready' || !this.store.isHostConnected(this.hostId)) return '';
+    const bot = this.store.botById(this.hostId, this.botId);
+    if (bot === undefined) return '';
+    if (chatCursor(bot, this.activeTab === 'archived') === null) return '';
+    return JSON.stringify([
+      this.hostId,
+      this.botId,
+      bot.createdAt,
+      this.activeTab,
+      this.store.hostConnectionGeneration(this.hostId),
+      accountScopeKey(),
+    ]);
+  }
+
+  private maybeLoadMore(manual: boolean): void {
+    const key = this.autoLoadKey();
+    if (key.length === 0) {
+      if (this.morePhase !== 'idle' || this.lastAutoKey.length > 0) {
+        this.stopLoading();
+        this.lastAutoKey = '';
+      }
+      return;
+    }
+    if (!manual && key === this.lastAutoKey) return;
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const archived = this.activeTab === 'archived';
+    const bot = this.store.botById(hostId, botId);
+    if (bot === undefined) {
+      this.stopLoading();
+      this.lastAutoKey = '';
+      return;
+    }
+    this.lastAutoKey = key;
+    const token = ++this.loadToken;
+    this.morePhase = 'loading';
+    const createdAt = bot.createdAt;
+    const account = accountScopeKey();
+    const isActive = (): boolean =>
+      !this.closed &&
+      this.loadToken === token &&
+      this.hostId === hostId &&
+      this.botId === botId &&
+      this.workPath.length === 0 &&
+      this.activeTab === (archived ? 'archived' : 'chats') &&
+      accountScopeKey() === account;
+    void this.store.loadBotChats(hostId, botId, archived, createdAt, isActive).then((outcome: BotChatsLoadOutcome): void => {
+      if (this.loadToken !== token || this.closed) return;
+      this.morePhase = outcome === 'failed' ? 'failed' : 'idle';
+    });
+  }
+
+  private onTabChanged(tab: HomeTab): void {
+    if (this.activeTab === tab) return;
+    this.activeTab = tab;
+    this.stopLoading();
+    this.lastAutoKey = '';
+    this.maybeLoadMore(false);
   }
 
   private sync(): void {
     const home = this.source.read(this.store, '', this.language);
-    if (home === this.last && this.archived === this.store.archivedSessions) return;
+    const connGen = this.store.hostConnectionGeneration(this.hostId);
+    if (home === this.last && this.archived === this.store.archivedSessions && connGen === this.connGen) return;
     this.archived = this.store.archivedSessions;
     this.last = home;
+    this.connGen = connGen;
     const source = listSource(home, this.hostId);
     const worker = this.workHostId || this.hostId;
     const work = listSource(home, worker);
@@ -112,6 +195,7 @@ export struct YuyuBotChatsRoute {
       workMissing: work.missing, sentPhase: this.workPath ? work.phase : source.phase,
       workArchivedCount,
     };
+    this.maybeLoadMore(false);
   }
 
   private openChat(id: string, bot: string, chat: string): void {
@@ -189,9 +273,11 @@ export struct YuyuBotChatsRoute {
   build() {
     Stack() {
       YuyuBotChatsPage({
-        input: this.input, initialTab: this.initialTab, palette: this.palette, language: this.language,
+        input: this.input, initialTab: this.initialTab, morePhase: this.morePhase, palette: this.palette, language: this.language,
         isDark: this.isDark, textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
         topInset: this.topInset, bottomInset: this.bottomInset, onBack: this.onLeave,
+        onTabChange: (tab: HomeTab): void => this.onTabChanged(tab),
+        onLoadMore: (): void => this.maybeLoadMore(true),
         onOpenChat: (id: string, bot: string, chat: string) => this.openChat(id, bot, chat),
         onOpenSession: (id: string, session: string) => {
           const live = this.store.findSession(session);

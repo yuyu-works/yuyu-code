@@ -1,4 +1,4 @@
-import { allBotChats, botChannelTitle, defaultBotAvatar, defaultBotChat, isSessionAtWork, sessionNeedsAnswer } from '@yuyu/kit';
+import { allBotChats, archivedChatCount, botChannelTitle, defaultBotAvatar, defaultBotChat, isSessionAtWork, sessionNeedsAnswer } from '@yuyu/kit';
 import type { BotChannelView, BotChat, BotStatus, BotView } from '@yuyu/kit';
 import { BackStep } from '../../components/BackStep';
 import { BotAvatarView } from '../../components/BotAvatarView';
@@ -94,11 +94,10 @@ export struct YuyuBotChatHeader {
     const main: PopEntry[] = [];
     const busy: PopEntry[] = [];
     const rest: PopEntry[] = [];
-    let archived = 0;
+    const archived = archivedChatCount(bot);
     const recent = allBotChats(bot).sort((a: BotChat, b: BotChat): number => b.updatedAt - a.updatedAt);
     for (const chat of recent) {
       if (chat.archived) {
-        archived++;
         continue;
       }
       const session = chat.sessionId ? this.store.findSession(hostId + '/' + chat.sessionId) : undefined;

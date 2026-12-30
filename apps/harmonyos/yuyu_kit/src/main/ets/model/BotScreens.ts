@@ -135,6 +135,7 @@ export class BotScreens {
     this.connected = true;
     this.syncedState = 'sent';
     this.syncedTarget = null;
+    this.showTail = null;
     this.syncIfNeeded();
   }
 
@@ -168,6 +169,7 @@ export class BotScreens {
     this.generation += 1;
     const currentGen = this.generation;
     const previous = this.showTail;
+    let tail: Promise<void> | null = null;
     const run = async (): Promise<void> => {
       if (previous !== null) {
         await previous;
@@ -180,8 +182,13 @@ export class BotScreens {
           this.syncedState = 'unknown';
           this.syncedTarget = null;
         }
+      } finally {
+        if (this.showTail === tail) {
+          this.showTail = null;
+        }
       }
     };
-    this.showTail = run();
+    tail = run();
+    this.showTail = tail;
   }
 }

@@ -9,6 +9,7 @@
 
 import {
   allBotChats,
+  archivedChatCount,
   botChannelTitle,
   botMemoryScope,
   botRequestAwaitsDeliveryAction,
@@ -1362,7 +1363,7 @@ export struct BotChatSwitcherSheet {
   }
 
   private archivedCount(): number {
-    return allBotChats(this.bot).filter((c: BotChat): boolean => c.archived).length;
+    return archivedChatCount(this.bot);
   }
 
   private currentChat(): BotChat | undefined {

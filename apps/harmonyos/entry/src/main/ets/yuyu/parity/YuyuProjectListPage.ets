@@ -31,10 +31,30 @@ import { YuyuWaitCount } from './YuyuWaitCount';
 
 class GroupRows implements IDataSource {
   private items: ListRow[] = [];
+  private keys: string[] = [];
   private listeners: Set<DataChangeListener> = new Set();
 
   replace(rows: ListRow[]): void {
+    const nextKeys: string[] = [];
+    for (let i = 0; i < rows.length; i++) nextKeys.push(JSON.stringify(rows[i]));
+    const prevLen = this.items.length;
+    let samePrefix = rows.length >= prevLen;
+    if (samePrefix) {
+      for (let i = 0; i < prevLen; i++) {
+        if (this.keys[i] !== nextKeys[i]) {
+          samePrefix = false;
+          break;
+        }
+      }
+    }
     this.items = rows;
+    this.keys = nextKeys;
+    if (samePrefix) {
+      for (let i = prevLen; i < rows.length; i++) {
+        this.listeners.forEach((listener: DataChangeListener): void => listener.onDataAdd(i));
+      }
+      return;
+    }
     this.reload();
   }
 
@@ -142,9 +162,14 @@ export struct YuyuSessionList {
   @Prop selected: string[] = [];
   @BuilderParam leading?: () => void;
   @Prop archivedCount: number = 0;
+  @Prop moreLabel: string = '';
+  @Prop moreStatus: string = '';
+  @Prop moreAction: string = '';
+  @Prop moreActionEnabled: boolean = false;
   /** How long ago the computer went out of reach, while it is. */
   @Prop away: string | undefined = undefined;
   onOpenArchived: () => void = () => {};
+  onMoreAction: () => void = () => {};
   onOpenRecord: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onQuery: (value: string) => void = () => {};
@@ -157,6 +182,7 @@ export struct YuyuSessionList {
   swipeGuard?: (row: ListRow) => () => boolean;
   onAction: (row: ListRow, action: ListAction) => void = () => {};
   @State private sections: ListSection[] = [];
+  @State private sectionCounts: Record<string, number> = {};
   @State private expanded: string[] = [];
   @State private openCards: string[] = [];
   private scroller: ListScroller = new ListScroller();
@@ -198,14 +224,17 @@ export struct YuyuSessionList {
   private update(): void {
     this.lastView = this.view;
     const next = new Map<string, GroupRows>();
+    const counts: Record<string, number> = {};
     this.sections = this.view.groups.map((group: ListGroup): ListSection => {
       const rows = this.sources.get(group.key) ?? new GroupRows();
       rows.replace(group.rows);
       next.set(group.key, rows);
+      counts[group.key] = group.count;
       return { id: group.key, title: this.heading(group), waiting: group.kind === 'waiting',
         foldable: group.foldable, count: group.count, rows };
     });
     this.sources = next;
+    this.sectionCounts = counts;
     if (!this.settled && !this.query.trim() && this.view.state !== 'reading' &&
       this.view.state !== 'failed' && this.view.groups.length > 0) {
       const picked = defaultExpandedGroup(this.view.groups);
@@ -264,7 +293,7 @@ export struct YuyuSessionList {
         Text(section.title).fontSize(scaledFont(this.folded(section) ? 16 : 15, this.textSizeIndex))
           .fontWeight(this.folded(section) ? FontWeight.Medium : 600).flexShrink(1)
           .fontColor(section.waiting ? this.palette.att : this.folded(section) ? this.palette.ink : this.palette.ink2);
-        Text(String(section.count)).fontSize(scaledFont(15, this.textSizeIndex))
+        Text(String(this.sectionCounts[section.id] ?? section.count)).fontSize(scaledFont(15, this.textSizeIndex))
           .fontWeight(FontWeight.Regular).fontColor(this.palette.ink3);
         Blank();
         if (section.foldable && !this.query.trim()) {
@@ -315,6 +344,28 @@ export struct YuyuSessionList {
     }.width('100%').padding(16).borderRadius(18).backgroundColor(this.palette.card)
       .margin({ top: this.view.record?.length ? 8 : 12 }).accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => this.onOpenArchived());
+  }
+
+  @Builder
+  private MoreFooter() {
+    Row({ space: 10 }) {
+      Text(this.moreLabel).fontSize(scaledFont(13.5, this.textSizeIndex)).fontColor(this.palette.ink3)
+        .layoutWeight(1);
+      if (this.moreStatus.length > 0) {
+        Text(this.moreStatus).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3);
+      } else if (this.moreAction.length > 0) {
+        Text(this.moreAction).fontSize(scaledFont(14, this.textSizeIndex))
+          .fontColor(this.moreActionEnabled ? this.palette.control : this.palette.ink3)
+          .opacity(this.moreActionEnabled ? 1 : 0.45)
+          .padding({ left: 6, right: 2 }).constraintSize({ minHeight: 44 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .enabled(this.moreActionEnabled)
+          .onClick((): void => {
+            if (this.moreActionEnabled) this.onMoreAction();
+          });
+      }
+    }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 8 }).borderRadius(18)
+      .backgroundColor(this.palette.card).margin({ top: 8 }).alignItems(VerticalAlign.Center);
   }
 
   @Builder
@@ -536,7 +587,7 @@ export struct YuyuSessionList {
           }
         }
       }, (section: ListSection, index: number): string =>
-        JSON.stringify([this.identity, index, section.id, section.title, section.count]))
+        JSON.stringify([this.identity, index, section.id, section.title]))
       if (this.view.record?.length && !this.query.trim()) {
         ListItem() {
           this.Record();
@@ -555,6 +606,11 @@ export struct YuyuSessionList {
       if (this.archivedCount && !this.query.trim()) {
         ListItem() {
           this.Archived();
+        }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
+      }
+      if (this.moreLabel.length > 0) {
+        ListItem() {
+          this.MoreFooter();
         }.padding({ left: 12, right: 12 }).backgroundColor(this.palette.desk);
       }
     }.sticky(StickyStyle.Header).cachedCount(4).scrollBar(BarState.Auto)
