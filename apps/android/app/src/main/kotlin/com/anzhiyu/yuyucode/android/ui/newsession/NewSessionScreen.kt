@@ -298,6 +298,7 @@ private class NewSessionFormState(
     var branchList by mutableStateOf<BranchList?>(null)
     var gitStatus by mutableStateOf<GitStatus?>(null)
     var loadingBranches by mutableStateOf(false)
+    var gitTarget: NewSessionGitTarget? = null
 
     var composeKind by mutableStateOf(ComposeKind.Session)
     var workflowList by mutableStateOf<List<WorkflowEntry>>(emptyList())
@@ -349,11 +350,15 @@ private class NewSessionFormState(
 
     fun selectProject(path: String?) {
         if (submitting) return
+        val changed = path != effectiveProjectPath
         selectedProjectPath = path
         noProject = path == null
         projectNeedsChoice = false
         projectSwitchNote = null
-        if (path == null) worktree = WorktreeChoice()
+        if (changed) {
+            gitTarget = null
+            resetGitState()
+        }
     }
 
     fun selectAgent(status: AgentStatus) {
@@ -428,6 +433,7 @@ private class NewSessionFormState(
         activeRole = null
         roleHints = null
         stepPins.clear()
+        gitTarget = null
         resetGitState()
         uploadedAttachments.discardAll()
         errorText = null
@@ -894,28 +900,20 @@ fun NewSessionScreen(
     // Git metadata & workflows & star state
     LaunchedEffect(selectedHost?.id, effectiveProjectPath, isOnline) {
         val h = selectedHost ?: return@LaunchedEffect
-        val path = effectiveProjectPath
-        if (path == null || !isOnline) {
-            form.resetGitState()
-            return@LaunchedEffect
-        }
-        form.loadingBranches = true
-        runCatching { h.client.worktreeSettings(path) }.onSuccess { form.worktreeSettings = it }
-        runCatching { h.client.gitStatus(path) }.onSuccess { status ->
-            form.gitStatus = status
-            if (form.worktree.base == null) {
-                val base = status.head.branch ?: status.defaultBranch
-                if (base != null) form.worktree = form.worktree.copy(base = base)
-            }
-        }
-        runCatching { h.client.gitBranches(path) }.onSuccess { list ->
-            form.branchList = list
-            if (form.worktree.base == null) {
-                val cur = list.branches.firstOrNull { it.current }?.name ?: list.branches.firstOrNull()?.name
-                if (cur != null) form.worktree = form.worktree.copy(base = cur)
-            }
-        }
-        form.loadingBranches = false
+        syncNewSessionGitMetadata(
+            host = h,
+            projectPath = effectiveProjectPath,
+            isOnline = isOnline,
+            previousTarget = form.gitTarget,
+            onTargetChanged = { form.gitTarget = it },
+            resetGitState = { form.resetGitState() },
+            onLoadingChanged = { form.loadingBranches = it },
+            onWorktreeSettings = { form.worktreeSettings = it },
+            onGitStatus = { form.gitStatus = it },
+            onBranchList = { form.branchList = it },
+            currentWorktree = { form.worktree },
+            onWorktree = { form.worktree = it },
+        )
     }
 
     LaunchedEffect(form.composeKind, selectedHost?.id, isOnline) {
@@ -1382,6 +1380,80 @@ private fun submitNewSession(
                     ?: YuyuStrings.t("Could not create session")
             }
         }
+    }
+}
+
+internal data class NewSessionGitTarget(
+    val hostId: String,
+    val projectPath: String,
+)
+
+/**
+ * Syncs worktree selection and fetched git metadata with `(host.id, projectPath, isOnline)`.
+ *
+ * Keeps the user's worktree toggle, base branch, and custom branch name untouched while offline
+ * on the same host and project so a reconnect retry sends the exact same worktree and `requestId`.
+ * Clears git state only when there is no project or when the host or project changes, and on
+ * reconnect only updates `worktree.base` when it was not manually picked.
+ */
+internal suspend fun syncNewSessionGitMetadata(
+    host: HostModel,
+    projectPath: String?,
+    isOnline: Boolean,
+    previousTarget: NewSessionGitTarget?,
+    onTargetChanged: (NewSessionGitTarget?) -> Unit,
+    resetGitState: () -> Unit,
+    onLoadingChanged: (Boolean) -> Unit,
+    onWorktreeSettings: (ProjectWorktreeSettings) -> Unit,
+    onGitStatus: (GitStatus) -> Unit,
+    onBranchList: (BranchList) -> Unit,
+    currentWorktree: () -> WorktreeChoice,
+    onWorktree: (WorktreeChoice) -> Unit,
+) {
+    if (projectPath == null) {
+        onTargetChanged(null)
+        resetGitState()
+        return
+    }
+    val nextTarget = NewSessionGitTarget(host.id, projectPath)
+    if (previousTarget != null && previousTarget != nextTarget) {
+        resetGitState()
+    }
+    onTargetChanged(nextTarget)
+    if (!isOnline) {
+        onLoadingChanged(false)
+        return
+    }
+    onLoadingChanged(true)
+    var filledBase = false
+    try {
+        runCatching { host.client.worktreeSettings(projectPath) }
+            .onSuccess { onWorktreeSettings(it) }
+            .onFailure { if (it is CancellationException) throw it }
+        runCatching { host.client.gitStatus(projectPath) }
+            .onSuccess { status ->
+                onGitStatus(status)
+                val base = status.head.branch ?: status.defaultBranch
+                val cur = currentWorktree()
+                if (base != null && !cur.basePicked) {
+                    onWorktree(cur.copy(base = base))
+                    filledBase = true
+                }
+            }
+            .onFailure { if (it is CancellationException) throw it }
+        runCatching { host.client.gitBranches(projectPath) }
+            .onSuccess { list ->
+                onBranchList(list)
+                val cur = currentWorktree()
+                if (!filledBase && !cur.basePicked) {
+                    val branch = list.branches.firstOrNull { it.current }?.name
+                        ?: list.branches.firstOrNull()?.name
+                    if (branch != null) onWorktree(cur.copy(base = branch))
+                }
+            }
+            .onFailure { if (it is CancellationException) throw it }
+    } finally {
+        onLoadingChanged(false)
     }
 }
 

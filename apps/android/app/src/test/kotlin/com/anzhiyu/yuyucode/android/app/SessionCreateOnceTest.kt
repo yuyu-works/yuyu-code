@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -24,18 +25,26 @@ import com.anzhiyu.yuyucode.android.ui.board.createSubSessionOnce
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentStorage
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionAttachmentsController
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionPendingAttachment
+import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionGitTarget
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionUploadedAttachments
+import com.anzhiyu.yuyucode.android.ui.newsession.WorktreeChoice
 import com.anzhiyu.yuyucode.android.ui.newsession.createNewSessionOnce
+import com.anzhiyu.yuyucode.android.ui.newsession.syncNewSessionGitMetadata
 import com.anzhiyu.yuyucode.android.ui.session.delegateViaCreateSession
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.BranchInfo
+import com.anzhiyu.yuyucode.kit.model.BranchList
+import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
+import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
 import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
@@ -129,6 +138,7 @@ class SessionCreateOnceTest {
         val removedAttachments = mutableListOf<String>()
         val delegationCalls = mutableListOf<JsonObject>()
         val nextCreateErrors = ArrayDeque<Throwable>()
+        val branchByProject = LinkedHashMap<String, String>()
 
         private val createdByRequestId = LinkedHashMap<String, SessionSummary>()
         private val recordedDelegations = LinkedHashSet<Pair<String?, String?>>()
@@ -188,6 +198,25 @@ class SessionCreateOnceTest {
                 delegationCalls += params
                 recordedDelegations += (params.str("delegationId") to params.str("phase"))
                 buildJsonObject { put("entryId", "entry-${recordedDelegations.size}") }
+            }
+            "projects.worktreeSettings" -> ModelJson.encodeToJsonElement(ProjectWorktreeSettings())
+            "git.status" -> {
+                val path = params.str("projectPath").orEmpty()
+                val branch = branchByProject[path] ?: "main"
+                ModelJson.encodeToJsonElement(
+                    GitStatus(
+                        projectPath = path,
+                        head = GitStatus.Head(branch = branch),
+                        defaultBranch = branch,
+                    ),
+                )
+            }
+            "git.branches" -> {
+                val path = params.str("projectPath").orEmpty()
+                val branch = branchByProject[path] ?: "main"
+                ModelJson.encodeToJsonElement(
+                    BranchList(branches = listOf(BranchInfo(name = branch, current = true))),
+                )
             }
             else -> throw HostRpcException("unknown_method", "Not stubbed: $method")
         }
@@ -883,6 +912,194 @@ class SessionCreateOnceTest {
             } finally {
                 origin.stop()
                 dest.stop()
+            }
+        }
+
+    private class FakeGitFormState {
+        var worktree = WorktreeChoice()
+        var worktreeSettings = ProjectWorktreeSettings()
+        var branchList: BranchList? = null
+        var gitStatus: GitStatus? = null
+        var loadingBranches = false
+        var gitTarget: NewSessionGitTarget? = null
+
+        fun resetGitState() {
+            worktree = WorktreeChoice()
+            worktreeSettings = ProjectWorktreeSettings()
+            branchList = null
+            gitStatus = null
+        }
+
+        suspend fun sync(host: HostModel, projectPath: String?, isOnline: Boolean) {
+            syncNewSessionGitMetadata(
+                host = host,
+                projectPath = projectPath,
+                isOnline = isOnline,
+                previousTarget = gitTarget,
+                onTargetChanged = { gitTarget = it },
+                resetGitState = ::resetGitState,
+                onLoadingChanged = { loadingBranches = it },
+                onWorktreeSettings = { worktreeSettings = it },
+                onGitStatus = { gitStatus = it },
+                onBranchList = { branchList = it },
+                currentWorktree = { worktree },
+                onWorktree = { worktree = it },
+            )
+        }
+    }
+
+    @Test
+    fun `new session keeps worktree selection across offline and reconnect and reuses requestId`() = runBlocking {
+        val computer = CreateHost("Studio", 9)
+        try {
+            computer.branchByProject["/work/app"] = "main"
+            val git = FakeGitFormState()
+            git.sync(computer.host, "/work/app", isOnline = true)
+            assertEquals("main", git.worktree.base)
+            assertFalse(git.worktree.basePicked)
+
+            // 1) Manually picked worktree base and branch survive offline -> online reconnect.
+            git.worktree = git.worktree.copy(
+                enabled = true,
+                base = "release",
+                customSlug = "fix-2452",
+                basePicked = true,
+            )
+            fun buildWorktree(): NewWorktree {
+                val base = requireNotNull(git.worktree.base)
+                val branch = BranchName.named(git.worktree.customSlug, git.worktreeSettings.branchTemplate)
+                return NewWorktree(base = base, branch = branch)
+            }
+
+            computer.nextCreateErrors.addLast(dropped)
+            assertTrue(
+                runCatching {
+                    createNewSessionOnce(
+                        host = computer.host,
+                        agentId = "codex",
+                        projectPath = "/work/app",
+                        promptText = "Work in tree",
+                        worktree = buildWorktree(),
+                        pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
+                    )
+                }.isFailure,
+            )
+
+            // Disconnect flips isOnline to false: user's worktree choice stays untouched.
+            git.sync(computer.host, "/work/app", isOnline = false)
+            assertTrue(git.worktree.enabled)
+            assertEquals("release", git.worktree.base)
+            assertEquals("fix-2452", git.worktree.customSlug)
+            assertTrue(git.worktree.basePicked)
+
+            // Reconnect refreshes branches (HEAD changed to develop), without overriding manual base.
+            computer.branchByProject["/work/app"] = "develop"
+            git.sync(computer.host, "/work/app", isOnline = true)
+            assertTrue(git.worktree.enabled)
+            assertEquals("release", git.worktree.base)
+            assertEquals("fix-2452", git.worktree.customSlug)
+            assertTrue(git.worktree.basePicked)
+            assertEquals("develop", git.gitStatus?.head?.branch)
+
+            val created = createNewSessionOnce(
+                host = computer.host,
+                agentId = "codex",
+                projectPath = "/work/app",
+                promptText = "Work in tree",
+                worktree = buildWorktree(),
+                pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
+            )
+            assertEquals("session-1", created.id)
+            assertEquals(1, computer.createdCount)
+            assertEquals(2, computer.createIds.size)
+            assertEquals(computer.createIds[0], computer.createIds[1])
+            assertEquals("release", computer.createParams[1]["worktree"]?.jsonObject?.str("base"))
+            assertEquals("yuyu/fix-2452", computer.createParams[1]["worktree"]?.jsonObject?.str("branch"))
+
+            // 2) Auto-filled base updates on reconnect, keeps worktree enabled & custom branch, and reuses requestId.
+            git.worktree = WorktreeChoice(
+                enabled = true,
+                base = "develop",
+                customSlug = "auto-base",
+                basePicked = false,
+            )
+            computer.nextCreateErrors.addLast(dropped)
+            assertTrue(
+                runCatching {
+                    createNewSessionOnce(
+                        host = computer.host,
+                        agentId = "codex",
+                        projectPath = "/work/app",
+                        promptText = "Auto base retry",
+                        worktree = buildWorktree(),
+                        pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
+                    )
+                }.isFailure,
+            )
+            val idBeforeOffline = computer.createIds.last()
+            git.sync(computer.host, "/work/app", isOnline = false)
+            assertTrue(git.worktree.enabled)
+            assertEquals("develop", git.worktree.base)
+
+            computer.branchByProject["/work/app"] = "main"
+            git.sync(computer.host, "/work/app", isOnline = true)
+            assertTrue(git.worktree.enabled)
+            assertEquals("main", git.worktree.base)
+            assertFalse(git.worktree.basePicked)
+
+            createNewSessionOnce(
+                host = computer.host,
+                agentId = "codex",
+                projectPath = "/work/app",
+                promptText = "Auto base retry",
+                worktree = buildWorktree(),
+                pickedWorktreeBase = git.worktree.base.takeIf { git.worktree.basePicked },
+            )
+            assertEquals(idBeforeOffline, computer.createIds.last())
+        } finally {
+            computer.stop()
+        }
+    }
+
+    @Test
+    fun `new session clears worktree state when switching project, clearing project, or switching host`() =
+        runBlocking {
+            val studio = CreateHost("Studio", 10)
+            val mini = CreateHost("Mini", 11)
+            try {
+                studio.branchByProject["/work/a"] = "branch-a"
+                studio.branchByProject["/work/b"] = "branch-b"
+                mini.branchByProject["/work/b"] = "mini-b"
+                val git = FakeGitFormState()
+
+                git.sync(studio.host, "/work/a", isOnline = true)
+                git.worktree = git.worktree.copy(enabled = true, customSlug = "only-a")
+                assertEquals("branch-a", git.worktree.base)
+
+                // Switching from project A to project B online clears A's worktree and loads B's branch.
+                git.sync(studio.host, "/work/b", isOnline = true)
+                assertFalse(git.worktree.enabled)
+                assertEquals("", git.worktree.customSlug)
+                assertEquals("branch-b", git.worktree.base)
+                assertFalse(git.worktree.basePicked)
+
+                // Switching host (even with the same project path) clears worktree and loads target host's branch.
+                git.worktree = git.worktree.copy(enabled = true, base = "picked-b", basePicked = true)
+                git.sync(mini.host, "/work/b", isOnline = true)
+                assertFalse(git.worktree.enabled)
+                assertEquals("mini-b", git.worktree.base)
+                assertFalse(git.worktree.basePicked)
+
+                // Clearing project (no project) resets git state even while offline.
+                git.worktree = git.worktree.copy(enabled = true, customSlug = "scratch")
+                git.sync(mini.host, null, isOnline = false)
+                assertFalse(git.worktree.enabled)
+                assertNull(git.worktree.base)
+                assertNull(git.gitStatus)
+                assertNull(git.branchList)
+            } finally {
+                studio.stop()
+                mini.stop()
             }
         }
 }
