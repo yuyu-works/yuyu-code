@@ -1443,3 +1443,59 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(NewSessionAccount(agents: [a, b], settings: nil, last: nil, explicit: saved) == nil)
   }
 }
+
+@Suite struct KettuToolsSettingsTests {
+  @Test func updatesOneAgentInKettuToolsOffList() throws {
+    // Turn on one agent.
+    #expect(HostSettings.kettuServerOff(["codex", "opencode"], setting: "codex", on: true) == ["opencode"])
+    // Turn off one agent.
+    #expect(HostSettings.kettuServerOff(["opencode"], setting: "codex", on: false) == ["opencode", "codex"])
+    // Turning off an already-off agent does not duplicate it.
+    #expect(HostSettings.kettuServerOff(["codex"], setting: "codex", on: false) == ["codex"])
+    // Turning on an already-on agent leaves the list unchanged.
+    #expect(HostSettings.kettuServerOff(["opencode"], setting: "codex", on: true) == ["opencode"])
+    // Entries for uninstalled agents stay intact when toggling installed ones.
+    let kept = HostSettings.kettuServerOff(["uninstalled-agent", "codex"], setting: "codex", on: true)
+    #expect(kept == ["uninstalled-agent"])
+    #expect(
+      HostSettings.kettuServerOff(kept, setting: "claude-code", on: false) == ["uninstalled-agent", "claude-code"])
+
+    // Through HostSettings and HostSettingsPatch.
+    var raw = settings
+    guard case .object(var obj) = raw else {
+      Issue.record("Expected settings object")
+      return
+    }
+    obj["mcp"] = ["kettu": ["off": ["uninstalled-agent", "codex"]]]
+    raw = .object(obj)
+    let decoded = try raw.decode(as: HostSettings.self)
+    let nextOff = decoded.kettuServerOff(setting: "codex", on: true)
+    #expect(nextOff == ["uninstalled-agent"])
+    #expect(HostSettingsPatch().kettuServerOff(nextOff).json == ["mcp": ["kettu": ["off": ["uninstalled-agent"]]]])
+  }
+
+  @Test func summarizesKettuToolsAcrossSetUpAgents() throws {
+    func settingsWithOff(_ off: [String]) throws -> HostSettings {
+      guard case .object(var obj) = settings else {
+        throw HostRequestError(code: "test", message: "invalid fixture")
+      }
+      obj["mcp"] = ["kettu": ["off": .array(off.map(JSONValue.string))]]
+      return try JSONValue.object(obj).decode(as: HostSettings.self)
+    }
+
+    let setUp = ["claude-code", "codex", "claude-code~work"]
+    // All on (including when only uninstalled agents are off).
+    #expect(try settingsWithOff([]).kettuToolsSummary(for: setUp) == .allOn)
+    #expect(try settingsWithOff(["uninstalled-agent"]).kettuToolsSummary(for: setUp) == .allOn)
+    // All off (including when extra uninstalled agents are also off).
+    #expect(try settingsWithOff(setUp).kettuToolsSummary(for: setUp) == .allOff)
+    #expect(try settingsWithOff(setUp + ["uninstalled-agent"]).kettuToolsSummary(for: setUp) == .allOff)
+    // Some on: counts only set-up agents.
+    #expect(
+      try settingsWithOff(["codex", "uninstalled-agent"]).kettuToolsSummary(for: setUp)
+        == .partial(on: 2, total: 3))
+    // No set-up agents.
+    #expect(try settingsWithOff([]).kettuToolsSummary(for: []) == .noAgents)
+    #expect(try settingsWithOff(["uninstalled-agent"]).kettuToolsSummary(for: []) == .noAgents)
+  }
+}
