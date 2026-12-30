@@ -78,8 +78,10 @@ import {
   projectMemoryScope,
   removeBotMcpToolGrant,
   resolveBotAvatarPreset,
+  resolveBotEmptyPermissionMode,
   resolveBotWorkApprovalRoute,
   resolveBotWorkExecutionLevel,
+  shouldBotChatInheritAgentStartMode,
   shouldFallbackFromBotWorkDirectError,
   utcStartOfDayMs,
   waitingOpenRequests,
@@ -992,4 +994,135 @@ test('botTodayCount leaves cancelled and repeated work out, matching the Tasks l
   ];
   assert.equal(botTodayCount(buildBotTaskSections(mixed, now), now), 2);
   assert.equal(botDoneTodayCount(mixed, now), 3);
+});
+
+
+test('resolveBotEmptyPermissionMode follows agent startMode only for unpinned personal chats', () => {
+  const claudeChoices = [
+    { value: 'default', name: 'Ask' },
+    { value: 'acceptEdits', name: 'Accept edits' },
+    { value: 'auto', name: 'Auto' },
+    { value: 'bypassPermissions', name: 'Full access' },
+  ];
+  const claudeNoFullChoices = claudeChoices.filter((c) => c.value !== 'bypassPermissions');
+  const codexChoices = [
+    { value: 'read-only', name: 'Read only' },
+    { value: 'workspace-write', name: 'Workspace write' },
+    { value: 'agent', name: 'Agent' },
+    { value: 'agent-full-access', name: 'Full access' },
+  ];
+  const kimiChoices = [
+    { value: 'default', name: 'Default' },
+    { value: 'auto', name: 'Auto' },
+    { value: 'yolo', name: 'YOLO' },
+  ];
+
+  const mainChat = { id: 'main', kind: 'main', title: '', archived: false, createdAt: 1, updatedAt: 1 };
+  const userChat = { id: 'u1', kind: 'user', title: '', archived: false, createdAt: 1, updatedAt: 1 };
+  const pinnedChat = { id: 'u2', kind: 'user', title: '', archived: false, createdAt: 1, updatedAt: 1, level: 'write' };
+  const channelDm = {
+    id: 'c-dm', kind: 'channel', title: '', archived: false, createdAt: 1, updatedAt: 1,
+    channel: { channelKey: 'plugin:tg:bot', chatId: 'dm-1', direct: true },
+  };
+  const outsideGroup = {
+    id: 'c-grp', kind: 'channel', title: '', archived: false, createdAt: 1, updatedAt: 1,
+    channel: { channelKey: 'plugin:tg:bot', chatId: 'grp-1' },
+  };
+
+  const unpinnedBot = makeBot({
+    agentId: 'claude-code',
+    chatLevel: undefined,
+    channels: { 'plugin:tg:bot': { enabled: true, maxLevel: 'write' } },
+  });
+  const readBot = makeBot({ agentId: 'claude-code', chatLevel: 'read' });
+
+  assert.equal(shouldBotChatInheritAgentStartMode(unpinnedBot, mainChat), true);
+  assert.equal(shouldBotChatInheritAgentStartMode(unpinnedBot, userChat), true);
+  assert.equal(shouldBotChatInheritAgentStartMode(unpinnedBot, undefined), true);
+  assert.equal(shouldBotChatInheritAgentStartMode(readBot, mainChat), false);
+  assert.equal(shouldBotChatInheritAgentStartMode(unpinnedBot, pinnedChat), false);
+  assert.equal(shouldBotChatInheritAgentStartMode(unpinnedBot, channelDm), false);
+  assert.equal(shouldBotChatInheritAgentStartMode(unpinnedBot, outsideGroup), false);
+
+  // Both unset + agent startMode Full access / Ask / cross-agent alias.
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, 'bypassPermissions', 'default'),
+    'bypassPermissions',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, userChat, claudeChoices, undefined, 'default', 'auto'),
+    'default',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, 'full-access', 'default'),
+    'bypassPermissions',
+  );
+
+  // Pinned Bot level or pinned chat level overrides startMode.
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', readBot, mainChat, claudeChoices, undefined, 'bypassPermissions', 'auto'),
+    'default',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, pinnedChat, claudeChoices, undefined, 'bypassPermissions', 'default'),
+    'acceptEdits',
+  );
+
+  // Outside groups and channel DMs do not inherit startMode; outside groups enforce ceiling.
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, outsideGroup, claudeChoices, undefined, 'bypassPermissions', 'default'),
+    'acceptEdits',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, outsideGroup, claudeChoices, 'bypassPermissions', 'bypassPermissions', 'default'),
+    'acceptEdits',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, channelDm, claudeChoices, undefined, 'bypassPermissions', 'default'),
+    'auto',
+  );
+
+  // Switched agent uses that agent's startMode.
+  assert.equal(
+    resolveBotEmptyPermissionMode('codex', unpinnedBot, mainChat, codexChoices, undefined, 'agent-full-access', 'workspace-write'),
+    'agent-full-access',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('codex', unpinnedBot, mainChat, codexChoices, undefined, 'read-only', 'agent'),
+    'read-only',
+  );
+
+  // Explicit composer pick wins over startMode and Bot pin.
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', readBot, mainChat, claudeChoices, 'acceptEdits', 'bypassPermissions', 'default'),
+    'acceptEdits',
+  );
+
+  // Unlisted, empty, or absent startMode falls back to level mapping as before.
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeNoFullChoices, undefined, 'bypassPermissions', 'default'),
+    'auto',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, 'unknown-mode', 'default'),
+    'auto',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, '   ', 'default'),
+    'auto',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('claude-code', unpinnedBot, mainChat, claudeChoices, undefined, undefined, 'default'),
+    'auto',
+  );
+
+  // Kimi preserves host-reported mode until explicitly picked.
+  assert.equal(
+    resolveBotEmptyPermissionMode('kimi~work', unpinnedBot, mainChat, kimiChoices, undefined, undefined, 'default'),
+    'default',
+  );
+  assert.equal(
+    resolveBotEmptyPermissionMode('kimi~work', unpinnedBot, mainChat, kimiChoices, 'auto', undefined, 'default'),
+    'auto',
+  );
 });

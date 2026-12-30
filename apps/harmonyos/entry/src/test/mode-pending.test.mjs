@@ -740,7 +740,7 @@ for (const name of ['NewSessionPage', 'NewSubSessionPage', 'BotChatPage']) {
       },
       providersForHost: () => [],
       chosenModelWords: () => [],
-      hostAgentsByHost: {}, draftImageUnsupported: {}, projectFor: () => undefined,
+      hostAgentsByHost: {}, agentOptionsByHost: {}, botById: () => undefined, draftImageUnsupported: {}, projectFor: () => undefined,
       hostAccountGuard: (_host, _agent, current) => current,
       needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
       hostRichAgent: (_host, id) => ({ id, account: { id: 'login-' + id } }),
@@ -1940,4 +1940,138 @@ test('#2334: BotSettingsPage.saveIdentity sends only fields modified by the user
   await page.saveIdentity();
   assert.equal(sent.length, 3);
   assert.deepEqual(sent[2][2], { description: '' });
+});
+
+
+test('#2391: BotChatPage effectiveModeValue follows startMode, Bot pins, ceilings, agent switches, and updates Full access confirmation', async () => {
+  const claudeMode = {
+    id: 'mode', name: 'Permission mode', category: 'mode', type: 'select', value: 'default',
+    choices: [
+      { value: 'default', name: 'Ask' },
+      { value: 'acceptEdits', name: 'Accept edits' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'bypassPermissions', name: 'Full access' },
+    ],
+  };
+  const codexMode = {
+    id: 'mode', name: 'Permission mode', category: 'mode', type: 'select', value: 'agent',
+    choices: [
+      { value: 'read-only', name: 'Read only' },
+      { value: 'workspace-write', name: 'Workspace write' },
+      { value: 'agent', name: 'Agent' },
+      { value: 'agent-full-access', name: 'Full access' },
+    ],
+  };
+  const kimiMode = {
+    id: 'mode', name: 'Permission mode', category: 'mode', type: 'select', value: 'default',
+    choices: [
+      { value: 'default', name: 'Default' },
+      { value: 'auto', name: 'Auto' },
+      { value: 'yolo', name: 'YOLO' },
+    ],
+  };
+  const mainChat = { id: 'main', kind: 'main', title: '', archived: false, createdAt: 1, updatedAt: 1 };
+  const outsideGroup = {
+    id: 'grp', kind: 'channel', title: 'Group', archived: false, createdAt: 1, updatedAt: 1,
+    channel: { channelKey: 'plugin:tg:bot', chatId: 'oc_1' },
+  };
+  let bot = {
+    id: 'bot', hostId: 'h1', name: 'Dev', handle: 'dev', agentId: 'claude-code',
+    chatLevel: undefined,
+    channels: { 'plugin:tg:bot': { enabled: true, maxLevel: 'write' } },
+    chats: [mainChat, outsideGroup],
+    defaultChatId: 'main',
+  };
+  const agentOptionsByHost = {
+    h1: [
+      { agentId: 'claude-code', config: [claudeMode], startMode: 'bypassPermissions' },
+      { agentId: 'codex', config: [codexMode], startMode: 'read-only' },
+      { agentId: 'kimi~work', config: [kimiMode] },
+    ],
+  };
+  const lock = gate();
+  const page = modePage('BotChatPage', lock, {
+    store: { botById: () => bot, agentOptionsByHost },
+    currentChatId: 'main',
+    keepFirstOptions: () => {},
+    firstDraftId: 'draft-1',
+  });
+
+  // Unpinned personal chat inherits Claude startMode = bypassPermissions while pickedMode stays empty.
+  assert.equal(page.effectiveModeValue(), 'bypassPermissions');
+  assert.equal(page.pickedMode, '');
+  assert.equal(page.firstModeMenuItems().find((item) => item.selected)?.key, 'mode-bypassPermissions');
+
+  // Switching agent in composer follows Codex startMode = read-only.
+  page.pickedAgentId = 'codex';
+  assert.equal(page.effectiveModeValue(), 'read-only');
+  assert.equal(page.firstModeMenuItems().find((item) => item.selected)?.key, 'mode-read-only');
+
+  // Switching to Kimi preserves host-reported value.
+  page.pickedAgentId = 'kimi~work';
+  assert.equal(page.effectiveModeValue(), 'default');
+
+  // Pinning Bot to read overrides Claude startMode = bypassPermissions AND host-reported bypassPermissions,
+  // so picking Full access from the menu requires lock verification.
+  page.pickedAgentId = '';
+  claudeMode.value = 'bypassPermissions';
+  bot = { ...bot, chatLevel: 'read' };
+  assert.equal(page.effectiveModeValue(), 'default');
+  assert.equal(page.firstModeMenuItems().find((item) => item.selected)?.key, 'mode-default');
+  await page.pickFirstMode(claudeMode.choices[3]);
+  assert.equal(lock.prompts, 1);
+  assert.equal(page.pickedMode, '');
+
+  // Outside group ignores startMode and caps at entry ceiling (write -> acceptEdits).
+  bot = { ...bot, chatLevel: undefined };
+  page.currentChatId = 'grp';
+  assert.equal(page.effectiveModeValue(), 'acceptEdits');
+});
+
+test('#2391: BotSettingsPage leaves all four chat-level buttons unselected and shows Follow agent default when chatLevel is unset', async () => {
+  const lock = gate();
+  const sent = [];
+  let pickerProps = null;
+  let bot = { id: 'bot', hostId: 'h1', name: 'Helper', agentId: 'claude-code', chatLevel: undefined, grants: [] };
+  const page = modePage('BotSettingsPage', lock, {
+    store: {
+      isHostConnected: () => true, botById: () => bot, agentNameForHost: () => 'Claude Code',
+      hostById: () => ({ name: 'Mac' }), hostConnectionGeneration: () => 1, textSizeIndex: 2,
+      agentOptionsByHost: {},
+      ...queuedSettings(),
+      updateBot: async (...args) => sent.push(args),
+    },
+    SectionHeading() {}, AgentMenu() {}, ModelMenu() {}, EffortMenu() {},
+    modelChoices: () => [], effortChoices: () => [],
+    currentModelWords: () => ({ name: 'Agent default', origin: '' }),
+    getUIContext: () => ({ showAlertDialog: (dialog) => dialog.secondaryButton.action() }),
+  }, {
+    BotGrantLevelPicker: (props) => { pickerProps = props; },
+    ModelNameLine() {},
+    YuyuIcon() {},
+  });
+  page.build = page.ModelSection;
+
+  // Unset chatLevel -> none of the 4 levels selected, Follow agent default shown in EN & ZH.
+  const enText = textOn(page);
+  assert.equal(pickerProps.selected, '');
+  assert.ok(enText.includes('Follow agent default'), `Expected Follow agent default in: ${enText}`);
+
+  page.strings = { language: 'zh-CN' };
+  page.lang = () => 'zh-CN';
+  const zhText = textOn(page);
+  assert.equal(pickerProps.selected, '');
+  assert.ok(zhText.includes('跟随智能体默认'), `Expected 跟随智能体默认 in: ${zhText}`);
+
+  // Tapping Full access when chatLevel is unset still prompts lock verification before updating.
+  pickerProps.onSelect('full');
+  await setImmediate();
+  assert.equal(lock.prompts, 1);
+  assert.equal(sent.length, 0);
+
+  // Pinned chatLevel highlights that level and hides Follow agent default.
+  bot = { ...bot, chatLevel: 'write' };
+  const pinnedText = textOn(page);
+  assert.equal(pickerProps.selected, 'write');
+  assert.ok(!pinnedText.includes('跟随智能体默认'), `Unexpected Follow agent default when pinned: ${pinnedText}`);
 });

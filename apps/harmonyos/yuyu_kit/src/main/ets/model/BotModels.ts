@@ -3,12 +3,16 @@
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
 import type { BotLimits } from './BotLimits';
-import type { SessionSummary } from './DomainModels';
+import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import {
+  botPermissionHarness,
+  defaultBotPermissionMode,
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
+  isBotFullAccessMode,
+  isBotPermissionModeAllowed,
   minBotGrantLevel,
 } from './BotModelsV2';
 import type {
@@ -1273,6 +1277,84 @@ export function effectiveBotChatLevel(bot: BotView, chat: BotChat | undefined): 
     ((chat !== undefined && isBotChatOutsideGroup(chat)) ? ceiling : bot.chatLevel) ??
     BOT_DEFAULT_CHAT_LEVEL;
   return minBotGrantLevel(raw, ceiling);
+}
+
+/**
+ * Whether a Bot chat inherits the selected agent's configured default `startMode`.
+ * Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+ * the Bot pins an explicit permission level.
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: BotView,
+  chat: BotChat | undefined,
+): boolean {
+  if (chat !== undefined && (chat.kind === 'channel' || isBotChatOutsideGroup(chat))) {
+    return false;
+  }
+  return chat?.level === undefined && bot.chatLevel === undefined;
+}
+
+/**
+ * Resolves the displayed permission mode value before a Bot chat's first message:
+ * 1. Explicit pick in the composer (capped by entry ceiling on outside groups);
+ * 2. Selected agent's `startMode` for personal chats with no pinned Bot/chat level, when offered
+ *    in `choices` (mapping cross-agent full-access aliases to an offered full-access choice so
+ *    Full access is never under-displayed);
+ * 3. Kimi preserves the host-reported value until the user picks one;
+ * 4. Mapped default mode for `chat.level ?? bot.chatLevel ?? 'commands'` capped by entry ceiling,
+ *    falling back to `fallbackValue`.
+ */
+export function resolveBotEmptyPermissionMode(
+  agentId: string,
+  bot: BotView,
+  chat: BotChat | undefined,
+  choices: ConfigChoice[],
+  explicitMode: string | undefined,
+  agentStartMode: string | undefined,
+  fallbackValue: string,
+): string {
+  const hasChoice = (value: string): boolean => {
+    for (let i = 0; i < choices.length; i++) {
+      if (choices[i].value === value) return true;
+    }
+    return false;
+  };
+  const ceiling = botChatCeiling(bot, chat);
+
+  // 1. Explicit composer pick (outside groups remain capped at entry ceiling).
+  const trimmedExplicit = (explicitMode ?? '').trim();
+  if (
+    trimmedExplicit.length > 0 &&
+    hasChoice(trimmedExplicit) &&
+    isBotPermissionModeAllowed(agentId, trimmedExplicit, ceiling)
+  ) {
+    return trimmedExplicit;
+  }
+
+  // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = (agentStartMode ?? '').trim();
+    if (trimmedStart.length > 0) {
+      if (hasChoice(trimmedStart)) {
+        return trimmedStart;
+      }
+      if (botPermissionHarness(agentId) !== 'kimi' && isBotFullAccessMode(trimmedStart, agentId)) {
+        for (let i = 0; i < choices.length; i++) {
+          if (isBotFullAccessMode(choices[i].value, agentId, choices[i].name)) {
+            return choices[i].value;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Kimi keeps the host-reported value until the user explicitly chooses another mode.
+  if (botPermissionHarness(agentId) === 'kimi') {
+    return fallbackValue;
+  }
+
+  // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+  return defaultBotPermissionMode(choices, effectiveBotChatLevel(bot, chat), agentId) ?? fallbackValue;
 }
 
 export function botLastWorkTimestamp(bot: BotView): number | undefined {
