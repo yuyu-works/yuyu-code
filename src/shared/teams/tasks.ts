@@ -828,7 +828,6 @@ export interface AnswerTeamTaskConfirmationInput {
 // Between the window and the main process
 // ---------------------------------------------------------------------------------------------
 
-/** Read again what is on the page. Also sent when a project opens or closes to this computer. */
 export interface ModelMember {
   teamId: string
   myAccountId: string
@@ -847,6 +846,7 @@ export interface OriginCheck {
   suggested: string[]
 }
 
+/** Read again what is on the page. Also sent when a project opens or closes to this computer. */
 export interface TeamTasksChange {
   policyChanged?: boolean
   teamId: string
@@ -887,10 +887,6 @@ export interface TeamRemovalReceipt {
   report?: TeamDeletionReport
 }
 
-/**
- * `window.kettu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
- * with the task as it stands after it.
- */
 export interface TeamCopyFile {
   path: string
   bytes: number
@@ -906,8 +902,17 @@ export interface TeamCopyChanges {
   /** The exact bytes reviewed. Null when the complete patch would exceed a limit. */
   patch: ArrayBuffer | null
 }
+export interface InspectTaskCopy {
+  runId: string
+  /** A recovery read must not settle a run or forget a missing copy. */
+  recovery?: LocalTaskProject & { taskId: string }
+}
 export type CopyRequest = Omit<LocalTaskAttempt, 'retrySave'>
 
+/**
+ * `window.kettu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
+ * with the task as it stands after it.
+ */
 export interface TeamTasksApi {
   copyChanges(input: CopyRequest): Promise<TeamTaskResult<TeamCopyChanges>>
   modelPolicy(
@@ -967,7 +972,7 @@ export interface TeamTasksApi {
   recoveryCopies(
     input: LocalTaskProject & { includeMissing?: boolean },
   ): Promise<TeamTaskResult<TeamTaskRecoveryList>>
-  inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
+  inspectWorktree(input: InspectTaskCopy): Promise<TeamTaskResult<TeamWorktreeInspection>>
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
   /** Deletes the worktree of a run that is over, with the changes in it that were not pushed. */

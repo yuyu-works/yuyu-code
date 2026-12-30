@@ -1321,6 +1321,22 @@ describe('local copies after a server rollback', () => {
     return { dir, ref, input, recordPath, copy, lock: locked.task.lock! }
   }
 
+  it('keeps the local journal if a copy disappears while the recovery card is reading it', async () => {
+    const { dir, ref, input, copy } = await rolledBack()
+    const after = desk('ann', dir)
+    const runId = copy.attemptId
+    after.host.missingWorktrees.add(runId)
+    const recovery = { ...input, taskId: ref.taskId }
+    const wrong = { ...recovery, myAccountId: world.account('bo').accountId }
+    expect(failed(await after.runner.inspectWorktree({ runId, recovery: wrong })).code).toBe(
+      'account_changed',
+    )
+    expect(after.host.did('inspectWorktree')).toEqual([])
+    expect(done(await after.runner.inspectWorktree({ runId, recovery })).exists).toBe(false)
+    expect(journal(after)).toEqual([runId + '.json'])
+    expect(world.requests).toEqual([])
+  })
+
   it('shows copies only to their owner after restart and keeps the task locked', async () => {
     const { dir, ref, input, recordPath, copy, lock } = await rolledBack()
     let member = 'ann'

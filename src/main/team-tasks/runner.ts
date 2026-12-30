@@ -9,12 +9,15 @@ import {
   generateUuidV4,
   toBase64,
   type AnswerTeamTaskConfirmationInput,
+  type CopyRequest,
+  type InspectTaskCopy,
   type LocalTaskAttempt,
   type LocalTaskProject,
   type MembershipScope,
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
+  type TeamCopyChanges,
   type TeamTaskCopy,
   type TeamTaskFailure,
   type TeamTaskLocalResult,
@@ -38,7 +41,6 @@ import { fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { taskPath, type DeviceStanding, type ServerStart, type TaskWrite } from './http'
 import { LEASE_MS, systemClock, type LeaseClock } from './lease'
 import { readCopyChanges } from './copy-changes'
-import type { TeamCopyChanges, CopyRequest } from '@shared/teams'
 import { readLocalResult } from './local-result'
 import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
@@ -248,17 +250,25 @@ export class TeamTaskRunner {
     )
   }
 
-  copyChanges(input: CopyRequest) {
-    return this.local<TeamCopyChanges>(input, async (store, userDataPath) => {
+  private readCopy<T>(
+    input: CopyRequest,
+    read: (run: StoredRun, userDataPath: string) => Promise<TeamTaskResult<T>>,
+  ) {
+    return this.local<T>(input, async (store, userDataPath) => {
       const run = await store.readRun(input.attemptId)
       if (
         !run?.launched ||
         run.teamId !== input.teamId ||
         run.projectId !== input.projectId ||
-        run.taskId !== input.taskId ||
-        run.attemptId !== input.attemptId
+        run.taskId !== input.taskId
       )
         return fail('not_found')
+      return read(run, userDataPath)
+    })
+  }
+
+  copyChanges(input: CopyRequest) {
+    return this.readCopy<TeamCopyChanges>(input, async (run, userDataPath) => {
       if (run.endedAt === null) return fail('not_allowed')
       return ok(await readCopyChanges(userDataPath, run.attemptId))
     })
@@ -315,7 +325,18 @@ export class TeamTaskRunner {
     })
   }
 
-  inspectWorktree({ runId }: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>> {
+  inspectWorktree({
+    runId,
+    recovery,
+  }: InspectTaskCopy): Promise<TeamTaskResult<TeamWorktreeInspection>> {
+    // A folder can disappear between listing and inspection. Its journal still identifies
+    // the member who can recover the reply. Do not load or clean up runs on this path.
+    if (recovery) {
+      return this.readCopy<TeamWorktreeInspection>({ ...recovery, attemptId: runId }, async () => {
+        const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
+        return found.runId === runId ? ok(found) : fail('service')
+      })
+    }
     return this.guarded(async () => {
       const run = await this.find(runId)
       if (!run || !this.visible(run)) return fail('not_found')

@@ -21,7 +21,7 @@ afterEach(() => {
   useTaskStore.setState(before)
 })
 const repositories = [{ repoId: 'r', branch: 'release', baseCommit: 'a'.repeat(40) }]
-async function show(here = true) {
+async function show(here = true, failed = false) {
   await applyLanguage('en')
   seedStores()
   const task = {
@@ -47,10 +47,14 @@ async function show(here = true) {
     detectedAt: 1,
     copies: here ? [copy] : [],
   }
-  const localResult = vi.fn(async () => ({
-    ok: true,
-    data: { changedFiles: ['Invoice.ts'], reply: 'Ready to print' },
-  }))
+  const localResult = vi.fn(async () =>
+    failed
+      ? { ok: false, code: 'service' }
+      : {
+          ok: true,
+          data: { changedFiles: ['Invoice.ts'], reply: 'Ready to print' },
+        },
+  )
   const api = {
     recoveryCopies: async () => ({ ok: true, data: { rows: [row], unreadable: 0 } }),
     inspectWorktree: async () => ({
@@ -102,6 +106,14 @@ it('recovers by local attempt even when the server forgot it, creating only a dr
     page: 'new',
     recoverFrom: 'task',
   })
+})
+it('keeps the folder, changes and separate draft when the saved reply cannot be read', async () => {
+  await show(true, true)
+  expect(await screen.findByText(/Couldn’t read the local records/)).toBeTruthy()
+  expect(screen.getByText('/var/example/receipt')).toBeTruthy()
+  expect(screen.getByText('View changes')).toBeTruthy()
+  expect(screen.getByText(/Reviewed the layout/)).toBeTruthy()
+  expect(screen.queryByText(/Ready to print/)).toBeNull()
 })
 it('does not reveal a path, draft or reply for an attempt not on this computer', async () => {
   const api = await show(false)

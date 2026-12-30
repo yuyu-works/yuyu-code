@@ -12,6 +12,7 @@ import { openTeamTasks } from '@renderer/stores/view'
 import { Head, TeamLine, TeamQuiet, TeamCard, Button } from '../team-parts'
 import { ask } from './client'
 import { OpenCopy } from './copies'
+import { CopyChanges } from './copy-changes'
 import { LongText } from './parts'
 import { keepTaskDraft, useTaskStore } from './store'
 import { useTaskText } from './text'
@@ -82,6 +83,7 @@ function Attempt({
   const { attemptId, attemptNo, path } = copy
   const { teamId, projectId, taskId } = detail.task
   const [reload, setReload] = useState(0)
+  const [viewing, setViewing] = useState(false)
   const [result, setResult] = useState<TeamTaskResult<TeamTaskLocalResult | null>>()
   const [look, setLook] = useState<TeamTaskResult<TeamWorktreeInspection>>()
   const draft = useTaskStore((s) => s.resultDrafts[attemptId])
@@ -93,7 +95,12 @@ function Attempt({
       if (live) setResult(answer)
     })
     if (path)
-      void ask((client) => client.inspectWorktree({ runId: attemptId })).then((answer) => {
+      void ask((client) =>
+        client.inspectWorktree({
+          runId: attemptId,
+          recovery: { teamId, projectId, taskId, myAccountId: account },
+        }),
+      ).then((answer) => {
         if (live) setLook(answer)
       })
     return () => {
@@ -115,9 +122,10 @@ function Attempt({
         .join('\n')
     : ''
   if (!result || (path && !look)) return <TeamQuiet text={t('recover.read')} />
-  if (!result.ok) return <Failure code={result.code} retry={retry} />
-  const files = result.data?.changedFiles
-  const answer = result.data?.reply
+  if (!result.ok && result.code !== 'service') return <Failure code={result.code} retry={retry} />
+  const data = result.ok ? result.data : null
+  const files = data?.changedFiles
+  const answer = data?.reply
   const found = look?.ok ? look.data : null
   if (look && !look.ok && look.code !== 'service') return <Failure code={look.code} retry={retry} />
   return (
@@ -136,6 +144,14 @@ function Attempt({
             </>
           }
         >
+          <Button
+            size="sm"
+            variant="secondary"
+            aria-expanded={viewing}
+            onClick={() => setViewing((open) => !open)}
+          >
+            {t(viewing ? 'changes.close' : 'changes.open')}
+          </Button>
           <OpenCopy runId={attemptId} size="sm" />
         </TeamLine>
       ) : look && !look.ok ? (
@@ -143,12 +159,18 @@ function Attempt({
       ) : (
         <TeamQuiet text={t('recover.gone')} />
       )}
+      {found?.exists && path && viewing && (
+        <CopyChanges
+          request={{ teamId, projectId, taskId, attemptId, myAccountId: account }}
+          secondary
+        />
+      )}
       {answer && <Text title={t('recover.reply')} text={answer} />}
       {!!files?.length && (
         <Text title={t('recover.files', { n: files.length })} text={files.join('\n')} />
       )}
       {report && <Text title={t('recover.draft')} text={report} />}
-      {result.data?.saveFailed ? (
+      {!result.ok || data?.saveFailed ? (
         <Failure code="service" retry={retry} />
       ) : (
         !report && !files?.length && !answer && <TeamQuiet text={t('recover.empty')} />

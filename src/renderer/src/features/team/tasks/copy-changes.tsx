@@ -60,7 +60,7 @@ function Files({ files, title }: { files: TeamCopyFile[]; title: string }) {
   )
 }
 
-export function CopyChanges({ request }: { request: CopyRequest }) {
+export function CopyChanges({ request, secondary }: { request: CopyRequest; secondary?: boolean }) {
   const t = useTaskText()
   const { teamId, projectId, taskId, attemptId, myAccountId } = request
   const summary = useTeamDetail(teamId)?.summary
@@ -158,6 +158,7 @@ export function CopyChanges({ request }: { request: CopyRequest }) {
               <TeamQuiet text={t('changes.files', { n: visible.fileCount })}>
                 <Button
                   size="sm"
+                  variant={secondary ? 'secondary' : 'primary'}
                   disabled={reading || saving || !!problem}
                   onClick={() => setConfirm(true)}
                 >
