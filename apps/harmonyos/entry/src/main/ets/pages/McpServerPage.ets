@@ -13,6 +13,7 @@ import {
   formatTerminalNameList,
   isMcpServerAlsoInTerminal,
   isUnsupportedTerminalSettingError,
+  mcpCheckFailure,
   mcpCheckSteps,
   mcpToolChangesCount,
   mcpToolChangesHeld,
@@ -419,7 +420,10 @@ export struct McpServerPage {
     this.server = server;
     this.loadFailed = false;
     if (server) this.syncSettingsDraft(server, submitted);
-    else this.draftBase = null;
+    else {
+      this.keysSheetOpen = false;
+      this.draftBase = null;
+    }
   }
 
   private targetChanged(): void {
@@ -439,6 +443,7 @@ export struct McpServerPage {
     this.callsLoading = false;
     this.expandedCallKey = '';
     this.resetSignIn();
+    this.keysSheetOpen = false;
     this.server = null;
     this.check = undefined;
     this.connection = undefined;
@@ -997,13 +1002,14 @@ export struct McpServerPage {
 
   private checkStatusText(): string {
     const c = this.effectiveCheck();
+    if (c?.held === true) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
+    if (this.connection?.state === 'error' && this.connection.message) return this.connection.message;
     if (c === undefined) return '—';
-    if (c.held === true) return yuyuUiCopy(this.strings.language).mcpKeysHeld;
     if (c.state === 'checking') return this.ms().checking;
     if (c.state === 'connected') return this.ms().connectedTools.replace('{n}', String(c.tools ?? 0));
     if (c.state === 'needs-sign-in') return this.ms().needsSignIn;
     if (c.state === 'project-only') return this.ms().projectOnly;
-    return c.detail ?? c.reason ?? this.ms().checkError;
+    return mcpCheckFailure(c, this.server?.spec.command, this.server?.spec.url, this.strings.language);
   }
 
   private checkStatusColor(): string {
