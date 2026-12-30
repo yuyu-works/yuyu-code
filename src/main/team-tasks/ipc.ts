@@ -220,7 +220,7 @@ export const TEAM_TASK_INPUTS: {
     ),
   }),
   inspectOrigin: record({ teamId: id, myAccountId: id, origin: text(2048, 1) }),
-  recoveryCopies: record({ ...project, myAccountId: id }),
+  recoveryCopies: record({ ...project, myAccountId: id, includeMissing: optional(flag) }),
   inspectWorktree: record(run),
   openWorktree: record(run),
   removeWorktree: record({ ...run, expectedDigest: optional(matching(/^[0-9a-f]{64}$/)) }),

@@ -56,6 +56,7 @@ export interface Reading<T> {
 const UNREAD: Reading<never> = { data: null, error: null }
 
 export interface TaskDraft {
+  repositories?: import('@shared/teams').TeamTaskRepository[]
   title: string
   description: string
   acceptance: string

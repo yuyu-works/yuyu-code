@@ -4,7 +4,7 @@ import { placeOf, useViewStore } from '@renderer/stores/view'
 import { useTaskStore, type ResultDraft, type TaskDraft } from './store'
 
 type Submission = { projectId: string } & (
-  | { page: 'new' | 'edit'; taskId?: string; draft: TaskDraft | undefined }
+  | { page: 'new' | 'edit'; taskId?: string; draftId?: string; draft: TaskDraft | undefined }
   | { page: 'result'; taskId: string; attemptId: string; draft: ResultDraft | undefined }
 )
 
@@ -47,7 +47,7 @@ export function watchSubmission(
       const state = useTaskStore.getState()
       return form.page === 'result'
         ? state.resultDrafts[form.attemptId] === form.draft
-        : state.taskDrafts[form.taskId ?? form.projectId] === form.draft
+        : state.taskDrafts[form.draftId ?? form.taskId ?? form.projectId] === form.draft
     },
     stop() {
       stopPage()

@@ -95,14 +95,26 @@ function startOf(
   return [{ repoId: repo.repoId, branch, baseCommit }]
 }
 
-export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTaskDetail | null }) {
+export function TaskForm({
+  scope,
+  detail,
+  recoverFrom,
+}: {
+  scope: TaskScope
+  detail: TeamTaskDetail | null
+  recoverFrom?: string
+}) {
   const t = useTaskText()
   const { team, project, lead, names } = scope
   const { teamId, projectId } = project
   const editing: Editing | null = detail?.content
     ? { task: detail.task, content: detail.content }
     : null
-  const draftId = editing ? editing.task.taskId : projectId
+  const draftId = editing
+    ? editing.task.taskId
+    : recoverFrom
+      ? 'recovery:' + recoverFrom
+      : projectId
   const saved = draftOf(editing)
   const stored = useTaskStore((s) => s.taskDrafts[draftId])
   const draft = stored ?? saved
@@ -131,7 +143,7 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
   const folder = useLinkedFolder(project, sending !== null || failure?.code === 'unconfirmed')
   // A task that was written before the folder was linked gets its repository with the next change.
   const from = editing?.content.repositories ?? []
-  const repositories = from.length > 0 ? from : startOf(project, folder)
+  const repositories = draft.repositories ?? (from.length > 0 ? from : startOf(project, folder))
 
   const tooLong = (
     [
@@ -182,6 +194,7 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
       projectId,
       taskId: editing?.task.taskId,
       draft: stored,
+      draftId,
     })
     try {
       if (!pending.isMine()) return

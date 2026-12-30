@@ -238,7 +238,9 @@ export class TeamTaskRunner {
     })
   }
 
-  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecoveryList>> {
+  recoveryCopies(
+    input: LocalTaskProject & { includeMissing?: boolean },
+  ): Promise<TeamTaskResult<TeamTaskRecoveryList>> {
     return this.local(input, async (store, userDataPath) =>
       ok(await store.recoveryCopies(input, userDataPath)),
     )

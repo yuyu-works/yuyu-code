@@ -256,6 +256,7 @@ export interface TeamTaskRecovery {
   missingSteps: number
   recordPath: string
   /** A task can have a record here even if its code was never on this computer. */
+  missingCopies?: Array<{ attemptId: string; attemptNo: number }>
   copies: Array<{ attemptId: string; attemptNo: number; path: string }>
 }
 
@@ -945,7 +946,9 @@ export interface TeamTasksApi {
   /** Older executors leave no result. */
   localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>>
   /** Read only. Neither rechecks a lock nor resumes a run. */
-  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecoveryList>>
+  recoveryCopies(
+    input: LocalTaskProject & { includeMissing?: boolean },
+  ): Promise<TeamTaskResult<TeamTaskRecoveryList>>
   inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>

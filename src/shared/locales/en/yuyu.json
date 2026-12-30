@@ -1704,6 +1704,33 @@
     }
   },
   "teamTasks": {
+    "recover": {
+      "title": "Task locked after a restore",
+      "why": "The server was restored to an earlier record. Attempt {{n}} on this computer is {{steps}} steps ahead. This task is locked so it won’t run twice.",
+      "where": "Please check on the original computer.",
+      "gone": "This copy is no longer on this computer.",
+      "folder": "Separate copy · Attempt {{n}}",
+      "read": "Checking this computer…",
+      "retry": "Try again",
+      "failed": "Couldn’t read the local records.",
+      "signIn": "Sign in again to see your copy.",
+      "denied": "You can’t view these records.",
+      "offline": "Offline. You can read what’s here. Reconnect to check the task again.",
+      "new": "Start a new task from this one",
+      "hint": "You’ll review a new draft before assigning it. The old task stays here and won’t be changed.",
+      "reply": "Agent reply",
+      "files": "Changed files · {{n}}",
+      "draft": "Result draft",
+      "empty": "No saved reply, file list or draft for this attempt.",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyFailed": "Couldn’t copy. Select the text to copy it.",
+      "count": "{{n}} files changed during the run",
+      "clean": "No uncommitted files",
+      "attempt": "Attempt {{n}}",
+      "missing": "No task text available to copy.",
+      "locked": "Still locked. The server hasn’t caught up yet."
+    },
     "board": {
       "title": "Tasks",
       "newLead": "New task",

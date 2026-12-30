@@ -291,7 +291,7 @@ export class TaskStore {
   /** The server's list can omit a rolled-back task. Use this member's own files, without
    * readTask or readRuns: those can quarantine a file and replace its lock. */
   async recoveryCopies(
-    { teamId, projectId }: LocalTaskProject,
+    { teamId, projectId, includeMissing }: LocalTaskProject & { includeMissing?: boolean },
     userDataPath: string,
   ): Promise<TeamTaskRecoveryList> {
     // List each directory outside the per-record guards. A failed listing has no known count.
@@ -353,6 +353,7 @@ export class TaskStore {
         }
         const path = await workspaceOf(userDataPath, attemptId)
         if (path) row.copies.push({ attemptId, attemptNo, path })
+        else if (includeMissing) (row.missingCopies ??= []).push({ attemptId, attemptNo })
       } catch {
         unreadable++
       }

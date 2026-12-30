@@ -55,6 +55,7 @@ import {
 } from './parts'
 import { StartOver, TheirSide } from './redispatch'
 import { ResultPage } from './result'
+import { RecoveryCard } from './recovery-card'
 import { ReviewPage } from './review'
 import { RunPage } from './run'
 import {
@@ -112,6 +113,35 @@ function useShownRun(detail: TeamTaskDetail | null, taskId: string) {
     run: run && (goesOn || isCurrent || endedHere) ? run : null,
     leave: () => setLeft(run?.attemptId ?? null),
   }
+}
+
+function Recheck({ detail, offline }: { detail: TeamTaskDetail; offline: boolean }) {
+  const t = useTaskText()
+  const { sending, send, failure } = useSending()
+  const { teamId, projectId, taskId } = detail.task
+  return (
+    <>
+      {failure && (
+        <span role="alert">
+          {failure.code === 'task_locked' ? t('recover.locked') : failureText(t, failure)}
+        </span>
+      )}
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={offline || !!sending}
+        loading={!!sending}
+        onClick={async () => {
+          await send('recheck', () =>
+            ask((client) => client.recheck({ teamId, projectId, taskId })),
+          )
+          await readTask(detail.task)
+        }}
+      >
+        {t('task.recheck')}
+      </Button>
+    </>
+  )
 }
 
 export function TaskPage({
@@ -182,6 +212,38 @@ export function TaskPage({
   }
 
   const { task } = detail
+  if (!isWeb && task.lock?.reason === 'rollback' && !run) {
+    return (
+      <TaskSheet>
+        <div className="yy-task-page h-full">
+          <TeamPageLayout
+            glyph={Task01Icon}
+            title={taskTitle(t, task)}
+            backLabel={t('board.title')}
+            onBack={back}
+            notice={<ScopeNotices team={team} project={project} read={detail} />}
+          >
+            <RecoveryCard
+              key={task.lock.detectedAt}
+              detail={detail}
+              account={team.summary.myAccountId}
+              connection={team.summary.connection}
+              recheck={
+                <Recheck
+                  detail={detail}
+                  offline={team.summary.connection !== 'online' || detail.connection !== 'online'}
+                />
+              }
+            />
+            <TeamCard>
+              <TaskWords detail={detail} />
+            </TeamCard>
+            <TaskHistory detail={detail} names={names} now={now} />
+          </TeamPageLayout>
+        </div>
+      </TaskSheet>
+    )
+  }
   const props = { scope, detail }
   const elsewhere = isMine(task) && isUnderWay(task) && task.attempt?.place === 'my_other_computer'
   // A browser has none of a team's keys, so there is nothing to take, check or review in it.

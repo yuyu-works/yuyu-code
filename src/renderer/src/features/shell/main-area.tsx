@@ -127,7 +127,7 @@ function mainResetKey(main: MainView): string {
     case 'team-devices':
       return `team-devices:${main.teamId}`
     case 'team-tasks':
-      return `team-tasks:${main.teamId}:${main.taskId ?? ''}:${main.page ?? ''}`
+      return `team-tasks:${main.teamId}:${main.taskId ?? ''}:${main.page ?? ''}${main.recoverFrom ? ':' + main.recoverFrom : ''}`
     default:
       return main.kind
   }

@@ -1348,6 +1348,9 @@ describe('local copies after a server rollback', () => {
       unreadable: 0,
     })
     rmSync(copy.path, { recursive: true })
+    expect(
+      done(await runner.recoveryCopies({ ...input, includeMissing: true })).rows[0]?.missingCopies,
+    ).toEqual([{ attemptId: copy.attemptId, attemptNo: copy.attemptNo }])
     expect(done(await runner.recoveryCopies(input))).toEqual({
       rows: [{ ...row, copies: [] }],
       unreadable: 0,

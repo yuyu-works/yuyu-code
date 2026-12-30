@@ -324,6 +324,7 @@ type PageView =
 
 /** Where in a team's tasks. Without a task it is the list, of the project last looked at or `projectId`. */
 export interface TeamTasksPlace {
+  recoverFrom?: string
   projectId?: string
   taskId?: string
   page?: 'new' | 'edit' | 'result'
@@ -5963,7 +5964,7 @@ export function viewKey(view: HistoryView): string {
     case 'team-devices':
       return `team-devices:${view.teamId}`
     case 'team-tasks':
-      return `team-tasks:${view.teamId}:${view.projectId ?? ''}:${view.taskId ?? ''}:${view.page ?? ''}`
+      return `team-tasks:${view.teamId}:${view.projectId ?? ''}:${view.taskId ?? ''}:${view.page ?? ''}${view.recoverFrom ? ':' + view.recoverFrom : ''}`
     default:
       return view.kind
   }
