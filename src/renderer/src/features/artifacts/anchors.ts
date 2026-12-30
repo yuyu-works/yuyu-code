@@ -92,7 +92,8 @@ export function anchorLabel(anchor: CommentAnchor): string {
 export function boundary(texts: readonly string[]): string {
   for (;;) {
     const bytes = crypto.getRandomValues(new Uint8Array(8))
-    const mark = `kettu-data-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
+    // yuyu: Use the app name for the page data marker shown in messages.
+    const mark = `yuyu-data-${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
     if (!texts.some((text) => text.includes(mark))) return mark
   }
 }

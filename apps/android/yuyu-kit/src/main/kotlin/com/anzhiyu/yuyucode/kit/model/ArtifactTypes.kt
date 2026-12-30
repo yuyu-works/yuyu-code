@@ -794,7 +794,8 @@ object ArtifactComments {
     fun boundary(): String {
         val bytes = ByteArray(8)
         RANDOM.nextBytes(bytes)
-        return "kettu-data-" + bytes.joinToString("") { "%02x".format(it) }
+        // yuyu: Use the app name for the page data marker shown in messages.
+        return "yuyu-data-" + bytes.joinToString("") { "%02x".format(it) }
     }
 
     fun dataLine(anchor: CommentAnchor): String {

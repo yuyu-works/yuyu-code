@@ -225,6 +225,15 @@ class PendingSendTest {
     }
 
     @Test
+    fun `the comment prompt marks page data with the app name`() {
+        val mark = ArtifactComments.boundary()
+        assertTrue(Regex("yuyu-data-[0-9a-f]{16}").matches(mark))
+        val prompt = ArtifactComments.prompt("a1", "Page", 2, emptyList(), mark = mark)
+        assertEquals(listOf(mark, mark), prompt.lines().filter { it.startsWith("yuyu-data-") })
+        assertFalse(prompt.contains("kettu", ignoreCase = true))
+    }
+
+    @Test
     fun `comments sent again are the same, though each prompt has a mark of its own`() {
         fun threads(body: String) = listOf(
             CommentThread(
