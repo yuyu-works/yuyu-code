@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react'
 import { useSubscriptionNotices } from '@renderer/stores/subscription-notices'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -36,6 +37,9 @@ vi.mock('@renderer/lib/host', async (original) => ({
     if (method === 'agents.refreshLimits') return refresh(hostId, params)
     if (method === 'agents.list') return list(hostId)
     if (method === 'agents.setSubscription') return save(hostId, params)
+    if (method === 'usage.externalQuotas' || method === 'usage.refreshExternalQuotas') {
+      return Promise.resolve({ sources: [], cards: [] })
+    }
     return new Promise(() => {})
   },
 }))
@@ -484,7 +488,7 @@ it('batches quota reads to 8 in flight, skips fresh hidden cards, cancels on unm
     seedStores()
     useAgentsStore.setState({ hosts: {} })
     setPlanQuotaSort('name')
-    const baseNow = Date.UTC(2026, 11, 30, 12, 0, 0)
+    const baseNow = Date.now()
     vi.setSystemTime(baseNow)
     const template = useAgentsStore.getState().byId.codex!
 
@@ -660,6 +664,324 @@ it('batches quota reads to 8 in flight, skips fresh hidden cards, cancels on unm
       await Promise.resolve()
     })
     expect(started).toHaveLength(8)
+  } finally {
+    setPlanQuotaSort('risk')
+    vi.useRealTimers()
+  }
+})
+
+function makeFreshAccounts(
+  template: AgentStatus,
+  count: number,
+  baseNow: number,
+  prefix = 'Account',
+): AgentStatus[] {
+  return Array.from({ length: count }, (_, i) => {
+    const id = (i === 0 ? 'codex' : `codex~acct${i}`) as AgentStatus['id']
+    return {
+      ...template,
+      id,
+      name: `${prefix} ${String(i).padStart(2, '0')}`,
+      account: {
+        kind: 'account',
+        id: `${prefix.toLowerCase()}-id-${i}`,
+        email: `${prefix.toLowerCase()}-${i}@example.com`,
+        label: 'Pro',
+      },
+      subscription: { renews: false },
+      limitsError: undefined,
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 10 + (i % 50),
+          observedAt: baseNow - 2 * 60_000,
+          resetsAt: baseNow + 3 * 60 * 60_000,
+          state: 'ok',
+        },
+      ],
+    }
+  })
+}
+
+it('never marks skipped fresh cards as reading when a paired host connects above a scrolled viewport', async () => {
+  vi.useFakeTimers()
+  try {
+    seedStores()
+    setPlanQuotaSort('name')
+    const baseNow = Date.now()
+    vi.setSystemTime(baseNow)
+    const template = useAgentsStore.getState().byId.codex!
+
+    // Start with studio offline and 15 fresh local accounts.
+    useHostsStore.setState((prev) => ({
+      status: prev.status
+        ? {
+            ...prev.status,
+            hosts: (prev.status.hosts ?? []).map((h) =>
+              h.id === 'studio' ? { ...h, connection: { state: 'offline' as const } } : h,
+            ),
+          }
+        : prev.status,
+    }))
+    setUsageHostFilter('all')
+    useAgentsStore.getState().setAll(makeFreshAccounts(template, 15, baseNow, 'Local'))
+    useAgentsStore.setState({ hosts: {} })
+    refresh.mockResolvedValue(undefined)
+
+    const { result } = renderHook(() => usePlanQuota({}, 'quota'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.current.reading).toBe(false)
+
+    // User scrolls down so only cards 8..14 are visible.
+    const bottomKeys = new Set(result.current.cards.slice(8, 15).map((c) => c.key))
+    await act(async () => {
+      result.current.setVisibleKeys?.(bottomKeys)
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.current.reading).toBe(false)
+
+    // Paired host studio connects with a fresh account sorting into the top 8 (above the viewport).
+    refresh.mockClear()
+    const pairedFresh: AgentStatus = {
+      ...template,
+      id: 'codex',
+      name: 'AAA Paired Fresh',
+      account: { kind: 'account', id: 'paired-fresh', email: 'aaa@example.com', label: 'Pro' },
+      subscription: { renews: false },
+      limitsError: undefined,
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 33,
+          observedAt: baseNow - 2 * 60_000,
+          resetsAt: baseNow + 3 * 60 * 60_000,
+          state: 'ok',
+        },
+      ],
+    }
+    await act(async () => {
+      setHostAgents('studio', [pairedFresh])
+      useHostsStore.setState((prev) => ({
+        status: prev.status
+          ? {
+              ...prev.status,
+              hosts: (prev.status.hosts ?? []).map((h) =>
+                h.id === 'studio'
+                  ? { ...h, connection: { state: 'online' as const, peer: true as const } }
+                  : h,
+              ),
+            }
+          : prev.status,
+      }))
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    const pairedCard = result.current.cards.find((c) => c.name === 'AAA Paired Fresh')!
+    expect(pairedCard).toBeDefined()
+    expect(refresh).not.toHaveBeenCalledWith('studio', { agentId: 'codex' })
+    expect(pairedCard.state).not.toBe('reading')
+    expect(result.current.reading).toBe(false)
+  } finally {
+    setPlanQuotaSort('risk')
+    vi.useRealTimers()
+  }
+})
+
+it('clears observed visible keys when switching computers so skipped cards never stay stuck reading', async () => {
+  vi.useFakeTimers()
+  try {
+    seedStores()
+    setPlanQuotaSort('name')
+    const baseNow = Date.now()
+    vi.setSystemTime(baseNow)
+    const template = useAgentsStore.getState().byId.codex!
+
+    useAgentsStore.getState().setAll(makeFreshAccounts(template, 15, baseNow, 'Local'))
+    setHostAgents('studio', makeFreshAccounts(template, 15, baseNow, 'Studio'))
+    setUsageHostFilter(null)
+    refresh.mockResolvedValue(undefined)
+
+    const { result } = renderHook(() => usePlanQuota({}, 'quota'))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    // Scroll down on local host so visibleKeysRef holds local host card keys.
+    const localBottom = new Set(result.current.cards.slice(10, 15).map((c) => c.key))
+    await act(async () => {
+      result.current.setVisibleKeys?.(localBottom)
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(result.current.reading).toBe(false)
+
+    // Switch to studio: stale local visibleKeys must not cause top 8 studio cards to stick in reading.
+    refresh.mockClear()
+    await act(async () => {
+      setUsageHostFilter('studio')
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    expect(refresh).toHaveBeenCalledTimes(8)
+    for (const card of result.current.cards) {
+      expect(card.state).not.toBe('reading')
+    }
+    expect(result.current.reading).toBe(false)
+  } finally {
+    setPlanQuotaSort('risk')
+    vi.useRealTimers()
+  }
+})
+
+it('flushes pending 240 ms buffered updates when refreshAll is triggered instead of dropping them', async () => {
+  vi.useFakeTimers()
+  try {
+    seedStores()
+    useAgentsStore.setState({ hosts: {} })
+    setPlanQuotaSort('name')
+    const baseNow = Date.now()
+    vi.setSystemTime(baseNow)
+    const template = useAgentsStore.getState().byId.codex!
+    const accounts = makeFreshAccounts(template, 6, baseNow, 'Acct')
+    useAgentsStore.getState().setAll(accounts)
+
+    const pending = new Map<string, () => void>()
+    refresh.mockImplementation(
+      (_hostId, params: { agentId: string }) =>
+        new Promise<void>((resolve) => {
+          pending.set(params.agentId, resolve)
+        }),
+    )
+
+    const { result } = renderHook(() => usePlanQuota({}, 'quota'))
+    expect(pending.size).toBe(6)
+
+    // First reading commits immediately (starts the 240 ms coalescing window).
+    await act(async () => {
+      useAgentsStore.getState().setOne({
+        ...accounts[0]!,
+        limits: [windowAt(81, baseNow + 1_000)],
+      })
+      pending.get(accounts[0]!.id)!()
+      await Promise.resolve()
+    })
+    expect(
+      result.current.cards.find((c) => c.card.agentId === accounts[0]!.id)?.card.rings[0]?.percent,
+    ).toBe(81)
+
+    // Second reading finishes 50 ms later (buffered inside the 240 ms coalescer).
+    await act(async () => {
+      vi.advanceTimersByTime(50)
+      useAgentsStore.getState().setOne({
+        ...accounts[1]!,
+        limits: [windowAt(92, baseNow + 2_000)],
+      })
+      pending.get(accounts[1]!.id)!()
+      await Promise.resolve()
+    })
+    // Still buffered before 240 ms elapses.
+    expect(
+      result.current.cards.find((c) => c.card.agentId === accounts[1]!.id)?.card.rings[0]?.percent,
+    ).not.toBe(92)
+
+    // Clicking Refresh All before the 240 ms window ends must flush acct1 (92%) instead of dropping it.
+    await act(async () => {
+      result.current.refreshAll()
+      await Promise.resolve()
+    })
+    expect(
+      result.current.cards.find((c) => c.card.agentId === accounts[1]!.id)?.card.rings[0]?.percent,
+    ).toBe(92)
+  } finally {
+    setPlanQuotaSort('risk')
+    vi.useRealTimers()
+  }
+})
+
+it('catches agent store updates made between initial render snapshot and subscription mount', async () => {
+  seedStores()
+  useAgentsStore.setState({ hosts: {} })
+  const baseNow = Date.now()
+  const template = useAgentsStore.getState().byId.codex!
+  const initial: AgentStatus = {
+    ...template,
+    account: { kind: 'account', id: 'race', email: 'race@example.com', label: 'Pro' },
+    subscription: { renews: false },
+    limits: [windowAt(20, baseNow - 10_000)],
+  }
+  useAgentsStore.getState().setAll([initial])
+  refresh.mockReturnValue(new Promise(() => {}))
+
+  let mutated = false
+  function Probe() {
+    const quota = usePlanQuota({}, 'quota')
+    useLayoutEffect(() => {
+      if (mutated) return
+      mutated = true
+      useAgentsStore.getState().setOne({
+        ...initial,
+        limits: [windowAt(88, baseNow)],
+      })
+    }, [])
+    return <div data-pct={quota.cards[0]?.card.rings[0]?.percent ?? -1} />
+  }
+
+  const view = render(<Probe />)
+  try {
+    await settle()
+    expect(view.container.firstElementChild?.getAttribute('data-pct')).toBe('88')
+  } finally {
+    view.unmount()
+  }
+})
+
+it('reads cards skipped during switch to quota view once they scroll into view', async () => {
+  vi.useFakeTimers()
+  try {
+    seedStores()
+    useAgentsStore.setState({ hosts: {} })
+    setPlanQuotaSort('name')
+    const baseNow = Date.now()
+    vi.setSystemTime(baseNow)
+    const template = useAgentsStore.getState().byId.codex!
+    useAgentsStore.getState().setAll(makeFreshAccounts(template, 15, baseNow, 'Tab'))
+    refresh.mockResolvedValue(undefined)
+
+    // Mount on usage summary view (top 5 read, rest skipped initially).
+    const { result, rerender } = renderHook((view: UsageViewMode) => usePlanQuota({}, view), {
+      initialProps: 'usage' as UsageViewMode,
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+
+    // Reveal cards 5..14 once so skippedInitialRef is emptied, then switch to quota view.
+    await act(async () => {
+      result.current.setVisibleKeys?.(new Set(result.current.cards.slice(5, 15).map((c) => c.key)))
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    // Now reset observed visible keys to top 8 and switch to quota view: cards 8..14 are skipped on switch!
+    await act(async () => {
+      result.current.setVisibleKeys?.(new Set(result.current.cards.slice(0, 8).map((c) => c.key)))
+    })
+    refresh.mockClear()
+    rerender('quota')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    const card10 = result.current.cards[10]!
+    expect(refresh).not.toHaveBeenCalledWith(null, { agentId: card10.card.agentId })
+
+    // Scrolling card 10 into view must trigger reading it now.
+    refresh.mockClear()
+    await act(async () => {
+      result.current.setVisibleKeys?.(new Set([card10.key]))
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(refresh).toHaveBeenCalledWith(null, { agentId: card10.card.agentId })
   } finally {
     setPlanQuotaSort('risk')
     vi.useRealTimers()

@@ -247,7 +247,10 @@ vi.mock('@renderer/lib/i18n', () => ({
 vi.mock('@renderer/stores/agents', () => ({
   agentsOn: () => ({ byId: {} }),
   isRunnableHarness: () => true,
-  useAgentsStore: (selector: (s: unknown) => unknown) => selector({}),
+  useAgentsStore: Object.assign((selector: (s: unknown) => unknown) => selector({}), {
+    getState: () => ({ byId: {}, order: [], hosts: {} }),
+    subscribe: () => () => {},
+  }),
   usePlanReadings: () => ({}),
 }))
 
@@ -1119,5 +1122,152 @@ describe('quota reads batching and coalescing', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('settles joined non-force callers and queued forced refreshes across host failover', async () => {
+    const { QuotaReadScheduler } = await import('./quota-reads')
+    const A = { hostId: 'a', agentId: 'codex' as AgentId }
+    const B = { hostId: 'b', agentId: 'codex' as AgentId }
+    const base = {
+      priority: 1,
+      resetAt: Number.POSITIVE_INFINITY,
+      order: 0,
+    }
+
+    const attempts: Array<{ hostId: string | null; force: boolean }> = []
+    const s = new QuotaReadScheduler({
+      maxPerHost: 1,
+      readWay: async (w, opts) => {
+        attempts.push({ hostId: w.hostId, force: Boolean(opts.force) })
+        await Promise.resolve()
+        if (w.hostId === 'a') throw new Error('offline')
+      },
+    })
+
+    let initialOutcome: unknown = null
+    let joinedOutcome: unknown = null
+    let refreshOutcome: unknown = null
+
+    const initial = s.enqueue({ key: 'k', ways: [A, B], force: false, ...base }).then((r) => {
+      initialOutcome = r
+      return r
+    })
+    const joined = s.enqueue({ key: 'k', ways: [A, B], force: false, ...base }).then((r) => {
+      joinedOutcome = r
+      return r
+    })
+    const refresh = s.enqueue({ key: 'k', ways: [A, B], force: true, ...base }).then((r) => {
+      refreshOutcome = r
+      return r
+    })
+
+    // Flush microtasks so host A fails and failover to host B completes.
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+
+    expect(initialOutcome).toEqual({ status: 'succeeded', through: B })
+    expect(joinedOutcome).toEqual({ status: 'succeeded', through: B })
+    expect(refreshOutcome).toEqual({ status: 'succeeded', through: B })
+    expect(attempts.some((a) => a.hostId === 'b' && a.force)).toBe(true)
+    await Promise.all([initial, joined, refresh])
+  })
+
+  it('flushes buffered updates with CoalescedBatcher.flush without dropping pending items', async () => {
+    vi.useFakeTimers()
+    try {
+      const { CoalescedBatcher, QUOTA_COMMIT_COALESCE_MS } = await import('./quota-reads')
+      const batches: string[][] = []
+      const batcher = new CoalescedBatcher<string>((items) => batches.push(items), {
+        intervalMs: () => QUOTA_COMMIT_COALESCE_MS,
+      })
+
+      batcher.push('r1')
+      vi.advanceTimersByTime(50)
+      batcher.push('r2')
+      batcher.push('r3')
+      expect(batches).toEqual([['r1']])
+
+      ;(batcher as unknown as { flush(): void }).flush()
+      expect(batches).toEqual([['r1'], ['r2', 'r3']])
+
+      // Resetting the cadence after flush lets the very next push paint immediately.
+      batcher.reset()
+      batcher.push('r4')
+      expect(batches).toEqual([['r1'], ['r2', 'r3'], ['r4']])
+
+      batcher.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('indexes cards, provider prefixes, visibility, and host agent errors in O(N)', async () => {
+    const { buildQuotaReadIndex, findWayForCard, quotaCandidateForWay } =
+      await import('./quota-reads')
+    const now = NOW
+    const cards = [
+      makeCardModel('/opencode:openai', 'OpenCode OpenAI', [makeLimit()], {
+        agentId: 'opencode' as AgentId,
+        readAt: now - 60_000,
+      }),
+      makeCardModel('/opencode:anthropic', 'OpenCode Anthropic', [makeLimit()], {
+        agentId: 'opencode' as AgentId,
+        readAt: now - 120_000,
+      }),
+      makeCardModel('account:codex:acct1', 'Codex 1', [makeLimit()], {
+        agentId: 'codex' as AgentId,
+        readAt: now - 30_000,
+      }),
+    ]
+    const hosts = [
+      {
+        hostId: null,
+        agents: [
+          { id: 'opencode' as AgentId, limitsError: null, balance: undefined, providers: [] },
+          {
+            id: 'codex' as AgentId,
+            limitsError: 'Rate limited',
+            balance: undefined,
+            providers: [],
+          },
+        ] as unknown as import('@shared/agent-host').AgentStatus[],
+      },
+    ]
+    const visibleKeys = new Set(['/opencode:anthropic'])
+    const index = buildQuotaReadIndex(cards, hosts, visibleKeys)
+
+    // Provider prefix key /opencode matches both provider cards and inherits visibility & earliest readAt.
+    const ocCandidate = quotaCandidateForWay(
+      '/opencode',
+      [{ hostId: null, agentId: 'opencode' as AgentId }],
+      index,
+      99,
+      false,
+    )
+    expect(ocCandidate.order).toBe(0)
+    expect(ocCandidate.visible).toBe(true)
+    expect(ocCandidate.readAt).toBe(now - 120_000)
+    expect(ocCandidate.failed).toBe(false)
+    expect(ocCandidate.limits).toHaveLength(2)
+
+    // Exact account card picks up underlying agent limitsError from host agent map.
+    const codexCandidate = quotaCandidateForWay(
+      'account:codex:acct1',
+      [{ hostId: null, agentId: 'codex' as AgentId }],
+      index,
+      99,
+      false,
+    )
+    expect(codexCandidate.order).toBe(2)
+    expect(codexCandidate.visible).toBe(false)
+    expect(codexCandidate.failed).toBe(true)
+
+    // Prefix lookup resolves provider card keys to their agent way in O(1).
+    const ways = new Map<string, string>([
+      ['/opencode', 'opencode-way'],
+      ['account:codex:acct1', 'codex-way'],
+    ])
+    expect(findWayForCard('/opencode:openai', ways)).toBe('opencode-way')
+    expect(findWayForCard('account:codex:acct1', ways)).toBe('codex-way')
+    expect(findWayForCard('/missing', ways)).toBeUndefined()
   })
 })
