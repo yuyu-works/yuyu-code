@@ -23,7 +23,7 @@ import type { HomeNested } from './YuyuHomeModel';
 import { homeChildren, homeRound, homeRunning, homeTotal, homeWaiting, homeWords } from './YuyuHomeText';
 import type { HomeCardData, HomeFace } from './YuyuHomeCards';
 import { batchSummary, listSearch, sessionListWords } from './YuyuHomeListText';
-import { listArchiveCount, listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
+import { defaultExpandedGroup, listArchiveCount, listCan, listRowAnchor, projectListView, projectPanels, sessionActions } from './YuyuProjectListModel';
 import type {
   ListAction, ListGroup, ListRow, ListView, ProjectListInput, ProjectPanel,
 } from './YuyuProjectListModel';
@@ -121,6 +121,7 @@ function swipeIcon(action: ListAction): string {
 @Component
 export struct YuyuSessionList {
   @Prop @Watch('reset') identity: string = '';
+  @Prop rowVersion: number = 0;
   @Prop @Watch('update') view: ListView;
   @Prop @Watch('update') language: AppLanguage = 'en';
   @Prop palette: ThemePalette;
@@ -128,7 +129,7 @@ export struct YuyuSessionList {
   @Prop isDark: boolean = false;
   @Prop reduceMotion: boolean = false;
   @Prop nowMs: number = Date.now();
-  @Prop query: string = '';
+  @Prop @Watch('update') query: string = '';
   @Prop showSearch: boolean = true;
   @Prop placeholder: string = '';
   @Prop emptyLabel: string = '';
@@ -156,15 +157,18 @@ export struct YuyuSessionList {
   @State private openCards: string[] = [];
   private scroller: ListScroller = new ListScroller();
   private sources: Map<string, GroupRows> = new Map();
+  private settled: boolean = false;
+  private lastView?: ListView;
 
   aboutToAppear(): void { this.update(); }
 
   private reset(): void {
     this.expanded = [];
+    this.settled = false;
     this.openCards = [];
     this.sources.clear();
-    this.update();
     this.scroller.scrollToIndex(0, false);
+    if (this.view !== this.lastView) this.update();
   }
 
   private heading(group: ListGroup): string {
@@ -184,6 +188,7 @@ export struct YuyuSessionList {
   }
 
   private update(): void {
+    this.lastView = this.view;
     const next = new Map<string, GroupRows>();
     this.sections = this.view.groups.map((group: ListGroup): ListSection => {
       const rows = this.sources.get(group.key) ?? new GroupRows();
@@ -193,6 +198,14 @@ export struct YuyuSessionList {
         foldable: group.foldable, count: group.count, rows };
     });
     this.sources = next;
+    if (!this.settled && !this.query.trim() && this.view.state !== 'reading' &&
+      this.view.state !== 'failed' && this.view.groups.length > 0) {
+      const picked = defaultExpandedGroup(this.view.groups);
+      if (picked !== undefined && !this.expanded.includes(picked)) {
+        this.expanded = this.expanded.concat(picked);
+      }
+      this.settled = true;
+    }
   }
 
   private folded(section?: ListSection): boolean {
@@ -200,6 +213,7 @@ export struct YuyuSessionList {
   }
 
   private toggle(id: string): void {
+    this.settled = true;
     this.expanded = this.expanded.includes(id) ? this.expanded.filter(key => key !== id) : this.expanded.concat(id);
   }
 
@@ -510,7 +524,7 @@ export struct YuyuSessionList {
                 }.width('100%').padding({ left: 12, right: 12 });
               }.width('100%').padding({ bottom: 8 }).backgroundColor(this.palette.desk)
                 .swipeAction(this.swipe(row));
-            }, (row: ListRow): string => JSON.stringify([this.identity, row]))
+            }, (row: ListRow): string => JSON.stringify([this.identity, this.rowVersion, row]))
           }
         }
       }, (section: ListSection, index: number): string =>
@@ -737,7 +751,7 @@ export struct YuyuProjectListPage {
     Column() {
       this.Top();
       YuyuSessionList({
-        identity: this.identity() + '/' + this.actionVersion, swipeGuard: this.swipeGuard,
+        identity: this.identity(), rowVersion: this.actionVersion, swipeGuard: this.swipeGuard,
         view: this.view, query: this.query, nowMs: this.nowMs,
         palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         isDark: this.isDark, reduceMotion: this.reduceMotion,
