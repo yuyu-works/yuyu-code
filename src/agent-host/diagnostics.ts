@@ -2,6 +2,7 @@
 // for an exported bundle, and the same written to the log files. Traffic reaches a file only while
 // detailed records are on, as it holds prompts, code and tool output.
 
+import { deflateRaw, inflateRawSync } from 'node:zlib'
 import type { AgentId } from '@shared/thread'
 import type { TrafficRecord } from '@shared/agent-host'
 import { sideLog, verboseRecords, writeLog, type SideLog } from '@shared/log/process-log'
@@ -32,8 +33,8 @@ interface StoredTraffic {
   direction: 'in' | 'out'
   method: string | null
   size: number
-  // Kept as JSON text: far smaller than the object graph, and parsed only on export.
-  json: string
+  // Large JSON previews can be packed after redaction. Only export needs the original text.
+  json: string | Buffer
 }
 
 interface PendingStreamDelta {
@@ -488,6 +489,7 @@ export interface DiagnosticsOptions {
 
 export class Diagnostics {
   private agents = new Map<AgentId, AgentBuffers>()
+  private packing = 0
   private ignoredKinds = new Map<AgentId, Map<string, IgnoredKind>>()
   private logRing = new Ring<LogEntry>(LOG_ENTRIES)
   private listeners = new Set<(entry: LogEntry) => void>()
@@ -568,6 +570,16 @@ export class Diagnostics {
       json: stored,
     }
     buffers.traffic.push(record, stored.length)
+    // Account for the original length even after packing so export covers exactly the same
+    // messages. Skip bursts instead of queuing more work or pinning evicted records.
+    if (stored.length >= 16 * 1024 && this.packing < 2) {
+      this.packing++
+      deflateRaw(stored, { level: 1 }, (error, packed) => {
+        this.packing--
+        // Copy the result out of zlib's larger output slab.
+        if (!error && packed.length < stored.length) record.json = Buffer.from(packed)
+      })
+    }
     if (verbose) {
       buffers.trafficFile.write('traffic', record.method ?? 'message', {
         direction,
@@ -707,7 +719,9 @@ export class Diagnostics {
         direction: record.direction,
         method: record.method,
         size: record.size,
-        message: JSON.parse(record.json) as unknown,
+        message: JSON.parse(
+          typeof record.json === 'string' ? record.json : inflateRawSync(record.json).toString(),
+        ) as unknown,
       })),
       stderr: buffers.stderr.toString(),
       events: buffers.events.toArray(),

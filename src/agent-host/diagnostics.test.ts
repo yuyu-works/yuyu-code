@@ -167,6 +167,24 @@ describe('serializeBoundedTraffic', () => {
 })
 
 describe('Diagnostics.traffic', () => {
+  it('packs large traffic without changing immediate or later exports or the trim budget', async () => {
+    const diagnostics = new Diagnostics()
+    const text = 'one line of tool output \u{1F680}\n'.repeat(3000)
+    for (let i = 0; i < 2; i++) {
+      diagnostics.traffic('codex', 'in', { method: 'tool/result', i, text })
+    }
+    const before = diagnostics.agentRecords('codex')
+    expect(before.traffic.map((item) => item.message)).toEqual([
+      { method: 'tool/result', i: 0, text },
+      { method: 'tool/result', i: 1, text },
+    ])
+    const ring = diagnostics['agents'].get('codex')!.traffic
+    await expect.poll(() => Buffer.isBuffer(ring.toArray()[0]!.json)).toBe(true)
+    expect(diagnostics.agentRecords('codex')).toEqual(before)
+    diagnostics.releaseAgent('codex', before.traffic[1]!.size)
+    expect(diagnostics.agentRecords('codex').traffic).toEqual(before.traffic.slice(1))
+  })
+
   it('stores truncated envelope for large messages and mirrors bounded output', () => {
     const mirrored: string[] = []
     let clock = 1000
