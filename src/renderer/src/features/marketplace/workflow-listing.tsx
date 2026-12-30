@@ -54,7 +54,7 @@ import { workflowMaker, type Maker } from './makers'
 import { StepsPicture } from './market-pictures'
 import { useStepsLine } from './flow-steps'
 import { MarketButton, MarketStatus, type MarketFact } from './market-ui'
-import { homeShort, itemKey, parentPath } from './model'
+import { homeShort, itemKey } from './model'
 import { FromPluginOrigin } from './plugin-ui'
 import { openPublishFolder } from './publish-flow'
 import { startRequestWith } from './ready'
@@ -523,7 +523,7 @@ function useWorkflowMenu(
       origin?.kind !== 'community' && {
         label: t('v2.publishHere'),
         icon: Upload01Icon,
-        onSelect: () => openPublishFolder({ path: parentPath(file), draftId: null }),
+        onSelect: () => openPublishFolder({ path: file, draftId: null }),
       },
     origin?.kind === 'community' &&
       !mine &&
