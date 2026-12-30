@@ -825,7 +825,7 @@ struct BotTypesV2Tests {
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: pinnedChat,
         choices: claudeChoices, explicitMode: nil, agentStartMode: "bypassPermissions", fallbackValue: "default"
-      ) == "acceptEdits"
+      ) == "default"
     )
 
     // Outside groups and channel DMs do not inherit agentStartMode; outside groups enforce ceiling.
@@ -833,20 +833,20 @@ struct BotTypesV2Tests {
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: outsideGroup,
         choices: claudeChoices, explicitMode: nil, agentStartMode: "bypassPermissions", fallbackValue: "default"
-      ) == "acceptEdits"
+      ) == "default"
     )
     #expect(
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: outsideGroup,
         choices: claudeChoices, explicitMode: "bypassPermissions", agentStartMode: "bypassPermissions",
         fallbackValue: "default"
-      ) == "acceptEdits"
+      ) == "default"
     )
     #expect(
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: channelDM,
         choices: claudeChoices, explicitMode: nil, agentStartMode: "bypassPermissions", fallbackValue: "default"
-      ) == "auto"
+      ) == "default"
     )
 
     // Switching the agent in the composer uses that agent's startMode.
@@ -872,7 +872,8 @@ struct BotTypesV2Tests {
       ) == "acceptEdits"
     )
 
-    // Unlisted, empty, or absent startMode (older hosts) falls back to the mapped level as before.
+    // Full-access startMode clamps to highest non-full mode when Full access is not offered;
+    // unrecognized, empty, or absent startMode falls back to the host-gated asking mode.
     #expect(
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: mainChat,
@@ -882,20 +883,20 @@ struct BotTypesV2Tests {
     #expect(
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: mainChat,
-        choices: claudeChoices, explicitMode: nil, agentStartMode: "unknown-mode", fallbackValue: "default"
-      ) == "auto"
+        choices: claudeChoices, explicitMode: nil, agentStartMode: "unknown-mode", fallbackValue: "auto"
+      ) == "default"
     )
     #expect(
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: mainChat,
-        choices: claudeChoices, explicitMode: nil, agentStartMode: "   ", fallbackValue: "default"
-      ) == "auto"
+        choices: claudeChoices, explicitMode: nil, agentStartMode: "   ", fallbackValue: "auto"
+      ) == "default"
     )
     #expect(
       BotPermissionMode.resolveEmptyMode(
         agentId: "claude-code", bot: unpinnedBot, chat: mainChat,
-        choices: claudeChoices, explicitMode: nil, agentStartMode: nil, fallbackValue: "default"
-      ) == "auto"
+        choices: claudeChoices, explicitMode: nil, agentStartMode: nil, fallbackValue: "auto"
+      ) == "default"
     )
 
     // Kimi keeps the host-reported value until explicitly picked.
@@ -989,6 +990,151 @@ struct BotTypesV2Tests {
         current: nil, target: nil, agentId: "claude-code", agentOptions: claudeAskOpts
       ) == .ignore
     )
+
+    // Host full-access aliases (always-approve / always_approve) require confirmation when Full access is offered.
+    let claudeAlwaysApprove = options(
+      agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "always-approve"
+    )
+    let claudeAlwaysApproveUnderscore = options(
+      agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "always_approve"
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "claude-code", agentOptions: claudeAlwaysApprove
+      ) == .confirmFullAccess(BotChanges(clearChatLevel: true))
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "claude-code", agentOptions: claudeAlwaysApproveUnderscore
+      ) == .confirmFullAccess(BotChanges(clearChatLevel: true))
+    )
+
+    // Recognized non-full alias (codex ask -> read-only) applies directly.
+    let codexAskOpts = options(agentId: "codex", modeValue: "agent", choices: codexChoices, startMode: "ask")
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "codex", agentOptions: codexAskOpts
+      ) == .apply(BotChanges(clearChatLevel: true))
+    )
+
+    // When Full access is not offered in choices, ranked full-access startMode clamps down and does not confirm.
+    let codexNoFullChoices = codexChoices.filter { $0.value != "agent-full-access" }
+    let codexClampedOpts = options(
+      agentId: "codex", modeValue: "read-only", choices: codexNoFullChoices, startMode: "agent-full-access"
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "codex", agentOptions: codexClampedOpts
+      ) == .apply(BotChanges(clearChatLevel: true))
+    )
+
+    // Unlisted & unrecognized startMode is treated conservatively as possibly Full access.
+    let claudeMysteryOpts = options(
+      agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "mystery-mode"
+    )
+    let claudeFullWordMystery = options(
+      agentId: "claude-code", modeValue: "default", choices: claudeChoices, startMode: "careful-full-check"
+    )
+    let opencodeChoices: [ConfigOption.Choice] = [
+      .init(value: "plan", name: "Plan"),
+      .init(value: "build", name: "Build"),
+    ]
+    let opencodeMysteryOpts = options(
+      agentId: "opencode", modeValue: "build", choices: opencodeChoices, startMode: "custom-unknown"
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "claude-code", agentOptions: claudeMysteryOpts
+      ) == .confirmFullAccess(BotChanges(clearChatLevel: true))
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "claude-code", agentOptions: claudeFullWordMystery
+      ) == .confirmFullAccess(BotChanges(clearChatLevel: true))
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "opencode", agentOptions: opencodeMysteryOpts
+      ) == .confirmFullAccess(BotChanges(clearChatLevel: true))
+    )
+
+    // Listed mode whose name merely contains "full" is not guessed as Full access.
+    let customListedChoices = claudeChoices + [.init(value: "helpful-full-review", name: "Careful full review")]
+    let listedFullWordOpts = options(
+      agentId: "claude-code", modeValue: "default", choices: customListedChoices, startMode: "helpful-full-review"
+    )
+    #expect(
+      BotPermissionMode.chatLevelSelectionAction(
+        current: .read, target: nil, agentId: "claude-code", agentOptions: listedFullWordOpts
+      ) == .apply(BotChanges(clearChatLevel: true))
+    )
+  }
+
+  @Test func matchesSharedBotEmptyModesFixture() throws {
+    struct FixtureFile: Decodable {
+      let cases: [FixtureCase]
+    }
+    struct FixtureCase: Decodable {
+      let name: String
+      let agentId: String
+      let choices: [String]
+      let fallbackValue: String
+      let startMode: String?
+      let botChatLevel: String?
+      let chatLevel: String?
+      let chatKind: String
+      let channelDirect: Bool?
+      let channelMaxLevel: String?
+      let explicitMode: String?
+      let expected: String
+    }
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let repoRoot = iosRoot.deletingLastPathComponent().deletingLastPathComponent()
+    let url = repoRoot.appendingPathComponent("src/shared/yuyu/bot-empty-modes.json")
+    let fixture = try JSONDecoder().decode(FixtureFile.self, from: Data(contentsOf: url))
+    #expect(fixture.cases.count > 150)
+
+    for row in fixture.cases {
+      let botLevel = row.botChatLevel.flatMap(BotGrantLevel.init(rawValue:))
+      let chatLevel = row.chatLevel.flatMap(BotGrantLevel.init(rawValue:))
+      let maxLevel = row.channelMaxLevel.flatMap(BotGrantLevel.init(rawValue:))
+      let channels: [String: BotChannelBinding]? = maxLevel.map {
+        ["plugin:tg:bot": BotChannelBinding(enabled: true, maxLevel: $0)]
+      }
+      let bot = BotView(
+        id: "b1", name: "Bot", handle: "bot", agentId: row.agentId,
+        channels: channels, chatLevel: botLevel
+      )
+      let chat: BotChat?
+      if row.chatKind == "none" {
+        chat = nil
+      } else {
+        let kind = try #require(BotChatKind(rawValue: row.chatKind), "Unknown kind \(row.chatKind)")
+        let channel: BotChatChannel? =
+          kind == .channel
+          ? BotChatChannel(
+            channelKey: "plugin:tg:bot",
+            chatId: "chat-1",
+            direct: row.channelDirect == true ? true : nil
+          )
+          : nil
+        chat = BotChat(id: "c1", kind: kind, level: chatLevel, channel: channel)
+      }
+      let choices = row.choices.map { ConfigOption.Choice(value: $0, name: $0) }
+      let actual = BotPermissionMode.resolveEmptyMode(
+        agentId: row.agentId,
+        bot: bot,
+        chat: chat,
+        choices: choices,
+        explicitMode: row.explicitMode,
+        agentStartMode: row.startMode,
+        fallbackValue: row.fallbackValue
+      )
+      #expect(actual == row.expected, "\(row.name)")
+    }
   }
 
   @Test func decodesCleansAndEncodesWebhookAuthModesAndCustomHeader() throws {
