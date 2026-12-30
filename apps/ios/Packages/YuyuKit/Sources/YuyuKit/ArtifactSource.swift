@@ -199,16 +199,18 @@ extension Comments {
     }
   }
 
-  /// The sessions open comments can be sent to, best first: the project's own top-level sessions,
-  /// the ones changing the artifact now first, then the one that wrote it last, then the rest by
-  /// when they were last used.
+  /// Open comments can go to the project's top-level user sessions and open Bot chats.
+  /// Leave out external channels, where others could read them. Prefer sessions editing the
+  /// artifact, then its author, then the rest by when they were last used.
   public static func sendTargets(
-    _ sessions: [SessionSummary], project: String, editing: [String], author: String
+    _ sessions: [SessionSummary], project: String, editing: [String], author: String, bots: [BotView] = []
   ) -> [SessionSummary] {
+    let chats = Set(bots.flatMap(\.allChats).filter(\.isDefaultCandidate).compactMap(\.sessionId))
     let preferred = editing + [author]
     let rank = { (id: String) in preferred.firstIndex(of: id) ?? preferred.count }
     return sessions.filter {
-      $0.projectPath == project && $0.origin == .user && $0.parentId == nil && $0.archivedAt == nil
+      $0.projectPath == project && $0.parentId == nil && $0.archivedAt == nil
+        && ($0.origin == .user || $0.origin == .botMain && chats.contains($0.id))
     }
     .sorted { rank($0.id) == rank($1.id) ? $0.updatedAt > $1.updatedAt : rank($0.id) < rank($1.id) }
   }
