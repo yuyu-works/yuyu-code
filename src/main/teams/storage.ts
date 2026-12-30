@@ -180,6 +180,11 @@ export interface StoredTeamSecrets {
   projectKeys: Record<string, Record<string, string>>
   /** Per operation and scope, on this account only. */
   keyLimits?: Record<string, number>
+  /** Team epochs left after an own-device approval, scoped to its exact enrollment. */
+  teamBackfills?: Record<
+    string,
+    { sender: string; added: number; epochs: number[]; retryAt: number }
+  >
   nextBackfillProject?: string
   /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
   projectBackfills?: Record<

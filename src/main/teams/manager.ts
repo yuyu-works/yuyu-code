@@ -137,6 +137,7 @@ import {
   buildBackfillEnvelopesForDevice,
 } from './project-backfill'
 import { openEnvelopes, readProjectKeys } from './envelope-pages'
+import { heldTeamEpochs, ownDeviceBatch } from './own-device-backfill'
 import { approvalError, readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
@@ -1746,7 +1747,11 @@ export class TeamManager {
       const summary = this.details.get(teamId)?.summary
       if (!summary || !sameMembership(summary, account)) continue
       this.awaitingSignIn.delete(teamId)
-      checks.push(this.exclusive(teamId, () => this.syncTeam(instanceId, teamId, undefined, undefined, scope)))
+      checks.push(
+        this.exclusive(teamId, () =>
+          this.syncTeam(instanceId, teamId, undefined, undefined, scope),
+        ),
+      )
     }
     await Promise.all(checks)
   }
@@ -2853,7 +2858,9 @@ export class TeamManager {
       summary.myDeviceStatus !== 'approved' ||
       summary.connection === 'signed-out' ||
       summary.deviceNotAllowed ||
-      (!detail.projects.length && !summary.rekeyPending)
+      (!detail.projects.length &&
+        !summary.rekeyPending &&
+        !this.handoffs.hasTeamBackfill(summary.teamId))
     )
       this.handoffs.forget(summary.teamId)
     this.details.set(detail.summary.teamId, detail)
@@ -5094,16 +5101,27 @@ export class TeamManager {
           method: params.method === 'own-qr' ? 1 : 2,
           requestId: params.requestId,
         })
-        const teamBackfill = await buildBackfillEnvelopesForDevice(
+        const sender = secrets.device.deviceId
+        const held = await heldTeamEpochs(
+          http,
+          params.teamId,
+          sender,
+          secrets.teamKeys,
+          teamState.members.get(targetHex)?.epoch ?? 1,
+          teamState.epoch,
+        )
+        if (!held.ok) return keyFailure(held)
+        if (held.epochs[0] !== teamState.epoch) return { ok: false, code: 'unauthorized' }
+        const first = await ownDeviceBatch(
           teamState,
           reqDeviceId,
           parsedReq.kem,
           secrets.teamKeys,
-          teamState.members.get(targetHex)?.epoch ?? 1,
+          held.epochs,
         )
         const res = await http.approveDeviceRequest(params.teamId, params.requestId, {
           teamCommit: encodeEnvelopeJson(built),
-          backfillEnvelopes: teamBackfill.slice(0, BACKFILL_BATCH_MAX),
+          backfillEnvelopes: first,
         })
         if (!res.ok) {
           if (res.fromServer && res.status === 409 && res.errorCode === 'team_conflict') {
@@ -5113,15 +5131,16 @@ export class TeamManager {
           return mapDeviceError(res)
         }
 
-        // Upload any remaining team backfill batches (> 500 epochs) via POST T/envelopes.
-        for (let i = BACKFILL_BATCH_MAX; i < teamBackfill.length; i += BACKFILL_BATCH_MAX) {
-          await http.postTeamEnvelopes(params.teamId, {
-            senderDeviceId: secrets.device.deviceId,
-            envelopes: teamBackfill.slice(i, i + BACKFILL_BATCH_MAX),
-          })
+        // Save the tail with the approval before the following sync attempts its first POST.
+        if (held.epochs.length > BACKFILL_BATCH_MAX) {
+          const jobs = (secrets.teamBackfills ??= {})
+          jobs[reqDeviceId] = {
+            sender,
+            added: built.nextState.head![0],
+            epochs: held.epochs.slice(BACKFILL_BATCH_MAX),
+            retryAt: 0,
+          }
         }
-
-        // The following sync handles project keys for both own and peer approvals.
       } else {
         // New member or all-devices-lost reset (method 3 or 4): rotate TK!
         const invitesRes = await http.listInvites(params.teamId)

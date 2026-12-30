@@ -12,6 +12,7 @@ interface HeadCheck {
   hash: string
   retryAt?: number
   awaitingKey: boolean
+  teamBackfill?: boolean
 }
 interface Watch extends HeadCheck {
   timer?: ReturnType<typeof setTimeout>
@@ -130,6 +131,10 @@ export class BackfillWatch {
   resumed(): void {
     this.suspended = false
     for (const w of this.watches.values()) this.check(w, true)
+  }
+
+  hasTeamBackfill(teamId: string): boolean {
+    return this.watches.get(teamId)?.teamBackfill === true
   }
 
   forget(teamId: string): void {

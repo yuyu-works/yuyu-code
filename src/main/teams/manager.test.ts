@@ -27,6 +27,7 @@ import { objectDigest } from '@shared/team-crypto/object'
 import { deviceID, digest, generateDevice, message, scopeValues } from '@shared/team-crypto/suite'
 import {
   buildProjectMemberGrantOrRoleCommit,
+  buildPureRotationCommit,
   buildTeamAddMemberAndDeviceCommit,
   buildTeamAddOwnDeviceCommit,
   buildTeamGenesisCommit,
@@ -2085,6 +2086,69 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (!created.ok) throw new Error(`createTeam failed: ${created.code}`)
     return { teamId: created.data.teamId, ytrkCode: code }
   }
+
+  it('resumes the remaining team epochs after the second batch fails and the sender restarts', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const team = server.teams.get(teamId)!
+    const device = (await secretsOf(ownerDir, ownerId, teamId))!.device!
+    const signer = signingDevice(device)
+    for (let epoch = 2; epoch <= 501; epoch++) {
+      const rotation = await buildPureRotationCommit({ state: team.state, signer })
+      force(team, rotation, teamId)
+      team.envelopes.push({
+        scopeProjectId: '',
+        deviceId: device.deviceId,
+        senderDeviceId: device.deviceId,
+        epoch,
+        envelope: toBase64(rotation.envelopes.get(device.deviceId)!),
+      })
+    }
+    const asking = await askingComputer(teamId)
+    await owner.syncTeam(server.instanceId, teamId)
+    const recipient = asking.snapshot().byTeamId[teamId]!.summary.myDeviceId
+    const received = () =>
+      team.envelopes.filter((e) => e.deviceId === recipient).map((e) => e.epoch)
+    drop = { path: new RegExp('/teams/' + teamId + '/envelopes$'), how: 'network' }
+    expect((await readCode(owner, teamId, asking)).ok).toBe(true)
+    expect(received()).toHaveLength(500)
+    expect(received()).toContain(501)
+    expect(sent).toContain('POST /api/v1/teams/' + teamId + '/envelopes')
+    const saved = await secretsOf(ownerDir, ownerId, teamId)
+    expect(saved!.teamBackfills?.[recipient!]?.epochs).toEqual([1])
+    owner.stop()
+    drop = null
+    clock += 120_000
+    const restarted = makeManager(ownerDir, ownerId)
+    await restarted.syncAllTeams()
+    expect(received()).toHaveLength(501)
+    expect(received()).toContain(1)
+  }, 180_000)
+
+  it('approves only the team epochs still held on the server after a restore', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    for (let i = 0; i < 2; i++) expect((await owner.rotateScopeKeys(teamId)).ok).toBe(true)
+    const asking = await askingComputer(teamId)
+    await owner.syncTeam(server.instanceId, teamId)
+    const team = server.teams.get(teamId)!
+    const sender = (await secretsOf(ownerDir, ownerId, teamId))!.device!.deviceId
+    team.envelopes = team.envelopes.filter((e) => e.deviceId !== sender || e.epoch !== 2)
+    server.envelopePageSize = 1
+    drop = { path: new RegExp('/devices/' + sender + '/envelopes/from/3$'), how: 'network' }
+    expect(await readCode(owner, teamId, asking)).toMatchObject({ ok: false, code: 'network' })
+    drop = null
+    const complete = team.envelopes
+    team.envelopes = complete.filter((e) => e.deviceId !== sender || e.epoch !== 3)
+    expect(await readCode(owner, teamId, asking)).toMatchObject({ ok: false, code: 'unauthorized' })
+    team.envelopes = complete
+    expect((await readCode(owner, teamId, asking)).ok).toBe(true)
+    const recipient = asking.snapshot().byTeamId[teamId]!.summary.myDeviceId
+    expect(team.envelopes.filter((e) => e.deviceId === recipient).map((e) => e.epoch)).toEqual([
+      3, 1,
+    ])
+    expect((await secretsOf(ownerDir, ownerId, teamId))!.teamKeys['2']).toBeTruthy()
+  })
 
   it('creates a team with mandatory 4-group YTRK check, runs directed 4-part invite + enroll-mac approval, and rejects YCRS online', async () => {
     const owner = makeManager(ownerDir, ownerId)

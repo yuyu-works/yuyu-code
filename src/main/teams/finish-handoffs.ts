@@ -5,6 +5,7 @@ import { TeamHttpClient, type WireMemberRecord } from './http'
 import { isSignInOver, isShutOut, type TeamFailure } from './failures'
 import type { SyncPass } from './manager'
 import { backfillProjectKeys, remainingBackfills } from './project-backfill'
+import { finishOwnDeviceBackfill } from './own-device-backfill'
 import type { BackfillWatch } from './backfill-watch'
 
 export interface KeyWork {
@@ -92,6 +93,30 @@ export async function finishHandoffs(
         !s.keys[String(s.state.epoch)] &&
         !s.heldEpochs?.has(s.state.epoch),
     )
+  if (canWrite && secrets.teamBackfills && watch.online()) {
+    const failure = await finishOwnDeviceBackfill(
+      new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
+      teamId,
+      replay.state,
+      account,
+      secrets,
+      now,
+      save,
+      () => watch.online(),
+    )
+    if (failure) {
+      pass.keyWork.failure = failure
+      if (denied(failure)) {
+        watch.forget(teamId)
+        return
+      }
+    }
+  }
+  const remaining = Object.values(secrets.teamBackfills ?? {})
+  for (const job of remaining) {
+    const due = job.retryAt > now() ? job.retryAt : now() + 60_000
+    pass.keyWork.retryAt = Math.min(pass.keyWork.retryAt ?? Infinity, due)
+  }
   const result =
     canWrite && listed && members && watch.online()
       ? await backfillProjectKeys({
@@ -127,6 +152,7 @@ export async function finishHandoffs(
           : undefined
     watch.track({
       awaitingKey,
+      teamBackfill: remaining.length > 0,
       teamId,
       instanceId: ctx.instanceId,
       accountId: ctx.accountId,
