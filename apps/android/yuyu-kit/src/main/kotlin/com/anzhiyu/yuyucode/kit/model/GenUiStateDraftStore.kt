@@ -265,7 +265,7 @@ class GenUiStateDraftStore(
         }
     }
 
-    /** Discards all in-memory drafts (e.g. on account switch or sign-out). */
+    /** Discards all in-memory drafts when switching server instances. */
     fun clearAll() {
         synchronized(lock) {
             for (record in cards.values) {

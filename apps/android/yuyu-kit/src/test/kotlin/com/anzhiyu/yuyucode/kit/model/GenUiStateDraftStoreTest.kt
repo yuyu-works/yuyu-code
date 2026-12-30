@@ -522,7 +522,7 @@ class GenUiStateDraftStoreTest {
     }
 
     @Test
-    fun `evicts non-owed detached cards first and cleans up on session, host, and account changes`() = runTest {
+    fun `evicts non-owed detached cards first and cleans up on session, host, and server switches`() = runTest {
         assertEquals(64, GENUI_MAX_TRACKED_CARDS)
 
         var online = false
@@ -586,7 +586,7 @@ class GenUiStateDraftStoreTest {
         assertNotNull(store.currentDraft(clean2))
         assertNotNull(store.currentDraft(card5))
 
-        // Account switch / sign-out clears everything and cancels pending timers.
+        // Server switch clears everything and cancels pending timers.
         online = true
         val sLive = store.open(card5, mapOf("v" to GenUiValue.of(5)), GenUiStatus.WAITING)
         sLive.attach()
