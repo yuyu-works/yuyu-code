@@ -55,7 +55,9 @@ async function redispatch(input: Start): Promise<'redispatch' | 'wait' | null> {
 }
 
 /** A lost reply is not a refusal. Resolve the original request before considering replacement. */
-export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 'redispatch' | null> {
+export async function startRemoteStep(
+  input: Start,
+): Promise<Started | 'wait' | 'redispatch' | null> {
   const { task, round, hostId, where, options, permissions, messages, stops, active, call } = input
   const again = round.launch
   const sessionId = again ? again.sessionId : round.sessionId
