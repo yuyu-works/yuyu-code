@@ -1523,6 +1523,10 @@ export class UsageDb {
           }
           changed += this.keepTurnPrice(sql, row)
         }
+        for (const row of sql.unlogged.replacedBy(rows)) {
+          this.remove(sql, fromRow(row))
+          changed++
+        }
         if (cursor) {
           // Drop the previous owner's cursor for this file so a future handoff rereads it cleanly.
           for (const previousOwner of previousOwners!) {
@@ -1977,19 +1981,29 @@ export class UsageDb {
   }
 
   /**
-   * Shows what Kettu recorded of an agent among its logs, where those do not hold it. A session may
-   * be read before or after its record is shown; its log counts then. Returns how many rows changed.
+   * Shows what Kettu recorded of an agent among its logs, where those do not hold it, as the record
+   * says it by now. Returns how many rows changed.
    */
   settleUnlogged(agentId: AgentId): number {
     return this.guard((sql, db) => {
-      const { missing, stale } = sql.unlogged(agentId)
+      const { wanted, shown } = sql.unlogged.of(agentId)
+      const missing = new Map<string, UsageRow>()
+      for (const recorded of wanted) {
+        const key = `${HIDDEN_PREFIX}${recorded}`
+        const row = fromRow(sql.row.get(recorded)!)
+        missing.set(key, { ...row, key, source: 'log', turn: 0, modelTurn: 0 })
+      }
+      const stale: UsageRow[] = []
+      for (const row of shown.map(fromRow)) {
+        const next = missing.get(row.key)
+        if (next && sameUsage(row, next)) missing.delete(row.key)
+        else stale.push(row)
+      }
       const changed = missing.size + stale.length
       if (changed === 0) return 0
       this.transaction(db, () => {
-        for (const row of stale) this.remove(sql, fromRow(row))
-        for (const [key, row] of missing) {
-          this.insert(sql, { ...fromRow(row), key, source: 'log', turn: 0, modelTurn: 0 })
-        }
+        for (const row of stale) this.remove(sql, row)
+        for (const row of missing.values()) this.insert(sql, row)
       })
       return changed
     }, 0)
@@ -2176,9 +2190,12 @@ function sameUsage(a: UsageRow, b: UsageRow): boolean {
   return (
     a.at === b.at &&
     a.agentId === b.agentId &&
+    a.sessionId === b.sessionId &&
     a.project === b.project &&
+    a.model === b.model &&
     a.input === b.input &&
     a.output === b.output &&
+    a.reasoning === b.reasoning &&
     a.cacheRead === b.cacheRead &&
     a.cacheWrite === b.cacheWrite &&
     a.cacheWrite1h === b.cacheWrite1h &&

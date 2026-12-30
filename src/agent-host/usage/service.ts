@@ -13,6 +13,7 @@ import { canonicalLocationKey } from './locations'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
+import { settledWith } from './unlogged'
 
 /** How often progress notices go out while a scan writes. */
 export const NOTICE_MS = 200
@@ -170,7 +171,9 @@ export function startUsageService(
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      for (const agentId of agents) if (store.settleUnlogged(agentId) > 0) changed.call()
+      for (const agentId of new Set(agents.map(settledWith))) {
+        if (store.settleUnlogged(agentId) > 0) changed.call()
+      }
       for (;;) {
         if (closed || signal?.aborted) return
         const { changed: rows, more } = store.settle(SETTLE_SESSIONS)

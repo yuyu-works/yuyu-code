@@ -668,12 +668,12 @@ describe('Antigravity fallback & custom/third-party paths', () => {
     const { home, work, old, write, store, manager, inputs, removeOld } = antigravityAccounts()
     write(home, 1, 100)
     write(old.home, 3, 300)
-    const child = `ob-sub:${work.agentId}:11111111-2222-3333-4444-555555555555:0`
+    const child = { key: `ob-sub:${work.agentId}:11111111-2222-3333-4444-555555555555:0`, turn: 0 }
     try {
       await store.ready
       await store.write([
         recorded(work.agentId, 2, 190),
-        recorded(work.agentId, 5, 7, { key: child, turn: 0 }),
+        recorded(work.agentId, 5, 7, { ...child, model: '' }),
         recorded(old.agentId, 3, 290),
         recorded(old.agentId, 4, 390),
       ])
@@ -683,6 +683,16 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       await removeOld()
       await manager.reimport('antigravity')
       expect(await inputs()).toEqual(all)
+      // A subagent's step is read again: its model may only be known then, and it may have grown.
+      const day = Date.parse('2026-12-18T00:00:00.000Z')
+      for (const input of [7, 12]) {
+        const model = 'gemini-3-flash'
+        await store.write([recorded(work.agentId, 5, input, { ...child, model })])
+        await manager.sync()
+        expect(await inputs()).toEqual({ ...all, [work.agentId]: 190 + input })
+        const { models } = await manager.summary([], day, day + 86_400_000, 'computer')
+        expect(models.find((row) => row.model === model)).toMatchObject({ input })
+      }
 
       await manager.clearRecord()
       await manager.sync()
@@ -693,7 +703,7 @@ describe('Antigravity fallback & custom/third-party paths', () => {
   })
 
   it('counts an Antigravity session once when another account has its conversation', async () => {
-    const { work, old, store, manager, inputs } = antigravityAccounts()
+    const { work, old, store, manager, inputs, removeOld } = antigravityAccounts()
     const id = 'aaaaaaaa-2222-3333-4444-555555555555'
     const logs = path.join(work.home, '.gemini/antigravity-cli/brain', id, '.system_generated/logs')
     mkdirSync(logs, { recursive: true })
@@ -708,6 +718,10 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       await store.write([recorded(old.agentId, 2, 190, { sessionId: id.toUpperCase() })])
       await manager.sync()
       expect(await inputs()).toEqual({ [work.agentId]: 200 })
+      await removeOld()
+      await manager.sync()
+      expect(await inputs()).toEqual({ [work.agentId]: 200 })
+      expect(manager.sources('computer')).toMatchObject({ [old.agentId]: 'kettu' })
     } finally {
       await manager.close()
     }
