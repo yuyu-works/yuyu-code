@@ -596,6 +596,12 @@ export class RelayToken {
           const extended = grant && (grant.validUntil ?? 0) > grant.expiresAt
           this.unsupported = !extended
           let wait = PROBE_INTERVAL
+          const nodes = grant?.nodeTokens
+          if (!extended && nodes && Object.keys(nodes).length && this.ordinary?.nodeTokens) {
+            this.ordinary.nodeTokens = Object.fromEntries(
+              Object.entries(this.ordinary.nodeTokens).filter(([id]) => Object.hasOwn(nodes, id)),
+            )
+          }
           if (grant && extended) {
             const fresh = timedRelay(grant, now)
             const tick = relayTick()
