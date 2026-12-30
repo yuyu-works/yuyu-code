@@ -9550,11 +9550,11 @@ private fun HostSettingsHostContent(
                                             },
                                         )
                                         "pinned" -> {
-                                            val defaultAgent = pinnedLightModel.agentId.ifBlank { lightAgents.firstOrNull()?.agentId ?: "claude-code" }
-                                            val nextDraft = pinnedLightModel.selectAgent(defaultAgent)
+                                            val defaultAgent = lightAgents.firstOrNull()?.agentId ?: "claude-code"
+                                            val nextDraft = pinnedLightModel.selectDefaultAgent(defaultAgent)
                                             pinnedLightModel = nextDraft
                                             val effectiveModel = nextDraft.effectiveModelToSave
-                                            val pinned = HostSettings.LightModel.Pinned(defaultAgent, effectiveModel)
+                                            val pinned = HostSettings.LightModel.Pinned(nextDraft.agentId, effectiveModel)
                                             if (pinned.model.isNotBlank()) {
                                                 savePatch(
                                                     key = "lightModel",
@@ -9567,7 +9567,7 @@ private fun HostSettingsHostContent(
                                                 )
                                             } else {
                                                 settingsState = settingsState.begin("lightModel") { cur ->
-                                                    cur?.copy(general = cur.general.copy(lightModel = HostSettings.LightModel.Pinned(defaultAgent, "")))
+                                                    cur?.copy(general = cur.general.copy(lightModel = HostSettings.LightModel.Pinned(nextDraft.agentId, "")))
                                                 }.first
                                             }
                                         }
