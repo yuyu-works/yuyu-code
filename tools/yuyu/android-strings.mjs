@@ -32,6 +32,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { STALE_OVERVIEW_COUNTS, STALE_OVERVIEW_KEYS } from './android-overview-strings.mjs'
+import { BOT_EXTRA_TEXT } from './android-bot-strings.mjs'
 import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
@@ -1677,21 +1678,7 @@ function brandTable(source) {
       'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
       '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
     ],
-    [
-      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
-      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
-      '未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。',
-    ],
-    [
-      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
-      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
-      '已保存“%1$@”的授权记录（%2$@）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
-    ],
-    [
-      'Access level unknown. Check on that computer.',
-      'Access level unknown. Check on that computer.',
-      '档位未知，请到那台电脑上看',
-    ],
+    ...BOT_EXTRA_TEXT,
     ["Doesn't support download only", "Doesn't support download only", '不支持仅下载'],
     [
       '%@ could not continue this session.',

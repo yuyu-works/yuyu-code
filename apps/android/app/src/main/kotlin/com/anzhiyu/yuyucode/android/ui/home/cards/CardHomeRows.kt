@@ -328,6 +328,7 @@ internal fun cardHomeRows(
         rows.filter { it.node.pinnedAt != null }.forEach { pinned.add(it.copy(key = "pinned:${it.key}")) }
         CardHomeSection(
             "card-bot:${item.key}", item.host, rows, bot = item,
+            count = maxOf(bot.openChatCount, rows.size),
             pinnedBot = item.key !in unpinned,
             dispatched = dispatch.byBot[item.key].orEmpty().sortedByDescending { it.node.updatedAt },
         )

@@ -224,7 +224,9 @@ import com.anzhiyu.yuyucode.kit.model.BotChannelBindingPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelConfigPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelTestResult
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
+import com.anzhiyu.yuyucode.kit.model.BotChatPage
 import com.anzhiyu.yuyucode.kit.model.BotChatStart
+import com.anzhiyu.yuyucode.kit.model.BotChatsResult
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCopiedSessionResult
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
@@ -2064,8 +2066,8 @@ class HostModel(
         val failedReason = (st as? ConnectionState.Failed)?.reason
         val failedProblem = (st as? ConnectionState.Failed)?.problem
         val failedDetail = (st as? ConnectionState.Failed)?.failure
-        // Update session watch subscriptions before emitting Online/connectionEpoch so observers
-        // awaiting `sessionWatches.flush(...)` on reconnect always follow the re-sent watch RPC.
+        // Update session watch and Bot visibility subscriptions before emitting Online/connectionEpoch
+        // so observers awaiting `flush(...)` on reconnect always follow the re-sent RPCs.
         if (st is ConnectionState.Online) {
             if (shouldRefreshIfOnline) {
                 hasLiveSessions = false
@@ -2075,9 +2077,11 @@ class HostModel(
                 }
                 readAhead?.connected()
                 sessionWatches.reconnected()
+                botScreens.reconnected()
             } else {
                 if (hasLiveLists && hasLiveSessions) readAhead?.synced() else readAhead?.connected()
                 sessionWatches.resumed()
+                botScreens.resumed()
             }
         } else {
             if (st is ConnectionState.Offline || st is ConnectionState.Failed) {
@@ -2085,6 +2089,7 @@ class HostModel(
             }
             readAhead?.disconnected()
             sessionWatches.disconnected()
+            botScreens.disconnected()
         }
         _state.update { cur ->
             val nextClosing = when (st) {
@@ -2163,7 +2168,6 @@ class HostModel(
                 }
                 lastReportedShownIds = null
                 sessionOutputsCache.invalidateStamps()
-                botScreens.reconnected()
                 deviceListWatcher.reconnected()
                 clearUnreadForVisibleBots()
                 refreshResetGeneration.incrementAndGet()
@@ -2178,7 +2182,6 @@ class HostModel(
                 scheduleUpdateAdminRefresh()
             } else {
                 refreshResumedPins()
-                botScreens.resumed()
                 deviceListWatcher.resumed()
                 clearUnreadForVisibleBots()
                 if (_state.value.updateStatus != null || _state.value.isRestartingForUpdate) {
@@ -2229,7 +2232,6 @@ class HostModel(
                 sessionsNeedsBaselineSync = true
                 clearActiveEventBuffer()
             }
-            botScreens.disconnected()
             deviceListWatcher.disconnected()
             daemonBackfillJob?.cancel()
             daemonBackfillJob = null
@@ -3074,7 +3076,7 @@ class HostModel(
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
         val startConnectionEpoch = state.value.connectionEpoch
         val pinsRead = if (ListDomain.PROJECTS in domains) sidebarPinsRead.incrementAndGet() else null
-        val botsAskedAt = hostCache.botChatsTaken
+        val botsAskedAt = AtomicLong(hostCache.botChatsTaken)
         // Always buffer concurrent session events so high-frequency session.summary updates from active
         // sessions merge cleanly over the baseline snapshot on round 1 instead of discarding sessions.list.
         val bufferedDomains: Set<ListDomain> = when {
@@ -3141,7 +3143,13 @@ class HostModel(
                     null
                 }
                 val botsDeferred = if (ListDomain.BOTS in domains) {
-                    async { runCatching { client.bots() } }
+                    async {
+                        runCatching {
+                            botScreens.flush()
+                            botsAskedAt.set(hostCache.botChatsTaken)
+                            client.bots()
+                        }
+                    }
                 } else {
                     null
                 }
@@ -3354,7 +3362,7 @@ class HostModel(
             var botsUpdated = false
             val previousBots = hostCache.bots.toMap()
             fetched.bots?.onSuccess {
-                hostCache.loadBots(it, botsAskedAt)
+                hostCache.loadBots(it, botsAskedAt.get())
                 botsUpdated = true
                 anyCoreApplied = true
                 anyDataApplied = true
@@ -6280,6 +6288,8 @@ class HostModel(
     suspend fun refreshBots(): Result<BotList> = runCatching {
         val resetGen = refreshResetGeneration.get()
         val previousBots = hostCache.bots.toMap()
+        botScreens.flush()
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
         val askedAt = hostCache.botChatsTaken
         val list = client.bots()
         if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
@@ -6309,18 +6319,41 @@ class HostModel(
 
     /** Refreshes a single Bot snapshot (`bots.get`). */
     suspend fun refreshBot(botId: String): Result<BotView> = runCatching {
+        val resetGen = refreshResetGeneration.get()
         val previousBot = hostCache.bots[botId]
+        botScreens.flush()
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
+        val askedAt = hostCache.botChatsTaken
         val fresh = client.bot(botId)
+        if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
         val shown = if (isOnline && fresh.unread && botScreens.isShowing(botId)) {
             fresh.copy(unread = false)
         } else {
             fresh
         }
-        hostCache.applyBotAnswer(shown)
+        hostCache.applyBotSnapshot(shown, askedAt)
         publishCache()
         reconcileSingleBotAvatar(previousBot, shown)
         persistLists()
-        shown
+        hostCache.bots[botId] ?: shown
+    }
+
+    internal val botChatsTaken: Long get() = hostCache.botChatsTaken
+
+    internal fun appendBotChatsPage(
+        result: BotChatsResult,
+        botId: String,
+        archived: Boolean,
+        before: BotChatPage.Cursor,
+        askedAt: Long,
+    ): Boolean {
+        if (!hostCache.appendBotChats(result, botId, archived, before, askedAt)) return false
+        publishCache()
+        return true
+    }
+
+    internal fun persistBotChatPages() {
+        persistLists()
     }
 
     /** Refreshes the safe read-only managed SSH server list (`sshVault.get`). */
@@ -6461,11 +6494,12 @@ class HostModel(
             ?.sessionId
             ?.takeIf(String::isNotBlank)
         val updated = client.archiveBotChat(botId, chatId)
-        // Empty chats disappear. Archived chats and the last open blank still own their drafts.
-        if (updated.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
         hostCache.applyBotAnswer(updated)
+        val merged = hostCache.bots[botId] ?: updated
+        // Empty chats disappear. Archived chats and the last open blank still own their drafts.
+        if (merged.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
         if (previousSessionId != null) {
-            val updatedChat = updated.allChats.firstOrNull { it.sessionId == previousSessionId }
+            val updatedChat = merged.allChats.firstOrNull { it.sessionId == previousSessionId }
             if (updatedChat == null) {
                 hostCache.apply(HostEventMessage.SessionRemoved(previousSessionId))
                 syncCacheGuardSnapshot()
@@ -6484,7 +6518,7 @@ class HostModel(
         }
         publishCache()
         persistLists()
-        updated
+        merged
     }
 
     /** Restores an archived Bot conversation (`bots.restoreChat`). */
@@ -6493,7 +6527,7 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
-        updated
+        hostCache.bots[botId] ?: updated
     }
 
     /** Permanently deletes a Bot conversation (`bots.deleteChat`). */
@@ -6505,7 +6539,8 @@ class HostModel(
         val updated = client.deleteBotChat(botId, chatId)
         forgetBotComposer(botId, chatId)
         hostCache.applyBotAnswer(updated)
-        if (previousSessionId != null && updated.allChats.none { it.sessionId == previousSessionId }) {
+        val merged = hostCache.bots[botId] ?: updated
+        if (previousSessionId != null && merged.allChats.none { it.sessionId == previousSessionId }) {
             hostCache.apply(HostEventMessage.SessionRemoved(previousSessionId))
             syncCacheGuardSnapshot()
             removeSessionModel(previousSessionId)
@@ -6517,7 +6552,7 @@ class HostModel(
         }
         publishCache()
         persistLists()
-        updated
+        merged
     }
 
     /** Renames a Bot conversation (`bots.renameChat`). */
@@ -6526,7 +6561,7 @@ class HostModel(
         hostCache.applyBotAnswer(updated)
         publishCache()
         persistLists()
-        updated
+        hostCache.bots[botId] ?: updated
     }
 
     /** Sets a personal Bot conversation as the Bot's default chat (`bots.setDefaultChat`). */

@@ -23,7 +23,9 @@ import com.anzhiyu.yuyucode.kit.model.BotChannelBindingPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelConfigPatch
 import com.anzhiyu.yuyucode.kit.model.BotChannelTestResult
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
+import com.anzhiyu.yuyucode.kit.model.BotChatPage
 import com.anzhiyu.yuyucode.kit.model.BotChatStart
+import com.anzhiyu.yuyucode.kit.model.BotChatsResult
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
 import com.anzhiyu.yuyucode.kit.model.BotCopiedSessionResult
 import com.anzhiyu.yuyucode.kit.model.BotDeliveryAction
@@ -83,6 +85,28 @@ suspend fun HostClient.bots(): BotList = try {
 suspend fun HostClient.bot(botId: String): BotView = call(
     "bots.get",
     buildJsonObject { put("botId", botId) },
+)
+
+/** Fetches one page of older open or archived chats for a Bot (`bots.chats`). */
+suspend fun HostClient.botChats(
+    botId: String,
+    archived: Boolean,
+    before: BotChatPage.Cursor,
+    limit: Int = BotChatsResult.LIMIT,
+): BotChatsResult = call(
+    "bots.chats",
+    buildJsonObject {
+        put("botId", botId)
+        put("archived", archived)
+        put("limit", limit)
+        put(
+            "before",
+            buildJsonObject {
+                put("at", before.at)
+                put("id", before.id)
+            },
+        )
+    },
 )
 
 /**

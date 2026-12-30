@@ -1994,17 +1994,17 @@ final class HostModel: Identifiable {
 
   /// Limit a single opening to a bounded run of pages, even with a moving or broken host.
   func loadBotChats(_ context: BotChatContext, archived: Bool) async throws {
-    for _ in 0..<10 {
-      try Task.checkCancellation()
-      guard context.item.host === self, let bot = context.live else { throw CancellationError() }
-      guard let before = bot.chatCursor(archived: archived) else { return }
-      let askedAt = cache.botChatsTaken
-      let result = try await client.botChats(bot.id, archived: archived, before: before)
-      try Task.checkCancellation()
-      guard context.live != nil else { throw CancellationError() }
-      guard cache.appendBotChats(result, to: bot.id, archived: archived, before: before, askedAt: askedAt)
-      else { throw CocoaError(.coderReadCorrupt) }
-    }
+    try await BotChatPageLoader.load(
+      archived: archived,
+      liveBot: { context.item.host === self ? context.live : nil },
+      taken: { self.cache.botChatsTaken },
+      fetch: { botId, before in
+        try await self.client.botChats(botId, archived: archived, before: before)
+      },
+      append: { result, botId, before, askedAt in
+        self.cache.appendBotChats(result, to: botId, archived: archived, before: before, askedAt: askedAt)
+      }
+    )
   }
 
   /// 在主对话之外开启一条并行对话（或复用已有的空对话）。
