@@ -2091,8 +2091,8 @@ export function errorMessage(error: unknown): string {
   if (errorCode(error) === 'host_unknown') return i18n.t('errors.hostUnknown')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')
-  if (errorCode(error) === 'unknown_method' && !(error as { localized?: boolean } | null)?.localized)
-    return i18n.t('errors.hostTooOldGeneric')
+  const localized = (error as { localized?: boolean } | null)?.localized
+  if (errorCode(error) === 'unknown_method' && !localized) return i18n.t('errors.hostTooOldGeneric')
   const raw = rawErrorMessage(error)
   if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
   return refusalWords(raw, error)

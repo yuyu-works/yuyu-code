@@ -2,10 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, describe, expect, it } from 'vitest'
 import type { BranchGraphCommit, ChangedFile, CommitDetails, GitStatus } from '@shared/git'
 import { SESSION_EXISTING_WORKTREE_FEATURE } from '@shared/remote/protocol'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-} from '@renderer/components/ui/dropdown-menu'
+import { DropdownMenu, DropdownMenuContent } from '@renderer/components/ui/dropdown-menu'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { BranchTrayLink } from '@renderer/features/git/git-status'
@@ -314,7 +311,7 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
       status: {
         ...hostStatus,
         hosts: [
-          ...hostStatus.hosts.filter((h) => h.id !== REMOTE_HOST_ID),
+          ...(hostStatus.hosts ?? []).filter((h) => h.id !== REMOTE_HOST_ID),
           {
             id: REMOTE_HOST_ID,
             publicKey: 'key-old',
@@ -326,7 +323,11 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
             addedAt: 1,
             lastOnlineAt: 1,
             removed: false,
-            connection: { state: 'online', peer: true, features: [SESSION_EXISTING_WORKTREE_FEATURE] },
+            connection: {
+              state: 'online',
+              peer: true,
+              features: [SESSION_EXISTING_WORKTREE_FEATURE],
+            },
           },
         ],
       },
@@ -375,7 +376,9 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
           authorName: 'Mia Zhou',
           authorEmail: 'mia@example.com',
           authoredAt: 1_735_000_200_000,
-          files: [{ path: 'shared.ts', oldPath: null, status: 'modified', insertions: 2, deletions: 1 }],
+          files: [
+            { path: 'shared.ts', oldPath: null, status: 'modified', insertions: 2, deletions: 1 },
+          ],
         }
         return Promise.resolve(details)
       }
@@ -396,19 +399,27 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
     }
 
     Object.defineProperty(window.kettu, 'agents', {
-      value: {
-        ...originalAgents,
-        request: (method: string, params?: Record<string, unknown>) =>
-          answer('local', method, params),
-      },
+      value: new Proxy(originalAgents, {
+        get(target, key) {
+          if (key === 'request') {
+            return (method: string, params?: Record<string, unknown>) =>
+              answer('local', method, params)
+          }
+          return Reflect.get(target, key)
+        },
+      }),
       configurable: true,
     })
     Object.defineProperty(window.kettu, 'hosts', {
-      value: {
-        ...originalHosts,
-        request: (hostId: string, method: string, params?: Record<string, unknown>) =>
-          answer(hostId, method, params),
-      },
+      value: new Proxy(originalHosts, {
+        get(target, key) {
+          if (key === 'request') {
+            return (hostId: string, method: string, params?: Record<string, unknown>) =>
+              answer(hostId, method, params)
+          }
+          return Reflect.get(target, key)
+        },
+      }),
       configurable: true,
     })
 
@@ -498,17 +509,17 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
             expect(filterInput).not.toBeNull()
           }
           const localBranchRow = max.container.querySelector<HTMLButtonElement>(
-            '[data-history-source="local:main"]',
+            '[data-source-key="local:main"] button',
           )
           const allRow = max.container.querySelector<HTMLButtonElement>(
-            '[data-history-source="all"]',
+            '[data-source-key="all"] button',
           )
-          expect(allRow?.disabled).toBe(false)
-          if (localBranchRow) {
-            expect(localBranchRow.disabled, `${scenario.label} branch source`).toBe(scenario.older)
-            if (scenario.older) {
-              expect(localBranchRow.getAttribute('title')).toContain(expectedOldReason)
-            }
+          expect(allRow, `${scenario.label} all source`).not.toBeNull()
+          expect(allRow!.disabled).toBe(false)
+          expect(localBranchRow, `${scenario.label} local:main source`).not.toBeNull()
+          expect(localBranchRow!.disabled, `${scenario.label} branch source`).toBe(scenario.older)
+          if (scenario.older) {
+            expect(localBranchRow!.getAttribute('title')).toContain(expectedOldReason)
           }
           max.unmount()
 
@@ -542,7 +553,9 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
                   .length,
               ).toBeGreaterThan(0)
             })
-            expect(detailsView.container.querySelector('[data-history-range-older-host]')).toBeNull()
+            expect(
+              detailsView.container.querySelector('[data-history-range-older-host]'),
+            ).toBeNull()
           }
           detailsView.unmount()
           guard.expectNoCrash(`Git history ${scenario.label}`)
@@ -572,9 +585,7 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
         const baseStatus: GitStatus = {
           ...status(scenario.projectPath),
           head: { branch: 'main', oid: OID_1, detached: false },
-          commits: [
-            { oid: OID_1, subject: 'recent', authoredAt: 1, pushed: false },
-          ],
+          commits: [{ oid: OID_1, subject: 'recent', authoredAt: 1, pushed: false }],
         }
         useGitStore.setState({ status: { [scenario.projectPath]: baseStatus } })
         setGitPaneTab(`ops-${scenario.label}`, 'changes')
@@ -619,7 +630,7 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
           fireEvent.click(commitMenuBtn!)
           await settle()
           const amendItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
-            (el) => el.textContent?.includes(i18n.t('git:pane.commit.amend')),
+            (el) => el.textContent?.includes(i18n.t('git:commitAction.label.amend')),
           )
           expect(amendItem, `${scenario.label} amend item`).not.toBeUndefined()
           if (scenario.older) {
@@ -682,7 +693,9 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
             const item = document.querySelector<HTMLElement>(`[data-commit-action="${action}"]`)
             expect(item, `${scenario.label} ${action}`).not.toBeNull()
             if (scenario.older) {
-              expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).toBe('true')
+              expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).toBe(
+                'true',
+              )
             } else {
               expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).not.toBe(
                 'true',

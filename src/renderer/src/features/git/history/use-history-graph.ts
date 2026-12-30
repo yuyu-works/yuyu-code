@@ -246,8 +246,7 @@ export function useHistoryGraph({
   const effectiveRef = supportsQuery ? ref : null
   // Keep `maxColumns` out of the fetch key so maximizing/restoring recomputes lanes in place
   // without re-fetching commits or dropping loaded pages and scroll state.
-  const effectiveScope: HistoryScope =
-    !supportsQuery || effectiveRef !== null ? 'all' : scope
+  const effectiveScope: HistoryScope = !supportsQuery || effectiveRef !== null ? 'all' : scope
   const normalizedMaxColumns =
     effectiveScope === 'branch'
       ? 1

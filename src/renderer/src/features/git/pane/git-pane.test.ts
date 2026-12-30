@@ -48,7 +48,7 @@ vi.mock('@renderer/features/shell/panel-button', () => ({
 }))
 vi.mock('@renderer/lib/host', () => ({ errorMessage: String, host: async () => null }))
 vi.mock('@renderer/lib/workflow-host-save', () => ({ hostVersionOf: () => null }))
-vi.mock('@renderer/lib/older-host', () => ({
+vi.mock('@renderer/lib/older-host-state', () => ({
   olderHostMessageForPath: () => 'older-host',
   useHostKnownSince: () => true,
   useOlderHostMessage: () => 'older-host',

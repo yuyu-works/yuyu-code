@@ -5,7 +5,9 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ArtifactViewer from '@renderer/features/artifacts/artifact-viewer'
 import { ViewerBar, type BarProps } from '@renderer/features/artifacts/viewer-bar'
 import { NO_SHELL, ShellContext } from '@renderer/features/artifacts/viewer-shell-context'
-import { forgetHostSessions, learnArtifactHost } from '@renderer/lib/host'
+import { PortRequestError } from '@shared/port-rpc'
+import { errorMessage, forgetHostSessions, learnArtifactHost } from '@renderer/lib/host'
+import { tooOldForTask } from '@renderer/lib/older-host'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -134,28 +136,45 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
     return new Promise(() => {})
   }
 
+  const openArtifactMock = vi.fn(async () => ({ url: 'http://127.0.0.1:4321' }))
+  const closeArtifactMock = vi.fn(async () => {})
   Object.defineProperty(window.kettu, 'agents', {
-    value: {
-      ...originalAgents,
-      request: (method: string) => answer(method),
-    },
+    value: new Proxy(originalAgents, {
+      get(target, key) {
+        if (key === 'request') return (method: string) => answer(method)
+        return Reflect.get(target, key)
+      },
+    }),
     configurable: true,
   })
   Object.defineProperty(window.kettu, 'hosts', {
-    value: {
-      ...originalHosts,
-      request: (_hostId: string, method: string) => answer(method),
-    },
+    value: new Proxy(originalHosts, {
+      get(target, key) {
+        if (key === 'request') return (_hostId: string, method: string) => answer(method)
+        return Reflect.get(target, key)
+      },
+    }),
     configurable: true,
   })
   Object.defineProperty(window.kettu, 'artifacts', {
-    value: {
-      ...originalArtifacts,
-      open: vi.fn(async () => ({ url: 'http://127.0.0.1:4321' })),
-      close: vi.fn(async () => {}),
-    },
+    value: new Proxy(originalArtifacts, {
+      get(target, key) {
+        if (key === 'open') return openArtifactMock
+        if (key === 'close') return closeArtifactMock
+        if (key === 'onStopped') return () => () => {}
+        return Reflect.get(target, key)
+      },
+    }),
     configurable: true,
   })
+
+  expect(
+    errorMessage(
+      tooOldForTask(
+        new PortRequestError({ code: 'unknown_method', message: 'Unknown method "tasks.list"' }),
+      ),
+    ),
+  ).toBe(i18n.t('tasks:hostTooOld'))
 
   useConnectionStore.setState({ agentHost: 'connected' })
 
@@ -164,7 +183,7 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
     useHostsStore.setState({
       status: {
         ...status,
-        hosts: status.hosts.map((h) =>
+        hosts: (status.hosts ?? []).map((h) =>
           h.id === 'studio' ? { ...h, version, connection: { state: 'online', peer: true } } : h,
         ),
       },

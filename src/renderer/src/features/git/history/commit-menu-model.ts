@@ -5,12 +5,7 @@ import type { HistoryScope } from '@shared/git-history-graph'
 import type { GitOperationKind } from '@renderer/stores/git'
 
 export type CommitActionDisabledReason =
-  | 'olderHost'
-  | 'merge'
-  | 'onBranch'
-  | 'detached'
-  | 'operation'
-  | 'busy'
+  'olderHost' | 'merge' | 'onBranch' | 'detached' | 'operation' | 'busy'
 
 export type RevertDisabledReason = 'olderHost' | 'merge' | 'operation' | 'busy'
 

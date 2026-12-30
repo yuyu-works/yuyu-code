@@ -762,7 +762,9 @@ function MergeDialog({
               onClose()
               const { deleteBranch, ...baseRequest } = merge.request
               const nextRequest =
-                deleteBranch && supportsDeleteBranch ? { ...baseRequest, deleteBranch } : baseRequest
+                deleteBranch && supportsDeleteBranch
+                  ? { ...baseRequest, deleteBranch }
+                  : baseRequest
               void runMerge(status.projectPath, merge.pr, nextRequest)
             }}
           >

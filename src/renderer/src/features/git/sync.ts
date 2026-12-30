@@ -9,7 +9,7 @@ import {
   olderHostMessageForPath,
   useHostKnownSince,
   useOlderHostMessage,
-} from '@renderer/lib/older-host'
+} from '@renderer/lib/older-host-state'
 import type { FailedOperation, GitOperationRequest } from '@renderer/stores/git'
 
 // Older hosts can ignore the selection and write every change.

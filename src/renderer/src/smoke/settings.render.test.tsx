@@ -27,6 +27,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import {
   HostScopeContext,
   hostScope,
+  hostScopeOpened,
   LOCAL_SCOPE,
   useSettingsHostStore,
 } from '@renderer/stores/host-scope'
@@ -738,13 +739,11 @@ describe('Settings links', () => {
       useHostsStore.setState({
         status: {
           ...status,
-          hosts: status.hosts.map((h) => (h.id === studioHostId ? { ...h, version } : h)),
+          hosts: (status.hosts ?? []).map((h) => (h.id === studioHostId ? { ...h, version } : h)),
         },
       })
       const scope = hostScope(studioHostId)
-      scope.useInfoStore.setState({
-        info: { version, sharing: false, updates: false } as never,
-      })
+      hostScopeOpened(studioHostId)
       scope.useSettingsStore.setState((s) => ({
         ...s,
         loaded: true,

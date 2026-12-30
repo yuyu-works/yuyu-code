@@ -525,8 +525,7 @@ function Viewer(place: ViewerPlace) {
     },
     [doneAsk, panel?.panel],
   )
-  // Comment and Edit act on the latest version only; elsewhere the viewer only shows. Edit pauses
-  // while the computer is away, and comes back on its own when it returns.
+  // Comment and Edit act on the latest version; Edit also pauses while offline or on an older host.
   const diagramEditOff = useArtifactDiagramEditOff(id, proxy, hostName, isDiagram)
   const editPaused = offline || diagramEditOff !== null
   const editable = modesOf(kind).includes('edit')
@@ -1034,8 +1033,8 @@ function Viewer(place: ViewerPlace) {
 
   const takeMode = useCallback(
     (next: ViewerMode): boolean => {
-      if (!latest || (next !== 'view' && !summary) || (next === 'edit' && (editPaused || !editable)))
-        return false
+      const blockEdit = next === 'edit' && (editPaused || !editable)
+      if (!latest || (next !== 'view' && !summary) || blockEdit) return false
       setMode(next)
       return true
     },

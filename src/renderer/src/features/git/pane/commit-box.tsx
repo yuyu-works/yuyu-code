@@ -177,9 +177,9 @@ export function CommitBox({
     : {
         ...rawActionPlan,
         items: { ...rawActionPlan.items, amend: { enabled: false, reason: null } },
-        active: (
-          rawActionPlan.active === 'amend' ? 'commit' : rawActionPlan.active
-        ) as CommitAction,
+        active: (rawActionPlan.active === 'amend'
+          ? 'commit'
+          : rawActionPlan.active) as CommitAction,
       }
   const message = box.message.trim()
   const { subject, body } = splitCommitMessage(box.message)

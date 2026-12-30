@@ -5,7 +5,8 @@ import type { ArtifactRecord } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { artifactHost } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
-import { olderHostMessage, useHostKnownSince, useOlderHostMessage } from '@renderer/lib/older-host'
+import { olderHostMessage } from '@renderer/lib/older-host'
+import { useHostKnownSince, useOlderHostMessage } from '@renderer/lib/older-host-state'
 import { isWeb } from '@renderer/lib/platform'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
@@ -156,7 +157,7 @@ export function useArtifactHostName(id: string | null): string | null {
 /** Why editing a diagram on an older host is unavailable, or null when editing is supported. */
 export function useArtifactDiagramEditOff(
   id: string,
-  proxy: ArtifactReadProxy | undefined,
+  proxy: ArtifactReadProxy | null | undefined,
   hostName: string | null,
   isDiagram: boolean,
 ): string | null {

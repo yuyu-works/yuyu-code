@@ -6218,7 +6218,7 @@ describe('errorMessage for unknown_method', () => {
       await applyLanguage(locale)
       try {
         const raw = 'Unknown method "git.cherryPick"'
-        const rpcError = new PortRequestError(raw, 'unknown_method')
+        const rpcError = new PortRequestError({ code: 'unknown_method', message: raw })
         const expected = i18n.t('common:errors.hostTooOldGeneric')
 
         expect(errorMessage(rpcError)).toBe(expected)
@@ -6227,7 +6227,10 @@ describe('errorMessage for unknown_method', () => {
 
         // Plain structured RPC error objects translate identically.
         expect(
-          errorMessage({ code: 'unknown_method', message: 'Unknown method "artifacts.writeDiagram"' }),
+          errorMessage({
+            code: 'unknown_method',
+            message: 'Unknown method "artifacts.writeDiagram"',
+          }),
         ).toBe(expected)
 
         // Logs preserve the original method name and error code for diagnostics.
@@ -6239,7 +6242,9 @@ describe('errorMessage for unknown_method', () => {
         expect(errorMessage(tooOldForTask(rpcError))).toBe(i18n.t('tasks:hostTooOld'))
 
         // Non-unknown_method errors keep their original message.
-        expect(errorMessage(new PortRequestError('Disk full', 'internal_error'))).toBe('Disk full')
+        expect(
+          errorMessage(new PortRequestError({ code: 'agent_error', message: 'Disk full' })),
+        ).toBe('Disk full')
       } finally {
         await applyLanguage(prev)
       }

@@ -6,6 +6,7 @@ import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import GitPane from '@renderer/features/git/pane/git-pane'
 import { onHost } from '@renderer/lib/host-paths'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -256,26 +257,34 @@ describe('PR merge deleteBranch gating on older computers', () => {
       }
       if (method === 'git.mergePullRequest') {
         mergeRequests.push({ host: hostTag, params: { ...(params ?? {}) } })
-        return Promise.resolve({ merged: true, state: 'merged', sha: HEAD })
+        return Promise.resolve(pullRequest('github', { state: 'merged', crossRepository: false }))
       }
       if (method === 'git.status') return Promise.resolve(status('github'))
       return new Promise(() => {})
     }
 
     Object.defineProperty(window.kettu, 'agents', {
-      value: {
-        ...originalAgents,
-        request: (method: string, params?: Record<string, unknown>) =>
-          answerMergeRpc('local', method, params),
-      },
+      value: new Proxy(originalAgents, {
+        get(target, key) {
+          if (key === 'request') {
+            return (method: string, params?: Record<string, unknown>) =>
+              answerMergeRpc('local', method, params)
+          }
+          return Reflect.get(target, key)
+        },
+      }),
       configurable: true,
     })
     Object.defineProperty(window.kettu, 'hosts', {
-      value: {
-        ...originalHosts,
-        request: (hostId: string, method: string, params?: Record<string, unknown>) =>
-          answerMergeRpc(hostId, method, params),
-      },
+      value: new Proxy(originalHosts, {
+        get(target, key) {
+          if (key === 'request') {
+            return (hostId: string, method: string, params?: Record<string, unknown>) =>
+              answerMergeRpc(hostId, method, params)
+          }
+          return Reflect.get(target, key)
+        },
+      }),
       configurable: true,
     })
 
@@ -287,7 +296,7 @@ describe('PR merge deleteBranch gating on older computers', () => {
           status: {
             ...hostStatus,
             hosts: [
-              ...hostStatus.hosts,
+              ...(hostStatus.hosts ?? []),
               {
                 id: REMOTE_HOST_ID,
                 publicKey: 'key-remote',
@@ -348,17 +357,22 @@ describe('PR merge deleteBranch gating on older computers', () => {
           await settle()
         }
 
+        fireEvent.keyDown(document, { key: 'Escape' })
+        await settle()
+
         const mergeBtn = view.container.querySelector<HTMLButtonElement>('.kg-pr-split__main')
         expect(mergeBtn).not.toBeNull()
         fireEvent.click(mergeBtn!)
         await settle()
 
-        const dialog = document.querySelector('[role="alertdialog"]')
+        const dialog =
+          (queryProtectedOverlayLayers('[role="alertdialog"]')[0] as HTMLElement | undefined) ??
+          document.querySelector<HTMLElement>('[role="alertdialog"]')
         expect(dialog).not.toBeNull()
         if (isOlder) {
-          expect(dialog!.textContent).not.toContain('delete the branch')
+          expect(dialog!.textContent).not.toContain('delete the remote branch')
         } else {
-          expect(dialog!.textContent).toContain('delete the branch')
+          expect(dialog!.textContent).toContain('delete the remote branch')
         }
 
         const confirmBtn = [...dialog!.querySelectorAll('button')].find(
