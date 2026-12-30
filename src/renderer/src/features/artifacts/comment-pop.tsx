@@ -185,6 +185,8 @@ export function CommentDraft({
   onReturnToAnchor = null,
   inline = false,
   sends = false,
+  canSave = true,
+  disabledReason = null,
   waiting = null,
   onCancel,
   onSave,
@@ -202,6 +204,10 @@ export function CommentDraft({
    * save it, never Enter or a press outside.
    */
   sends?: boolean
+  /** False keeps the box and draft open while disabling submission until sending is available. */
+  canSave?: boolean
+  /** Explanation shown above the actions when submitting is disabled. */
+  disabledReason?: string | null
   /** Said while the computer is away: the comment is saved once it is back. */
   waiting?: string | null
   onCancel: () => void
@@ -239,8 +245,10 @@ export function CommentDraft({
     setDraft(next)
   }
   const busy = draft.inFlight !== null
+  const saveBlocked = !canSave || Boolean(disabledReason)
 
   const save = () => {
+    if (saveBlocked) return
     const { state: started, submission } = beginCommentDraftSubmit(
       draftRef.current,
       ++submitSeq.current,
@@ -353,7 +361,7 @@ export function CommentDraft({
               if (plainEnter || sendKey(event)) {
                 event.preventDefault()
                 event.stopPropagation()
-                if (draftRef.current.text.trim()) save()
+                if (!saveBlocked && draftRef.current.text.trim()) save()
               }
             }}
             className="k-av-text k-vt-field"
@@ -368,12 +376,22 @@ export function CommentDraft({
               {t('comments.savedEarlier', { text: snippet(draft.savedBody) })}
             </p>
           )}
-          {waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
+          {disabledReason && (
+            <p role="status" className="k-vt-waiting">
+              {disabledReason}
+            </p>
+          )}
+          {!disabledReason && waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
           <span className="k-vt-pop__foot">
             <Button variant="ghost" size="sm" onClick={cancelAndStash}>
               {t('comments.cancel')}
             </Button>
-            <Button size="sm" disabled={!draft.text.trim()} loading={busy} onClick={save}>
+            <Button
+              size="sm"
+              disabled={saveBlocked || !draft.text.trim()}
+              loading={busy}
+              onClick={save}
+            >
               {draft.error ? t('viewer.retry') : t(sends ? 'comments.comment' : 'comments.keep')}
               <kbd className="k-vt-kbd">{sends ? formatShortcut('Mod+Enter') : '↵'}</kbd>
             </Button>

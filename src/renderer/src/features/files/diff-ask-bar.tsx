@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -24,7 +25,7 @@ import { toast } from '@renderer/components/ui/toast'
 import { GitBar } from '@renderer/features/git/parts/bar'
 import { GitButton } from '@renderer/features/git/parts/button'
 import { host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { sendErrorMessage, sendOnce, sendOnceKey, useSendInFlight } from '@renderer/lib/send-once'
 import { setDiffAskDraft, usePreviewChatStore } from '@renderer/stores/preview-chat'
 import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
 import { useNoteSendAvailability } from './file-note-send'
@@ -92,7 +93,16 @@ export function DiffAskBar({
   }, [draft, onHeightChange])
 
   const trimmed = draft.trim()
-  const canSend = availability.canSend && sessionId !== null && trimmed.length > 0 && !sending
+  const activeKey = useMemo(() => {
+    if (!sessionId || trimmed.length === 0) return null
+    const text = formatDiffAskMessage(target, draft)
+    return text
+      ? sendOnceKey('diff-ask', sessionHost(sessionId), sessionId, [text, revision])
+      : null
+  }, [draft, revision, sessionId, target, trimmed.length])
+  const inFlight = useSendInFlight(activeKey)
+  const busy = sending || inFlight
+  const canSend = availability.canSend && sessionId !== null && trimmed.length > 0 && !busy
   const disabledReason = !availability.canSend
     ? t(DIFF_ASK_DISABLED_KEY[availability.reason])
     : null
@@ -193,7 +203,7 @@ export function DiffAskBar({
             ref={textareaRef}
             rows={1}
             value={draft}
-            disabled={!availability.canSend || sending}
+            disabled={!availability.canSend || busy}
             placeholder={t('diff.askPlaceholder')}
             aria-label={t('diff.askInputLabel')}
             onChange={(event) => {
@@ -208,7 +218,7 @@ export function DiffAskBar({
         <GitButton
           primary
           label={t('diff.askSend')}
-          busy={sending}
+          busy={busy}
           disabled={!canSend}
           reason={disabledReason}
           tip={

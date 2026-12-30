@@ -7159,6 +7159,12 @@ export class AcpConnection implements AgentConnection {
     })
   }
 
+  modeBeforePlan(sessionId: string): string | null {
+    const access = this.grokAccess.get(sessionId)
+    if (!access || access.nativeMode || access.switchingTo !== null) return null
+    return access.mode === GROK_PLAN_MODE ? access.beforePlan : null
+  }
+
   nextModeOf(sessionId: string): string | null {
     const access = this.agyAccess.get(sessionId)
     return access?.switching ?? access?.pending ?? null
@@ -7259,29 +7265,18 @@ export class AcpConnection implements AgentConnection {
     options: SessionOptions,
   ): Promise<ConfigOption[]> {
     if (!this.grok) return config
-    if (hasNativeGrokFullMode(config)) {
-      this.grokAccess.set(sessionId, {
-        mode: GROK_DEFAULT_MODE,
-        beforePlan: GROK_DEFAULT_MODE,
-        switchingTo: null,
-        nativeMode: true,
-        config,
-      })
-      return config
-    }
-    const initialMode: GrokMode =
-      options.fullAccess === true && !options.hidden ? GROK_FULL_ACCESS_MODE : GROK_DEFAULT_MODE
-    const shown = withGrokMode(config, initialMode)
+    const nativeMode = hasNativeGrokFullMode(config)
+    const full = !nativeMode && options.fullAccess === true && !options.hidden
+    const mode = full ? GROK_FULL_ACCESS_MODE : GROK_DEFAULT_MODE
+    const shown = nativeMode ? config : withGrokMode(config, mode)
     this.grokAccess.set(sessionId, {
-      mode: initialMode,
-      beforePlan: initialMode,
+      mode,
+      beforePlan: mode,
       switchingTo: null,
-      nativeMode: false,
+      nativeMode,
       config: shown,
     })
-    if (!options.hidden) {
-      await this.notifyGrokPermissionMode(sessionId, initialMode)
-    }
+    if (!nativeMode && !options.hidden) await this.notifyGrokPermissionMode(sessionId, mode)
     return shown
   }
 

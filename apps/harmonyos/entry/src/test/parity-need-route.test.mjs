@@ -2011,3 +2011,81 @@ test('a queued routine job without a session opens the routine detail instead of
   page.open('job', 'a', 'routine:a/daily:run-1');
   assert.deepEqual(opened, [['a', 'daily']]);
 });
+
+
+test('#2387 round4: wide YuyuNeedPage keeps inline GenUI card across draft saves and rebuilds on request or status change', t => {
+  const makeNeed = (overrides = {}) => {
+    const genUi = {
+      id: 'form-1',
+      title: 'Choose',
+      status: 'waiting',
+      interaction: 'blocking',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'spec',
+      specBody: [{ type: 'input', bind: 'first' }],
+      specFooterActions: [{ id: 'ok', actionId: 'submit', label: 'Submit' }],
+      ...overrides,
+    };
+    const entry = { id: genUi.id, kind: 'genui', createdAt: 100, genUi };
+    const req = {
+      id: genUi.id,
+      kind: 'genui',
+      entryId: genUi.id,
+      calm: false,
+      answeredInline: true,
+      closesOnExpire: true,
+      entry,
+    };
+    return {
+      id: 'need-genui',
+      hostId: 'a',
+      hostName: 'Computer a',
+      hostOnline: true,
+      kind: 'session',
+      title: 'Design',
+      sessionId: 'a/s',
+      folder: '',
+      projectName: 'Design',
+      askedAt: 100,
+      agentIds: [],
+      request: req,
+    };
+  };
+
+  let row = makeNeed({ stateJson: '{}' });
+  const initialIdentity = model.needCardIdentity(row);
+  const { page, child } = mount(t, { globalNeedItems: () => [row] }, { isWide: true });
+  const initialSheet = mountedComponent(page, scope.RequestSheet);
+  assert.ok(initialSheet);
+  const initialGuard = initialSheet.inlineCurrent;
+  assert.equal(initialGuard(), true);
+
+  // Draft save updates only genUi.stateJson: identity, cardGuard, and RequestSheet instance stay unchanged.
+  row = makeNeed({ stateJson: JSON.stringify({ first: 'hello' }) });
+  assert.equal(model.needCardIdentity(row), initialIdentity);
+  assert.equal(row.request.entry.genUi.stateJson, JSON.stringify({ first: 'hello' }), 'needCardIdentity must not mutate original stateJson');
+  child.update();
+  assert.equal(mountedComponent(page, scope.RequestSheet), initialSheet);
+  assert.equal(initialGuard(), true);
+
+  // Changing id, status, mode, interaction, title, specBody, html, or specFooterActions must change identity.
+  for (const [label, patch] of [
+    ['id', { id: 'form-2' }],
+    ['status', { status: 'expired' }],
+    ['mode', { mode: 'html' }],
+    ['interaction', { interaction: 'inline' }],
+    ['title', { title: 'Other title' }],
+    ['specBody', { specBody: [{ type: 'input', bind: 'other' }] }],
+    ['html', { html: '<p>new</p>' }],
+    ['specFooterActions', { specFooterActions: [{ id: 'ok', actionId: 'submit', label: 'Confirm' }] }],
+  ]) {
+    assert.notEqual(model.needCardIdentity(makeNeed(patch)), initialIdentity, `changing ${label} must change needCardIdentity`);
+  }
+
+  // Status change on live wide page must rebuild the inline RequestSheet and invalidate the old guard.
+  row = makeNeed({ stateJson: JSON.stringify({ first: 'hello' }), status: 'expired' });
+  child.update();
+  assert.notEqual(mountedComponent(page, scope.RequestSheet), initialSheet);
+  assert.equal(initialGuard(), false);
+});

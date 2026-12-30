@@ -226,7 +226,12 @@ export function SshExecApprovalCard({
         : t('ssh.exec.runOne')
 
   return (
-    <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="command-approval" scope="thread" elevated>
         <RequestFoldsContext value={folds}>
           <section
@@ -546,7 +551,12 @@ function SshCanaryReviewCard({
     hasMarkedHiddenLines(preview, canary?.error)
 
   return (
-    <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="command-approval" scope="thread" elevated>
         <section
           aria-label={t('ssh.canary.cardLabel')}

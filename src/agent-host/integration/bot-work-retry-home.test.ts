@@ -64,6 +64,9 @@ it('answers a retry only for the computer the work was sent to', async () => {
   )
 
   const retry = { sessionId: 'work-1', action: 'check' as const }
+  const oneWay = home.connect({ id: RUNNER_DEVICE, name: 'DevBox' })
+  expect(await oneWay.request('bots.workRetry', retry)).toBe(false)
+  oneWay.disconnect()
   const runner = { id: RUNNER_DEVICE, name: 'DevBox', hostId: RUNNER_HOST }
   const paired = home.connect(runner)
   expect(await paired.request('bots.workRetry', retry)).toBe(true)

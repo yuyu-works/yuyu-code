@@ -15,6 +15,8 @@ export interface ScanRequest {
   extraPaths?: Partial<Record<AgentId, readonly string[]>>
   /** Optional sibling-claimed paths excluded from default-instance auto-discovery. */
   excludePaths?: Partial<Record<AgentId, readonly string[]>>
+  /** Canonical Codex log roots, with each account's own folders ahead of extra paths. */
+  codexRoots?: { agentId: AgentId; root: string }[]
   /** Log folders of the harness that shares an agent's log format (Pi and Oh My Pi). */
   peerPaths?: Partial<Record<AgentId, readonly string[]>>
   /** Every log folder of the harnesses that share a log format, which decide who owns a file. */
@@ -41,6 +43,12 @@ export interface OwnTurn {
   at: number
 }
 
+export interface LogRemoval {
+  accounts?: readonly AgentId[]
+  codexPeers?: readonly AgentId[]
+  directories?: ReadonlyMap<AgentId, readonly string[]>
+}
+
 export type UsageRequest =
   | { id: number; op: 'write'; rows: UsageRow[] }
   | {
@@ -64,7 +72,7 @@ export type UsageRequest =
   | { id: number; op: 'restoreTurnCosts'; costs: StoredCost[]; last: boolean }
   | ({ id: number; op: 'scan' } & ScanRequest)
   | { id: number; op: 'cancel'; agents?: AgentId[] }
-  | { id: number; op: 'removeLogs'; agentId: AgentId; includeAdded?: boolean }
+  | { id: number; op: 'removeLogs'; agentId: AgentId; removal?: LogRemoval }
   | { id: number; op: 'clearRecord' }
   | { id: number; op: 'close' }
 

@@ -310,6 +310,17 @@ export function qualifyRemoteRpcSessionIds(
     }
     return
   }
+  if (method === 'sessions.requests') {
+    const suggestions = (result as { suggestions?: unknown }).suggestions
+    if (Array.isArray(suggestions)) {
+      for (const item of suggestions) {
+        const entry = item as { sessionId?: unknown } | null
+        const sid = scopeRemoteSessionId(hostId, entry?.sessionId)
+        if (entry && sid !== undefined) entry.sessionId = sid
+      }
+    }
+    return
+  }
   if (method === 'workflows.suggestions' && Array.isArray(result)) {
     for (const item of result) {
       const entry = item as { sessionId?: unknown } | null

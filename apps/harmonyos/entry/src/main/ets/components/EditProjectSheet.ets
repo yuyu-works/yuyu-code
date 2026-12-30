@@ -217,9 +217,11 @@ export struct EditProjectSheet {
       }
       return;
     }
-    if (!this.projectListReady && listRef !== this.seenProjectsRef) {
+    if (listRef !== this.seenProjectsRef) {
       this.seenProjectsRef = listRef;
-      this.projectListReady = listRef !== undefined;
+      if (!this.projectListReady) {
+        this.projectListReady = listRef !== undefined;
+      }
     }
   }
 
@@ -241,7 +243,10 @@ export struct EditProjectSheet {
       return false;
     }
     const live = this.store.projectFor(this.hostId, this.project.path);
-    return live === undefined || live.archivedAt !== this.openedArchivedAt;
+    if (live === undefined || live.archivedAt !== this.openedArchivedAt) {
+      return true;
+    }
+    return this.canSubmit !== undefined && !this.canSubmit();
   }
 
   private canSubmitNow(): boolean {

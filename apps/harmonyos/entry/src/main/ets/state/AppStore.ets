@@ -246,6 +246,7 @@ import {
   FleetHostInput,
   FleetUpdateStrategy,
   FleetUpdateSummary,
+  GenUiEntry,
   GenUiStateMap,
   GitHubStarState,
   GitPanelStatus,
@@ -11794,12 +11795,56 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.workflowSuggestionFileText ?? '';
   }
 
-  async genUiSaveState(sessionId: string, entryId: string, state: GenUiStateMap): Promise<void> {
+  liveThreadGenUiEntry(sessionId: string, entryId: string): GenUiEntry | undefined {
+    if (sessionId.length === 0 || entryId.length === 0) return undefined;
+    if (sessionId !== this.activeSessionId || this.readySession !== sessionId) return undefined;
+    const thread = this.threads[sessionId];
+    if (thread === undefined || this.staleAskThreads.has(thread)) return undefined;
+    return thread.entries.find((e: ThreadEntry): boolean =>
+      e.kind === 'genui' && e.genUi?.id === entryId)?.genUi;
+  }
+
+  async genUiSaveState(sessionId: string, entryId: string, state: GenUiStateMap): Promise<boolean> {
     const target = this.target(sessionId);
-    if (target === undefined) return;
+    if (target === undefined) return false;
+    const pendingBefore = this.pendingAsksBySession[sessionId];
+    const savedJson = JSON.stringify(state);
     try {
       await target.client.call(target.client.wire.genUiSaveState(target.id, entryId, state));
-    } catch { /* Best-effort local persistence. */ }
+      if (
+        pendingBefore !== undefined &&
+        this.target(sessionId)?.client === target.client &&
+        this.pendingAsksBySession[sessionId] === pendingBefore
+      ) {
+        let changed = false;
+        const nextReqs: OpenRequest[] = pendingBefore.requests.map((r: OpenRequest): OpenRequest => {
+          const genUi = r.kind === 'genui' ? r.entry?.genUi : undefined;
+          if (
+            genUi === undefined ||
+            genUi.id !== entryId ||
+            r.entry === undefined ||
+            (genUi.status !== 'waiting' && genUi.status !== 'active') ||
+            genUi.stateJson === savedJson
+          ) {
+            return r;
+          }
+          changed = true;
+          const nextGenUi = withSessionChanges(genUi, { stateJson: savedJson });
+          const nextEntry: ThreadEntry = withSessionChanges(r.entry, { genUi: nextGenUi });
+          return withSessionChanges(r, { entry: nextEntry });
+        });
+        if (changed) {
+          this.pendingAsksBySession = recordSet(
+            this.pendingAsksBySession,
+            sessionId,
+            withSessionChanges(pendingBefore, { requests: nextReqs }),
+          );
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async genUiSubmit(

@@ -1096,6 +1096,8 @@ export interface AgentConnection {
    * Antigravity restarts for full access; null when it stays in the one it is in.
    */
   nextModeOf?(sessionId: string): string | null
+  /** The mode this connection will restore on leaving a plan, when known. */
+  modeBeforePlan?(sessionId: string): string | null
   /** Applies the new mode to an already dispatched turn. False if any part stays wider. */
   holdTurn?(sessionId: string, signal: AbortSignal): Promise<boolean>
   /**

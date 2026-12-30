@@ -16,6 +16,7 @@ import type {
   BotWorkRequestEntry,
   DecisionEntry,
   PendingPermission,
+  SessionSnapshot,
   SshExecEntry,
   SshExecPhase,
   ThreadEntry,
@@ -24,11 +25,27 @@ import type {
 } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
-import { resetInboxRequestsStore } from '@renderer/features/overview/use-inbox-requests'
+import { entryToInboxItem, type InboxRequestItem } from '@renderer/features/overview/inbox-model'
+import {
+  inboxHostOpened,
+  isCurrentBatchRequest,
+  observeInboxSessionSummary,
+  resetInboxRequestsStore,
+  useInboxRequests,
+  useInboxRequestsStore,
+} from '@renderer/features/overview/use-inbox-requests'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
+import { flushFrame } from '@renderer/stores/frame-batch'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  focusSession,
+  forgetSession,
+  receiveBatch,
+  reloadSession,
+  rewatchAll,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import { resetSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -317,6 +334,7 @@ afterEach(() => {
   cleanup()
   guard.expectNoCrash('ChatWaitingRow')
   guard.restore()
+  forgetSession(SESSION_ID)
   Object.defineProperty(window, 'kettu', { value: BASE_KETTU, configurable: true })
   resetInboxRequestsStore()
   resetSuggestionsStore()
@@ -770,4 +788,921 @@ describe('ChatWaitingRow', () => {
     )
     expect(rollingView.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
   })
+
+  it('refetches when 1 -> 0 -> 1 summaries arrive in the same frame without a local replica', async () => {
+    const firstCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_exec')
+    const secondCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_rollout')
+    let call = 0
+    const requestsSpy = installRequestsMock(async () => {
+      call++
+      return {
+        entries: [call === 1 ? firstCard : secondCard],
+        askedAt: { 'ssh-1': call === 1 ? 1_000 : 2_000 },
+        suggestions: [],
+      }
+    })
+
+    const summary1 = makeSummary({ permissionCount: 1, updatedAt: 2_000, turnStartedAt: 1_500 })
+    useSessionsStore.getState().setAll([summary1])
+    await settle()
+    observeInboxSessionSummary(summary1)
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+
+    expect(requestsSpy).toHaveBeenCalledTimes(1)
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'entry',
+      entry: { id: 'ssh-1', phase: 'pending_exec' },
+    })
+
+    // Same-frame 1 -> 0 -> 1: observeInboxSessionSummary sees both updates before frame-batch
+    // commits a single coalesced summary with permissionCount: 1.
+    const summary0 = makeSummary({
+      status: 'running',
+      attention: undefined,
+      permissionCount: 0,
+      updatedAt: 2_100,
+      turnStartedAt: 1_500,
+    })
+    const summary2 = makeSummary({ permissionCount: 1, updatedAt: 2_200, turnStartedAt: 1_500 })
+    act(() => {
+      observeInboxSessionSummary(summary0)
+      observeInboxSessionSummary(summary2)
+      useSessionsStore.getState().upsert(summary2)
+    })
+    await settle()
+
+    expect(requestsSpy).toHaveBeenCalledTimes(2)
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'entry',
+      entry: { id: 'ssh-1', phase: 'pending_rollout' },
+    })
+  })
+
+  it('fetches only once on a normal 0 -> 1 transition', async () => {
+    const firstCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_exec')
+    const requestsSpy = installRequestsMock(async () => ({
+      entries: [firstCard],
+      askedAt: { 'ssh-1': 1_000 },
+      suggestions: [],
+    }))
+
+    const summary0 = makeSummary({
+      status: 'running',
+      attention: undefined,
+      permissionCount: 0,
+      updatedAt: 1_000,
+      turnStartedAt: 1_500,
+    })
+    useSessionsStore.getState().setAll([summary0])
+    await settle()
+    observeInboxSessionSummary(summary0)
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+    expect(requestsSpy).toHaveBeenCalledTimes(0)
+
+    const summary1 = makeSummary({ permissionCount: 1, updatedAt: 2_000, turnStartedAt: 1_500 })
+    act(() => {
+      observeInboxSessionSummary(summary1)
+    })
+    await settle()
+    expect(requestsSpy).toHaveBeenCalledTimes(0)
+
+    act(() => {
+      useSessionsStore.getState().upsert(summary1)
+    })
+    await settle()
+
+    expect(requestsSpy).toHaveBeenCalledTimes(1)
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'entry',
+      entry: { id: 'ssh-1', phase: 'pending_exec' },
+    })
+  })
+
+  it('skips stale replica cards after reconnect and resumes after a fresh snapshot', async () => {
+    const oldCard = questionEntry('q-old', 'Approve earlier step?')
+    const keepCard = decisionCardEntry('dec-keep', 'Choose deploy region')
+    const liveCard = questionEntry('q-live', 'Approve follow-up?')
+
+    const makeSnap = (entries: ThreadEntry[], seq: number, epoch: string): SessionSnapshot => ({
+      session: {
+        id: SESSION_ID,
+        agentId: 'codex',
+        projectPath: '/Users/me/code/app',
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'bot_main',
+        parentId: null,
+        title: 'Release thread',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_500,
+        turnStartUsed: null,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch,
+      older: null,
+      plan: null,
+    })
+
+    let requestsReply: () => Promise<RequestsResult> = async () => ({
+      entries: [oldCard, keepCard],
+      askedAt: { 'q-old': 1_000, 'dec-keep': 2_000 },
+      suggestions: [],
+    })
+    let snapshotReply = async (): Promise<SessionSnapshot> =>
+      makeSnap([oldCard, keepCard], 1, 'epoch-1')
+    let openReply = async (): Promise<SessionSnapshot> =>
+      makeSnap([oldCard, keepCard], 1, 'epoch-1')
+
+    const baseRequest = BASE_KETTU.agents.request
+    const requestAgents: AgentsApi['request'] = <M extends HostMethod>(
+      method: M,
+      params: HostRequestParams<M>,
+    ): Promise<HostResult<M>> => {
+      if (method === 'sessions.requests') return requestsReply() as Promise<HostResult<M>>
+      if (method === 'sessions.open') return openReply() as Promise<HostResult<M>>
+      if (method === 'sessions.snapshot') return snapshotReply() as Promise<HostResult<M>>
+      if (method === 'sessions.watch') return Promise.resolve(undefined) as Promise<HostResult<M>>
+      return baseRequest(method, params)
+    }
+    const agentsProxy = new Proxy(BASE_KETTU.agents, {
+      get(target, prop, receiver) {
+        if (prop === 'request') return requestAgents
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    Object.defineProperty(window, 'kettu', {
+      value: new Proxy(BASE_KETTU, {
+        get(target, prop, receiver) {
+          if (prop === 'agents') return agentsProxy
+          return Reflect.get(target, prop, receiver)
+        },
+      }),
+      configurable: true,
+    })
+
+    const summaryBefore = makeSummary({ permissionCount: 2, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summaryBefore])
+    await settle()
+    await focusSession(SESSION_ID)
+    await settle()
+
+    let latest: InboxRequestItem[] = []
+    function InboxAndRow({
+      summary,
+      waitingCount,
+    }: {
+      summary: SessionSummary
+      waitingCount: number
+    }) {
+      latest = useInboxRequests([], 'en')
+      return renderRow({ summary, waitingCount })
+    }
+
+    const view = render(<InboxAndRow summary={summaryBefore} waitingCount={2} />, guard.rootOptions)
+    await settle()
+
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'dec-keep',
+      'q-old',
+    ])
+    expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe(
+      '1 more waiting in this chat',
+    )
+
+    // Reconnect: oldCard was approved elsewhere while disconnected, host requests now returns only
+    // keepCard, while the thread snapshot is still in flight.
+    const pendingSnapshot = deferred<SessionSnapshot>()
+    snapshotReply = () => pendingSnapshot.promise
+    requestsReply = async () => ({
+      entries: [keepCard],
+      askedAt: { 'dec-keep': 2_000 },
+      suggestions: [],
+    })
+    const summaryAfter = makeSummary({ permissionCount: 1, updatedAt: 3_000 })
+
+    act(() => {
+      inboxHostOpened(null)
+      rewatchAll((id) => id === SESSION_ID)
+      useSessionsStore.getState().upsert(summaryAfter)
+    })
+    view.rerender(<InboxAndRow summary={summaryAfter} waitingCount={1} />)
+    await settle()
+
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'dec-keep',
+    ])
+    expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('Choose deploy region')
+    expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+
+    // If the snapshot refresh fails (replica enters error), oldCard must stay suppressed.
+    await act(async () => {
+      pendingSnapshot.reject(new Error('temporary disconnect'))
+      await settle()
+    })
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.status).toBe('error')
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'dec-keep',
+    ])
+
+    // Once a fresh post-reconnect snapshot arrives, live replica-only cards supplement normally.
+    openReply = async () => makeSnap([keepCard], 2, 'epoch-2')
+    await act(async () => {
+      await reloadSession(SESSION_ID)
+    })
+    await settle()
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.status).toBe('ready')
+
+    act(() => {
+      receiveBatch({
+        sessionId: SESSION_ID,
+        epoch: 'epoch-2',
+        seq: 3,
+        patches: [{ op: 'entry.add', entry: liveCard }],
+      })
+      flushFrame('all')
+    })
+    await settle()
+
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'q-live',
+      'dec-keep',
+    ])
+    expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe(
+      '1 more waiting in this chat',
+    )
+  })
+
+  it('shows a real-time card arriving on a stale replica before sessions.requests returns', async () => {
+    const oldCard = sshExecEntry('ssh-1', 'systemctl restart api', 'pending_exec')
+    const liveCard = decisionCardEntry('dec-live', 'Approve post-reconnect rollout')
+
+    const makeSnap = (entries: ThreadEntry[], seq: number, epoch: string): SessionSnapshot => ({
+      session: {
+        id: SESSION_ID,
+        agentId: 'codex',
+        projectPath: '/Users/me/code/app',
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'bot_main',
+        parentId: null,
+        title: 'Release thread',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_500,
+        turnStartUsed: null,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch,
+      older: null,
+      plan: null,
+    })
+
+    let requestsReply: () => Promise<RequestsResult> = async () => ({
+      entries: [oldCard],
+      askedAt: { 'ssh-1': 1_000 },
+      suggestions: [],
+    })
+    let snapshotReply = async (): Promise<SessionSnapshot> => makeSnap([oldCard], 1, 'epoch-1')
+
+    const baseRequest = BASE_KETTU.agents.request
+    const requestAgents: AgentsApi['request'] = <M extends HostMethod>(
+      method: M,
+      params: HostRequestParams<M>,
+    ): Promise<HostResult<M>> => {
+      if (method === 'sessions.requests') return requestsReply() as Promise<HostResult<M>>
+      if (method === 'sessions.open') return snapshotReply() as Promise<HostResult<M>>
+      if (method === 'sessions.snapshot') return snapshotReply() as Promise<HostResult<M>>
+      if (method === 'sessions.watch') return Promise.resolve(undefined) as Promise<HostResult<M>>
+      return baseRequest(method, params)
+    }
+    const agentsProxy = new Proxy(BASE_KETTU.agents, {
+      get(target, prop, receiver) {
+        if (prop === 'request') return requestAgents
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    Object.defineProperty(window, 'kettu', {
+      value: new Proxy(BASE_KETTU, {
+        get(target, prop, receiver) {
+          if (prop === 'agents') return agentsProxy
+          return Reflect.get(target, prop, receiver)
+        },
+      }),
+      configurable: true,
+    })
+
+    const summaryBefore = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summaryBefore])
+    await settle()
+    await focusSession(SESSION_ID)
+    await settle()
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'ssh-1',
+    ])
+
+    // Reconnect: sessions.requests is still pending and sessions.snapshot fails with a non-timeout
+    // error, leaving the replica stale/error while watch still delivers a contiguous live patch.
+    const pendingRequests = deferred<RequestsResult>()
+    requestsReply = () => pendingRequests.promise
+    snapshotReply = async () => {
+      throw new Error('snapshot unavailable')
+    }
+
+    act(() => {
+      inboxHostOpened(null)
+      rewatchAll((id) => id === SESSION_ID)
+    })
+    await settle()
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.stale).toBe(true)
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.status).toBe('error')
+
+    act(() => {
+      receiveBatch({
+        sessionId: SESSION_ID,
+        epoch: 'epoch-1',
+        seq: 2,
+        patches: [
+          {
+            op: 'entry.update',
+            id: 'ssh-1',
+            changes: {
+              phase: 'settled',
+              outcome: { kind: 'done', nodes: [], durationMs: 50 },
+            },
+          },
+          { op: 'entry.add', entry: liveCard },
+        ],
+      })
+      flushFrame('all')
+    })
+    await settle()
+
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.stale).toBe(true)
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'dec-live',
+    ])
+  })
+
+  it('keeps a loading placeholder in Overview when sessions.requests fails with no local replica', async () => {
+    installRequestsMock(async () => {
+      throw new Error('Request timed out')
+    })
+
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
+    await settle()
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'loading',
+      key: `loading:${SESSION_ID}`,
+      sessionId: SESSION_ID,
+    })
+  })
+
+  it('does not re-render useInboxRequests when unrelated replica metadata fields change', async () => {
+    const keepCard = decisionCardEntry('dec-keep', 'Choose deploy region')
+    setReplicaEntries([keepCard])
+    installRequestsMock(async () => ({
+      entries: [keepCard],
+      askedAt: { 'dec-keep': 2_000 },
+      suggestions: [],
+    }))
+
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
+    await settle()
+
+    let renders = 0
+    function InboxProbe() {
+      renders++
+      useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+    const afterLoad = renders
+
+    act(() => {
+      const current = useThreadsStore.getState().replicas[SESSION_ID]!
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION_ID]: {
+            ...current,
+            loadingOlder: true,
+            writingStalled: true,
+            olderFailure: { message: 'timeout', count: 1, retryAt: 5_000 },
+          },
+        },
+      })
+    })
+    await settle()
+
+    expect(renders).toBe(afterLoad)
+  })
+
+  it('falls back to a stale local replica when sessions.requests fails', async () => {
+    const keepCard = decisionCardEntry('dec-keep', 'Choose deploy region')
+    setReplicaEntries([keepCard])
+    useThreadsStore.setState((s) => ({
+      replicas: { [SESSION_ID]: { ...s.replicas[SESSION_ID]!, stale: true } },
+    }))
+    installRequestsMock(async () => {
+      throw new Error('Request timed out')
+    })
+
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
+    await settle()
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'dec-keep',
+    ])
+  })
+
+  it('falls back to stale or kept replicas on legacy hosts without sessions.requests', async () => {
+    const keepCard = decisionCardEntry('dec-keep', 'Choose deploy region')
+    setReplicaEntries([keepCard])
+    useThreadsStore.setState((s) => ({
+      replicas: { [SESSION_ID]: { ...s.replicas[SESSION_ID]!, kept: true } },
+    }))
+    installRequestsMock(async () => {
+      throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' })
+    })
+
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
+    await settle()
+
+    let latest: InboxRequestItem[] = []
+    function InboxProbe() {
+      latest = useInboxRequests([], 'en')
+      return null
+    }
+
+    const view = render(<InboxProbe />, guard.rootOptions)
+    await settle()
+
+    expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+      'dec-keep',
+    ])
+
+    // Without a local replica, Overview still keeps a loading placeholder instead of dropping it.
+    act(() => {
+      useThreadsStore.setState({ replicas: {} })
+    })
+    view.rerender(<InboxProbe />)
+    await settle()
+
+    expect(latest).toHaveLength(1)
+    expect(latest[0]).toMatchObject({
+      source: 'loading',
+      key: `loading:${SESSION_ID}`,
+      sessionId: SESSION_ID,
+    })
+  })
+
+  it('isCurrentBatchRequest rejects stale replica-only cards once host requests load cleanly', () => {
+    const readTool: ToolEntry = {
+      kind: 'tool',
+      id: 'tool-read-1',
+      title: 'Read file',
+      toolKind: 'read',
+      status: 'pending',
+      content: [],
+      locations: [{ path: '/Users/me/code/app/src/a.ts' }],
+      permission: permission('req-tool-read-1'),
+      permissionResult: null,
+    }
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    const item = entryToInboxItem(readTool, summary, 2_000)!
+    expect(item.batchOptions).not.toBeNull()
+
+    setReplicaEntries([readTool])
+    useThreadsStore.setState((s) => ({
+      replicas: { [SESSION_ID]: { ...s.replicas[SESSION_ID]!, stale: true } },
+    }))
+    useInboxRequestsStore.setState({
+      versions: { [SESSION_ID]: 1 },
+      bySession: {
+        [SESSION_ID]: {
+          signature: '1:local:1:1',
+          version: 1,
+          entries: [],
+          askedAt: {},
+          suggestions: [],
+          loaded: true,
+          error: null,
+        },
+      },
+    })
+    expect(isCurrentBatchRequest(item)).toBe(false)
+
+    // When sessions.requests failed, batch recheck falls back to the replica just like Overview.
+    useInboxRequestsStore.setState({
+      versions: { [SESSION_ID]: 1 },
+      bySession: {
+        [SESSION_ID]: {
+          signature: '1:local:1:1',
+          version: 1,
+          entries: [],
+          askedAt: {},
+          suggestions: [],
+          loaded: true,
+          error: 'Request timed out',
+        },
+      },
+    })
+    expect(isCurrentBatchRequest(item)).toBe(true)
+
+    // Once the replica is fresh, a live replica-only card is eligible again.
+    setReplicaEntries([readTool])
+    useInboxRequestsStore.setState({
+      versions: { [SESSION_ID]: 1 },
+      bySession: {
+        [SESSION_ID]: {
+          signature: '1:local:1:1',
+          version: 1,
+          entries: [],
+          askedAt: {},
+          suggestions: [],
+          loaded: true,
+          error: null,
+        },
+      },
+    })
+    expect(isCurrentBatchRequest(item)).toBe(true)
+  })
+
+  it('keeps replica stale when receiveSnapshot overflows until the follow-up snapshot lands', async () => {
+    const keepCard = decisionCardEntry('dec-keep', 'Choose deploy region')
+    const makeSnap = (entries: ThreadEntry[], seq: number): SessionSnapshot => ({
+      session: {
+        id: SESSION_ID,
+        agentId: 'codex',
+        projectPath: '/Users/me/code/app',
+        acpSessionId: null,
+        status: 'awaiting_permission',
+        origin: 'bot_main',
+        parentId: null,
+        title: 'Release thread',
+        commands: [],
+        config: [],
+        usage: null,
+        error: null,
+        turnStartedAt: 1_500,
+        turnStartUsed: null,
+        createdAt: 1_000,
+        updatedAt: 2_000,
+        subagent: null,
+        routine: null,
+        queue: [],
+        queuePaused: false,
+      },
+      entries,
+      seq,
+      epoch: 'epoch-1',
+      older: null,
+      plan: null,
+    })
+
+    const firstOpen = deferred<SessionSnapshot>()
+    const followUp = deferred<SessionSnapshot>()
+    const baseRequest = BASE_KETTU.agents.request
+    const requestAgents: AgentsApi['request'] = <M extends HostMethod>(
+      method: M,
+      params: HostRequestParams<M>,
+    ): Promise<HostResult<M>> => {
+      if (method === 'sessions.open') return firstOpen.promise as Promise<HostResult<M>>
+      if (method === 'sessions.snapshot') return followUp.promise as Promise<HostResult<M>>
+      if (method === 'sessions.watch') return Promise.resolve(undefined) as Promise<HostResult<M>>
+      return baseRequest(method, params)
+    }
+    const agentsProxy = new Proxy(BASE_KETTU.agents, {
+      get(target, prop, receiver) {
+        if (prop === 'request') return requestAgents
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    Object.defineProperty(window, 'kettu', {
+      value: new Proxy(BASE_KETTU, {
+        get(target, prop, receiver) {
+          if (prop === 'agents') return agentsProxy
+          return Reflect.get(target, prop, receiver)
+        },
+      }),
+      configurable: true,
+    })
+
+    const openPromise = focusSession(SESSION_ID)
+    // Buffer a patch that triggers UnknownEntryError while the initial snapshot is in flight.
+    receiveBatch({
+      sessionId: SESSION_ID,
+      epoch: 'epoch-1',
+      seq: 2,
+      patches: [{ op: 'entry.update', id: 'missing-entry', changes: { status: 'completed' } }],
+    })
+
+    await act(async () => {
+      firstOpen.resolve(makeSnap([keepCard], 1))
+      await openPromise
+      await settle()
+    })
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.stale).toBe(true)
+
+    await act(async () => {
+      followUp.resolve(makeSnap([keepCard], 2))
+      await settle()
+    })
+    expect(useThreadsStore.getState().replicas[SESSION_ID]?.stale).toBeUndefined()
+  })
+
+  for (const arrivalOrder of ['requests-first', 'snapshot-first'] as const) {
+    it(`hides unverified prefix W1 until reread confirms it (${arrivalOrder})`, async () => {
+      const w1: ToolEntry = {
+        kind: 'tool',
+        id: 'w1',
+        title: 'Read file',
+        toolKind: 'read',
+        status: 'pending',
+        content: [],
+        locations: [{ path: '/Users/me/code/app/src/a.ts' }],
+        permission: permission('req-w1'),
+        permissionResult: null,
+      }
+      const boundary: ThreadEntry = {
+        kind: 'agent',
+        id: 'boundary',
+        markdown: 'Checked earlier step.',
+        attachments: [],
+        streaming: false,
+      }
+      const w2 = decisionCardEntry('w2', 'Choose rollout window')
+      const w3 = questionEntry('w3', 'Confirm post-reconnect check?')
+
+      const makeSnap = (
+        entries: ThreadEntry[],
+        seq: number,
+        epoch: string,
+        older: number | null,
+      ): SessionSnapshot => ({
+        session: {
+          id: SESSION_ID,
+          agentId: 'codex',
+          projectPath: '/Users/me/code/app',
+          acpSessionId: null,
+          status: 'awaiting_permission',
+          origin: 'bot_main',
+          parentId: null,
+          title: 'Release thread',
+          commands: [],
+          config: [],
+          usage: null,
+          error: null,
+          turnStartedAt: 1_500,
+          turnStartUsed: null,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+          subagent: null,
+          routine: null,
+          queue: [],
+          queuePaused: false,
+        },
+        entries,
+        seq,
+        epoch,
+        older,
+        plan: null,
+      })
+
+      const boundaryReread = deferred<ThreadEntry>()
+      const w1Reread = deferred<ThreadEntry>()
+      let requestsReply: () => Promise<RequestsResult> = async () => ({
+        entries: [w1],
+        askedAt: { w1: 1_000 },
+        suggestions: [],
+      })
+      let snapshotReply = async (): Promise<SessionSnapshot> =>
+        makeSnap([w1, boundary], 1, 'epoch-1', 0)
+
+      const baseRequest = BASE_KETTU.agents.request
+      const requestAgents: AgentsApi['request'] = <M extends HostMethod>(
+        method: M,
+        params: HostRequestParams<M>,
+      ): Promise<HostResult<M>> => {
+        if (method === 'sessions.requests') return requestsReply() as Promise<HostResult<M>>
+        if (method === 'sessions.open') return snapshotReply() as Promise<HostResult<M>>
+        if (method === 'sessions.snapshot') return snapshotReply() as Promise<HostResult<M>>
+        if (method === 'sessions.entry') {
+          const id = (params as { entryId?: string }).entryId
+          if (id === 'boundary') return boundaryReread.promise as Promise<HostResult<M>>
+          if (id === 'w1') return w1Reread.promise as Promise<HostResult<M>>
+        }
+        if (method === 'sessions.watch') return Promise.resolve(undefined) as Promise<HostResult<M>>
+        return baseRequest(method, params)
+      }
+      const agentsProxy = new Proxy(BASE_KETTU.agents, {
+        get(target, prop, receiver) {
+          if (prop === 'request') return requestAgents
+          return Reflect.get(target, prop, receiver)
+        },
+      })
+      Object.defineProperty(window, 'kettu', {
+        value: new Proxy(BASE_KETTU, {
+          get(target, prop, receiver) {
+            if (prop === 'agents') return agentsProxy
+            return Reflect.get(target, prop, receiver)
+          },
+        }),
+        configurable: true,
+      })
+
+      const summaryBefore = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+      const w1Item = entryToInboxItem(w1, summaryBefore, 1_000)!
+      expect(w1Item.batchOptions).not.toBeNull()
+
+      useSessionsStore.getState().setAll([summaryBefore])
+      await settle()
+      await focusSession(SESSION_ID)
+      await settle()
+
+      let latest: InboxRequestItem[] = []
+      function InboxAndRow({
+        summary,
+        waitingCount,
+      }: {
+        summary: SessionSummary
+        waitingCount: number
+      }) {
+        latest = useInboxRequests([], 'en')
+        return renderRow({ summary, waitingCount })
+      }
+
+      const view = render(
+        <InboxAndRow summary={summaryBefore} waitingCount={1} />,
+        guard.rootOptions,
+      )
+      await settle()
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w1',
+      ])
+
+      // Reconnect: W1 is on the kept prefix while W2 is on the new page (older: 2); both boundary
+      // and W1 rereads stay suspended.
+      const pendingRequests = deferred<RequestsResult>()
+      const pendingSnapshot = deferred<SessionSnapshot>()
+      requestsReply = () => pendingRequests.promise
+      snapshotReply = () => pendingSnapshot.promise
+      const summaryAfter = makeSummary({ permissionCount: 1, updatedAt: 3_000 })
+
+      act(() => {
+        inboxHostOpened(null)
+        rewatchAll((id) => id === SESSION_ID)
+        useSessionsStore.getState().upsert(summaryAfter)
+      })
+      view.rerender(<InboxAndRow summary={summaryAfter} waitingCount={1} />)
+      await settle()
+
+      if (arrivalOrder === 'requests-first') {
+        await act(async () => {
+          pendingRequests.resolve({ entries: [w2], askedAt: { w2: 2_000 }, suggestions: [] })
+          await settle()
+        })
+        await act(async () => {
+          pendingSnapshot.resolve(makeSnap([w2], 2, 'epoch-2', 2))
+          await settle()
+        })
+      } else {
+        await act(async () => {
+          pendingSnapshot.resolve(makeSnap([w2], 2, 'epoch-2', 2))
+          await settle()
+        })
+        await act(async () => {
+          pendingRequests.resolve({ entries: [w2], askedAt: { w2: 2_000 }, suggestions: [] })
+          await settle()
+        })
+      }
+
+      const replica = useThreadsStore.getState().replicas[SESSION_ID]
+      expect(replica?.status).toBe('ready')
+      expect(replica?.stale).toBeUndefined()
+      expect(replica?.unverifiedWaiting?.has('w1')).toBe(true)
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w2',
+      ])
+      expect(view.container.querySelector('.kbp-it__t')?.textContent).toBe('Choose rollout window')
+      expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+
+      // A brand-new real-time card arriving while W1 is still unverified shows immediately.
+      act(() => {
+        receiveBatch({
+          sessionId: SESSION_ID,
+          epoch: 'epoch-2',
+          seq: 3,
+          patches: [{ op: 'entry.add', entry: w3 }],
+        })
+        flushFrame('all')
+      })
+      await settle()
+
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w3',
+        'w2',
+      ])
+      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+
+      // Boundary reread resolves first; W1 stays hidden until its own reread finishes.
+      await act(async () => {
+        boundaryReread.resolve(boundary)
+        await settle()
+      })
+      expect(useThreadsStore.getState().replicas[SESSION_ID]?.unverifiedWaiting?.has('w1')).toBe(
+        true,
+      )
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w3',
+        'w2',
+      ])
+      expect(isCurrentBatchRequest(w1Item)).toBe(false)
+
+      // Once W1's reread confirms W1 is still waiting on the host, it reappears and is batchable.
+      await act(async () => {
+        w1Reread.resolve(w1)
+        await settle()
+      })
+      expect(useThreadsStore.getState().replicas[SESSION_ID]?.unverifiedWaiting).toBeUndefined()
+      expect(latest.map((item) => (item.source === 'entry' ? item.entryId : item.key))).toEqual([
+        'w1',
+        'w3',
+        'w2',
+      ])
+      expect(isCurrentBatchRequest(w1Item)).toBe(true)
+    })
+  }
 })

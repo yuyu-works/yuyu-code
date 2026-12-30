@@ -240,7 +240,7 @@ test('all title actions reach the existing editor, import, artifacts, archive an
   const edit = label => {
     pick(items, label);
     textOn(page);
-    assert.equal(page.showEditProject, true);
+    assert.notEqual(page.editTarget, null);
     const sheet = open(EditProjectSheet, view.editor);
     assert.equal(view.editor.takeStart(), undefined);
     view.editor.onDismiss();
@@ -524,7 +524,7 @@ test('project menu actions stop at lock, project, connection and account changes
     if (change === 'owner') store.workflowOwner = () => 'other';
     pick(items, 'Rescan');
     pick(items, 'Archived sessions');
-    assert.equal(page.showEditProject, false, change);
+    assert.equal(page.editTarget, null, change);
     assert.deepEqual(calls, [], change);
   }
 });
@@ -546,10 +546,10 @@ test('an editor entry consumed after a reconnect cannot rescan the new connectio
   const { parts, render, view, page, store, calls } = fixture();
   pick(render().moreItems(), 'Rescan');
   textOn(page);
-  assert.equal(page.showEditProject, true);
+  assert.notEqual(page.editTarget, null);
   store.hostConnectionGeneration = () => 2;
   textOn(page);
-  assert.equal(page.showEditProject, false);
+  assert.notEqual(page.editTarget, null);
   const { EditProjectSheet } = load('components/EditProjectSheet.ets', parts);
   open(EditProjectSheet, view.editor);
   open(EditProjectSheet, view.editor);
@@ -2473,4 +2473,199 @@ test('project deletion rechecks a change to Bot work while queued', async () => 
   store.sessions = [{ ...store.sessions[0], origin: 'bot_work', bot: { botId: 'bot' } }];
   assert.equal(requests[0].current(), false);
   await finish(requests[0], true);
+});
+
+
+function openProjectSheet(enabled = true) {
+  const f = archiveHarness(enabled);
+  const { store, parts, render, page, view } = f;
+  delete store.requestHost;
+  let online = true;
+  let locked = false;
+  let generation = 1;
+  store.isHostConnected = id => online && id === 'a';
+  store.hostConnectionGeneration = () => generation;
+  parts.securityLock.snapshot = () => ({ locked });
+  let dismissed = false;
+  let saved = false;
+  let removeRequested = false;
+
+  if (enabled) {
+    pick(render().moreItems(), 'Edit project');
+  } else {
+    page.openEditProject();
+  }
+  textOn(page);
+  assert.ok(view.editor, 'EditProjectSheet should mount');
+  const { EditProjectSheet } = load('components/EditProjectSheet.ets', parts);
+  const form = open(EditProjectSheet, {
+    ...view.editor,
+    onSaved: () => { saved = true; },
+    onRequestRemove: () => { removeRequested = true; },
+    onDismiss: () => {
+      dismissed = true;
+      view.editor.onDismiss();
+    },
+  });
+  form.nameDraft = 'Unsaved draft';
+
+  const stillMounted = () => {
+    view.editor = undefined;
+    textOn(page);
+    return view.editor !== undefined;
+  };
+  return {
+    ...f,
+    form,
+    stillMounted,
+    setOnline: v => { online = v; },
+    setLocked: v => { locked = v; },
+    bumpGeneration: () => { generation++; },
+    get dismissed() { return dismissed; },
+    get saved() { return saved; },
+    get removeRequested() { return removeRequested; },
+  };
+}
+
+test('ProjectPage editor survives background, lock and reconnect, and saves once list arrives', async () => {
+  const f = openProjectSheet();
+
+  // Background -> foreground: sheet and draft stay mounted.
+  f.store.foreground = false;
+  assert.equal(f.stillMounted(), true);
+  assert.equal(f.dismissed, false);
+  assert.equal(f.form.nameDraft, 'Unsaved draft');
+  assert.ok(!textOn(f.form).includes(model.projectChangedText(false)));
+  f.store.foreground = true;
+
+  // Lock -> unlock: Save disabled while locked, succeeds after unlock.
+  f.setLocked(true);
+  f.parts.securityLock.lockCount++;
+  assert.equal(f.stillMounted(), true);
+  assert.equal(f.form.canSave(), false);
+  assert.ok(!textOn(f.form).includes(model.projectChangedText(false)));
+  f.setLocked(false);
+  assert.equal(f.stillMounted(), true);
+  assert.equal(f.form.canSave(), true);
+
+  // Disconnect -> reconnect: offline disables Save; after reconnect before list arrives, Save stays blocked.
+  f.setOnline(false);
+  assert.equal(f.stillMounted(), true);
+  assert.equal(f.form.nameDraft, 'Unsaved draft');
+  assert.equal(f.form.canSave(), false);
+  const offlineText = textOn(f.form);
+  assert.ok(offlineText.includes(words.projectStrings('en').computerOffline));
+  assert.ok(!offlineText.includes(model.projectChangedText(false)));
+
+  f.bumpGeneration();
+  f.store.clients.set('a', { ...f.client });
+  f.store.homeListReads = { 'a/projects': 'ready' };
+  f.setOnline(true);
+  assert.equal(f.stillMounted(), true);
+  const waiting = textOn(f.form);
+  assert.equal(f.form.canSave(), false);
+  assert.ok(!waiting.includes(model.projectChangedText(false)));
+  await f.form.save();
+  assert.equal(f.requests.length, 0);
+
+  // New project list arrives -> Save re-enables and updates the original project.
+  f.store.hostProjectsByHost = { a: [{ ...project }, { path: '/other', name: 'Other' }] };
+  f.store.projectsLoadedHosts = { a: true };
+  assert.equal(f.stillMounted(), true);
+  textOn(f.form);
+  assert.equal(f.form.canSave(), true);
+  const saving = f.form.save();
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].method, 'projects.update');
+  assert.deepEqual(f.requests[0].params, { path: '/app', name: 'Unsaved draft' });
+  f.requests[0].resolve({});
+  await saving;
+  assert.equal(f.saved, true);
+  assert.equal(f.dismissed, true);
+  assert.equal(f.form.errorMessage, '');
+});
+
+test('ProjectPage editor stays mounted when the project list briefly reads empty', async () => {
+  const f = openProjectSheet();
+  f.store.homeListReads = { 'a/projects': 'reading' };
+  f.store.hostProjectsByHost = { a: [] };
+  assert.equal(f.page.currentProject(), undefined);
+  assert.equal(f.stillMounted(), true);
+  assert.equal(f.form.nameDraft, 'Unsaved draft');
+  assert.equal(f.form.canSave(), false);
+  assert.ok(!textOn(f.form).includes(model.projectChangedText(false)));
+
+  f.store.hostProjectsByHost = { a: [{ ...project }, { path: '/other', name: 'Other' }] };
+  f.store.homeListReads = { 'a/projects': 'ready' };
+  assert.equal(f.stillMounted(), true);
+  textOn(f.form);
+  assert.equal(f.form.canSave(), true);
+  const saving = f.form.save();
+  assert.equal(f.requests.length, 1);
+  f.requests[0].resolve({});
+  await saving;
+  assert.equal(f.saved, true);
+});
+
+test('EditProjectSheet tracks later project list refreshes so reconnect waits for the new list', async () => {
+  const f = openProjectSheet();
+  // Two list updates arrive while connected on generation 1.
+  f.store.hostProjectsByHost = { a: [{ ...project, name: 'App v1' }] };
+  textOn(f.form);
+  assert.equal(f.form.canSave(), true);
+  f.store.hostProjectsByHost = { a: [{ ...project, name: 'App v2' }] };
+  textOn(f.form);
+  assert.equal(f.form.canSave(), true);
+
+  // Disconnect and reconnect without a new list yet: Save must stay blocked until gen 2 list arrives.
+  f.setOnline(false);
+  textOn(f.form);
+  f.bumpGeneration();
+  f.setOnline(true);
+  textOn(f.form);
+  assert.equal(f.form.canSave(), false);
+  await f.form.save();
+  assert.equal(f.requests.length, 0);
+
+  // Once gen 2 delivers a fresh list, Save re-enables.
+  f.store.hostProjectsByHost = { a: [{ ...project, name: 'App v2' }] };
+  textOn(f.form);
+  assert.equal(f.form.canSave(), true);
+  const saving = f.form.save();
+  assert.equal(f.requests.length, 1);
+  f.requests[0].resolve({});
+  await saving;
+  assert.equal(f.saved, true);
+});
+
+test('ProjectPage editor stays open and explains why when project is removed, archived, switched, or identity changes', async () => {
+  for (const reason of ['removed', 'archived', 'pairing', 'account', 'switched', 'left']) {
+    const f = openProjectSheet();
+    if (reason === 'removed') {
+      f.store.hostProjectsByHost = { a: [{ path: '/other', name: 'Other' }] };
+      f.store.homeListReads = { 'a/projects': 'ready' };
+    } else if (reason === 'archived') {
+      f.store.hostProjectsByHost = { a: [{ ...project, archivedAt: 1 }] };
+    } else if (reason === 'pairing') {
+      f.store.hostPairingKey = () => 'replacement';
+    } else if (reason === 'account') {
+      f.parts.accountSession.sessionGeneration++;
+    } else if (reason === 'switched') {
+      f.page.switchProjectInPlace('/other');
+    } else if (reason === 'left') {
+      f.page.aboutToDisappear();
+    }
+
+    assert.equal(f.stillMounted(), true, reason);
+    assert.equal(f.dismissed, false, reason);
+    assert.equal(f.form.nameDraft, 'Unsaved draft', reason);
+    assert.equal(f.form.canSave(), false, reason);
+    const shown = textOn(f.form);
+    assert.ok(shown.includes(model.projectChangedText(false)), reason);
+    await f.form.save();
+    await f.form.rescan();
+    assert.equal(f.requests.length, 0, reason);
+    assert.equal(f.removeRequested, false, reason);
+    assert.equal(f.dismissed, false, reason);
+  }
 });

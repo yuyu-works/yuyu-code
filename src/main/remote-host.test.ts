@@ -1610,6 +1610,67 @@ describe('RemoteHost host names in sync', () => {
     expect(host.hosts).toEqual([])
   })
 
+  it('keeps retry available until the serving process reports its recovered hosts', async () => {
+    const hostsKnown = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(Object.assign(new Error('hosts.json'), { code: 'EACCES' }))
+      .mockResolvedValue(true)
+    const { host, hostsChanged } = createRemoteHost({ hostsKnown })
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    expect(host.hostsReadFailed).toBe(true)
+
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(child.posted).toContainEqual({ type: 'remote-host:resume', retry: true })
+    expect(host.hosts).toBeNull()
+    expect(host.hostsReadFailed).toBe(true)
+    child.emit({ type: 'remote-host:hosts-read-failed' })
+    expect(host.hostsReadFailed).toBe(true)
+
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(fakeHosts.instances).toHaveLength(1)
+    expect(host.hostsReadFailed).toBe(true)
+    hostsChanged.mockClear()
+    const paired: HostStatus = {
+      ...PAIRED,
+      id: 'a'.repeat(32),
+      addedAt: 1,
+      lastOnlineAt: null,
+      removed: false,
+      connection: { state: 'connecting' },
+    }
+    child.emit({ type: 'remote-host:hosts', hosts: [paired] })
+    expect(host.hosts).toEqual([paired])
+    expect(host.hostsReadFailed).toBe(false)
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+    await host.stop()
+  })
+
+  it('lets an outbound-only process report a read failure after a successful probe', async () => {
+    const { host, hostsChanged } = createRemoteHost({ hostsKnown: async () => true })
+    await host.setEnabled(false)
+    const child = fakeHosts.instances[0]!
+    hostsChanged.mockClear()
+    child.emit({ type: 'remote-host:hosts-read-failed' })
+    expect(host.hosts).toBeNull()
+    expect(host.hostsReadFailed).toBe(true)
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(child.posted).toContainEqual({ type: 'remote-host:resume', retry: true })
+    expect(host.hostsReadFailed).toBe(true)
+    child.emit({ type: 'remote-host:hosts', hosts: [] })
+    await flushChanges(host)
+    expect(host.hostsReadFailed).toBe(false)
+    expect(host.hosts).toEqual([])
+    expect(child.state).toBe('stopped')
+    child.emit({ type: 'remote-host:hosts-read-failed' })
+    expect(host.hostsReadFailed).toBe(false)
+    await host.stop()
+  })
+
   it('keeps hosts unknown while the first hosts read is still in flight', async () => {
     let finish!: (known: boolean) => void
     const { host } = createRemoteHost({

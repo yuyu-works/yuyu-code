@@ -11,10 +11,10 @@ import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { approvalInputOf } from '@shared/command-input'
 import { hidesText } from '@shared/hidden-text'
 import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/mcp-call'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import { textWidth } from '@shared/text-width'
 import {
   askedAccessOf,
-  isSshExecWaiting,
   ONE_LINE_CELLS,
   previewsCommand,
   type AgentId,
@@ -127,49 +127,7 @@ export function permissionRiskOf(
   return legacyRisky ? 'risky' : 'safe'
 }
 
-/** Whether a thread entry is still waiting for a user response. */
-export function isEntryWaiting(entry: ThreadEntry): boolean {
-  switch (entry.kind) {
-    case 'tool':
-    case 'bot_work_request':
-      return entry.permission !== null
-    case 'browser_origin':
-    case 'device_access':
-    case 'surface_access':
-    case 'computer_app':
-    case 'project_hooks':
-      return entry.decision === null
-    case 'project_mcp':
-      return !entry.notice && entry.decision === null
-    case 'computer_setup':
-    case 'control_ask':
-    case 'problem_report':
-    case 'market_publish':
-    case 'settings_change':
-    case 'routine_change':
-    case 'mcp_change':
-    case 'extension_change':
-    case 'bot_change':
-    case 'bot_target_access':
-    case 'bot_ssh_access':
-    case 'ssh_access':
-      return entry.outcome === null
-    case 'ssh_exec':
-      return isSshExecWaiting(entry)
-    case 'memory':
-      return entry.status === 'proposed'
-    case 'bot_channel_reply':
-      return entry.state === 'waiting'
-    case 'genui':
-      return entry.status === 'waiting'
-    case 'decision':
-      return entry.status === 'waiting'
-    case 'file_access':
-      return entry.source === 'tool' && entry.outcome === null
-    default:
-      return false
-  }
-}
+export { isEntryWaiting }
 
 function sshExecPhaseRank(entry: Pick<SshExecEntry, 'phase' | 'outcome'>): number {
   if (entry.outcome !== null) return 4
@@ -225,30 +183,120 @@ export function pickFresherRequestEntry(
   return replicaEntry
 }
 
+export interface WaitingRequestsBucketLike {
+  entries: readonly ThreadEntry[]
+  loaded: boolean
+  error: string | null
+  version?: number
+}
+
+export interface WaitingReplicaLike {
+  state: ThreadState | null
+  status: 'loading' | 'ready' | 'error'
+  kept?: true
+  stale?: true
+}
+
 /**
- * Reconciles host `sessions.requests` entries with a local live thread replica so neither a stale
+ * Whether a thread replica holds a live snapshot from the current connection and may supplement
+ * waiting entries absent from the host's `sessions.requests` list.
+ */
+export function isReplicaFresh(
+  replica: Pick<WaitingReplicaLike, 'status' | 'kept' | 'stale'> | null | undefined,
+): boolean {
+  return Boolean(replica && replica.status === 'ready' && !replica.kept && !replica.stale)
+}
+
+/**
+ * Whether the host's `sessions.requests` bucket loaded cleanly for `currentVersion` and can
+ * authoritatively suppress waiting cards that exist only in a non-fresh local replica.
+ */
+export function isHostRequestsBucketFresh(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  currentVersion = 0,
+): boolean {
+  return Boolean(
+    bucket && bucket.loaded && bucket.error === null && (bucket.version ?? 0) === currentVersion,
+  )
+}
+
+/**
+ * Whether waiting entries present only in the local replica (absent from the host's
+ * `sessions.requests` list) should be supplemented. Fresh live replicas always supplement so
+ * real-time cards show immediately; non-fresh replicas are suppressed only once the host's
+ * `sessions.requests` loaded cleanly for `currentVersion` so RPC errors, timeouts, legacy hosts,
+ * and pending reads still fall back to the replica.
+ */
+export function shouldIncludeReplicaOnlyWaiting(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  replicaFresh: boolean,
+  currentVersion = 0,
+): boolean {
+  return replicaFresh || !isHostRequestsBucketFresh(bucket, currentVersion)
+}
+
+/**
+ * Whether a specific replica-only waiting entry (absent from the host's `sessions.requests` list)
+ * should be accepted. Once the host bucket loaded cleanly for `currentVersion`, entries inherited
+ * from a pre-reconnect page and still awaiting `sessions.entry` confirmation are excluded while
+ * newly arriving live cards still pass immediately.
+ */
+export function shouldIncludeReplicaOnlyEntry(
+  bucket: Pick<WaitingRequestsBucketLike, 'loaded' | 'error' | 'version'> | null | undefined,
+  replicaFresh: boolean,
+  entryId: string,
+  unverifiedWaiting?: ReadonlySet<string> | null,
+  currentVersion = 0,
+): boolean {
+  if (!isHostRequestsBucketFresh(bucket, currentVersion)) return true
+  return replicaFresh && !unverifiedWaiting?.has(entryId)
+}
+
+const waitingEntriesCache = new WeakMap<ThreadState, readonly ThreadEntry[]>()
+
+/** Cached waiting entries of a `ThreadState`, shared across Overview and Swarm reconciliation. */
+export function waitingEntriesOfState(state: ThreadState): readonly ThreadEntry[] {
+  const cached = waitingEntriesCache.get(state)
+  if (cached) return cached
+  const out: ThreadEntry[] = []
+  for (const entryId of state.order) {
+    const entry = state.byId[entryId]
+    if (entry && isEntryWaiting(entry)) out.push(entry)
+  }
+  waitingEntriesCache.set(state, out)
+  return out
+}
+
+/**
+ * Reconciles host `sessions.requests` entries with a local thread replica so neither a stale
  * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
+ * Replica-only waiting entries are skipped when the host bucket loaded cleanly for `currentVersion`
+ * and either the replica is not fresh or the entry is still awaiting pre-reconnect verification.
  */
 export function reconcileWaitingEntries(
-  bucketEntries: readonly ThreadEntry[] | null | undefined,
+  bucket: WaitingRequestsBucketLike | null | undefined,
   replicaState: ThreadState | null | undefined,
+  replicaFresh: boolean,
+  currentVersion = 0,
+  unverifiedWaiting?: ReadonlySet<string> | null,
 ): ThreadEntry[] {
+  const bucketEntries = bucket?.entries
   const out: ThreadEntry[] = []
   const seen = new Set<string>()
   if (bucketEntries) {
     for (const rawEntry of bucketEntries) {
       if (seen.has(rawEntry.id)) continue
+      seen.add(rawEntry.id)
       const entry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
       if (!isEntryWaiting(entry)) continue
-      seen.add(entry.id)
       out.push(entry)
     }
   }
-  if (replicaState) {
-    for (const entryId of replicaState.order) {
-      if (seen.has(entryId)) continue
-      const entry = replicaState.byId[entryId]
-      if (!entry || !isEntryWaiting(entry)) continue
+  if (replicaState && shouldIncludeReplicaOnlyWaiting(bucket, replicaFresh, currentVersion)) {
+    const hostFresh = isHostRequestsBucketFresh(bucket, currentVersion)
+    for (const entry of waitingEntriesOfState(replicaState)) {
+      if (seen.has(entry.id)) continue
+      if (hostFresh && unverifiedWaiting?.has(entry.id)) continue
       seen.add(entry.id)
       out.push(entry)
     }

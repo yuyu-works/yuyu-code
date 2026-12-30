@@ -215,6 +215,7 @@ export function QuestionCard({
     <div
       ref={ref}
       data-entry-id={entry.id}
+      data-entry-session={sessionId}
       data-search-body=""
       className={cn('min-w-0', className)}
     >
@@ -483,6 +484,7 @@ export function OptionQuestionCard({
     <div
       ref={ref}
       data-entry-id={entry.id}
+      data-entry-session={sessionId}
       data-search-body=""
       className={cn('min-w-0', className)}
     >

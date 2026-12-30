@@ -420,7 +420,12 @@ function FormCard({
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <div
           ref={body}
@@ -555,7 +560,12 @@ function LinkCard({
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <ApprovalCard
           className="ks-plan"

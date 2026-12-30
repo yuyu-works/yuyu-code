@@ -313,6 +313,7 @@ export function DecisionFullCard({
     <div
       ref={cardRef}
       data-entry-id={entry.id}
+      data-entry-session={sessionId}
       data-waiting={interactive}
       className={cn('ks-dec', embedded && 'ks-dec--embedded', className)}
     >
