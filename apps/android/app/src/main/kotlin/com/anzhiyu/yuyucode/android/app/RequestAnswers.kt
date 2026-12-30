@@ -804,6 +804,8 @@ internal fun answerCall(
             request.entry.handoff != null && (targetDecision != BotTargetAccessDecision.ALLOW_ONCE ||
                 payload != review?.payloadFor(request.entry)) -> null
             request.entry.handoff == null && "handoff" in payload -> null
+            request.entry.handoff == null && !request.entry.requestedProjectPath.isNullOrBlank() &&
+                payload["projectMode"] == BotHostProjectMode.ALL_PROJECTS -> null
             request.entry.handoff == null && payload["projectMode"] == BotHostProjectMode.SELECTED_PROJECTS &&
                 (payload["projectPaths"] as? List<*>)?.any { it is String && it.isNotBlank() } != true -> null
             else -> {

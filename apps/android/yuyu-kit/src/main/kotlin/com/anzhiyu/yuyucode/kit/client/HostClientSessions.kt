@@ -471,7 +471,7 @@ suspend fun HostClient.answerBotTargetAccess(
                 put("shown", buildJsonArray {
                     add(JsonPrimitive("handoff"))
                     if (handoffFullTextShown && decision == BotTargetAccessDecision.ALLOW_ONCE &&
-                        projectMode == BotHostProjectMode.SELECTED_PROJECTS && projectPaths?.isEmpty() == true &&
+                        projectMode == BotHostProjectMode.ALL_PROJECTS && projectPaths == null &&
                         level == BotGrantLevel.READ && registerProject != true
                     ) add(JsonPrimitive("handoffFullText"))
                 })
