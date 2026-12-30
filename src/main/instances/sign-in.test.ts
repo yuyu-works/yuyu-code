@@ -152,11 +152,13 @@ describe('signing in to a company server', () => {
     await writeInstanceRegistry(userDataPath, {
       version: 1,
       activeInstanceId: id,
-      instances: [{
-        ...server.saved,
-        lastPolicyVersion: 1,
-        policy: { policyVersion: 1, expiresAt: new Date(Date.now() - 1000).toISOString() },
-      }],
+      instances: [
+        {
+          ...server.saved,
+          lastPolicyVersion: 1,
+          policy: { policyVersion: 1, expiresAt: new Date(Date.now() - 1000).toISOString() },
+        },
+      ],
     })
     await start()
     app.wake()
@@ -165,9 +167,14 @@ describe('signing in to a company server', () => {
     answerInfo(() => reply(503, {}))
     expect((await app.signIn(id)).notStarted).toBe('policy-blocked')
     expect(opened).toHaveLength(0)
-    answerInfo(() => reply(200, {
-      ...server.saved, schemaVersion: 1, instanceId: id, policy: { policyVersion: 2 },
-    }))
+    answerInfo(() =>
+      reply(200, {
+        ...server.saved,
+        schemaVersion: 1,
+        instanceId: id,
+        policy: { policyVersion: 2 },
+      }),
+    )
     expect((await app.signIn(id)).notStarted).toBeNull()
     expect(opened).toHaveLength(1)
     expect(server.to(INFO_PATH)).toHaveLength(2)

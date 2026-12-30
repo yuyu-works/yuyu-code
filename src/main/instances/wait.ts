@@ -8,7 +8,10 @@ export async function within(ms: number, work: Promise<unknown>): Promise<void> 
 }
 
 /** Rejects with the signal's reason once it aborts. The work itself goes on. */
-export async function orAborted<T>(work: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
+export async function orAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal | null | undefined,
+): Promise<T> {
   if (!signal) return work
   signal.throwIfAborted()
   let stop: (() => void) | undefined

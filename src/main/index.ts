@@ -41,7 +41,11 @@ import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
-import { allowsPagePublishing, createInstanceEgressFetch, OFFICIAL_INSTANCE_ID } from '@shared/instances'
+import {
+  allowsPagePublishing,
+  createInstanceEgressFetch,
+  OFFICIAL_INSTANCE_ID,
+} from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
