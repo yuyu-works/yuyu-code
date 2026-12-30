@@ -2457,6 +2457,8 @@ data class InstalledYuyuPlugin(
     val runtimeTier: String? = null,
     val botChannels: List<PluginBotChannelDecl>? = null,
     val activeMemoryLayers: List<String>? = null,
+    @Serializable(with = LenientPluginAvailableUpdateSerializer::class)
+    val availableUpdate: PluginAvailableUpdate? = null,
 ) {
     /** 由 Kettu 规范判定的运行状态，与桌面端及 iOS `InstalledYuyuPlugin.State` 完全一致。 */
     enum class State { READY, NEEDS_SETUP, OFF, ERROR }

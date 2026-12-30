@@ -1,0 +1,456 @@
+package com.anzhiyu.yuyucode.android.ui.marketplace
+
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
+import com.anzhiyu.yuyucode.kit.client.checkPluginUpdates
+import com.anzhiyu.yuyucode.kit.client.plugins
+import com.anzhiyu.yuyucode.kit.core.HostChannel
+import com.anzhiyu.yuyucode.kit.core.HostEvent
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
+import com.anzhiyu.yuyucode.kit.model.CommunityStanding
+import com.anzhiyu.yuyucode.kit.model.InstalledTheme
+import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
+import com.anzhiyu.yuyucode.kit.model.MarketUpdateBatchSummary
+import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
+import com.anzhiyu.yuyucode.kit.model.PluginAvailableUpdate
+import com.anzhiyu.yuyucode.kit.model.PluginContents
+import com.anzhiyu.yuyucode.kit.model.PluginHeldUpdate
+import com.anzhiyu.yuyucode.kit.model.PluginSource
+import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
+import com.anzhiyu.yuyucode.kit.model.ThemeMarketplaceSource
+import com.anzhiyu.yuyucode.kit.model.Workflow
+import com.anzhiyu.yuyucode.kit.model.WorkflowApproval
+import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
+import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
+import com.anzhiyu.yuyucode.kit.model.WorkflowSource
+import com.anzhiyu.yuyucode.kit.model.YuyuThemeDefinition
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class MarketUpdateAllTest {
+
+    private class RecordingChannel(
+        private val handler: suspend (method: String, params: JsonObject) -> JsonElement?,
+    ) : HostChannel {
+        val calls = mutableListOf<Pair<String, JsonObject>>()
+        override val events: Flow<HostEvent> = emptyFlow()
+
+        override suspend fun request(method: String, params: JsonObject): JsonElement? {
+            calls += method to params
+            return handler(method, params)
+        }
+    }
+
+    private fun samplePlugin(
+        id: String = "p1",
+        listingId: String = "aaaaaaaaaa",
+        version: String = "1.0.0",
+        revision: String = version,
+        held: PluginHeldUpdate? = null,
+        availableUpdate: PluginAvailableUpdate? = null,
+        updateError: String? = null,
+    ): InstalledYuyuPlugin = InstalledYuyuPlugin(
+        id = id,
+        source = PluginSource.Yuyu(listingId),
+        revision = revision,
+        contents = PluginContents(name = id, title = "Plugin $id", version = version),
+        held = held,
+        updateError = updateError,
+        availableUpdate = availableUpdate,
+    )
+
+    private fun sampleSkill(
+        listingId: String = "bbbbbbbbbb",
+        version: String = "1.0.0",
+    ): MarketSkill = MarketSkill(
+        id = "kettu:$listingId",
+        name = "release-notes",
+        source = "kettu",
+        origin = "kettu:$listingId",
+        version = version,
+    )
+
+    private fun sampleWorkflow(
+        id: String = "wf-1",
+        listingId: String = "cccccccccc",
+        version: String = "1.0.0",
+        approval: WorkflowApproval = WorkflowApproval.APPROVED,
+        pending: WorkflowEntry.PendingVersion? = null,
+    ): WorkflowEntry = WorkflowEntry(
+        id = id,
+        source = WorkflowSource.COMMUNITY,
+        workflow = Workflow(name = "Ship"),
+        name = "Ship",
+        approval = approval,
+        hash = "hash-$version",
+        origin = WorkflowOrigin.Community(
+            listingId = listingId,
+            version = version,
+            handle = "pub",
+            slug = "ship",
+        ),
+        pending = pending,
+    )
+
+    private fun sampleTheme(
+        id: String = "theme-1",
+        listingId: String = "dddddddddd",
+        version: String = "1.0.0",
+    ): InstalledTheme = InstalledTheme(
+        id = id,
+        theme = YuyuThemeDefinition(name = "Slate"),
+        marketplace = ThemeMarketplaceSource(listingId = listingId, version = version),
+    )
+
+    @Test
+    fun continuesAfterFirstItemFailureAndCountsHeldStagedAndThemeConflictAsNeedsConfirmation() = runTest {
+        val plugin = samplePlugin(id = "p1", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val skill = sampleSkill(listingId = "bbbbbbbbbb", version = "1.0.0")
+        val workflow = sampleWorkflow(id = "wf-1", listingId = "cccccccccc", version = "1.0.0")
+        val theme = sampleTheme(id = "theme-1", listingId = "dddddddddd", version = "1.0.0")
+        val standings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "bbbbbbbbbb" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "cccccccccc" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "dddddddddd" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        val candidates = buildInstalledUpdates(
+            plugins = listOf(plugin),
+            skills = listOf(skill),
+            skillUpdates = emptyList(),
+            communityInstalled = standings,
+            workflows = listOf(workflow),
+            installedThemes = listOf(theme),
+        )
+        val snapshot = MarketUpdateAllSnapshot(
+            plugins = listOf(plugin),
+            skills = listOf(skill),
+            skillUpdates = emptyList(),
+            communityInstalled = standings,
+            workflows = listOf(workflow),
+            installedThemes = listOf(theme),
+        )
+
+        val result = runMarketUpdateAll(
+            candidates = candidates,
+            latestState = { snapshot },
+            checkPluginUpdates = { throw HostRpcException("internal", "boom") },
+            applyPluginUpdate = { error("applyPluginUpdate should not run when check fails") },
+            reloadPlugins = { emptyList() },
+            addSkill = { skill.copy(version = "1.1.0") },
+            reloadSkill = { error("unexpected reloadSkill") },
+            addCommunityWorkflow = {
+                workflow.copy(
+                    pending = WorkflowEntry.PendingVersion(hash = "hash-1.1.0", version = "1.1.0", at = 100.0),
+                )
+            },
+            installTheme = { _, _ -> ThemeInstallResponse(status = "conflict", token = "tok") },
+        )
+
+        assertEquals(
+            listOf(
+                MarketUpdateOutcome.FAILED,
+                MarketUpdateOutcome.UPDATED,
+                MarketUpdateOutcome.NEEDS_CONFIRMATION,
+                MarketUpdateOutcome.NEEDS_CONFIRMATION,
+            ),
+            result.outcomes,
+        )
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 2, failed = 1), result.summary)
+        assertFalse(result.summary!!.ok)
+    }
+
+    @Test
+    fun checksThenAppliesSafePluginUpdateWithoutUpdateTokenOrShownFlag() = runTest {
+        val plugin = samplePlugin(id = "p1", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val standings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        val channel = RecordingChannel { method, _ ->
+            when (method) {
+                "plugins.checkUpdates" -> Json.parseToJsonElement(
+                    """
+                    {
+                      "plugins": [
+                        {
+                          "id": "p1",
+                          "source": { "kind": "kettu", "id": "aaaaaaaaaa" },
+                          "revision": "1.0.0",
+                          "contents": { "name": "p1", "title": "Plugin p1", "version": "1.0.0" },
+                          "availableUpdate": { "version": "1.1.0", "revision": "1.1.0", "foundAt": 100 }
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                "plugins.applyUpdate" -> Json.parseToJsonElement(
+                    """
+                    {
+                      "id": "p1",
+                      "source": { "kind": "kettu", "id": "aaaaaaaaaa" },
+                      "revision": "1.1.0",
+                      "contents": { "name": "p1", "title": "Plugin p1", "version": "1.1.0" }
+                    }
+                    """.trimIndent(),
+                )
+                else -> error("Unexpected RPC $method")
+            }
+        }
+        val client = HostClient(channel)
+        var currentPlugins = listOf(plugin)
+
+        val result = runMarketUpdateAll(
+            candidates = listOf(InstalledUpdateCandidate.PluginUpdate(plugin, "1.1.0")),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = currentPlugins,
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = standings,
+                    workflows = emptyList(),
+                    installedThemes = emptyList(),
+                )
+            },
+            checkPluginUpdates = { client.checkPluginUpdates(it) },
+            applyPluginUpdate = { client.applyPluginUpdate(it) },
+            reloadPlugins = { client.plugins() },
+            onPluginsUpdated = { currentPlugins = mergeUpdatedPlugins(currentPlugins, it) },
+            onPluginUpdated = { currentPlugins = mergeUpdatedPlugins(currentPlugins, listOf(it)) },
+            addSkill = { error("unexpected") },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+
+        assertEquals(listOf("plugins.checkUpdates", "plugins.applyUpdate"), channel.calls.map { it.first })
+        val applyParams = channel.calls[1].second
+        assertNull(applyParams["updateToken"], "Batch update must never send updateToken")
+        assertNull(applyParams["shown"], "Batch update must never send shown")
+        assertEquals(listOf(MarketUpdateOutcome.UPDATED), result.outcomes)
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 0), result.summary)
+        assertEquals("1.1.0", currentPlugins.single().contents.version)
+    }
+
+    @Test
+    fun heldPluginDuringCheckOrEscalatedOnApplyCountsAsNeedsConfirmation() = runTest {
+        val heldDuringCheck = samplePlugin(id = "p-held", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val escalatedOnConflict = samplePlugin(id = "p-conflict", listingId = "eeeeeeeeee", version = "1.0.0")
+        val escalatedOnRestricted = samplePlugin(id = "p-restricted", listingId = "ffffffffff", version = "1.0.0")
+        val standings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "eeeeeeeeee" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "ffffffffff" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        var currentPlugins = listOf(heldDuringCheck, escalatedOnConflict, escalatedOnRestricted)
+        val appliedIds = mutableListOf<String>()
+
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.PluginUpdate(heldDuringCheck, "1.1.0"),
+                InstalledUpdateCandidate.PluginUpdate(escalatedOnConflict, "1.1.0"),
+                InstalledUpdateCandidate.PluginUpdate(escalatedOnRestricted, "1.1.0"),
+            ),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = currentPlugins,
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = standings,
+                    workflows = emptyList(),
+                    installedThemes = emptyList(),
+                )
+            },
+            checkPluginUpdates = { id ->
+                when (id) {
+                    "p-held" -> listOf(
+                        heldDuringCheck.copy(
+                            held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0", permissions = listOf("process.run")),
+                        ),
+                    )
+                    "p-conflict" -> listOf(
+                        escalatedOnConflict.copy(
+                            availableUpdate = PluginAvailableUpdate(version = "1.1.0", revision = "1.1.0"),
+                        ),
+                    )
+                    "p-restricted" -> listOf(
+                        escalatedOnRestricted.copy(
+                            availableUpdate = PluginAvailableUpdate(version = "1.1.0", revision = "1.1.0"),
+                        ),
+                    )
+                    else -> emptyList()
+                }
+            },
+            applyPluginUpdate = { id ->
+                appliedIds += id
+                when (id) {
+                    "p-conflict" -> throw HostRpcException("conflict", "new permissions require approval")
+                    "p-restricted" -> throw HostRpcException("restricted", "approval required")
+                    else -> error("unexpected apply for $id")
+                }
+            },
+            reloadPlugins = {
+                listOf(
+                    heldDuringCheck.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")),
+                    escalatedOnConflict.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")),
+                    escalatedOnRestricted.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")),
+                )
+            },
+            onPluginsUpdated = { currentPlugins = mergeUpdatedPlugins(currentPlugins, it) },
+            addSkill = { error("unexpected") },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+
+        assertEquals(listOf("p-conflict", "p-restricted"), appliedIds)
+        assertEquals(
+            listOf(
+                MarketUpdateOutcome.NEEDS_CONFIRMATION,
+                MarketUpdateOutcome.NEEDS_CONFIRMATION,
+                MarketUpdateOutcome.NEEDS_CONFIRMATION,
+            ),
+            result.outcomes,
+        )
+        assertEquals(MarketUpdateBatchSummary(updated = 0, needsConfirmation = 3, failed = 0), result.summary)
+        assertTrue(result.summary!!.ok)
+    }
+
+    @Test
+    fun refetchesLatestStateAndSkipsAlreadyUpdatedOrIndividuallyBusyItems() = runTest {
+        val p1 = samplePlugin(id = "p1", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val p2 = samplePlugin(id = "p2", listingId = "eeeeeeeeee", version = "1.0.0")
+        val skillBusy = sampleSkill(listingId = "bbbbbbbbbb", version = "1.0.0")
+        val themeBusy = sampleTheme(id = "theme-1", listingId = "dddddddddd", version = "1.0.0")
+        val standings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "eeeeeeeeee" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "bbbbbbbbbb" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "dddddddddd" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        var currentPlugins = listOf(p1, p2)
+        val checkedIds = mutableListOf<String>()
+
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.PluginUpdate(p1, "1.1.0"),
+                InstalledUpdateCandidate.PluginUpdate(p2, "1.1.0"),
+                InstalledUpdateCandidate.SkillUpdate(skillBusy, null, "1.1.0"),
+                InstalledUpdateCandidate.ThemeUpdate(themeBusy, "dddddddddd", "1.1.0"),
+            ),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = currentPlugins,
+                    skills = listOf(skillBusy),
+                    skillUpdates = emptyList(),
+                    communityInstalled = standings,
+                    workflows = emptyList(),
+                    installedThemes = listOf(themeBusy),
+                    installingKeys = setOf("community:bbbbbbbbbb"),
+                    installingThemeListingId = "dddddddddd",
+                )
+            },
+            checkPluginUpdates = { id ->
+                checkedIds += id
+                // While p1 updates, another device already updated p2 to 1.1.0.
+                val updatedP1 = p1.copy(revision = "1.1.0", contents = p1.contents.copy(version = "1.1.0"))
+                val updatedP2 = p2.copy(revision = "1.1.0", contents = p2.contents.copy(version = "1.1.0"))
+                currentPlugins = listOf(updatedP1, updatedP2)
+                listOf(updatedP1, updatedP2)
+            },
+            applyPluginUpdate = { error("auto-update already applied p1") },
+            reloadPlugins = { currentPlugins },
+            addSkill = { error("busy skill should be skipped") },
+            reloadSkill = { error("busy skill should be skipped") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("busy theme should be skipped") },
+        )
+
+        assertEquals(listOf("p1"), checkedIds)
+        assertEquals(listOf(MarketUpdateOutcome.UPDATED), result.outcomes)
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 0), result.summary)
+    }
+
+    @Test
+    fun excludesStagedWorkflowsFromPendingUpdatesAndShowsThemInAttention() {
+        val ready = sampleWorkflow(id = "wf-ready", listingId = "cccccccccc", version = "1.0.0")
+        val staged = sampleWorkflow(
+            id = "wf-staged",
+            listingId = "gggggggggg",
+            version = "1.0.0",
+            pending = WorkflowEntry.PendingVersion(hash = "hash-1.1.0", version = "1.1.0", at = 100.0),
+        )
+        val standings = CommunityInstalled(
+            standings = mapOf(
+                "cccccccccc" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "gggggggggg" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+
+        val updates = buildInstalledUpdates(
+            plugins = emptyList(),
+            skills = emptyList(),
+            skillUpdates = emptyList(),
+            communityInstalled = standings,
+            workflows = listOf(ready, staged),
+        )
+        assertEquals(listOf("workflow:wf-ready"), updates.map { it.id })
+
+        val attention = buildInstalledAttentionRows(
+            locale = "en",
+            plugins = emptyList(),
+            servers = emptyList(),
+            connections = emptyMap(),
+            checks = emptyMap(),
+            toolChanges = emptyMap(),
+            terminalRows = emptyList(),
+            workflows = listOf(ready, staged),
+            agentNames = emptyMap(),
+            hostName = "Mac",
+        )
+        assertEquals(listOf("wf-approval:wf-staged"), attention.map { it.key })
+    }
+
+    @Test
+    fun formatsUpdateAllSummaryInEnglishAndChinese() {
+        val previous = YuyuStrings.currentLocale
+        try {
+            YuyuStrings.currentLocale = "en"
+            assertEquals(
+                "2 updated, 1 needs your approval, 1 failed",
+                formatMarketUpdateAllSummary(MarketUpdateBatchSummary(updated = 2, needsConfirmation = 1, failed = 1)),
+            )
+            assertEquals(
+                "2 need your approval",
+                formatMarketUpdateAllSummary(MarketUpdateBatchSummary(updated = 0, needsConfirmation = 2, failed = 0)),
+            )
+
+            YuyuStrings.currentLocale = "zh-CN"
+            assertEquals(
+                "已更新 2 个，1 个要你确认，1 个没更新成",
+                formatMarketUpdateAllSummary(MarketUpdateBatchSummary(updated = 2, needsConfirmation = 1, failed = 1)),
+            )
+        } finally {
+            YuyuStrings.currentLocale = previous
+        }
+    }
+}
