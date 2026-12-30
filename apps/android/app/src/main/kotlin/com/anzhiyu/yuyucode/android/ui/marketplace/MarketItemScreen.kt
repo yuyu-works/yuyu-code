@@ -413,12 +413,12 @@ private fun MarketItemContent(
         }
     val cardKey = discoverEntryKey(itemKind, itemId)
     val market by activeHost.marketplaceState.state.collectAsState()
-    val cardBusy = market.routes === routes && cardKey in market.installingKeys
-    val installingSkill = resolvedKindFilter == DiscoverKindFilter.Skills && cardBusy
-    val installSync = remember(routes, cardKey) { SkillInstallSync() }
-    val marketSettings = market.settings.takeIf { market.routes === routes }
-    LaunchedEffect(routes, cardKey, installingSkill) {
-        installSync.update(installingSkill, marketSettings)?.let { settings = it }
+    val cardBusy = resolvedKindFilter == DiscoverKindFilter.Skills &&
+        market.routes === routes && cardKey in market.installingKeys
+    val installed = market.lastSkillInstall?.takeIf { market.routes === routes && it.cardKey == cardKey }
+    val installedBefore = remember(routes, cardKey) { installed }
+    LaunchedEffect(installed) {
+        if (installed != null && installed !== installedBefore) settings = installed.settings
     }
     val installedSkill = when (itemKind) {
         "skill" -> settings.skills.firstOrNull { it.id == itemId }
@@ -812,7 +812,7 @@ private fun MarketItemContent(
                         Spacer(Modifier.height(16.dp))
 
                         val primaryLabel = when {
-                            installingSkill -> YuyuStrings.t("Installing…")
+                            cardBusy -> YuyuStrings.t("Installing…")
                             resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive ->
                                 YuyuStrings.t("Active on this device")
                             resolvedKindFilter == DiscoverKindFilter.Themes && installedTheme != null && hasThemeUpdate ->
@@ -842,7 +842,7 @@ private fun MarketItemContent(
                             text = primaryLabel,
                             variant = primaryVariant,
                             icon = primaryIcon,
-                            loading = busy || installingSkill,
+                            loading = busy || cardBusy,
                             enabled = primaryEnabled,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { handleInstallPrimary() },

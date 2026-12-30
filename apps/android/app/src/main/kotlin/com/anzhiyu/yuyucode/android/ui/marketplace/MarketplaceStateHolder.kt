@@ -124,6 +124,9 @@ internal enum class MarketplaceEntryLoadAction {
     REFRESH_INSTALLED_ONLY,
 }
 
+/** Equal settings can still represent a new successful install. */
+internal class SkillInstalled(val cardKey: String, val settings: MarketSettings)
+
 /** Retained per-host UI state and fetched datasets for Marketplace. */
 internal data class MarketplaceUiSnapshot(
     val selectedTab: MarketTabKind = MarketTabKind.Discover,
@@ -173,6 +176,7 @@ internal data class MarketplaceUiSnapshot(
     val refreshing: Boolean = false,
     val error: String? = null,
     val installingKeys: Set<String> = emptySet(),
+    val lastSkillInstall: SkillInstalled? = null,
     /** An install failed after the page closed. Keep that message for the next entry only. */
     val pendingSkillError: String? = null,
     val lastFetchedCommunityQuery: MarketplaceCommunityQuery? = null,
@@ -204,6 +208,7 @@ internal data class MarketplaceUiSnapshot(
         error = null,
         pendingSkillError = null,
         installingKeys = emptySet(),
+        lastSkillInstall = null,
         lastFetchedCommunityQuery = null,
         lastFetchedSearchQuery = null,
         lastLoadedConnectionEpoch = -1L,
@@ -394,7 +399,11 @@ internal class MarketplaceStateHolder {
                     }
                 }.onSuccess { (updated, _) ->
                     updateFor(routes) {
-                        it.copy(settings = updated, installedDirty = it.installedDirty || fromDetail)
+                        it.copy(
+                            settings = updated,
+                            installedDirty = it.installedDirty || fromDetail,
+                            lastSkillInstall = SkillInstalled(cardKey, updated),
+                        )
                     }
                 }.onFailure { failure ->
                     if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure

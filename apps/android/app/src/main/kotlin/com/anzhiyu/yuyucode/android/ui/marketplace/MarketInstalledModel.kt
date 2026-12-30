@@ -479,20 +479,6 @@ internal fun MarketSkill.installedMessage(title: String): String =
     if (on && agents is MarketAgents.All) YuyuStrings.tf("%@ is installed · all your agents can use it", title)
     else YuyuStrings.tf("%@ installed", title)
 
-internal class SkillInstallSync {
-    private var startedWith: MarketSettings? = null
-
-    fun update(installing: Boolean, market: MarketSettings?): MarketSettings? {
-        if (installing) {
-            if (startedWith == null) startedWith = market
-            return null
-        }
-        val before = startedWith ?: return null
-        startedWith = null
-        return market?.takeIf { it !== before }
-    }
-}
-
 internal fun skillInstallError(error: Throwable): String = when (error) {
     is TimeoutCancellationException -> YuyuStrings.t("Could not install skill") + " · " + YuyuStrings.t("Try again")
     is SkillSaveFailed -> YuyuStrings.t("Could not save settings") + " · " + YuyuStrings.t("Try again")

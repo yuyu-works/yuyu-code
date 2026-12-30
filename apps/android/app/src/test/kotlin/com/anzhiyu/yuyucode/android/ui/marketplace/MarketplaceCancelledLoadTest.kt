@@ -14,7 +14,9 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -24,8 +26,6 @@ import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
-import com.anzhiyu.yuyucode.kit.model.MarketSettings
-import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
@@ -254,18 +254,31 @@ class MarketplaceCancelledLoadTest {
     }
 
     @Test
-    fun `failed reinstall keeps the detail uninstalled until a successful retry`() {
-        val sync = SkillInstallSync()
-        val cached = MarketSettings(skills = listOf(MarketSkill("two", "Two", source = "catalog")))
-        var detail = MarketSettings()
-        sync.update(true, cached)
-        detail = sync.update(false, cached) ?: detail
-        assertTrue(detail.skills.isEmpty())
+    fun `only a successful reinstall publishes a new result even with equal settings`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        val key = "skill:two"
+        suspend fun install() = holder.installPageSkill(host, routes, SkillSource.Catalog("two"), key, fromDetail = true) { true }
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", bothInstalled)
+        assertTrue(install()?.isSuccess == true)
+        val cached = holder.state.value
+        assertTrue(cached.installedDirty)
+        assertTrue(cached.settings.skills.any { it.id == "two" })
+        val previous = checkNotNull(cached.lastSkillInstall)
 
-        sync.update(true, cached)
-        val installed = cached.copy()
-        detail = sync.update(false, installed) ?: detail
-        assertTrue(detail === installed)
+        channel.fail("market.addSkill", "download_failed")
+        assertTrue(install()?.isFailure == true)
+        assertSame(previous, holder.state.value.lastSkillInstall)
+
+        channel.respondJson("market.addSkill", secondSkill)
+        assertTrue(install()?.isSuccess == true)
+        val installed = checkNotNull(holder.state.value.lastSkillInstall)
+        assertNotSame(previous, installed)
+        assertEquals(key, installed.cardKey)
+        assertEquals(cached.settings, installed.settings)
+
+        holder.keepFor(MarketRouteCache())
+        assertNull(holder.state.value.lastSkillInstall)
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
