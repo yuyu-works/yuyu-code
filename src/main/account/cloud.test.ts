@@ -129,6 +129,21 @@ describe("the Kettu account with Kettu's services off", () => {
     }
   })
 
+  it('blocks offline relay access after a truncated /me 401 but not a network failure', async () => {
+    const account = await signedIn()
+    rejected.mockClear()
+    fetch.mockRejectedValueOnce(new Error('offline'))
+    await account.check()
+    expect((await account.currentToken(null, 'relay'))?.token).toBe('access-1')
+    expect(rejected).not.toHaveBeenCalled()
+    const response = new Response(null, { status: 401 })
+    vi.spyOn(response, 'text').mockRejectedValue(new Error('interrupted'))
+    fetch.mockResolvedValueOnce(response).mockRejectedValueOnce(new Error('offline'))
+    await account.check()
+    expect(rejected).toHaveBeenCalledWith('access-1')
+    await expect(account.currentToken(null, 'relay')).resolves.toBeNull()
+  })
+
   it('never retries a late relay refusal with another account', async () => {
     const account = await signedIn()
     const pending = Promise.withResolvers<Response>()

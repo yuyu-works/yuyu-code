@@ -946,6 +946,9 @@ export class AccountApi {
         }
         throw new AccountNetworkError('Could not read the relay token response')
       }
+      if (path === '/api/v1/me' && response.status === 401) {
+        throw new AccountServiceError('server_error', 'Account request refused', response.status)
+      }
       // A truncated conflict or old endpoint is still a definite HTTP rejection.
       if (expectedStatus && !response.ok) {
         throw new AccountServiceError('server_error', 'Daemon request refused', response.status)
