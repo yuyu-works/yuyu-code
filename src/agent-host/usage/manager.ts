@@ -30,6 +30,7 @@ import {
   type ProjectUsage,
   type UsageTotal,
 } from '@shared/usage'
+import { isInside, pathKey } from '../paths'
 import type { LogFn } from '../storage'
 import type { BilledTurns } from '../threads/model'
 import {
@@ -1056,29 +1057,39 @@ export class UsageManager {
     for (;;) {
       const customPaths = this.customLogPaths[agentId]
       if (!customPaths || customPaths.length === 0) return true
-      const baseLocations = reader?.locations
-        ? new Set(
-            reader.locations(env, this.deps.home, this.deps.platform, undefined, excludePaths),
-          )
-        : null
+      const checkedStrict = new Set<string>()
+      const checkedExpanded = new Set<string>()
       for (const raw of customPaths) {
         if (!this.canReimport(agentId)) return false
         const target = resolveCustomLogPath(agentId, raw, this.deps.home, this.deps.platform)
-        const ok = allowsCustomLogFile(agentId, target)
-          ? await isReadableLogFile(target)
-          : await isReadableLogDirectory(target)
-        if (!ok) return false
-        if (reader?.locations && baseLocations) {
+        const targetKey = pathKey(target, this.deps.platform)
+        if (!checkedStrict.has(targetKey)) {
+          const ok = allowsCustomLogFile(agentId, target)
+            ? await isReadableLogFile(target)
+            : await isReadableLogDirectory(target)
+          if (!ok) return false
+          checkedStrict.add(targetKey)
+          checkedExpanded.add(targetKey)
+        }
+        if (reader?.locations) {
+          // Exclude the configured path from the baseline so a folder that is also auto-discovered
+          // (such as ~/.codex-work) still keeps its own expanded candidates for probing.
+          const excludeWithTarget = [...(excludePaths ?? []), target]
+          const baseLocations = new Set(
+            reader.locations(env, this.deps.home, this.deps.platform, undefined, excludeWithTarget),
+          )
           const expanded = reader
-            .locations(env, this.deps.home, this.deps.platform, [raw], excludePaths)
-            .filter((loc) => !baseLocations.has(loc))
+            .locations(env, this.deps.home, this.deps.platform, [raw], excludeWithTarget)
+            .filter((loc) => !baseLocations.has(loc) || isInside(loc, target, this.deps.platform))
           for (const loc of expanded) {
             if (!this.canReimport(agentId)) return false
-            if (loc === target) continue
+            const locKey = pathKey(loc, this.deps.platform)
+            if (checkedExpanded.has(locKey)) continue
             const childOk = allowsCustomLogFile(agentId, loc)
               ? await isReadableLogFile(loc, true)
               : await isReadableLogDirectory(loc, true)
             if (!childOk) return false
+            checkedExpanded.add(locKey)
           }
         }
       }

@@ -2287,4 +2287,56 @@ describe('reimport guards', () => {
       await manager.close()
     }
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Codex logs when an auto-discovered custom home sessions subdir denies access',
+    async () => {
+      const root = tempDir()
+      const home = path.join(root, 'home')
+      const defaultCodex = path.join(home, '.codex')
+      const extraCodex = path.join(home, '.codex-work')
+      const extraSessions = path.join(extraCodex, 'sessions')
+      const ts = '2026-12-10T15:00:00.000Z'
+      const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+      writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000031', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 1000,
+        output: 100,
+      })
+      writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000032', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 2000,
+        output: 200,
+      })
+
+      const { store, manager } = createHarness({
+        root,
+        home,
+        envMap: () => ({ codex: {} }),
+        customLogPaths: { codex: [extraCodex] },
+      })
+      const codexTotals = async () => {
+        const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+        return summary.days.find((day) => day.agentId === 'codex')
+      }
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+        // .codex-work under home is both auto-discovered and explicitly configured.
+        chmodSync(extraSessions, 0o000)
+        await manager.reimport('codex')
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+      } finally {
+        chmodSync(extraSessions, 0o700)
+        await manager.close()
+      }
+    },
+  )
 })
