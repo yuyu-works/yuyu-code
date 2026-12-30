@@ -200,12 +200,16 @@ private struct UnifiedFolderAddPage: View {
     case skill
     case plugin
     case bundle(filePath: String)
+    case workflow(files: [MarketFolderWorkflowFile])
     case empty(String)
   }
 
   @State private var detected: DetectedKind = .checking
   @State private var bundleError: String?
   @State private var preparingBundle = false
+  @State private var selectedWorkflowPath: String?
+  @State private var workflowError: String?
+  @State private var addingWorkflow = false
 
   var body: some View {
     Group {
@@ -278,6 +282,8 @@ private struct UnifiedFolderAddPage: View {
           }
         }
         .formPage(Text("Add an MCP bundle"))
+      case .workflow(let files):
+        workflowView(files)
       case .empty(let reason):
         Form {
           Section {
@@ -296,30 +302,140 @@ private struct UnifiedFolderAddPage: View {
     .task { await inspect() }
   }
 
+  @ViewBuilder
+  private func workflowView(_ files: [MarketFolderWorkflowFile]) -> some View {
+    let selected = files.first(where: { $0.path == selectedWorkflowPath }) ?? files.first
+    Form {
+      if files.count == 1, let file = selected {
+        Section {
+          HStack(spacing: 12) {
+            MarketTile(art: .glyph(MarketTileArt.workflowIcon(file.name)), size: .discover)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(verbatim: file.name)
+                .font(Typography.scaled(16, .semibold, relativeTo: .callout))
+              Text("Workflow")
+                .font(Typography.scaled(13, relativeTo: .footnote))
+                .foregroundStyle(Palette.ink3)
+            }
+          }
+          .padding(.vertical, 4)
+          LabeledContent("Folder") {
+            Text(verbatim: InstalledList.homeShort(path))
+              .font(Typography.mono(13, relativeTo: .footnote))
+              .lineLimit(1)
+              .truncationMode(.head)
+          }
+          if let workflowError {
+            Text(verbatim: workflowError)
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.danger)
+          }
+        }
+      } else {
+        Section {
+          ForEach(files) { file in
+            Button {
+              selectedWorkflowPath = file.path
+              workflowError = nil
+            } label: {
+              HStack(spacing: 12) {
+                MarketTile(art: .glyph(MarketTileArt.workflowIcon(file.name)), size: .list)
+                Text(verbatim: file.name)
+                  .font(Typography.scaled(15.5, .medium, relativeTo: .callout))
+                  .foregroundStyle(Palette.ink)
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+                Spacer(minLength: 8)
+                if selected?.path == file.path {
+                  Image(icon: .check)
+                    .font(Typography.icon(17, .semibold))
+                    .foregroundStyle(Palette.control)
+                }
+              }
+              .padding(.vertical, 2)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+          }
+          LabeledContent("Folder") {
+            Text(verbatim: InstalledList.homeShort(path))
+              .font(Typography.mono(13, relativeTo: .footnote))
+              .lineLimit(1)
+              .truncationMode(.head)
+          }
+          if let workflowError {
+            Text(verbatim: workflowError)
+              .font(Typography.scaled(13.5, relativeTo: .footnote))
+              .foregroundStyle(Palette.danger)
+          }
+        } header: {
+          Text("Choose a workflow")
+        }
+      }
+      Section {
+        MarketBlueCapsuleButton(title: Text("Add workflow"), busy: addingWorkflow, disabled: selected == nil) {
+          if let selected { Task { await addWorkflow(selected) } }
+        }
+        .formBareRow()
+      }
+    }
+    .formPage(Text("Add a workflow"))
+  }
+
   private func inspect() async {
-    if path.lowercased().hasSuffix(".mcpb") {
-      detected = .bundle(filePath: path)
+    if let direct = MarketFolderImportTarget.direct(for: path) {
+      apply(direct)
       return
     }
     do {
-      let listing = try await model.host.client.completePath(path + "/")
-      let names = Set(listing.entries.map(\.name))
-      if names.contains("plugin.json") || names.contains(".kettu-plugin") {
-        detected = .plugin
-      } else if names.contains("SKILL.md") {
-        detected = .skill
-      } else if let mcpb = listing.entries.first(where: { $0.kind == "file" && $0.name.lowercased().hasSuffix(".mcpb") }
-      ) {
-        detected = .bundle(filePath: (path as NSString).appendingPathComponent(mcpb.name))
-      } else {
-        detected = .empty(
-          String(
-            localized:
-              "No SKILL.md, plugin.json or .mcpb bundle was found in \(InstalledList.homeShort(path)). Choose the folder that directly contains one."
-          ))
-      }
+      let platform = HostFolderPlatform.detect(system: model.host.info.system, samplePath: path)
+      let listing = try await model.host.client.completePath(HostFolderPath.listing(path, platform: platform))
+      apply(MarketFolderImportTarget.detect(in: path, listing: listing))
     } catch {
       detected = .skill
+    }
+  }
+
+  private func apply(_ target: MarketFolderImportTarget) {
+    switch target {
+    case .skill:
+      detected = .skill
+    case .plugin:
+      detected = .plugin
+    case .bundle(let filePath):
+      detected = .bundle(filePath: filePath)
+    case .workflow(let files):
+      selectedWorkflowPath = files.first?.path
+      workflowError = nil
+      detected = .workflow(files: files)
+    case .empty:
+      detected = .empty(
+        String(
+          localized:
+            "No SKILL.md, plugin.json or .mcpb bundle was found in \(InstalledList.homeShort(path)). Choose the folder that directly contains one."
+        ))
+    }
+  }
+
+  private func addWorkflow(_ file: MarketFolderWorkflowFile) async {
+    addingWorkflow = true
+    workflowError = nil
+    defer { addingWorkflow = false }
+    do {
+      let content = try await model.host.client.fsRead(path: file.path, asText: true)
+      switch content {
+      case .text(_, _, let text, _, _):
+        let entry = try await model.host.client.addWorkflow(fileName: file.name, text: text)
+        WorkflowLibrary.of(model.host).keep(entry)
+        model.show(String(localized: "Added \(entry.shownName). Approve it in Installed to start tasks."))
+        close()
+      case .tooLarge:
+        workflowError = String(localized: "File is too large")
+      case .binary, .media, .unsupported:
+        workflowError = String(localized: "Couldn't read file")
+      }
+    } catch {
+      workflowError = model.host.words(for: error) ?? error.localizedDescription
     }
   }
 
