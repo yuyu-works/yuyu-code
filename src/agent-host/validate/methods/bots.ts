@@ -643,20 +643,7 @@ export function botsValidators(
       }
     },
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
-    'bots.archiveRequests': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
-        throw invalidParams('requestIds must be an array of at most 200 request IDs')
-      }
-      const requestIds: string[] = []
-      for (const item of o.requestIds) {
-        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
-          throw invalidParams('Each requestId must be a non-empty string')
-        }
-        requestIds.push(item.trim())
-      }
-      return { requestIds }
-    },
+    'bots.archiveRequests': (params) => parseArchiveTargets(params),
     'bots.cleanupRequests': (params) => {
       const o = fields(params)
       if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
@@ -671,20 +658,7 @@ export function botsValidators(
       }
       return { requestIds }
     },
-    'bots.unarchiveRequests': (params) => {
-      const o = fields(params)
-      if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
-        throw invalidParams('requestIds must be an array of at most 200 request IDs')
-      }
-      const requestIds: string[] = []
-      for (const item of o.requestIds) {
-        if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
-          throw invalidParams('Each requestId must be a non-empty string')
-        }
-        requestIds.push(item.trim())
-      }
-      return { requestIds }
-    },
+    'bots.unarchiveRequests': (params) => parseArchiveTargets(params),
     'bots.deleteRequests': (params) => {
       const o = fields(params)
       if (!Array.isArray(o.requestIds) || o.requestIds.length > 200) {
@@ -1188,4 +1162,29 @@ export function botsValidators(
       }
     },
   }
+}
+
+function parseOptionalIdList(raw: unknown, field: 'requestIds' | 'handoffIds'): string[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > 200) {
+    throw invalidParams(`${field} must be an array of at most 200 IDs`)
+  }
+  const ids: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || item.trim().length === 0 || item.length > ID_CHARS) {
+      throw invalidParams(`Each ${field.slice(0, -1)} must be a non-empty string`)
+    }
+    ids.push(item.trim())
+  }
+  return ids
+}
+
+function parseArchiveTargets(params: unknown): { requestIds: string[]; handoffIds: string[] } {
+  const o = fields(params)
+  const requestIds = parseOptionalIdList(o.requestIds, 'requestIds')
+  const handoffIds = parseOptionalIdList(o.handoffIds, 'handoffIds')
+  if (requestIds.length === 0 && handoffIds.length === 0) {
+    throw invalidParams('At least one requestId or handoffId is required')
+  }
+  return { requestIds, handoffIds }
 }

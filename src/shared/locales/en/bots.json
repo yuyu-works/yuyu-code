@@ -1729,6 +1729,7 @@
     "retry": "Try again",
     "retryShort": "Retry",
     "dismiss": "Dismiss",
+    "dismissNamed": "Dismiss {{title}}",
     "dismissAll": "Dismiss all",
     "cleanup": "Clean up",
     "stopAndCleanup": "Stop & clean up",

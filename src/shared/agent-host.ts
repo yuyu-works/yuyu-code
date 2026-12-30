@@ -306,6 +306,7 @@ import type {
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from './bots'
+import type { BotDismissalCall } from './bot-dismissal'
 import type {
   BrowserCallAnswer,
   BrowserDeviceCall,
@@ -3489,21 +3490,15 @@ export interface HostContract
       | { movedTo: string; onward: string }
   }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
-  /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
-  'bots.archiveRequests': {
-    params: { requestIds: string[] }
-    result: { requests: BotRequest[] }
-  }
+  /** Dismisses finished or approval-timed-out requests and failed handoffs from the Tasks panel without deleting history. */
+  'bots.archiveRequests': BotDismissalCall
   /** 停止残余工作会话、清理未交付临时工作树并将任务彻底移出当前清单。 */
   'bots.cleanupRequests': {
     params: { requestIds: string[] }
     result: { requests: BotRequest[] }
   }
-  /** Restores previously dismissed Bot requests back into the Tasks panel. */
-  'bots.unarchiveRequests': {
-    params: { requestIds: string[] }
-    result: { requests: BotRequest[] }
-  }
+  /** Restores previously dismissed Bot requests and failed handoffs back into the Tasks panel. */
+  'bots.unarchiveRequests': BotDismissalCall
   /** Permanently deletes ended Bot work records and their linked work sessions. */
   'bots.deleteRequests': {
     params: { requestIds: string[] }
