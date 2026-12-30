@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
@@ -1140,6 +1141,8 @@ private fun MarketItemContent(
     // 3-stage MCP install modal sheet
     installFlowStage?.let { stage ->
         MarketMcpInstallFlowSheet(
+            pageScope = scope,
+            onKeysNeeded = { error = it },
             app = app,
             hosts = appState.hosts,
             activeHost = activeHost,
@@ -1162,6 +1165,9 @@ private fun MarketItemContent(
     // Bundle (.mcpb) form sheet
     bundlePlan?.let { (ci, plan) ->
         BundleConfigSheet(
+            app = app,
+            pageScope = scope,
+            onKeysNeeded = { error = it },
             host = activeHost,
             item = ci,
             plan = plan,
@@ -2041,6 +2047,8 @@ private fun SkillInstructionsPreviewSection(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MarketMcpInstallFlowSheet(
+    pageScope: CoroutineScope,
+    onKeysNeeded: (String) -> Unit,
     app: AppModel,
     hosts: List<HostModel>,
     activeHost: HostModel,
@@ -2066,8 +2074,12 @@ internal fun MarketMcpInstallFlowSheet(
         }
     }
     val routes = hostUi.marketRoutes
-    val install = remember(activeHost, routes, stage) { MarketServerInstall(activeHost.client, stage.serverId) }
-    val keyInputs = remember(install) { mutableStateMapOf<String, String>() }
+    val install = remember(activeHost, routes, stage.serverId) {
+        MarketServerInstall(activeHost.client, stage.serverId, pageScope) {
+            app.hostById(activeHost.id) === activeHost && activeHost.state.value.marketRoutes === routes
+        }
+    }
+    val keyInputs = remember(install, stage) { mutableStateMapOf<String, String>() }
     var busy by remember(activeHost, routes, stage.serverId) { mutableStateOf(false) }
     var error by remember(activeHost, routes, stage.serverId) { mutableStateOf<String?>(null) }
     var loginResult by remember(activeHost, routes, stage.serverId) { mutableStateOf<McpLoginResult?>(null) }
@@ -2083,7 +2095,9 @@ internal fun MarketMcpInstallFlowSheet(
         }
     }
 
-    val agentSummary = when (stage) {
+    fun agentSummary(): String = install.registeredAgents?.let { agents ->
+        formatAgentScopeSummary(agents, hostUi.agents.associate { it.id to it.name })
+    } ?: when (stage) {
         is McpInstallFlowStage.ConfirmSignIn -> stage.agentSummary
         is McpInstallFlowStage.StartDevice -> stage.agentSummary
         is McpInstallFlowStage.WaitingBrowser -> stage.agentSummary
@@ -2101,7 +2115,7 @@ internal fun MarketMcpInstallFlowSheet(
                 serverId = stage.serverId,
                 title = stage.title,
                 account = account,
-                agentSummary = agentSummary,
+                agentSummary = agentSummary(),
                 tryPrompt = YuyuStrings.tf("Use %@ to help with this project", stage.title),
             ),
         )
@@ -2155,7 +2169,7 @@ internal fun MarketMcpInstallFlowSheet(
                         serverUrl = install?.spec?.url,
                         fallback = domain,
                     ),
-                    agentSummary = agentSummary,
+                    agentSummary = agentSummary(),
                     openedOnHost = start.openedOnHost,
                     isInstallFlow = install != null,
                 ),
@@ -2253,19 +2267,22 @@ internal fun MarketMcpInstallFlowSheet(
                         } else {
                             YuyuStrings.t("Every agent on this computer, and agents you add later")
                         }
-                        MarketGroupedCard {
+                        val fields = McpInstallFields(install, busy = { busy })
+                        if (!fields.canChooseAgents) {
+                            Text(text = agentSummary(), style = YuyuType.body, color = colors.ink)
+                        } else MarketGroupedCard {
                             MarketRadioRow(
                                 selected = allAgents,
                                 title = YuyuStrings.t("All your agents"),
                                 subtitle = allSub,
-                                onClick = { allAgents = true },
+                                onClick = { if (fields.canChooseAgents) allAgents = true },
                             )
                             MarketCardDivider(startIndent = 16.dp)
                             MarketRadioRow(
                                 selected = !allAgents,
                                 title = YuyuStrings.t("Only some agents"),
                                 subtitle = YuyuStrings.t("Choose them now; you can change this later"),
-                                onClick = { allAgents = false },
+                                onClick = { if (fields.canChooseAgents) allAgents = false },
                             )
                             if (!allAgents && hostUi.agents.isNotEmpty()) {
                                 hostUi.agents.forEach { ag ->
@@ -2276,7 +2293,7 @@ internal fun MarketMcpInstallFlowSheet(
                                             .fillMaxWidth()
                                             .kettuSwitchRow(
                                                 checked = checked,
-                                                onCheckedChange = { selectedAgents[ag.id] = it },
+                                                onCheckedChange = { if (fields.canChooseAgents) selectedAgents[ag.id] = it },
                                             )
                                             .padding(horizontal = 16.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -2291,7 +2308,7 @@ internal fun MarketMcpInstallFlowSheet(
                                         )
                                         YuyuSwitch(
                                             checked = checked,
-                                            onCheckedChange = { selectedAgents[ag.id] = it },
+                                            onCheckedChange = { if (fields.canChooseAgents) selectedAgents[ag.id] = it },
                                             decorative = true,
                                         )
                                     }
@@ -2318,7 +2335,8 @@ internal fun MarketMcpInstallFlowSheet(
                                     Spacer(Modifier.height(4.dp))
                                     MarketTextField(
                                         value = keyInputs[inp.name].orEmpty(),
-                                        onValueChange = { keyInputs[inp.name] = it },
+                                        enabled = !busy,
+                                        onValueChange = { if (!busy) keyInputs[inp.name] = it },
                                         placeholder = inp.description ?: inp.name,
                                         mono = true,
                                         secret = inp.secret,
@@ -2444,13 +2462,17 @@ internal fun MarketMcpInstallFlowSheet(
                                     error = YuyuStrings.tf("Please fill in %@", missing.name)
                                     return@MarketPillButton
                                 }
-                                val chosenAgents = if (allAgents) {
+                                val chosenAgents = install.registeredAgents ?: if (allAgents) {
                                     MarketAgents.All
                                 } else {
                                     MarketAgents.Some(hostUi.agents.filter { selectedAgents[it.id] == true }.map { it.id })
                                 }
                                 submit(YuyuStrings.t("Could not install server")) { attempt ->
-                                    val saved = install.install(keyInputs.toMap(), onSettingsUpdated, { attempt.isCurrent }) {
+                                    val saved = install.install(
+                                        keyInputs.toMap(), onSettingsUpdated,
+                                        isCurrent = { attempt.isCurrent && !app.lock.locked.value },
+                                        onKeysNeeded = { onKeysNeeded(installKeysNotice(stage.title)) },
+                                    ) {
                                         MarketServer(
                                             id = stage.serverId,
                                             name = install.nameFor(currentServers),

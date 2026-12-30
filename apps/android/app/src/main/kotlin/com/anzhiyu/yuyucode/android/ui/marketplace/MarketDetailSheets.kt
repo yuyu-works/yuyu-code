@@ -100,6 +100,7 @@ import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
+import com.anzhiyu.yuyucode.kit.model.BundleInput
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -196,7 +197,7 @@ internal fun MarketDetailSheet(
     }
     var open by remember(install) { mutableStateOf(true) }
     DisposableEffect(install) { onDispose { open = false } }
-    fun current() = open && host.state.value.marketRoutes === routes
+    fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
     var busy by remember(install) { mutableStateOf(false) }
     var error by remember(install) { mutableStateOf<String?>(null) }
     var showReportDialog by remember { mutableStateOf(false) }
@@ -281,7 +282,8 @@ internal fun MarketDetailSheet(
                         srv.spec.inputs.forEach { inp ->
                             MarketTextField(
                                 value = keyInputs[inp.name].orEmpty(),
-                                onValueChange = { keyInputs[inp.name] = it },
+                                enabled = !busy,
+                                onValueChange = { if (!busy) keyInputs[inp.name] = it },
                                 placeholder = inp.description ?: inp.name,
                                 mono = true,
                                 secret = inp.secret,
@@ -810,6 +812,9 @@ private fun CommunityWorkflowPreviewCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BundleConfigSheet(
+    app: AppModel,
+    pageScope: CoroutineScope,
+    onKeysNeeded: (String) -> Unit,
     host: HostModel,
     item: CommunityItem,
     plan: BundlePlan,
@@ -823,10 +828,14 @@ internal fun BundleConfigSheet(
     val hostUi by host.state.collectAsState()
     val routes = hostUi.marketRoutes
     val id = CommunityIds.kept(item.id)
-    val install = remember(host, routes, id, plan.token) { MarketServerInstall(host.client, id) }
+    val install = remember(host, routes, id, plan.token) {
+        MarketServerInstall(host.client, id, pageScope) {
+            app.hostById(host.id) === host && host.state.value.marketRoutes === routes
+        }
+    }
     var open by remember(install) { mutableStateOf(true) }
     DisposableEffect(install) { onDispose { open = false } }
-    fun current() = open && host.state.value.marketRoutes === routes
+    fun current() = open && !app.lock.locked.value && host.state.value.marketRoutes === routes
     var committed by remember(install) { mutableStateOf<CatalogServer?>(null) }
     val values = remember(install) {
         mutableStateMapOf<String, String>().apply {
@@ -862,7 +871,11 @@ internal fun BundleConfigSheet(
                     Text(text = visibleRequestText(plan.runs), style = YuyuType.code, color = colors.ink2)
                 }
             }
+            val fields = McpInstallFields(install, { busy }, { committed != null })
             plan.inputs.forEach { inp ->
+                fun change(value: String) {
+                    if (fields.canEdit(inp)) values[inp.key] = value
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = if (inp.required) "${inp.title} *" else inp.title,
@@ -876,13 +889,15 @@ internal fun BundleConfigSheet(
                         val boolVal = values[inp.key].equals("true", ignoreCase = true)
                         YuyuSwitch(
                             checked = boolVal,
-                            onCheckedChange = { values[inp.key] = it.toString() },
+                            enabled = fields.canEdit(inp),
+                            onCheckedChange = { change(it.toString()) },
                             label = inp.title,
                         )
                     } else {
                         MarketTextField(
                             value = values[inp.key].orEmpty(),
-                            onValueChange = { values[inp.key] = it },
+                            enabled = fields.canEdit(inp),
+                            onValueChange = ::change,
                             placeholder = inp.default ?: inp.key,
                             mono = inp.type == "directory" || inp.type == "file" || inp.secret,
                             secret = inp.secret,
@@ -907,7 +922,10 @@ internal fun BundleConfigSheet(
                     scope.launch {
                         runCatchingActive {
                             val split = plan.split(values.toMap())
-                            val saved = install.install(split.env, onInstalled, ::current) {
+                            val saved = install.install(
+                                split.env, onInstalled, ::current,
+                                onKeysNeeded = { onKeysNeeded(installKeysNotice(plan.name)) },
+                            ) {
                                 val server = committed ?: host.client.bundleCommit(plan.token!!, split.args).also {
                                     if (current()) committed = it
                                 }
@@ -2061,3 +2079,21 @@ internal fun CoroutineScope.terminalPlanClick(
 
 internal fun installKeysError(title: String): String =
     YuyuStrings.tf("%@ is installed, but its keys weren't saved: %@", title, YuyuStrings.t("Try again"))
+
+internal fun installKeysNotice(title: String): String =
+    YuyuStrings.tf(
+        "%@ is installed, but its keys weren't saved: %@",
+        title,
+        YuyuStrings.t("Manage server") + " → " + YuyuStrings.t("Set up keys"),
+    )
+
+internal class McpInstallFields(
+    private val install: MarketServerInstall,
+    private val busy: () -> Boolean,
+    private val committed: () -> Boolean = { false },
+) {
+    val canChooseAgents: Boolean get() = !busy() && !install.registered
+
+    fun canEdit(input: BundleInput): Boolean =
+        !busy() && ((!committed() && !install.registered) || (!input.args && input.env != null))
+}

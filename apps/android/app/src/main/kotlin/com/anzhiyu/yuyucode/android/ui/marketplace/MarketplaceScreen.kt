@@ -1223,7 +1223,7 @@ fun MarketplaceScreen(
             )
             activeHostId = nextHost.id
         },
-        onSettingsUpdated = { nextSettings -> marketStore.update { it.copy(settings = nextSettings) } },
+        onSettingsUpdated = { nextSettings -> marketStore.updateFor(routes) { it.copy(settings = nextSettings) } },
         onPluginInstalled = { installed ->
             marketStore.update { cur ->
                 cur.copy(installedPlugins = cur.installedPlugins.filterNot { it.id == installed.id } + installed)
@@ -1231,7 +1231,7 @@ fun MarketplaceScreen(
         },
         onReloadCore = { scope.launch { reloadCore() } },
         onReloadMcp = { scope.launch { reloadMcpManaged() } },
-        onError = { msg -> marketStore.update { it.copy(error = msg) } },
+        onError = { msg -> marketStore.updateFor(routes) { it.copy(error = msg) } },
         onNavigate = navigateFromMarketplace,
     )
 }
@@ -1443,6 +1443,8 @@ private fun MarketplaceModalHost(
     modals.installFlowStage?.let { stage ->
         val installedDevice = remember(modals, stage.serverId) { stage is McpInstallFlowStage.StartDevice }
         MarketMcpInstallFlowSheet(
+            pageScope = scope,
+            onKeysNeeded = onError,
             installedDeviceReconnect = installedDevice,
             app = app,
             hosts = hosts,
@@ -1487,6 +1489,9 @@ private fun MarketplaceModalHost(
 
     modals.bundlePlan?.let { (ci, plan) ->
         BundleConfigSheet(
+            app = app,
+            pageScope = scope,
+            onKeysNeeded = onError,
             host = activeHost,
             item = ci,
             plan = plan,

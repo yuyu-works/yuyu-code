@@ -2,9 +2,12 @@ package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
+import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.McpSpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -95,5 +98,54 @@ class MarketServerInstallTest {
         val last = channel.recorded.last().params
         assertEquals("v2", last.str("expectedTargetVersion"))
         assertEquals("second", last["patch"]!!.jsonObject["values"]!!.jsonObject.str("A"))
+    }
+
+    @Test
+    fun `closing during settings update refreshes only the original page and never sends keys`() = runTest {
+        for (action in listOf("dismiss", "lock", "switch account")) {
+            val started = CompletableDeferred<Unit>()
+            val reply = CompletableDeferred<Unit>()
+            val channel = FixtureChannel().handle("settings.update") {
+                started.complete(Unit)
+                reply.await()
+                buildJsonObject { put("marketplace", buildJsonObject {}) }
+            }
+            var sameAccount = true
+            var locked = false
+            val form = MarketServerInstall(HostClient(channel), server.id, this) { sameAccount }
+            var updates = 0
+            var notices = 0
+            val sheet = launch {
+                form.install(
+                    mapOf("A" to "sample"), { updates++ },
+                    isCurrent = { !locked }, onKeysNeeded = { notices++ },
+                ) { server }
+            }
+            started.await()
+            when (action) {
+                "dismiss" -> sheet.cancel()
+                "lock" -> locked = true
+                "switch account" -> sameAccount = false
+            }
+            reply.complete(Unit)
+            testScheduler.runCurrent()
+            assertEquals(if (sameAccount) 1 else 0, updates)
+            assertEquals(updates, notices)
+            assertEquals(listOf("settings.update"), channel.recorded.map { it.method })
+        }
+    }
+
+    @Test
+    fun `lost registration reply is checked once without resuming key submission`() = runTest {
+        val channel = FixtureChannel().fail("settings.update", "timeout").respondJson(
+            "settings.get",
+            """{"marketplace":{"mcp":[{"id":"demo/github","name":"github","title":"GitHub","source":"registry","spec":{"command":"demo"},"agents":["one"]}]}}""",
+        )
+        val form = MarketServerInstall(HostClient(channel), server.id, this)
+        var updates = 0
+        assertFalse(form.install(mapOf("A" to "sample"), { updates++ }) { server })
+        assertEquals(MarketAgents.Some(listOf("one")), form.registeredAgents)
+        assertEquals(1, updates)
+        assertEquals(listOf("settings.update", "settings.get"), channel.recorded.map { it.method })
     }
 }
