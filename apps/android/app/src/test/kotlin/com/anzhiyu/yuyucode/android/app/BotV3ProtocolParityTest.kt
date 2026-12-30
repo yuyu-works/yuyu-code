@@ -42,6 +42,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessEntry
@@ -318,6 +319,139 @@ class BotV3ProtocolParityTest {
         assertEquals("allow_permanent", sent.params["decision"]!!.jsonPrimitive.content)
         assertEquals(true, sent.params["registerProject"]!!.jsonPrimitive.booleanOrNull)
         assertTrue(answerer.of("s-bot").hides(ask))
+    }
+
+    @Test
+    fun `BotTargetAccess handoff sends all_projects without projectPaths and gates handoffFullText`() = runBlocking {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val shortText = "Check PR #2405"
+        val shortEntry = BotTargetAccessEntry(
+            id = "e-short",
+            botId = "b1",
+            level = BotGrantLevel.READ,
+            reason = shortText,
+            handoff = BotTargetAccessEntry.HandoffAsk(
+                botId = "b2",
+                name = "Helper",
+                handle = "helper",
+                text = shortText,
+                textLength = shortText.length,
+            ),
+        )
+        val longText = "a".repeat(501)
+        val longEntry = BotTargetAccessEntry(
+            id = "e-long",
+            botId = "b1",
+            level = BotGrantLevel.READ,
+            reason = longText.take(500),
+            handoff = BotTargetAccessEntry.HandoffAsk(
+                botId = "b2",
+                name = "Helper",
+                handle = "helper",
+                text = longText,
+                textLength = longText.length,
+            ),
+        )
+        val normalAllProjects = BotTargetAccessEntry(
+            id = "e-normal",
+            botId = "b1",
+            hostName = "Studio",
+            level = BotGrantLevel.READ,
+        )
+        val declineEntry = longEntry.copy(id = "e-decline")
+        val requests = mapOf(
+            shortEntry.id to ThreadRequest.BotTargetAccess(shortEntry),
+            longEntry.id to ThreadRequest.BotTargetAccess(longEntry),
+            normalAllProjects.id to ThreadRequest.BotTargetAccess(normalAllProjects),
+            declineEntry.id to ThreadRequest.BotTargetAccess(declineEntry),
+        )
+        val answerer = RequestAnswerer(
+            client = HostClient(channel),
+            scope = scope,
+            mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" },
+            currentRequest = { _, requestId -> requests[requestId] },
+        )
+
+        // 1. Short handoff approval sends all_projects, no projectPaths, level=read, shown=["handoff"].
+        val shortReview = HandoffReview(shortEntry)
+        assertFalse(shortReview.canAllow)
+        assertNull(shortReview.payloadFor(shortEntry))
+        shortReview.layout(shortText, complete = true)
+        shortReview.drawn(folded = false)
+        assertTrue(shortReview.canAllow)
+        assertFalse(shortReview.fullTextShown)
+        assertTrue(
+            answerer.answer(
+                sessionId = "s-bot",
+                request = requests.getValue(shortEntry.id),
+                decision = "allow_once",
+                payload = requireNotNull(shortReview.payloadFor(shortEntry)),
+            ),
+        )
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"sessionId":"s-bot","entryId":"e-short","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff"]}""",
+            ),
+            channel.lastRequest!!.params,
+        )
+
+        // 2. Long handoff cannot allow until fully laid out and unfolded; once shown, sends handoffFullText.
+        val longReview = HandoffReview(longEntry)
+        longReview.layout(longText, complete = true)
+        longReview.drawn(folded = true)
+        assertFalse(longReview.canAllow)
+        assertFalse(longReview.fullTextShown)
+        assertNull(longReview.payloadFor(longEntry))
+        longReview.drawn(folded = false)
+        assertTrue(longReview.canAllow)
+        assertTrue(longReview.fullTextShown)
+        assertTrue(
+            answerer.answer(
+                sessionId = "s-bot",
+                request = requests.getValue(longEntry.id),
+                decision = "allow_once",
+                payload = requireNotNull(longReview.payloadFor(longEntry)),
+            ),
+        )
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"sessionId":"s-bot","entryId":"e-long","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff","handoffFullText"]}""",
+            ),
+            channel.lastRequest!!.params,
+        )
+
+        // 3. Ordinary BotTargetAccess card with all_projects never sends handoffFullText.
+        assertTrue(
+            answerer.answer(
+                sessionId = "s-bot",
+                request = requests.getValue(normalAllProjects.id),
+                decision = "allow_once",
+                payload = mapOf(
+                    "projectMode" to BotHostProjectMode.ALL_PROJECTS,
+                    "level" to BotGrantLevel.READ,
+                ),
+            ),
+        )
+        assertEquals(
+            Json.parseToJsonElement(
+                """{"sessionId":"s-bot","entryId":"e-normal","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff"]}""",
+            ),
+            channel.lastRequest!!.params,
+        )
+
+        // 4. Declining a handoff omits projectMode, projectPaths, level, and shown.
+        assertTrue(
+            answerer.answer(
+                sessionId = "s-bot",
+                request = requests.getValue(declineEntry.id),
+                decision = "decline",
+            ),
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"sessionId":"s-bot","entryId":"e-decline","decision":"decline"}"""),
+            channel.lastRequest!!.params,
+        )
     }
 
     @Test

@@ -349,6 +349,18 @@ class RequestAnswererTest {
         assertNull(answerCall("s", card, "allow_permanent", payload))
         val project = ThreadRequest.BotTargetAccess(entry.copy(handoff = null, requestedProjectPath = "/one"))
         assertNull(answerCall("s", project, "allow_once", payload - "handoff"))
+        assertNull(
+            answerCall(
+                "s",
+                project,
+                "allow_once",
+                mapOf(
+                    "projectMode" to BotHostProjectMode.SELECTED_PROJECTS,
+                    "projectPaths" to emptyList<String>(),
+                    "level" to BotGrantLevel.READ,
+                ),
+            ),
+        )
         assertNull(answerCall("s", card, "allow_once", payload + ("projectPaths" to listOf("/other"))))
         assertNull(answerCall("s", card, "allow_once", payload + ("level" to BotGrantLevel.FULL)))
         assertNull(answerCall("s", card, "allow_once", payload + ("registerProject" to true)))
@@ -363,7 +375,7 @@ class RequestAnswererTest {
         val params = channel.recorded.single().params
         assertEquals(
             Json.parseToJsonElement(
-                """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"selected_projects","projectPaths":[],"level":"read","shown":["handoff"]}""",
+                """{"sessionId":"s","entryId":"e","decision":"allow_once","projectMode":"all_projects","level":"read","shown":["handoff"]}""",
             ),
             params,
         )
