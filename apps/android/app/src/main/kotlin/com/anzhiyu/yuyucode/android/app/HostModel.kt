@@ -111,6 +111,7 @@ import com.anzhiyu.yuyucode.kit.client.dismissIdleBots
 import com.anzhiyu.yuyucode.kit.client.dismissUpdate
 import com.anzhiyu.yuyucode.kit.client.dispatchBot
 import com.anzhiyu.yuyucode.kit.client.downloadUpdate
+import com.anzhiyu.yuyucode.kit.client.downloadUpdateOnly
 import com.anzhiyu.yuyucode.kit.client.exportBot
 import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
@@ -943,6 +944,10 @@ data class HostUiState(
     /** 主机是否支持新版远程更新生命周期与时机确认协议（旧版主机回退本地兼容逻辑）。 */
     val supportsRemoteUpdateFlow: Boolean
         get() = hostDetails?.remoteUpdateFlow == true || updateStatus?.phase != null
+
+    /** 仅当主机 `host.info.remoteDownloadOnly` 显式为真时，才允许调用 `updates.downloadOnly`。 */
+    val supportsRemoteDownloadOnly: Boolean
+        get() = hostDetails?.remoteDownloadOnly == true
 
     /** 主机当前展示版本号（优先取最新 `host.info` 或 `updates.status` 返回值）。 */
     val effectiveVersion: String?
@@ -5509,6 +5514,45 @@ class HostModel(
         } catch (e: CancellationException) {
             updateTrackerState { it.failAction() }
             throw e
+        } catch (e: Throwable) {
+            updateTrackerState { it.failAction() }
+            Result.failure(e)
+        }
+    }
+
+    /** 仅预下载更新包、不自动重启；若另一端已开始下载导致冲突，同步主机当前状态展示。 */
+    suspend fun downloadUpdateOnly(): Result<HostUpdateStatus?> {
+        updateTrackerState { it.beginAction(HostUpdateTracker.PendingAction.Downloading) }
+        return try {
+            val returned = client.downloadUpdateOnly()
+            updateTrackerState { it.finishAction(returnedStatus = returned, nowMs = nowMs()) }
+            Result.success(returned)
+        } catch (e: CancellationException) {
+            updateTrackerState { it.failAction() }
+            throw e
+        } catch (e: HostRpcException) {
+            updateTrackerState { it.failAction() }
+            if (e.code == "conflict") {
+                val latest = runCatching { client.updateStatus() }.getOrNull()
+                if (latest != null) {
+                    applyUpdateStatus(latest)
+                    val phase = latest.effectivePhase
+                    if (latest.state is HostUpdateStatus.State.Downloading ||
+                        latest.state is HostUpdateStatus.State.Ready ||
+                        phase == HostUpdateStatus.Phase.Downloading ||
+                        phase == HostUpdateStatus.Phase.Moving ||
+                        phase == HostUpdateStatus.Phase.Accepted ||
+                        phase == HostUpdateStatus.Phase.Ready ||
+                        phase == HostUpdateStatus.Phase.WaitingForIdle ||
+                        phase == HostUpdateStatus.Phase.AwaitingConfirmation ||
+                        phase == HostUpdateStatus.Phase.AwaitingHostConfirmation ||
+                        phase == HostUpdateStatus.Phase.Restarting
+                    ) {
+                        return Result.success(latest)
+                    }
+                }
+            }
+            Result.failure(e)
         } catch (e: Throwable) {
             updateTrackerState { it.failAction() }
             Result.failure(e)

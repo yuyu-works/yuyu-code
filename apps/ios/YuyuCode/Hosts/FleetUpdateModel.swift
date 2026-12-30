@@ -49,13 +49,14 @@ final class FleetUpdateModel {
           currentVersion: host.admin.details?.version ?? host.info.version ?? "—",
           isConnected: host.state.isConnected,
           supportsUpdates: host.admin.details?.updates,
+          supportsDownloadOnly: host.admin.supportsRemoteDownloadOnly,
           tracker: host.admin.updateTracker,
           runningSessions: running,
           localError: localErrors[host.id],
           inBatch: batchActive && batchHostIds.contains(host.id),
           batchSkipped: skippedHostIds.contains(host.id))
       }
-    return FleetUpdateCoordinator.summarize(inputs, checkingAll: checkingAll, now: now)
+    return FleetUpdateCoordinator.summarize(inputs, checkingAll: checkingAll, strategy: strategy, now: now)
   }
 
   /// Checks every online computer for updates in parallel.
@@ -109,6 +110,18 @@ final class FleetUpdateModel {
 
   /// Triggers download or restart on a single computer.
   func updateOne(host: HostModel, joinBatch: Bool = false) async {
+    let action = FleetUpdateCoordinator.triggerAction(
+      for: host.admin.updates,
+      supportsDownloadOnly: host.admin.supportsRemoteDownloadOnly,
+      strategy: strategy,
+      joinBatch: joinBatch)
+    if action == .skip {
+      if joinBatch {
+        batchHostIds.remove(host.id)
+        if batchHostIds.isEmpty { batchActive = false }
+      }
+      return
+    }
     if joinBatch {
       batchActive = true
       batchHostIds.insert(host.id)
@@ -117,11 +130,15 @@ final class FleetUpdateModel {
     localErrors[host.id] = nil
 
     do {
-      if case .ready = host.admin.updates?.state {
-        if strategy == .downloadOnly && joinBatch { return }
+      switch action {
+      case .restart:
         try await host.admin.restartToUpdate()
-      } else {
+      case .downloadOnly:
+        try await host.admin.downloadUpdateOnly()
+      case .download:
         try await host.admin.downloadUpdate()
+      case .skip:
+        return
       }
       if let latest = host.admin.updates {
         handleStatusUpdate(host: host, status: latest)
@@ -203,8 +220,15 @@ final class FleetUpdateModel {
       return
     }
 
-    if strategy != .downloadOnly,
-      case .ready(let version, _) = status.state,
+    if strategy == .downloadOnly {
+      if case .ready = status.state {
+        batchHostIds.remove(host.id)
+        if batchHostIds.isEmpty { batchActive = false }
+      }
+      return
+    }
+
+    if case .ready(let version, _) = status.state,
       status.effectivePhase == .ready,
       status.restartWhenIdle == nil,
       status.confirmation == nil,

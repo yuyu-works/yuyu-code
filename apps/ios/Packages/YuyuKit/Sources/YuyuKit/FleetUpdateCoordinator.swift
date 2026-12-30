@@ -51,6 +51,7 @@ public struct FleetHostInput: Hashable, Sendable {
   public var currentVersion: String
   public var isConnected: Bool
   public var supportsUpdates: Bool?
+  public var supportsDownloadOnly: Bool
   public var tracker: HostUpdateTracker
   public var runningSessions: Int
   public var localError: String?
@@ -63,6 +64,7 @@ public struct FleetHostInput: Hashable, Sendable {
     currentVersion: String,
     isConnected: Bool,
     supportsUpdates: Bool?,
+    supportsDownloadOnly: Bool = false,
     tracker: HostUpdateTracker,
     runningSessions: Int = 0,
     localError: String? = nil,
@@ -74,6 +76,7 @@ public struct FleetHostInput: Hashable, Sendable {
     self.currentVersion = currentVersion
     self.isConnected = isConnected
     self.supportsUpdates = supportsUpdates
+    self.supportsDownloadOnly = supportsDownloadOnly
     self.tracker = tracker
     self.runningSessions = runningSessions
     self.localError = localError
@@ -101,6 +104,15 @@ public struct FleetHostSnapshot: Identifiable, Hashable, Sendable {
   public var updatedFrom: String?
   public var canTrigger: Bool
   public var inPrimaryList: Bool
+  public var downloadOnlyUnsupported: Bool = false
+}
+
+/// What RPC a trigger on one computer should send under the active fleet strategy.
+public enum FleetUpdateTriggerAction: Equatable, Hashable, Sendable {
+  case download
+  case downloadOnly
+  case restart
+  case skip
 }
 
 /// Derived fleet-wide aggregation across all paired computers.
@@ -164,12 +176,43 @@ public enum FleetUpdateCoordinator {
     }
   }
 
+  /// Chooses the RPC for one computer: standalone triggers always download-and-install (or restart
+  /// when ready), while download-only batches only call `updates.downloadOnly` on supported hosts
+  /// and skip older, ready, or already-downloading hosts without falling back to `updates.download`.
+  public static func triggerAction(
+    for status: HostUpdateStatus?,
+    supportsDownloadOnly: Bool,
+    strategy: FleetUpdateStrategy,
+    joinBatch: Bool
+  ) -> FleetUpdateTriggerAction {
+    let downloadOnlyBatch = joinBatch && strategy == .downloadOnly
+    if let status, case .ready = status.state {
+      return downloadOnlyBatch ? .skip : .restart
+    }
+    if downloadOnlyBatch {
+      if let status {
+        switch status.state {
+        case .downloading, .moving: return .skip
+        default: break
+        }
+        switch status.effectivePhase {
+        case .downloading, .moving, .accepted: return .skip
+        default: break
+        }
+      }
+      return (supportsDownloadOnly && status?.readOnly != true) ? .downloadOnly : .skip
+    }
+    return .download
+  }
+
   /// Evaluates a single computer against the latest known version across the fleet.
   public static func deriveHost(
     _ input: FleetHostInput,
     fleetLatestVersion: String?,
+    strategy: FleetUpdateStrategy = .whenIdle,
     now: Date = .now
   ) -> FleetHostSnapshot {
+    let downloadOnly = strategy == .downloadOnly
     let status = input.tracker.status
     let current = status?.current.isEmpty == false ? status!.current : input.currentVersion
     let target = status?.targetVersion ?? input.tracker.restartSession?.targetVersion
@@ -220,12 +263,14 @@ public enum FleetUpdateCoordinator {
 
     guard let status else {
       if let localError = input.localError {
+        let unsupportedDownloadOnly = downloadOnly && !input.supportsDownloadOnly
         return FleetHostSnapshot(
           id: input.id, name: input.name, currentVersion: current, targetVersion: target,
           phase: .failed, skipReason: nil, manualCommand: nil, busySessions: input.runningSessions,
           busyTerminals: 0, unsavedFiles: 0, confirmation: nil, hostConfirmation: nil,
-          restartTimedOut: false, error: localError, updatedFrom: nil, canTrigger: true,
-          inPrimaryList: true)
+          restartTimedOut: false, error: localError, updatedFrom: nil,
+          canTrigger: !unsupportedDownloadOnly, inPrimaryList: true,
+          downloadOnlyUnsupported: unsupportedDownloadOnly)
       }
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: nil,
@@ -321,7 +366,7 @@ public enum FleetUpdateCoordinator {
         phase: input.batchSkipped ? .skipped : .ready, skipReason: nil, manualCommand: nil,
         busySessions: input.runningSessions, busyTerminals: 0, unsavedFiles: 0, confirmation: nil,
         hostConfirmation: nil, restartTimedOut: false, error: input.localError, updatedFrom: nil,
-        canTrigger: !input.batchSkipped, inPrimaryList: !input.batchSkipped)
+        canTrigger: !input.batchSkipped && !downloadOnly, inPrimaryList: !input.batchSkipped)
     case .available(_, let mode, _):
       if mode != "install" {
         return FleetHostSnapshot(
@@ -331,27 +376,34 @@ public enum FleetUpdateCoordinator {
           hostConfirmation: nil, restartTimedOut: false, error: nil, updatedFrom: nil,
           canTrigger: false, inPrimaryList: false)
       }
+      let unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: target,
         phase: input.batchSkipped ? .skipped : .available, skipReason: nil, manualCommand: nil,
         busySessions: input.runningSessions, busyTerminals: 0, unsavedFiles: 0, confirmation: nil,
         hostConfirmation: nil, restartTimedOut: false, error: input.localError, updatedFrom: nil,
-        canTrigger: !input.batchSkipped, inPrimaryList: !input.batchSkipped)
+        canTrigger: !input.batchSkipped && !unsupportedDownloadOnly,
+        inPrimaryList: !input.batchSkipped,
+        downloadOnlyUnsupported: unsupportedDownloadOnly)
     case .error(let message):
+      let unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: target,
         phase: .failed, skipReason: nil, manualCommand: nil, busySessions: input.runningSessions,
         busyTerminals: 0, unsavedFiles: 0, confirmation: nil, hostConfirmation: nil,
         restartTimedOut: false, error: message.isEmpty ? input.localError : message,
-        updatedFrom: nil, canTrigger: true, inPrimaryList: true)
+        updatedFrom: nil, canTrigger: !unsupportedDownloadOnly, inPrimaryList: true,
+        downloadOnlyUnsupported: unsupportedDownloadOnly)
     case .idle, .off:
       if let localError = input.localError {
+        let unsupportedDownloadOnly = downloadOnly && (!input.supportsDownloadOnly || status.readOnly)
         return FleetHostSnapshot(
           id: input.id, name: input.name, currentVersion: current, targetVersion: target,
           phase: .failed, skipReason: nil, manualCommand: nil, busySessions: input.runningSessions,
           busyTerminals: 0, unsavedFiles: 0, confirmation: nil, hostConfirmation: nil,
-          restartTimedOut: false, error: localError, updatedFrom: nil, canTrigger: true,
-          inPrimaryList: true)
+          restartTimedOut: false, error: localError, updatedFrom: nil,
+          canTrigger: !unsupportedDownloadOnly, inPrimaryList: true,
+          downloadOnlyUnsupported: unsupportedDownloadOnly)
       }
       return FleetHostSnapshot(
         id: input.id, name: input.name, currentVersion: current, targetVersion: nil,
@@ -366,6 +418,7 @@ public enum FleetUpdateCoordinator {
   public static func summarize(
     _ inputs: [FleetHostInput],
     checkingAll: Bool,
+    strategy: FleetUpdateStrategy = .whenIdle,
     now: Date = .now
   ) -> FleetUpdateSummary {
     var latest: String?
@@ -376,7 +429,7 @@ public enum FleetUpdateCoordinator {
       }
     }
 
-    let hosts = inputs.map { deriveHost($0, fleetLatestVersion: latest, now: now) }
+    let hosts = inputs.map { deriveHost($0, fleetLatestVersion: latest, strategy: strategy, now: now) }
     let primary = hosts.filter(\.inPrimaryList)
     let skipped = hosts.filter { !$0.inPrimaryList }
 

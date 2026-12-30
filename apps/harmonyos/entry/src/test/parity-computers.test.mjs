@@ -1,4 +1,4 @@
-import { supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
+import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -147,7 +147,7 @@ const { stringsFor } = load('theme/Strings.ets');
 const metrics = load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } });
 const parts = {
   securityLock: { lockCount: 0, isLocked: false }, emptySecuritySnapshot: () => ({ locked: false }),
-  ...kit, supportedFleetStrategy, ...model, ...metrics, Scroller: class {}, computersWords, yuyuAppText, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
+  ...kit, downloadOnlyUnsupportedText, supportedFleetStrategy, ...model, ...metrics, Scroller: class {}, computersWords, yuyuAppText, devicePreviewText, hostFilesCopy, yuyuInstanceCopy, pairingText,
   partsWords, terminalPageText, roleText, computerWaitingCount, scaledFont: (n, index) => n * index / 2,
   emptyAccountComputers: () => ({ status: 'signedOut', computers: [] }),
   emptyOwnRelayComputers: () => ({ status: 'idle', computers: [] }),
