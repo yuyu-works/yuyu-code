@@ -45,6 +45,7 @@ function fixture() {
     botAvatarUrl: () => '',
     hostAgentsByHost: {},
     agentNameForHost: () => 'Agent',
+    modelWordsFor: (_h, _a, m) => kit.modelNameOnly(m),
     formatModelChoiceLabel: () => undefined,
     discoveredTargetsForHost() { return this.targets; },
     async refreshBotTargets() {},
@@ -402,4 +403,210 @@ test('reopening another Bot cannot reuse a pending dispatch', async () => {
   await setImmediate();
   assert.equal(fresh.taskPrompt, '');
   assert.equal(sent.length, 1);
+});
+
+
+test('quick dispatch opens Settings Access for Bots with grants and legacy sheets without grants', () => {
+  // With grants (non-empty and empty): Manage, Manage authorized projects, Authorize, Edit Bot use onManageAccess
+  for (const grants of [
+    [{ kind: 'project', hostId: 'lab', path: '/sample', level: 'write' }],
+    [],
+  ]) {
+    const { store, sent } = fixture();
+    const bot = {
+      id: 'b-grants', hostId: 'home', name: 'Helper', handle: '', agentId: 'agent',
+      grants,
+      targetMode: 'all', targets: [], scope: { level: 'read' }, todayCount: 0,
+      limits: { maxConcurrent: null, maxDaily: null, timeLimitMinutes: null },
+    };
+    store.botById = () => bot;
+    let managed = 0;
+    const openSheet = () => open(BotQuickDispatchSheet, {
+      store, hostId: 'home', bot, palette: {},
+      onManageAccess: () => { managed++; },
+    });
+
+    // 1. Authorized home target only (0 authorized remotes) -> Manage, Authorize, Edit Bot
+    store.targets = [{
+      name: 'Home', hostId: null, online: true, isSelf: true, platform: 'darwin',
+      projects: [{ path: '/home-app', name: 'HomeApp' }], agents: [],
+    }];
+    const p1 = openSheet();
+    button(p1, 'Manage')();
+    assert.equal(managed, 1);
+    assert.equal(p1.projectsSheetOpen, false);
+
+    const p2 = openSheet();
+    button(p2, 'Authorize')();
+    assert.equal(managed, 2);
+    assert.equal(p2.projectsSheetOpen, false);
+
+    const p3 = openSheet();
+    button(p3, 'Edit Bot')();
+    assert.equal(managed, 3);
+    assert.equal(p3.editorSheetOpen, false);
+
+    // 2. Zero authorized projects -> Manage authorized projects
+    store.targets = [{
+      name: 'Home', hostId: null, online: true, isSelf: true, platform: 'darwin',
+      projects: [], agents: [],
+    }];
+    const p4 = openSheet();
+    button(p4, 'Manage authorized projects')();
+    assert.equal(managed, 4);
+    assert.equal(p4.projectsSheetOpen, false);
+    assert.equal(sent.length, 0);
+  }
+
+  // Without grants (older host): opens legacy BotProjectsSheet / BotEditorSheet
+  const { store } = fixture();
+  const legacyBot = {
+    id: 'b-legacy', hostId: 'home', name: 'Legacy', handle: '', agentId: 'agent',
+    targetMode: 'all', targets: [], scope: { level: 'read' }, todayCount: 0,
+    limits: { maxConcurrent: null, maxDaily: null, timeLimitMinutes: null },
+  };
+  store.botById = () => legacyBot;
+  let managed = 0;
+  const openLegacy = () => open(BotQuickDispatchSheet, {
+    store, hostId: 'home', bot: legacyBot, palette: {},
+    onManageAccess: () => { managed++; },
+  });
+  store.targets = [{
+    name: 'Home', hostId: null, online: true, isSelf: true, platform: 'darwin',
+    projects: [{ path: '/home-app', name: 'HomeApp' }], agents: [],
+  }];
+  const l1 = openLegacy();
+  button(l1, 'Manage')();
+  assert.equal(l1.projectsSheetOpen, true);
+  assert.equal(managed, 0);
+
+  const l2 = openLegacy();
+  button(l2, 'Authorize')();
+  assert.equal(l2.projectsSheetOpen, true);
+  assert.equal(managed, 0);
+
+  const l3 = openLegacy();
+  button(l3, 'Edit Bot')();
+  assert.equal(l3.editorSheetOpen, true);
+  assert.equal(managed, 0);
+
+  store.targets = [{
+    name: 'Home', hostId: null, online: true, isSelf: true, platform: 'darwin',
+    projects: [], agents: [],
+  }];
+  const l4 = openLegacy();
+  button(l4, 'Manage authorized projects')();
+  assert.equal(l4.projectsSheetOpen, true);
+  assert.equal(managed, 0);
+});
+
+test('quick dispatch keeps draft across onManageAccess once, clears on dispatch/close/scope change', async () => {
+  const { store } = fixture();
+  const bot = {
+    id: 'b-draft', hostId: 'home', name: 'Helper', handle: '', agentId: 'agent',
+    grants: [
+      { kind: 'project', hostId: null, path: '/home-app', level: 'write' },
+      { kind: 'project', hostId: 'lab', path: '/lab-b', level: 'write' },
+    ],
+    targetMode: 'all', targets: [], scope: { level: 'read' }, todayCount: 0,
+    limits: { maxConcurrent: null, maxDaily: null, timeLimitMinutes: null },
+  };
+  store.botById = () => bot;
+  store.targets = [
+    {
+      name: 'Home', hostId: null, online: true, isSelf: true, platform: 'darwin',
+      projects: [{ path: '/home-app', name: 'HomeApp' }], agents: [],
+    },
+    {
+      name: 'Lab', hostId: 'lab', online: true, isSelf: false, platform: 'linux',
+      projects: [{ path: '/lab-a', name: 'LabA' }, { path: '/lab-b', name: 'LabB' }], agents: [],
+    },
+  ];
+  let scope = 'acct-1:home';
+  store.overviewResolutionScope = () => scope;
+  let managed = 0;
+  let closed = 0;
+  const openSheet = (b = bot) => open(BotQuickDispatchSheet, {
+    store, hostId: 'home', bot: b, palette: {},
+    onClose: () => { closed++; },
+    onManageAccess: () => { managed++; },
+  });
+
+  // 1. Fill every field, leave via Manage -> restored on next open
+  const first = openSheet();
+  first.selectedHostKey = 'lab';
+  first.selectedProjectPath = '/lab-b';
+  first.taskTitle = 'Fix race';
+  first.taskPrompt = 'Add regression test for reconnect.';
+  first.customAgentId = 'codex';
+  first.customModel = 'gpt-5';
+  first.useWorktree = true;
+  button(first, 'Manage')();
+  assert.equal(managed, 1);
+  first.aboutToDisappear();
+
+  // Different Bot does not receive b-draft's draft.
+  const otherBot = { ...bot, id: 'b-other' };
+  const other = openSheet(otherBot);
+  assert.equal(other.taskTitle, '');
+  assert.equal(other.taskPrompt, '');
+  other.aboutToDisappear();
+
+  // Same Bot gets all fields back once.
+  const restored = openSheet();
+  assert.equal(restored.taskTitle, 'Fix race');
+  assert.equal(restored.taskPrompt, 'Add regression test for reconnect.');
+  assert.equal(restored.customAgentId, 'codex');
+  assert.equal(restored.customModel, 'gpt-5');
+  assert.equal(restored.selectedHostKey, 'lab');
+  assert.equal(restored.selectedProjectPath, '/lab-b');
+  assert.equal(restored.useWorktree, true);
+
+  // Closing the sheet directly leaves no draft for the next open.
+  restored.onClose();
+  restored.aboutToDisappear();
+  assert.equal(closed, 1);
+  const afterClose = openSheet();
+  assert.equal(afterClose.taskTitle, '');
+  assert.equal(afterClose.taskPrompt, '');
+  assert.equal(afterClose.customAgentId, '');
+  assert.equal(afterClose.customModel, '');
+  assert.equal(afterClose.useWorktree, false);
+
+  // 2. Dispatching clears the draft and never restores after dispatch completes.
+  afterClose.taskTitle = 'Ship';
+  afterClose.taskPrompt = 'Ship it.';
+  afterClose.useWorktree = true;
+  button(afterClose, 'Manage')();
+  afterClose.aboutToDisappear();
+  const toSend = openSheet();
+  assert.equal(toSend.taskPrompt, 'Ship it.');
+  store.dispatchBot = async () => request({ id: 'done-1', botId: 'b-draft', status: 'running' });
+  await toSend.submit();
+  toSend.aboutToDisappear();
+  const afterDispatch = openSheet();
+  assert.equal(afterDispatch.taskTitle, '');
+  assert.equal(afterDispatch.taskPrompt, '');
+  assert.equal(afterDispatch.useWorktree, false);
+
+  // 3. Changing overviewResolutionScope (account or host replaced) discards saved draft.
+  afterDispatch.taskTitle = 'Stale';
+  afterDispatch.taskPrompt = 'Should not appear on another host.';
+  button(afterDispatch, 'Manage')();
+  afterDispatch.aboutToDisappear();
+  scope = 'acct-2:home';
+  const afterScopeChange = openSheet();
+  assert.equal(afterScopeChange.taskTitle, '');
+  assert.equal(afterScopeChange.taskPrompt, '');
+});
+
+test('BotChatPage and BotPage wire onManageAccess to close the sheet and open Settings Access', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const rel of ['../main/ets/pages/BotChatPage.ets', '../main/ets/pages/BotPage.ets']) {
+    const text = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const idx = text.indexOf('BotQuickDispatchSheet({');
+    assert.ok(idx >= 0, `BotQuickDispatchSheet missing in ${rel}`);
+    const block = text.slice(idx, text.indexOf('});', idx));
+    assert.match(block, /onManageAccess:\s*\(\):\s*void\s*=>\s*\{[\s\S]*this\.quickDispatchOpen\s*=\s*false;[\s\S]*this\.onOpenSettings\(this\.hostId,\s*this\.botId,\s*'access'\);/, rel);
+  }
 });

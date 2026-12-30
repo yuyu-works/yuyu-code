@@ -14,6 +14,7 @@ import {
   botChannelConnectionFor,
   botChannelConnectionHelp,
   botChannelConnectionNoun,
+  botChannelDefaultReplyMode,
   botChannelEffectiveMode,
   botChannelTitle,
   pluginSettingDescription,
@@ -43,7 +44,7 @@ import { botActionFailedLead } from '../state/BotActionFeedback';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
-import { botStrings } from '../theme/BotStrings';
+import { botReplyModeText, botStrings } from '../theme/BotStrings';
 import {
   botV2Strings,
   relativeTimeText,
@@ -380,9 +381,9 @@ export struct BotChannelEntryPage {
   private replyModeOptions(): BotOptionChoice[] {
     const s = botV2Strings(this.lang());
     return [
+      { key: 'review_first', label: s.replyModeReview },
       { key: 'auto', label: s.replyModeAuto },
-      { key: 'review', label: s.replyModeReview },
-      { key: 'silent', label: s.replyModeSilent },
+      { key: 'kettu_only', label: botReplyModeText('kettu_only', this.lang()) },
     ];
   }
 
@@ -1038,7 +1039,7 @@ export struct BotChannelEntryPage {
                   .width('100%');
                 BotOptionPicker({
                   options: this.replyModeOptions(),
-                  selectedKey: this.binding()?.replyMode ?? 'auto',
+                  selectedKey: this.binding()?.replyMode ?? botChannelDefaultReplyMode(this.channel()),
                   palette: this.palette,
                   textSizeIndex: this.store.textSizeIndex,
                   radius: 9,

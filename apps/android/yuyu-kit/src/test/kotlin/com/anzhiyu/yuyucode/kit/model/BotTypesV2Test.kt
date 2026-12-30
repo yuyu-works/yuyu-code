@@ -1557,4 +1557,44 @@ class BotTypesV2Test {
         assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, "0.2.19"))
         assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, "0.2.19"))
     }
+
+    @Test
+    fun `BotChannelView decodes replyReview leniently and computes defaultReplyMode`() {
+        fun decode(extra: String): BotChannelView = ModelJson.decodeFromString(
+            """{"channelKey":"plugin:demo:main","pluginId":"demo","channelId":"main"$extra}""",
+        )
+
+        val autoChannel = decode(""","replyReview":false""")
+        assertEquals(false, autoChannel.replyReview)
+        assertEquals(BotChannelReplyModes.AUTO, autoChannel.defaultReplyMode)
+
+        val reviewChannel = decode(""","replyReview":true""")
+        assertEquals(true, reviewChannel.replyReview)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, reviewChannel.defaultReplyMode)
+
+        val omittedChannel = decode("")
+        assertNull(omittedChannel.replyReview)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, omittedChannel.defaultReplyMode)
+
+        for (bad in listOf("null", "\"false\"", "\"true\"", "0", "1", "{}", "[]")) {
+            val badChannel = decode(""","replyReview":$bad""")
+            assertNull(badChannel.replyReview, "Expected null replyReview for $bad")
+            assertEquals(
+                BotChannelReplyModes.REVIEW_FIRST,
+                badChannel.defaultReplyMode,
+                "Expected review_first for $bad",
+            )
+        }
+
+        // Explicit binding choice overrides channel default in both directions.
+        val explicitReview = BotChannelBinding(enabled = true, replyMode = BotChannelReplyModes.REVIEW_FIRST)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, explicitReview.replyMode ?: autoChannel.defaultReplyMode)
+        val explicitKettuOnly = BotChannelBinding(enabled = true, replyMode = BotChannelReplyModes.KETTU_ONLY)
+        assertEquals(BotChannelReplyModes.KETTU_ONLY, explicitKettuOnly.replyMode ?: autoChannel.defaultReplyMode)
+        val explicitAuto = BotChannelBinding(enabled = true, replyMode = BotChannelReplyModes.AUTO)
+        assertEquals(BotChannelReplyModes.AUTO, explicitAuto.replyMode ?: reviewChannel.defaultReplyMode)
+        val unset = BotChannelBinding(enabled = true, replyMode = null)
+        assertEquals(BotChannelReplyModes.AUTO, unset.replyMode ?: autoChannel.defaultReplyMode)
+        assertEquals(BotChannelReplyModes.REVIEW_FIRST, unset.replyMode ?: reviewChannel.defaultReplyMode)
+    }
 }

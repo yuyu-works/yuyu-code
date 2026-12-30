@@ -13466,8 +13466,8 @@ export class AgentHost {
       'bots.channelConfigure': ({ channelKey, config }) =>
         this.bots.configureChannel(channelKey, config),
       'bots.grantConfirm': ({ botId, grant }) => this.bots.confirmGrant(botId, grant),
-      'bots.channelBind': ({ botId, channelKey, binding }) =>
-        this.bots.bindChannel(botId, channelKey, binding),
+      'bots.channelBind': ({ botId, channelKey, binding }, { device }) =>
+        this.bots.bindChannel(botId, channelKey, binding, fromPhone(device)),
       'bots.channelTest': ({ channelKey, botId }) => this.bots.testChannel(channelKey, botId),
       'bots.channelPairStart': ({ channelKey, botId }) =>
         this.bots.startChannelPairing(channelKey, botId),

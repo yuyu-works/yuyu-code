@@ -103,9 +103,11 @@ struct BotChannelsPage: View {
     let who = connection?.identity?.label ?? binding.scope?.first ?? "@\(bot.handle)"
     let how: String =
       if groups.isEmpty && channel.effectiveMode == .connections {
-        String(localized: "only you")
+        binding.answersOthers(on: channel)
+          ? String(localized: "you and people you let in")
+          : String(localized: "only you")
       } else {
-        switch binding.replyMode ?? "review_first" {
+        switch binding.replyMode ?? channel.defaultReplyMode {
         case "auto": String(localized: "replies on its own")
         case "kettu_only": String(localized: "keeps replies in Kettu")
         default: String(localized: "shows you the reply first")
@@ -376,7 +378,7 @@ struct BotChannelPage: View {
   // MARK: - Replies
 
   private var replies: some View {
-    let mode = binding.replyMode ?? "review_first"
+    let mode = binding.replyMode ?? channel?.defaultReplyMode ?? "review_first"
     return Section("Replies in groups") {
       reply("Show me first", "Waits under Needs you until you send it", "review_first", mode)
       reply("Reply on its own", nil, "auto", mode)

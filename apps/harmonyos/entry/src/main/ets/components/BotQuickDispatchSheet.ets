@@ -67,8 +67,21 @@ interface DispatchAttempt {
   previous?: DispatchAttempt;
 }
 
+interface QuickDispatchDraft {
+  scope: string;
+  selectedHostKey: string;
+  selectedProjectPath: string;
+  taskTitle: string;
+  taskPrompt: string;
+  customAgentId: string;
+  customModel: string;
+  useWorktree: boolean;
+}
+
 // Checking the work list can mean leaving this sheet. Keep the original call across a reopen.
 const dispatches = new WeakMap<AppStore, Map<string, DispatchAttempt>>();
+// Leaving through Access settings should not drop what was already typed.
+const drafts = new WeakMap<AppStore, Map<string, QuickDispatchDraft>>();
 
 @Component
 export struct BotQuickDispatchSheet {
@@ -98,11 +111,13 @@ export struct BotQuickDispatchSheet {
   private attempt: DispatchAttempt | undefined = undefined;
   onClose: () => void = () => {};
   onDispatched: (request: BotRequest) => void = () => {};
+  onManageAccess: (() => void) | undefined = undefined;
 
   aboutToAppear(): void {
     this.closed = false;
     const pending = this.attempts().get(this.dispatchKey());
     if (pending !== undefined && this.current(pending)) {
+      this.draftsMap().delete(this.dispatchKey());
       const params = pending.params;
       this.selectedHostKey = params.targetHostId ?? '__self__';
       this.selectedProjectPath = params.projectPath;
@@ -114,7 +129,19 @@ export struct BotQuickDispatchSheet {
       void this.followDispatch(pending);
     } else {
       this.attempts().delete(this.dispatchKey());
-      this.syncDefaultSelection(false);
+      const saved = this.takeDraft();
+      if (saved !== undefined) {
+        this.selectedHostKey = saved.selectedHostKey;
+        this.selectedProjectPath = saved.selectedProjectPath;
+        this.taskTitle = saved.taskTitle;
+        this.taskPrompt = saved.taskPrompt;
+        this.customAgentId = saved.customAgentId;
+        this.customModel = saved.customModel;
+        this.useWorktree = saved.useWorktree;
+        if (this.authorizedTargets().length > 0) this.syncDefaultSelection(true);
+      } else {
+        this.syncDefaultSelection(false);
+      }
     }
     void this.loadInitialTargets();
   }
@@ -130,6 +157,49 @@ export struct BotQuickDispatchSheet {
       dispatches.set(this.store, attempts);
     }
     return attempts;
+  }
+
+  private draftsMap(): Map<string, QuickDispatchDraft> {
+    let map = drafts.get(this.store);
+    if (map === undefined) {
+      map = new Map<string, QuickDispatchDraft>();
+      drafts.set(this.store, map);
+    }
+    return map;
+  }
+
+  private saveDraftForManageAccess(): void {
+    this.draftsMap().set(this.dispatchKey(), {
+      scope: this.store.overviewResolutionScope(this.hostId),
+      selectedHostKey: this.selectedHostKey,
+      selectedProjectPath: this.selectedProjectPath,
+      taskTitle: this.taskTitle,
+      taskPrompt: this.taskPrompt,
+      customAgentId: this.customAgentId,
+      customModel: this.customModel,
+      useWorktree: this.useWorktree,
+    });
+  }
+
+  private takeDraft(): QuickDispatchDraft | undefined {
+    const key = this.dispatchKey();
+    const map = this.draftsMap();
+    const saved = map.get(key);
+    if (saved === undefined) return undefined;
+    map.delete(key);
+    if (saved.scope !== this.store.overviewResolutionScope(this.hostId)) return undefined;
+    return saved;
+  }
+
+  private openManageAccess(fallback: 'projects' | 'editor'): void {
+    if (this.liveBot().grants !== undefined && this.onManageAccess !== undefined) {
+      if (this.attempt === undefined) this.saveDraftForManageAccess();
+      this.closed = true;
+      this.onManageAccess();
+      return;
+    }
+    if (fallback === 'editor') this.editorSheetOpen = true;
+    else this.projectsSheetOpen = true;
   }
 
   private dispatchKey(): string {
@@ -385,6 +455,7 @@ export struct BotQuickDispatchSheet {
   }
 
   private async dispatch(params: BotDispatchParams, targetName: string): Promise<void> {
+    this.draftsMap().delete(this.dispatchKey());
     const bot = this.liveBot();
     const attempt: DispatchAttempt = {
       hostId: this.hostId,
@@ -763,7 +834,7 @@ export struct BotQuickDispatchSheet {
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.primaryInk)
-              .onClick((): void => { this.projectsSheetOpen = true; });
+              .onClick((): void => { this.openManageAccess('projects'); });
           }
           .width('100%')
           .padding({ left: 20, right: 20, top: 14, bottom: 6 });
@@ -789,7 +860,7 @@ export struct BotQuickDispatchSheet {
                 .padding({ left: 12, right: 12, top: 7, bottom: 7 })
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(9)
-                .onClick((): void => { this.projectsSheetOpen = true; });
+                .onClick((): void => { this.openManageAccess('projects'); });
             }
             .width('calc(100% - 32vp)')
             .alignItems(HorizontalAlign.Start)
@@ -948,7 +1019,7 @@ export struct BotQuickDispatchSheet {
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.primaryInk)
-                  .onClick((): void => { this.projectsSheetOpen = true; });
+                  .onClick((): void => { this.openManageAccess('projects'); });
               }
               .width('100%')
               .padding({ left: 20, right: 20, top: 8 });
@@ -968,7 +1039,7 @@ export struct BotQuickDispatchSheet {
               .fontColor(this.palette.primaryInk)
               .opacity(this.store.isHostConnected(this.hostId) ? 1 : 0.45)
               .onClick((): void => {
-                if (this.store.isHostConnected(this.hostId)) this.editorSheetOpen = true;
+                if (this.store.isHostConnected(this.hostId)) this.openManageAccess('editor');
               });
           }
           .width('100%')
