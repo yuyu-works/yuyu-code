@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { MarketServer } from '@shared/marketplace'
 import { parseMarketKeys, serverCommand } from '../../agent-host/marketplace/servers'
 import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
@@ -210,3 +210,172 @@ it.each([true, false])(
     }
   },
 )
+
+// Choose the next user action from a reproducible stream. Names and values are
+// unique to each edit so a repeated question can be distinguished from a new one.
+async function walk(seed: number) {
+  let state = Math.imul(seed, 0x9e3779b1)
+  const pick = (n: number) => {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0
+    return Math.floor((state / 4294967296) * n)
+  }
+  const layout = seed % 4
+  const { a, b, gateway, masterKey } = await pair(
+    true,
+    Boolean(pick(2)),
+    layout >= 2 ? peer : current,
+    layout % 2 ? peer : current,
+  )
+  const hosts = [a, b]
+  if (layout === 3) {
+    const disk = await device()
+    await disk.keys.saveKey('acc', masterKey)
+    const c = await boot(gateway, disk, 'dev-c', peer)
+    await c.sync.sync()
+    await c.approve()
+    await c.sync.sync()
+    hosts.push(c)
+  }
+  const log = [hosts.map((h) => (h.version === current ? 'new' : 'old')).join('/')]
+  const allowed = hosts.map(() => new Set(['initial']))
+  const answered = hosts.map(() => new Set<string>())
+  const cleared = new Set<string>()
+  const names = (h: Computer) => {
+    const spec = h.server().spec
+    return spec.type === 'stdio' ? spec.env.map((v) => v.name) : []
+  }
+  const check = (index: number, prior: string[]) => {
+    const h = hosts[index]!
+    const run = h.run()
+    if (run && !allowed[index]!.has(run.args[0]!)) throw new Error('unapproved command')
+    if (h.version === current)
+      for (const name of prior) {
+        if (!h.values()[name] && !cleared.has(name)) throw new Error('lost ' + name)
+      }
+  }
+  async function step(index: number, action: number, turn: number, quiet = false) {
+    let h = hosts[index]!
+    const before = names(h).filter((name) => h.values()[name])
+    const label = h.id + '-' + turn
+    const record = (event: string) => log.push(h.id + ' ' + event)
+    const [card] = await h.sync.listPendingApprovals()
+    const conflicts = await h.sync.listConflicts()
+    const choice = conflicts[pick(conflicts.length)]
+    const decide = action >= 8 && (card || choice)
+    if (decide && !quiet) {
+      if (card) {
+        const accept = action !== 9
+        record((accept ? 'approve ' : 'reject ') + card.args?.[0])
+        // A concurrent edit can turn the pending command into a conflict
+        // instead of accepting the approval. Only count completed decisions.
+        const decided = await h.approve(accept)
+        if (decided.length) {
+          if (accept && card.args?.[0]) allowed[index]!.add(card.args[0])
+          answered[index]!.add('approval ' + card.checksum)
+        }
+      } else if (choice) {
+        const side = action === 9 ? 'local' : 'remote'
+        record(choice.domain + ' ' + side)
+        if (choice.domain === 'secrets' && side === 'remote') {
+          const remote = choice.remoteValue as { values?: Record<string, string> } | null
+          for (const name of before) if (!remote?.values?.[name]) cleared.add(name)
+        }
+        const result = await h.sync.resolveConflict(choice.id, side)
+        if (result.resolved)
+          answered[index]!.add(
+            choice.domain + ' ' + choice.localChecksum + ' ' + choice.remoteChecksum,
+          )
+      }
+    } else if (action === 0) {
+      const alt = !names(h).includes('ALT')
+      record('command ' + label + (alt ? ' +ALT' : ' -ALT'))
+      allowed[index]!.add(label)
+      h.edit(label, alt)
+    } else if (action === 1 || action === 2 || action === 3) {
+      const options = action === 3 && before.length ? before : names(h)
+      const name = options[pick(options.length)]!
+      const clear = action === 3 && !!h.values()[name]
+      record((clear ? 'clear ' : 'fill ' + label + ' ') + name)
+      if (clear) cleared.add(name)
+      else cleared.delete(name)
+      await h.set({ [name]: clear ? null : label })
+    } else if (action === 4 || action === 5) {
+      const next = action === 4 ? h.version : h.version === current ? peer : current
+      record(action === 4 ? 'restart' : next === current ? 'upgrade' : 'downgrade')
+      h = hosts[index] = await restart(h, next)
+    } else {
+      const offline = action === 6
+      let fail = action === 7
+      record(quiet ? 'cold sync' : offline ? 'offline' : fail ? 'sync 500' : 'sync')
+      if (quiet) h = hosts[index] = await restart(h)
+      const spy = quiet
+        ? vi.spyOn(h.settings as unknown as { save: () => void }, 'save')
+        : undefined
+      gateway.offline = offline
+      gateway.fault = (req) => {
+        if (fail && req.step === 'put') {
+          fail = false
+          return { status: 500 }
+        }
+        return null
+      }
+      const writes = gateway.requests.length
+      const result = await h.sync.sync()
+      gateway.offline = false
+      gateway.fault = null
+      if (quiet) {
+        if (result.status !== 'ok') throw new Error('sync ' + result.status)
+        if (spy?.mock.calls.length) throw new Error('settings saved')
+        if (gateway.requests.slice(writes).some((r) => ['put', 'delete'].includes(r.step)))
+          throw new Error(
+            'uploaded again ' +
+              gateway.requests
+                .slice(writes)
+                .filter((r) => r.step === 'put' || r.step === 'delete')
+                .map((r) => r.step + ' ' + r.path.split('/')[2])
+                .join(','),
+          )
+        spy?.mockRestore()
+      }
+    }
+    check(index, before)
+    const pending = await h.sync.listPendingApprovals()
+    const open = await h.sync.listConflicts()
+    if (pending.length || open.length)
+      record(
+        'waiting ' +
+          pending.map((c) => c.args?.[0]).join(',') +
+          ' ' +
+          open.map((c) => c.domain).join(','),
+      )
+    const questions = [
+      ...pending.map((c) => 'approval ' + c.checksum),
+      ...open.map((c) => c.domain + ' ' + c.localChecksum + ' ' + c.remoteChecksum),
+    ]
+    if (quiet && questions.length) throw new Error('pending question')
+    for (const q of questions)
+      if (answered[index]!.has(q)) throw new Error('repeated ' + q.split(' ')[0])
+    return pending.length + open.length + Number(Boolean(decide))
+  }
+  try {
+    const count = 12 + pick(9)
+    for (let i = 0; i < count; i++) {
+      if (layout === 3 && i === 0) await step(2, 5, i)
+      else await step(pick(hosts.length), pick(13), i)
+    }
+    let stable = 0
+    for (let pass = 0; pass < 12 && stable < 2; pass++) {
+      const start = gateway.vault('acc').revision
+      let questions = 0
+      for (let i = 0; i < hosts.length; i++) questions += await step(i, 10, pass)
+      stable = questions || gateway.vault('acc').revision !== start ? 0 : stable + 1
+    }
+    if (stable < 2) throw new Error('did not settle')
+    for (let pass = 0; pass < 3; pass++)
+      for (let i = 0; i < hosts.length; i++) await step(i, 10, pass, true)
+  } catch (error) {
+    throw new Error('seed ' + seed + ' ' + String(error) + '\n' + log.join('\n'), { cause: error })
+  }
+}
+
+it.each(Array.from({ length: 24 }, (_, i) => i + 1))('settles after MCP edits, seed %i', walk)
