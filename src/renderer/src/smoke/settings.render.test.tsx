@@ -1091,7 +1091,7 @@ describe.each(['en', 'zh-CN'] as const)('Usage activity heatmap (%s)', (locale) 
     const days = dayTotals(summary, starts, 'all')
     const page: UsagePageData = {
       key: '',
-      filters: { range: choice, scope: 'all', model: null, project: null },
+      filters: { range: choice, scope: 'computer', model: null, project: null },
       generation: 1,
       today,
       firstDay,
@@ -1112,7 +1112,7 @@ describe.each(['en', 'zh-CN'] as const)('Usage activity heatmap (%s)', (locale) 
         days={days}
         page={page}
         metric="tokens"
-        scope="all"
+        scope="computer"
         currency={{ code: 'USD', name: null }}
       />,
     )
