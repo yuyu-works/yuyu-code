@@ -195,6 +195,36 @@ it('validates report offers and forwards only the choice made for each submissio
   ])
 })
 
+it.each(['phone', 'desktop'])(
+  'keeps both disabled accounts when the %s saves first',
+  async (first) => {
+    const settings = await SettingsStore.load(await tempFolder('account-switch-'))
+    const contents = new FakeContents()
+    watch(contents)
+    registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
+    const admin = new HostAdmin({
+      settings,
+      marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+    } as ConstructorParameters<typeof HostAdmin>[0])
+    const shown = settings.get().disabledAgents
+    const desktop = () =>
+      ipcHandlers.get('settings:update')!(eventFrom(contents), {
+        disabledAgents: [...shown, 'claude-code'],
+        disabledAgentIds: ['claude-code'],
+      })
+    const phone = async () => {
+      const answer = await admin.answer('a'.repeat(32), 'settings.update', {
+        patch: { disabledAgents: [...shown, 'codex'] },
+        disabledAgentIds: ['codex'],
+      })
+      expect(answer).not.toHaveProperty('error')
+    }
+    for (const save of first === 'phone' ? [phone, desktop] : [desktop, phone]) await save()
+    await settings.flush()
+    expect([...settings.get().disabledAgents].sort()).toEqual(['claude-code', 'codex'])
+  },
+)
+
 describe.each(['local', 'paired', 'session'])(
   'MCP project scope edits through %s settings',
   (route) => {

@@ -945,7 +945,7 @@ class SessionModel(
         get() = _state.value.run { sending.isNotEmpty() || unsent.isNotEmpty() || uploading > 0 } ||
             handingOff > 0 || flushing || optimistic.hasPending
 
-    /** Exposed for unit tests to verify structured scope cancellation on host stop or session removal. */
+    /** Closing a page leaves its composer alive. Removing the session retires it. */
     internal val isScopeActive: Boolean
         get() = scope.isActive
 
@@ -1647,6 +1647,8 @@ class SessionModel(
     }
 
     fun updateDraft(text: String) {
+        // A departing editor may deliver its last transcript after session.removed.
+        if (!isScopeActive) return
         editDraft { it.copy(draft = text) }
         maybeAttachEarly(text)
     }

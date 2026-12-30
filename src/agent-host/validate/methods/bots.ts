@@ -27,6 +27,7 @@ import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbo
 import {
   botDraft,
   botChanges,
+  botGrants,
   botChatStart,
   botMessage,
   botReassignTarget,
@@ -299,6 +300,7 @@ export function botsValidators(
       return {
         botId: string(o, 'botId', ID_CHARS),
         changes: botChanges(o.changes),
+        ...(o.baseGrants === undefined ? {} : { baseGrants: botGrants(o.baseGrants) }),
       }
     },
     'bots.delete': (params) => {

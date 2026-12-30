@@ -100,6 +100,7 @@ import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.client.routines
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotChanges
 import com.anzhiyu.yuyucode.kit.model.BotChannelMode
 import com.anzhiyu.yuyucode.kit.model.BotCheckFolderResult
@@ -337,13 +338,23 @@ fun BotSettingsScreen(
             return
         }
 
+        suspend fun saveChanges(changes: BotChanges, successToast: String? = null) {
+            val edit = if (changes.grants == null) changes else changes.copy(baseGrants = bot.effectiveGrants)
+            host.updateBot(bot.id, edit)
+                .onSuccess { if (successToast != null) app.showToast(successToast) }
+                .onFailure {
+                    if (edit.grants != null && it is HostRpcException && (it.code == "conflict" || it.code == "stale")) {
+                        app.showToast(YuyuStrings.t("This request changed. Review it and confirm again."))
+                        host.refreshBot(bot.id)
+                    } else {
+                        app.showToast(it.message ?: YuyuStrings.t("Save failed"))
+                    }
+                }
+        }
+
         fun instantUpdate(changes: BotChanges, successToast: String? = null) {
             if (!isOnline) return
-            scope.launch {
-                host.updateBot(bot.id, changes)
-                    .onSuccess { if (successToast != null) app.showToast(successToast) }
-                    .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
-            }
+            scope.launch { saveChanges(changes, successToast) }
         }
 
         suspend fun saveSshGrant(grant: BotGrant.Ssh, shown: BotSshTarget?) {
@@ -360,8 +371,7 @@ fun BotSettingsScreen(
                 return
             }
             val next = BotGrant.merging(bot.effectiveGrants, listOf(grant))
-            host.updateBot(bot.id, BotChanges(grants = next))
-                .onFailure { app.showToast(it.message ?: YuyuStrings.t("Save failed")) }
+            saveChanges(BotChanges(grants = next))
         }
 
         LazyColumn(

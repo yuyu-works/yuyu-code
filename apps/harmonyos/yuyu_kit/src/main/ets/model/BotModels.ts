@@ -567,6 +567,7 @@ export interface BotChanges {
   clearModel?: boolean;
   clearEffort?: boolean;
   grants?: BotGrant[];
+  baseGrants?: BotGrant[];
   authorizedHosts?: BotAuthorizedHost[];
   unassignedTargetPolicy?: BotUnassignedTargetPolicy;
   targetMode?: BotTargetMode;

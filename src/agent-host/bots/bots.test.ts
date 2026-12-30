@@ -1390,6 +1390,71 @@ describe('BotManager & BotTools', () => {
     await narrowPromise
   })
 
+  it.each(['phone', 'desktop'])('keeps both SSH edits when %s saves first', async (first) => {
+    const a = { kind: 'ssh', serverId: 'a', level: 'exec' } as const
+    const b = { ...a, serverId: 'b' }
+    const read = { ...a, level: 'read' } as const
+    const bot = await manager.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'claude-code',
+      grants: [a, b],
+    })
+    const phone = () => manager.update(bot.id, { grants: [read, b] }, bot.grants)
+    const desktop = () => manager.update(bot.id, { grants: [a] }, bot.grants)
+    const saves = first === 'phone' ? [phone, desktop] : [desktop, phone]
+    for (const save of saves) await save()
+    expect((await manager.get(bot.id)).grants).toEqual([read])
+  })
+
+  it.each(['phone', 'desktop'])('keeps SSH read-only when %s saves first', async (first) => {
+    const ssh = { kind: 'ssh', serverId: 'alpha', level: 'exec' } as const
+    const read = { ...ssh, level: 'read' } as const
+    const project = { kind: 'project', hostId: null, path: '/work/docs', level: 'read' } as const
+    const tool = { kind: 'mcp_tool', server: 'github', tool: 'list_issues' } as const
+    for (const other of [project, tool]) {
+      const bot = await manager.create({
+        name: 'Worker',
+        handle: other === project ? 'docs-worker' : 'tool-worker',
+        agentId: 'claude-code',
+        grants: [ssh, other],
+      })
+      const phone = () => manager.update(bot.id, { grants: [read, other] }, bot.grants)
+      const revoke = () => manager.update(bot.id, { grants: [ssh] }, bot.grants)
+      if (first === 'phone') {
+        await phone()
+        await expect(revoke()).rejects.toMatchObject({ code: 'conflict' })
+        const current = (await manager.get(bot.id)).grants
+        expect(current).toEqual([read, other])
+        await manager.update(bot.id, { grants: [read] }, current)
+      } else {
+        await revoke()
+        await phone()
+      }
+      expect((await manager.get(bot.id)).grants).toEqual([read])
+    }
+  })
+
+  it('rejects a stale SSH upgrade but keeps legacy updates without a base', async () => {
+    const a = { kind: 'ssh', serverId: 'a', level: 'exec' } as const
+    const read = { ...a, level: 'read' } as const
+    const bot = await manager.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'claude-code',
+      grants: [read],
+    })
+    // Changing the very same grant needs a fresh decision. Never recreate a revoked grant.
+    await manager.update(bot.id, { grants: [] })
+    await expect(manager.update(bot.id, { grants: [a] }, [read])).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'botGrantCard.grantsChanged' },
+    })
+    expect((await manager.get(bot.id)).grants).toEqual([])
+    await manager.update(bot.id, { grants: [a] })
+    expect((await manager.get(bot.id)).grants).toEqual([a])
+  })
+
   it('excludes unchanged and downgraded existing grants from widerGrantIndices on update_bot', async () => {
     const proposer = await manager.create({
       name: 'Reader',
