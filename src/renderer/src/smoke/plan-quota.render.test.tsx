@@ -12,6 +12,7 @@ import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { setHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { setPlanQuotaSort } from '@renderer/stores/plan-order'
 import { setUsageHostFilter, type UsageViewMode } from '@renderer/stores/usage'
 import { seedStores, settle } from './fixtures'
 
@@ -475,4 +476,192 @@ it('formats English days remaining and separates simultaneous save errors', asyn
   expect(screen.getByRole('alert').textContent).toContain(
     'Not saved on: Studio. Not connected, so not saved on: Build box.',
   )
+})
+
+it('batches quota reads to 8 in flight, skips fresh hidden cards, cancels on unmount, and coalesces updates every 240 ms', async () => {
+  vi.useFakeTimers()
+  try {
+    seedStores()
+    useAgentsStore.setState({ hosts: {} })
+    setPlanQuotaSort('name')
+    const baseNow = Date.UTC(2026, 11, 30, 12, 0, 0)
+    vi.setSystemTime(baseNow)
+    const template = useAgentsStore.getState().byId.codex!
+
+    // Create 15 Codex accounts:
+    // 0..7: visible (first 8 in quota view), read 2 min ago -> still asked (host cooldown decides).
+    // 8..11: hidden and read 2 min ago cleanly -> skipped on mount.
+    // 12: hidden with expired window -> queued ahead of unread/stale.
+    // 13: hidden with read error -> queued ahead of stale.
+    // 14: hidden and stale (10 min ago) -> queued last.
+    const accounts: AgentStatus[] = Array.from({ length: 15 }, (_, i) => {
+      const id = (i === 0 ? 'codex' : `codex~acct${i}`) as AgentStatus['id']
+      const label = `Account ${String(i).padStart(2, '0')}`
+      const base: AgentStatus = {
+        ...template,
+        id,
+        name: label,
+        account: { kind: 'account', id: `id-${i}`, email: `a${i}@example.com`, label: 'Pro' },
+        subscription: { renews: false },
+        limitsError: null,
+        limits: [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 10 + i,
+            observedAt: baseNow - 2 * 60_000,
+            resetsAt: baseNow + 3 * 60 * 60_000,
+            state: 'ok',
+          },
+        ],
+      }
+      if (i === 12) {
+        base.limits = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 80,
+            observedAt: baseNow - 2 * 60_000,
+            resetsAt: baseNow - 10_000,
+            state: 'ok',
+          },
+        ]
+      } else if (i === 13) {
+        base.limitsError = 'Temporary failure'
+      } else if (i === 14) {
+        base.limits = [
+          {
+            window: 'five_hour',
+            label: '5-hour',
+            usedPercent: 25,
+            observedAt: baseNow - 10 * 60_000,
+            resetsAt: baseNow + 3 * 60 * 60_000,
+            state: 'ok',
+          },
+        ]
+      }
+      return base
+    })
+    useAgentsStore.getState().setAll(accounts)
+
+    const inFlight = new Map<string, { resolve: () => void }>()
+    const started: string[] = []
+    let currentInFlight = 0
+    let maxInFlight = 0
+    refresh.mockImplementation((_hostId, params: { agentId: string }) => {
+      started.push(params.agentId)
+      currentInFlight++
+      maxInFlight = Math.max(maxInFlight, currentInFlight)
+      return new Promise<void>((resolve) => {
+        let done = false
+        inFlight.set(params.agentId, {
+          resolve: () => {
+            if (done) return
+            done = true
+            inFlight.delete(params.agentId)
+            currentInFlight--
+            resolve()
+          },
+        })
+      })
+    })
+
+    let renders = 0
+    const { result, unmount } = renderHook(() => {
+      renders++
+      return usePlanQuota({}, 'quota')
+    })
+
+    // First 8 visible cards start immediately; hidden fresh (8..11) are skipped; 12..14 wait in queue.
+    expect(started).toHaveLength(8)
+    expect(maxInFlight).toBe(8)
+    for (const skippedIdx of [8, 9, 10, 11]) {
+      expect(started).not.toContain(`codex~acct${skippedIdx}`)
+    }
+
+    // First reading arrives via agent.status -> draws immediately!
+    const rendersBeforeFirst = renders
+    const firstId = started[0]!
+    const firstAcct = accounts.find((a) => a.id === firstId)!
+    act(() => {
+      useAgentsStore.getState().setOne({
+        ...firstAcct,
+        limits: [windowAt(91, baseNow + 1_000)],
+      })
+    })
+    expect(renders).toBeGreaterThan(rendersBeforeFirst)
+    expect(
+      result.current.cards.find((c) => c.card.agentId === firstId)?.card.rings[0]?.percent,
+    ).toBe(91)
+
+    // Subsequent agent.status + readCard completions within 240 ms coalesce into one render at 240 ms.
+    const rendersAfterFirst = renders
+    await act(async () => {
+      inFlight.get(firstId)!.resolve()
+      await Promise.resolve()
+    })
+    const burstIds = started.slice(1, 4)
+    await act(async () => {
+      vi.advanceTimersByTime(50)
+      for (const [idx, id] of burstIds.entries()) {
+        const acct = accounts.find((a) => a.id === id)!
+        useAgentsStore.getState().setOne({
+          ...acct,
+          limits: [windowAt(70 + idx, baseNow + 2_000)],
+        })
+        inFlight.get(id)!.resolve()
+      }
+      await Promise.resolve()
+    })
+    // Still within 240 ms window: burst readings are held back until the window elapses.
+    expect(renders).toBe(rendersAfterFirst)
+
+    await act(async () => {
+      vi.advanceTimersByTime(190)
+      await Promise.resolve()
+    })
+    expect(renders).toBe(rendersAfterFirst + 1)
+    for (const [idx, id] of burstIds.entries()) {
+      expect(result.current.cards.find((c) => c.card.agentId === id)?.card.rings[0]?.percent).toBe(
+        70 + idx,
+      )
+    }
+
+    // Draining those slots started the 3 queued hidden cards (12 expired, 13 failed, 14 stale),
+    // still skipping the 4 fresh hidden cards (8..11).
+    expect(started).toContain('codex~acct12')
+    expect(started).toContain('codex~acct13')
+    expect(started).toContain('codex~acct14')
+    for (const skippedIdx of [8, 9, 10, 11]) {
+      expect(started).not.toContain(`codex~acct${skippedIdx}`)
+    }
+    expect(maxInFlight).toBe(8)
+
+    // Drain remaining initial reads cleanly.
+    await act(async () => {
+      for (const handle of [...inFlight.values()]) handle.resolve()
+      inFlight.clear()
+      await Promise.resolve()
+      vi.advanceTimersByTime(240)
+    })
+
+    // Refresh All queues all 15 accounts with force=true, capped at 8 in flight.
+    started.length = 0
+    maxInFlight = 0
+    act(() => result.current.refreshAll())
+    expect(started).toHaveLength(8)
+    expect(maxInFlight).toBe(8)
+
+    // Leaving the page stops dispatching the remaining 7 queued cards without failing them.
+    unmount()
+    await act(async () => {
+      for (const handle of [...inFlight.values()]) handle.resolve()
+      inFlight.clear()
+      await Promise.resolve()
+    })
+    expect(started).toHaveLength(8)
+  } finally {
+    setPlanQuotaSort('risk')
+    vi.useRealTimers()
+  }
 })

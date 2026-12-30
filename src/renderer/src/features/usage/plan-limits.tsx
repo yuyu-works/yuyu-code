@@ -3,8 +3,10 @@
 import {
   Fragment,
   useCallback,
+  useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent,
   type ReactNode,
@@ -749,13 +751,53 @@ function SortTrigger({
 }
 
 /** Quota view body: empty state card, or 2-column grid of bar account cards + bottom info line. */
-export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolean }) {
+export function QuotaView({
+  quota,
+  away,
+  scrollRoot,
+}: {
+  quota: PlanQuotaState
+  away: boolean
+  scrollRoot?: RefObject<HTMLDivElement | null>
+}) {
   const { t } = useTranslation('usage')
   const locale = currentLocale()
   const [draggedCards, setDraggedCards] = useState<QuotaCardModel[] | null>(null)
   const [announcement, setAnnouncement] = useState('')
   const sortHintId = useId()
+  const cardsContainerRef = useRef<HTMLDivElement>(null)
   const shown = draggedCards ?? quota.cards
+  const shownKeySig = shown.map((c) => c.key).join('\0')
+  const reportVisible = quota.setVisibleKeys
+
+  useEffect(() => {
+    const container = cardsContainerRef.current
+    if (!container || !reportVisible || typeof IntersectionObserver === 'undefined') return
+    const visible = new Set<string>()
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false
+        for (const entry of entries) {
+          const key = (entry.target as HTMLElement).dataset.quotaCard
+          if (!key) continue
+          if (entry.isIntersecting) {
+            if (!visible.has(key)) {
+              visible.add(key)
+              changed = true
+            }
+          } else if (visible.delete(key)) {
+            changed = true
+          }
+        }
+        if (changed) reportVisible(new Set(visible))
+      },
+      { root: scrollRoot?.current ?? null, threshold: 0 },
+    )
+    for (const el of container.querySelectorAll<HTMLElement>('[data-quota-card]')) {
+      observer.observe(el)
+    }
+    return () => observer.disconnect()
+  }, [reportVisible, scrollRoot, shownKeySig])
   const sortable = !away && quota.sort === 'custom' && shown.length > 1
 
   const handleMove = useCallback(
@@ -877,7 +919,7 @@ export function QuotaView({ quota, away }: { quota: PlanQuotaState; away: boolea
   )
 
   return (
-    <div className="k-u-qview">
+    <div ref={cardsContainerRef} className="k-u-qview">
       {sortable && (
         <span id={sortHintId} className="sr-only">
           {t(SUBSCRIPTION_ACCOUNTS ? 'subscription.customHint' : 'quota.reorderHint')}
@@ -1344,6 +1386,7 @@ function QuotaAccountCard({
         {dialog}
         <article
           ref={sortable ? sortableRef : undefined}
+          data-quota-card={card.key}
           className="k-plan-row"
           tabIndex={0}
           aria-label={cardLabel}
@@ -1499,6 +1542,7 @@ function QuotaAccountCard({
         <article
           ref={sortable ? sortableRef : undefined}
           data-kettu-slot="card"
+          data-quota-card={card.key}
           tabIndex={0}
           aria-label={cardLabel}
           aria-describedby={sortHintId}
