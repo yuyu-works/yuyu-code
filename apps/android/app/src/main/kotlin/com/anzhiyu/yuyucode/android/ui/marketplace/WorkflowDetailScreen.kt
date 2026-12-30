@@ -91,6 +91,7 @@ import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.StepBy
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -290,11 +291,32 @@ fun WorkflowDetailScreen(
                                         error = null
                                         scope.launch {
                                             runCatching {
-                                                host.client.addCommunityWorkflow(communityOrigin.listingId, approve = true)
+                                                val updated = host.client.addCommunityWorkflow(communityOrigin.listingId)
+                                                val outcome = MarketUpdateOutcome.forWorkflowUpdate(
+                                                    beforeVersion = communityOrigin.version,
+                                                    after = updated,
+                                                )
                                                 host.marketplaceState.markInstalledDirty()
                                                 communityUpdateVersion = null
                                                 reload()
-                                                app.showToast(YuyuStrings.t("Updated"))
+                                                val toastText = when (outcome) {
+                                                    MarketUpdateOutcome.UPDATED -> YuyuStrings.t("Updated")
+                                                    MarketUpdateOutcome.NEEDS_CONFIRMATION -> {
+                                                        val nextVersion = updated.pending?.version
+                                                            ?: (updated.origin as? WorkflowOrigin.Community)?.version
+                                                        if (!nextVersion.isNullOrBlank()) {
+                                                            YuyuStrings.tf(
+                                                                "%@ updated to %@. Approve the new version to use it.",
+                                                                updated.name,
+                                                                nextVersion,
+                                                            )
+                                                        } else {
+                                                            YuyuStrings.t("Waiting for your approval")
+                                                        }
+                                                    }
+                                                    else -> YuyuStrings.t("Up to date")
+                                                }
+                                                app.showToast(toastText)
                                             }.onFailure { error = it.message }
                                             busy = false
                                         }

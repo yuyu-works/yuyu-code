@@ -358,7 +358,7 @@ struct CommunityItemPage: View {
       case "skill":
         if let kept = model.keptCommunitySkill(listing.id) { await model.updateCommunitySkill(kept) }
       case "workflow":
-        _ = await model.addCommunityWorkflow(listing.id, name: listing.name, update: true, approve: true)
+        _ = await model.addCommunityWorkflow(listing.id, name: listing.name, update: true)
       case "agent-plugin":
         if let plugin = model.kettuPlugins.plugin(ofListing: listing.id) { await model.checkPluginUpdate(plugin) }
       default:

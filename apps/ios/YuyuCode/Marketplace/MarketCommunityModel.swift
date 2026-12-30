@@ -472,11 +472,19 @@ extension MarketplaceModel {
     busy.insert(key)
     defer { busy.remove(key) }
     do {
-      let entry = try await host.client.addCommunityWorkflow(listingId, approve: approve ? true : nil)
+      let shouldApprove = approve && !update
+      let entry = try await host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)
       WorkflowLibrary.of(host).keep(entry)
       await loadCommunityInstalled(refresh: true)
       if announce {
-        if entry.usable {
+        if update, let staged = entry.pending {
+          let version = staged.version ?? ""
+          if !version.isEmpty {
+            show(String(localized: "\(entry.shownName) updated to \(version). Approve the new version to use it."))
+          } else {
+            show(String(localized: "Added \(entry.shownName). Approve it to start tasks with it."))
+          }
+        } else if entry.usable {
           show(
             update
               ? String(localized: "\(entry.shownName) updated and ready to use.")

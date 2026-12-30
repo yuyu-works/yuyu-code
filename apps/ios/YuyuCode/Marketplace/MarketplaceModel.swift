@@ -664,7 +664,7 @@ final class MarketplaceModel {
         !busy.contains("community:\(listingId)")
       else { continue }
       if let updated = await addCommunityWorkflow(
-        listingId, name: entry.shownName, update: true, approve: true, announce: false)
+        listingId, name: entry.shownName, update: true, announce: false)
       {
         outcomes.append(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: version, after: updated))
       } else {

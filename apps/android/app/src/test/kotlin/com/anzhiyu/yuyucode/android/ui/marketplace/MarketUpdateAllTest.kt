@@ -2,7 +2,9 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.applyPluginUpdate
+import java.io.File
 import com.anzhiyu.yuyucode.kit.client.checkPluginUpdates
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.core.HostChannel
@@ -452,5 +454,89 @@ class MarketUpdateAllTest {
         } finally {
             YuyuStrings.currentLocale = previous
         }
+    }
+
+    @Test
+    fun unapprovedWorkflowUpdateOmitsApproveAndCountsAsNeedsConfirmation() = runTest {
+        val unapproved = sampleWorkflow(
+            id = "wf-unapproved",
+            listingId = "cccccccccc",
+            version = "1.0.0",
+            approval = WorkflowApproval.PENDING,
+        )
+        val standings = CommunityInstalled(
+            standings = mapOf(
+                "cccccccccc" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        val channel = RecordingChannel { method, _ ->
+            assertEquals("market.addCommunityWorkflow", method)
+            Json.parseToJsonElement(
+                """
+                {
+                  "id": "wf-unapproved",
+                  "source": "community",
+                  "workflow": { "format": 1, "name": "Ship", "sendBackLimit": 3, "steps": [] },
+                  "name": "Ship",
+                  "problems": [],
+                  "approval": "pending",
+                  "hash": "hash-1.1.0",
+                  "origin": {
+                    "kind": "community",
+                    "listingId": "cccccccccc",
+                    "version": "1.1.0",
+                    "handle": "pub",
+                    "slug": "ship"
+                  },
+                  "enabled": true
+                }
+                """.trimIndent(),
+            )
+        }
+        val client = HostClient(channel)
+
+        val candidates = buildInstalledUpdates(
+            plugins = emptyList(),
+            skills = emptyList(),
+            skillUpdates = emptyList(),
+            communityInstalled = standings,
+            workflows = listOf(unapproved),
+        )
+        val result = runMarketUpdateAll(
+            candidates = candidates,
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = emptyList(),
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = standings,
+                    workflows = listOf(unapproved),
+                    installedThemes = emptyList(),
+                )
+            },
+            checkPluginUpdates = { error("unexpected") },
+            applyPluginUpdate = { error("unexpected") },
+            reloadPlugins = { emptyList() },
+            addSkill = { error("unexpected") },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { client.addCommunityWorkflow(it) },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+
+        assertEquals(listOf("market.addCommunityWorkflow"), channel.calls.map { it.first })
+        assertNull(channel.calls.single().second["approve"], "Workflow update must not send approve")
+        assertEquals(listOf(MarketUpdateOutcome.NEEDS_CONFIRMATION), result.outcomes)
+        assertEquals(MarketUpdateBatchSummary(updated = 0, needsConfirmation = 1, failed = 0), result.summary)
+
+        val marketScreen = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceScreen.kt")
+            .readText()
+        val updateAllBlock = marketScreen.substringAfter("onUpdateAll = {").substringBefore("onOpenImportAgents =")
+        assertFalse("approve = true" in updateAllBlock, "Batch workflow update must not pass approve = true")
+
+        val detailScreen = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/WorkflowDetailScreen.kt")
+            .readText()
+        val detailUpdateBlock = detailScreen.substringAfter("workflow_community_update")
+            .substringBefore("if (loading && entry == null)")
+        assertFalse("approve = true" in detailUpdateBlock, "Single workflow update must not pass approve = true")
     }
 }

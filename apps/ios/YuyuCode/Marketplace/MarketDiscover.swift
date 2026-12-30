@@ -878,7 +878,7 @@ private struct DiscoverEntryAction: View {
   private func update(_ item: CommunityItem, on model: MarketplaceModel) async {
     switch item.kind {
     case "skill": if let kept = model.keptCommunitySkill(item.id) { await model.updateCommunitySkill(kept) }
-    case "workflow": _ = await model.addCommunityWorkflow(item.id, name: entry.title, update: true, approve: true)
+    case "workflow": _ = await model.addCommunityWorkflow(item.id, name: entry.title, update: true)
     case "agent-plugin":
       if let plugin = model.kettuPlugins.plugin(ofListing: item.id) { await model.checkPluginUpdate(plugin) }
     default: break

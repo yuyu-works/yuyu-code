@@ -1058,7 +1058,7 @@ fun MarketplaceScreen(
                                                 addSkill = { src -> activeHost.client.addSkill(src) },
                                                 reloadSkill = { skillId -> activeHost.client.reloadSkill(skillId) },
                                                 addCommunityWorkflow = { listingId ->
-                                                    activeHost.client.addCommunityWorkflow(listingId, approve = true)
+                                                    activeHost.client.addCommunityWorkflow(listingId)
                                                 },
                                                 installTheme = { listingId, use ->
                                                     themeStore.installMarketplace(

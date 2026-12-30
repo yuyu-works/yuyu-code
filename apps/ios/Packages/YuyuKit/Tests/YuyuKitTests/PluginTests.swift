@@ -689,6 +689,50 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(plan[0].hostId == "host-a" && plan[0].includeThemes)
     #expect(plan[1].hostId == "host-b" && !plan[1].includeThemes)
   }
+
+  @Test func workflowUpdatesNeverSendApproveAndUnapprovedStaysNeedsConfirmation() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    func readSource(_ relative: String) throws -> String {
+      try String(contentsOf: iosRoot.appendingPathComponent(relative), encoding: .utf8)
+    }
+
+    let communityModel = try readSource("YuyuCode/Marketplace/MarketCommunityModel.swift")
+    #expect(communityModel.contains("let shouldApprove = approve && !update"))
+    #expect(communityModel.contains("host.client.addCommunityWorkflow(listingId, approve: shouldApprove ? true : nil)"))
+
+    for path in [
+      "YuyuCode/Marketplace/MarketplaceModel.swift",
+      "YuyuCode/Marketplace/MarketCommunity.swift",
+      "YuyuCode/Marketplace/MarketDiscover.swift",
+    ] {
+      let src = try readSource(path)
+      #expect(!src.contains("update: true, approve: true"), "Unexpected approve: true on update in \(path)")
+    }
+
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    let unapprovedUpdated: WorkflowEntry = try j([
+      "id": "wf-pending", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+      "problems": [], "approval": "pending", "hash": "hash-1.1.0",
+      "origin": [
+        "kind": "community", "listingId": "wf1", "version": "1.1.0", "handle": "pub", "slug": "ship",
+      ],
+      "pins": [:], "enabled": true,
+    ]).decode()
+    let outcome = MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: unapprovedUpdated)
+    #expect(outcome == .needsConfirmation)
+    #expect(MarketUpdateOutcome.updatedCount([outcome]) == 0)
+  }
 }
 
 @Suite struct PluginThreadShapes {
