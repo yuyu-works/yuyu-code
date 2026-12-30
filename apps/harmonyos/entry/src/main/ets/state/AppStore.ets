@@ -321,7 +321,7 @@ import {
   PairingAnswerOutcome,
   PairingHostMeta,
   PairingQueueNotificationSummary,
-  DeviceJoins, DeviceJoinNotice, PairingRequestQueue,
+  DeviceJoinHost, DeviceJoins, DeviceJoinNotice, PairingRequestQueue,
   ParentSubSessionStats,
   RetrySwitchAgentParams,
   RetryTarget,
@@ -2016,6 +2016,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   deviceJoins: DeviceJoinNotice[] = [];
   private readonly recentJoins = new DeviceJoins();
   private joinTimer: number = -1;
+  private deviceJoinsViewing: boolean = false;
   private readonly pairingQueue: PairingRequestQueue = new PairingRequestQueue();
   private pairingExpiryTimer: number = -1;
   private hostDeviceIds: Map<string, string> = new Map();
@@ -13759,6 +13760,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.fleetInBatchHosts.clear();
     }
     this.foreground = foreground;
+    this.publishDeviceJoins();
     if (returning) this.hostUpdatesRevision++;
     // A QR scan can background the input sheet. Leaving during review or pairing cancels it.
     if (!foreground && (this.pairing.step === 'review' || this.pairing.step === 'resolving' ||
@@ -16531,12 +16533,25 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return meta;
   }
 
+  setDeviceJoinsViewing(viewing: boolean): void {
+    if (this.deviceJoinsViewing === viewing) return;
+    this.deviceJoinsViewing = viewing;
+    this.publishDeviceJoins();
+  }
+
   private publishDeviceJoins(): void {
     clearTimeout(this.joinTimer);
-    this.deviceJoins = this.desktopLocked ? [] : this.recentJoins.recent();
+    const now = Date.now();
+    this.recentJoins.setDisplayActive(this.deviceJoinsViewing && !this.desktopLocked && this.foreground, now);
+    const knownHosts: DeviceJoinHost[] = this.hosts.map((host: HostSummary): DeviceJoinHost => ({
+      hostId: host.id,
+      hostName: host.name,
+      platform: host.platform,
+    }));
+    this.deviceJoins = this.desktopLocked ? [] : this.recentJoins.recent(now, knownHosts);
     const expiry = this.recentJoins.nextExpiry();
     if (expiry !== undefined && !this.desktopLocked) {
-      this.joinTimer = setTimeout((): void => this.publishDeviceJoins(), Math.max(1, expiry - Date.now()));
+      this.joinTimer = setTimeout((): void => this.publishDeviceJoins(), Math.max(1, expiry - now));
     }
   }
 
