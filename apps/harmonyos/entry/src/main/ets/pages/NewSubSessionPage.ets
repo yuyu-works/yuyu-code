@@ -2,7 +2,7 @@ import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
 import { isBooleanOption, picksFullAccess, startConfigOptions, startValues } from '@yuyu/kit';
-import type { BoundModelProvider, HostSummary, ModelWords, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
+import type { AttachmentRecord, BoundModelProvider, HostSummary, ModelWords, SessionConfig, SessionProviderView, SessionSummary } from '@yuyu/kit';
 import { AgentBubble } from '../components/AgentMark';
 import { formatClockTime } from '../components/HomeTreeRows';
 import { YuyuIcon } from '../components/YuyuIcon';
@@ -14,6 +14,7 @@ import { ATTACHMENT_COUNT, AttachmentDraft, attachmentsReady } from '../state/At
 import type { DraftTile } from '../state/AttachmentDraft';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import type { LiveAgent } from '../state/LiveSessions';
+import { mayHaveArrived } from '../state/PendingSend';
 import type { ThemePalette } from '../theme/Palette';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -155,15 +156,51 @@ export struct NewSubSessionPage {
     void this.store.refreshHostModelProviders(this.hostId());
   }
 
+  private keepRemoteAttachments: boolean = false;
+
   aboutToDisappear(): void {
     this.visible = false;
-    if (!this.starting) this.releaseAttachments();
+    if (!this.starting) {
+      if (this.keepRemoteAttachments) {
+        if (this.draft) this.draft.releaseTiles(this.draft.take());
+      } else {
+        this.releaseAttachments();
+      }
+    }
   }
 
   private releaseAttachments(): void {
     if (this.draft) {
       for (const item of this.draft.items) this.draft.remove(item.key);
     }
+  }
+
+  private subSessionStartAsked(agent: string, attachments: AttachmentRecord[]): string[] {
+    const attachmentIds: string[] = [];
+    for (let i = 0; i < attachments.length; i++) {
+      attachmentIds.push(attachments[i].id);
+    }
+    const pickEntries: string[] = [];
+    const pickKeys = Array.from(this.picks.keys()).sort();
+    for (let i = 0; i < pickKeys.length; i++) {
+      const k = pickKeys[i];
+      const v = this.picks.get(k);
+      if (v !== undefined) pickEntries.push(`${k}=${JSON.stringify(v)}`);
+    }
+    const pickedProvider = this.draftProvider;
+    const providerKey = this.draftProviderSet
+      ? (pickedProvider === null
+          ? 'official'
+          : JSON.stringify([pickedProvider.providerId, pickedProvider.model, pickedProvider.protocol ?? '']))
+      : '';
+    return [
+      this.parentId,
+      agent,
+      this.prompt.trim(),
+      JSON.stringify(attachmentIds),
+      JSON.stringify(pickEntries),
+      providerKey,
+    ];
   }
 
   private canStart(): boolean {
@@ -188,20 +225,49 @@ export struct NewSubSessionPage {
   }
 
   private async send(): Promise<void> {
-    if (!this.canStart() || !this.draft) return;
+    const draft = this.draft;
+    if (!this.canStart() || !draft) return;
     this.starting = true;
     this.failure = '';
     this.card = 'none';
+    const hostId = this.hostId();
+    const agent = this.agentId();
+    const options = startValues(this.config(), this.picks);
+    const attachments = draft.records();
+    const provider = this.providerArgForStart();
+    const prompt = this.prompt;
     try {
-      const id = await this.store.createSubSession(this.parentId, this.agentId(), startValues(this.config(), this.picks),
-        this.prompt, this.draft.records(), this.providerArgForStart());
-      this.draft.releaseTiles(this.draft.take());
+      const id = await this.store.sendOnce(
+        hostId,
+        'new-sub-session',
+        'sessions.create',
+        this.subSessionStartAsked(agent, attachments),
+        (requestId: string): Promise<string> => this.store.createSubSession(
+          this.parentId,
+          agent,
+          options,
+          prompt,
+          attachments,
+          provider,
+          requestId,
+        ),
+      );
+      this.keepRemoteAttachments = false;
+      draft.releaseTiles(draft.take());
       if (this.visible) this.onCreated(id);
     } catch (error) {
-      this.failure = (error as Error).message || this.strings.nsStartFailed;
+      const err = error instanceof Error ? error : new Error('Host request failed');
+      if (mayHaveArrived(err)) this.keepRemoteAttachments = true;
+      this.failure = this.store.sendFailureWords(hostId, err, this.strings.language) || this.strings.nsStartFailed;
     } finally {
       this.starting = false;
-      if (!this.visible) this.releaseAttachments();
+      if (!this.visible) {
+        if (this.keepRemoteAttachments) {
+          draft.releaseTiles(draft.take());
+        } else {
+          this.releaseAttachments();
+        }
+      }
     }
   }
 

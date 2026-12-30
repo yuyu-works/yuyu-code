@@ -4,7 +4,10 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { openApp } from './app-store.mjs';
+import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { mayHaveArrived } from '../main/ets/state/PendingSend.ts';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import * as requestProtocol from '../main/ets/state/RequestProtocol.ts';
 import { usageLimitsResetTime, usageLimitsText } from '../main/ets/state/UsageLimitsFormat.ts';
@@ -456,4 +459,648 @@ test('#2432: ForkChoiceSheet does not silently fall back on rejection, shows rea
   });
   assert.deepEqual(forked, ['h1/s-forked']);
   assert.equal(dismissed, 1);
+});
+
+test('#2432: delegate via sessions.create carries requestId, reuses it on disconnect, and rotates on refusal or edit', async () => {
+  const { SessionDelegateSheet } = loadSessionSheets();
+  const summary = { id: 'h1/s1', hostId: 'h1', title: 'Fix bug', projectPath: '/work/app', projectName: 'app' };
+  const thread = { sessionId: 's1', entries: [{ kind: 'user', text: 'Ship handoff fix' }], queuedMessages: [] };
+
+  // 1. Disconnect (host_restarted) -> retry with identical inputs keeps the same requestId.
+  {
+    let attempts = 0;
+    const { app, store } = makeDelegateHarness({
+      onH2: (req) => {
+        if (req.method === 'sessions.create') {
+          attempts++;
+          if (attempts === 1) throw new Error('host_restarted');
+        }
+        return undefined;
+      },
+    });
+    const delegated = [];
+    const page = open(SessionDelegateSheet, {
+      store,
+      originHostId: 'h1',
+      originFullSessionId: 'h1/s1',
+      summary,
+      thread,
+      palette: PALETTE,
+      lang: 'en',
+      textSizeIndex: 2,
+      onDelegated: (id) => delegated.push(id),
+      onDismiss: () => {},
+    });
+
+    pressControl(page, 'Continue there');
+    await flush();
+    pressControl(page, 'Continue there');
+    await flush();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.equal(typeof creates[0].params.requestId, 'string');
+    assert.ok(creates[0].params.requestId.length > 0, 'first sessions.create must carry requestId');
+    assert.equal(creates[1].params.requestId, creates[0].params.requestId, 'retry after disconnect must reuse requestId');
+    assert.deepEqual(delegated, ['h2/created-h2']);
+  }
+
+  // 2. Explicit host refusal -> retry rotates to a fresh requestId.
+  {
+    let attempts = 0;
+    const { app, store } = makeDelegateHarness({
+      onH2: (req) => {
+        if (req.method === 'sessions.create') {
+          attempts++;
+          if (attempts === 1) throw new HostCallError('invalid_params', 'Project unavailable');
+        }
+        return undefined;
+      },
+    });
+    const delegated = [];
+    const page = open(SessionDelegateSheet, {
+      store,
+      originHostId: 'h1',
+      originFullSessionId: 'h1/s1',
+      summary,
+      thread,
+      palette: PALETTE,
+      lang: 'en',
+      textSizeIndex: 2,
+      onDelegated: (id) => delegated.push(id),
+      onDismiss: () => {},
+    });
+
+    pressControl(page, 'Continue there');
+    await flush();
+    pressControl(page, 'Continue there');
+    await flush();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.equal(typeof creates[0].params.requestId, 'string');
+    assert.ok(creates[0].params.requestId.length > 0);
+    assert.equal(typeof creates[1].params.requestId, 'string');
+    assert.ok(creates[1].params.requestId.length > 0);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId, 'retry after explicit refusal must rotate requestId');
+    assert.deepEqual(delegated, ['h2/created-h2']);
+  }
+
+  // 3. Edit one character after disconnect -> new requestId.
+  {
+    let attempts = 0;
+    const { app, store } = makeDelegateHarness({
+      onH2: (req) => {
+        if (req.method === 'sessions.create') {
+          attempts++;
+          if (attempts === 1) throw new Error('timeout');
+        }
+        return undefined;
+      },
+    });
+    const delegated = [];
+    const page = open(SessionDelegateSheet, {
+      store,
+      originHostId: 'h1',
+      originFullSessionId: 'h1/s1',
+      summary,
+      thread,
+      palette: PALETTE,
+      lang: 'en',
+      textSizeIndex: 2,
+      onDelegated: (id) => delegated.push(id),
+      onDismiss: () => {},
+    });
+
+    pressControl(page, 'Continue there');
+    await flush();
+
+    const editors = all(page, 'TextArea');
+    assert.equal(editors.length, 1);
+    editors[0].onChange[0]('Ship handoff fix!');
+
+    pressControl(page, 'Continue there');
+    await flush();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.ok(creates[0].params.requestId && creates[1].params.requestId);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId, 'editing prompt must start a fresh requestId');
+    assert.deepEqual(delegated, ['h2/created-h2']);
+  }
+});
+
+test('#2432: scratch session hides worktree toggle and passes null projectPath to createSession', async () => {
+  const { SessionDelegateSheet } = loadSessionSheets();
+  const scratchSummary = {
+    id: 'h1/s1',
+    hostId: 'h1',
+    title: 'Quick question',
+    projectPath: '/tmp/yuyu-scratch-42',
+    projectName: '',
+    scratch: true,
+  };
+  const thread = { sessionId: 's1', entries: [{ kind: 'user', text: 'Continue scratch' }], queuedMessages: [] };
+
+  // When same-host delegateAgents is empty, fallback createSession must pass projectPath: null and hide worktree toggle.
+  const { app, store } = makeDelegateHarness({
+    includeH2: false,
+    onH1: (req) => {
+      if (req.method === 'sessions.delegateAgents') {
+        return { result: { canDelegate: false, agents: [] } };
+      }
+      return undefined;
+    },
+  });
+  const delegated = [];
+  const page = open(SessionDelegateSheet, {
+    store,
+    originHostId: 'h1',
+    originFullSessionId: 'h1/s1',
+    summary: scratchSummary,
+    thread,
+    palette: PALETTE,
+    lang: 'en',
+    textSizeIndex: 2,
+    onDelegated: (id) => delegated.push(id),
+    onDismiss: () => {},
+  });
+  await flush();
+
+  assert.equal(all(page, 'Toggle').length, 0, 'scratch session must not show Git worktree toggle');
+
+  pressControl(page, 'Continue there');
+  await flush();
+
+  const creates = app.calls.filter((c) => c.method === 'sessions.create');
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0].params.projectPath, null, 'scratch session createSession must pass projectPath: null');
+  assert.equal(creates[0].params.worktree, undefined);
+  const records = app.calls.filter((c) => c.method === 'sessions.recordRemoteDelegation');
+  assert.equal(records.length, 1);
+  assert.equal(records[0].params.targetProjectPath, null);
+  assert.deepEqual(delegated, ['h1/created-h1']);
+
+  // Selecting a real project chip on the same host makes the worktree toggle available.
+  const page2 = open(SessionDelegateSheet, {
+    store,
+    originHostId: 'h1',
+    originFullSessionId: 'h1/s1',
+    summary: scratchSummary,
+    thread,
+    palette: PALETTE,
+    lang: 'en',
+    textSizeIndex: 2,
+    onDelegated: () => {},
+    onDismiss: () => {},
+  });
+  await flush();
+  assert.equal(all(page2, 'Toggle').length, 0);
+  pressControl(page2, 'other');
+  assert.equal(all(page2, 'Toggle').length, 1, 'choosing a real project should show Git worktree toggle');
+});
+
+test('#2432: submit waits for delegateAgents, ignores stale host reply, and normalizes project path comparisons', async () => {
+  const { SessionDelegateSheet } = loadSessionSheets();
+  const thread = { sessionId: 's1', entries: [{ kind: 'user', text: 'Continue work' }], queuedMessages: [] };
+
+  // 1. Submit button stays disabled while sessions.delegateAgents is in flight, then works via sessions.delegate.
+  {
+    let resolveAgents;
+    const agentsPending = new Promise((resolve) => { resolveAgents = resolve; });
+    const { app, store } = makeDelegateHarness({
+      includeH2: false,
+      onH1: (req) => {
+        if (req.method === 'sessions.delegateAgents') return agentsPending;
+        return undefined;
+      },
+    });
+    const summary = { id: 'h1/s1', hostId: 'h1', title: 'Origin', projectPath: '/work/app', projectName: 'app' };
+    const delegated = [];
+    const page = open(SessionDelegateSheet, {
+      store,
+      originHostId: 'h1',
+      originFullSessionId: 'h1/s1',
+      summary,
+      thread,
+      palette: PALETTE,
+      lang: 'en',
+      textSizeIndex: 2,
+      onDelegated: (id) => delegated.push(id),
+      onDismiss: () => {},
+    });
+
+    assert.equal(
+      controls(page).find((c) => c.label.includes('Continue there')),
+      undefined,
+      'submit button must be disabled while delegateAgents is loading',
+    );
+    assert.equal(app.calls.filter((c) => c.method === 'sessions.create').length, 0);
+
+    resolveAgents({
+      result: {
+        canDelegate: true,
+        agents: [
+          { id: 'claude', name: 'Claude', isCurrent: true },
+          { id: 'codex', name: 'Codex', isCurrent: false },
+        ],
+      },
+    });
+    await flush();
+
+    pressControl(page, 'Continue there');
+    await flush();
+
+    assert.equal(app.calls.filter((c) => c.method === 'sessions.delegate').length, 1);
+    assert.equal(app.calls.filter((c) => c.method === 'sessions.create').length, 0);
+    assert.deepEqual(delegated, ['h1/delegated-h1']);
+  }
+
+  // 2. Switching to another host while h1's delegateAgents is in flight unlocks submit and ignores the late reply.
+  {
+    let resolveAgents;
+    const agentsPending = new Promise((resolve) => { resolveAgents = resolve; });
+    const { app, store } = makeDelegateHarness({
+      includeH2: true,
+      onH1: (req) => {
+        if (req.method === 'sessions.delegateAgents') return agentsPending;
+        return undefined;
+      },
+    });
+    const summary = { id: 'h1/s1', hostId: 'h1', title: 'Origin', projectPath: '/work/app', projectName: 'app' };
+    const page = open(SessionDelegateSheet, {
+      store,
+      originHostId: 'h1',
+      originFullSessionId: 'h1/s1',
+      summary,
+      thread,
+      palette: PALETTE,
+      lang: 'en',
+      textSizeIndex: 2,
+      onDelegated: () => {},
+      onDismiss: () => {},
+    });
+
+    // Switch to origin host h1 (starts delegateAgents load), then switch back to h2 before it resolves.
+    pressControl(page, 'Origin Mac');
+    assert.equal(controls(page).find((c) => c.label.includes('Continue there')), undefined);
+    pressControl(page, 'Build Linux');
+    assert.ok(controls(page).find((c) => c.label.includes('Continue there')), 'switching away must re-enable submit');
+
+    // Late reply from h1 tries to select claude, but h2's default agent is codex.
+    resolveAgents({
+      result: {
+        canDelegate: true,
+        agents: [{ id: 'claude', name: 'Claude', isCurrent: false }],
+      },
+    });
+    await flush();
+
+    pressControl(page, 'Continue there');
+    await flush();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 1);
+    assert.equal(creates[0].hostId, 'h2');
+    assert.equal(creates[0].params.agentId, 'codex', 'stale delegateAgents reply from h1 must not overwrite h2 agent');
+  }
+
+  // 3. Same-host project path comparison uses normalizeProjectPathKey (Windows drive case / slashes).
+  {
+    const { app, store } = makeDelegateHarness({
+      includeH2: false,
+      onH1: (req) => {
+        if (req.method === 'sessions.delegateAgents') {
+          return {
+            result: {
+              canDelegate: true,
+              agents: [
+                { id: 'claude', name: 'Claude', isCurrent: true },
+                { id: 'codex', name: 'Codex', isCurrent: false },
+              ],
+            },
+          };
+        }
+        return undefined;
+      },
+    });
+    store.hostProjectsByHost.h1 = [
+      { name: 'app', path: 'c:/work/app' },
+      { name: 'other', path: 'C:\\Work\\Other' },
+    ];
+    const winSummary = {
+      id: 'h1/s1',
+      hostId: 'h1',
+      title: 'Origin',
+      projectPath: 'C:\\Work\\App\\',
+      projectName: 'App',
+    };
+    const page = open(SessionDelegateSheet, {
+      store,
+      originHostId: 'h1',
+      originFullSessionId: 'h1/s1',
+      summary: winSummary,
+      thread,
+      palette: PALETTE,
+      lang: 'en',
+      textSizeIndex: 2,
+      onDelegated: () => {},
+      onDismiss: () => {},
+    });
+    await flush();
+
+    // Tap the project chip with differently cased/slashed path -> still same project -> sessions.delegate.
+    pressControl(page, 'app');
+    pressControl(page, 'Continue there');
+    await flush();
+
+    assert.equal(app.calls.filter((c) => c.method === 'sessions.delegate').length, 1);
+    assert.equal(app.calls.filter((c) => c.method === 'sessions.create').length, 0);
+  }
+});
+
+function loadNewSessionPage() {
+  const { resolveNewWorktree } = load('components/WorktreeSheet.ets', {
+    ...kit,
+    ...load('theme/ProjectStrings.ets'),
+    scaledFont: (n) => n,
+  });
+  return load('pages/NewSessionPage.ets', {
+    ...kit,
+    attachmentsReady,
+    ATTACHMENT_COUNT: 10,
+    buildGitProjectPathParams,
+    resolveNewWorktree,
+    HostCallError,
+  });
+}
+
+function loadNewSubSessionPage() {
+  return load('pages/NewSubSessionPage.ets', {
+    ...kit,
+    attachmentsReady,
+    ATTACHMENT_COUNT: 10,
+    mayHaveArrived,
+    sessionStrings: load('theme/SessionStrings.ets').sessionStrings,
+    scaledFont: (n) => n,
+  });
+}
+
+test('#2452: NewSessionPage carries requestId, ignores auto option/preparedId drift on disconnect, rotates on refusal/edit, and shows maybeArrived', async () => {
+  const { NewSessionPage } = loadNewSessionPage();
+
+  const makePage = (onH1) => {
+    const { app, store } = makeDelegateHarness({ includeH2: false, onH1 });
+    store.hostRichAgentsByHost = {
+      h1: [{ id: 'claude', name: 'Claude', account: { id: 'acc-1' } }],
+    };
+    const created = [];
+    const autoConfig = [{ id: 'model', name: 'Model', category: 'model', value: 'auto-1', options: [{ value: 'auto-1', name: 'Auto 1' }, { value: 'auto-2', name: 'Auto 2' }] }];
+    let currentConfig = autoConfig;
+    const page = Object.assign(new NewSessionPage.struct(), {
+      store,
+      hosts: store.hosts,
+      visible: true,
+      hostId: 'h1',
+      agentId: 'claude',
+      modeTab: 'session',
+      optionsReady: true,
+      agents: store.hostAgentsByHost.h1,
+      projects: store.hostProjectsByHost.h1,
+      projectPath: '/work/app',
+      noProject: false,
+      prompt: 'Ship fix',
+      preparedId: 'prep-1',
+      strings: { language: 'en', nsStartFailed: 'Failed to start session' },
+      palette: PALETTE,
+      onCreated: (id) => created.push(id),
+      effectiveConfig: () => currentConfig,
+      currentPreparedConfig: () => currentConfig,
+      canPickWorktree: () => true,
+      setConfig: (next) => { currentConfig = next; },
+    });
+    return { app, store, page, created };
+  };
+
+  // 1. Disconnect (host_restarted) + preparedId & auto default option change + attachment stays intact -> reuses requestId & shows maybeArrived.
+  {
+    let attempts = 0;
+    const { app, store, page, created } = makePage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new Error('host_restarted');
+      }
+      return undefined;
+    });
+    const draftId = page.draftId();
+    const box = store.attachmentBox(draftId, 'h1');
+    box.addRecord({ id: 'att-1', name: 'notes.txt', size: 12, type: 'text/plain' });
+    store.setDraft(draftId, page.prompt);
+
+    await page.start();
+    assert.equal(page.failed, true);
+    assert.match(page.startFailure ?? '', /may have arrived|didn’t answer/i, 'disconnect should surface maybeArrived wording');
+    assert.deepEqual(app.removed, [], 'disconnect must not discard uploaded attachments');
+    assert.deepEqual(store.newTiles.map((t) => t.record?.id), ['att-1'], 'attachment must stay in composer with same id');
+
+    // Simulate reconnect changing preparedId and automatic default option (not in user picks).
+    page.preparedId = 'prep-2';
+    page.setConfig([{ id: 'model', name: 'Model', category: 'model', value: 'auto-2', options: [{ value: 'auto-2', name: 'Auto 2' }] }]);
+    await page.start();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.equal(typeof creates[0].params.requestId, 'string');
+    assert.ok(creates[0].params.requestId.length > 0);
+    assert.equal(creates[1].params.requestId, creates[0].params.requestId, 'retry after disconnect must reuse requestId even if preparedId/auto defaults drifted');
+    assert.deepEqual(app.removed, []);
+    assert.deepEqual(created, ['h1/created-h1']);
+  }
+
+  // 2. Explicit host refusal -> next attempt rotates to a fresh requestId.
+  {
+    let attempts = 0;
+    const { app, page, created } = makePage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new HostCallError('invalid_params', 'Project not found');
+      }
+      return undefined;
+    });
+
+    await page.start();
+    assert.equal(page.failed, true);
+    await page.start();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.ok(creates[0].params.requestId && creates[1].params.requestId);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId, 'explicit refusal must rotate requestId');
+    assert.deepEqual(created, ['h1/created-h1']);
+  }
+
+  // 3. Edit one character after disconnect -> rotates to a fresh requestId.
+  {
+    let attempts = 0;
+    const { app, page, created } = makePage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new Error('timeout');
+      }
+      return undefined;
+    });
+
+    await page.start();
+    page.prompt = 'Ship fix!';
+    await page.start();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.ok(creates[0].params.requestId && creates[1].params.requestId);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId, 'editing prompt must rotate requestId');
+    assert.deepEqual(created, ['h1/created-h1']);
+  }
+});
+
+test('#2452: createSession keeps attachments on host after unanswered disconnect even if page/trial box switched away', async () => {
+  // Disconnect while trial box is closed/detached -> must NOT call attachments.remove.
+  {
+    let dropTrial;
+    const { app, store } = makeDelegateHarness({
+      includeH2: false,
+      onH1: (req) => {
+        if (req.method === 'sessions.create') {
+          dropTrial();
+          throw new Error('host_restarted');
+        }
+        return undefined;
+      },
+    });
+    const box = store.makeAttachmentDraft('h1', [], () => {});
+    box.addRecord({ id: 'att-keep', name: 'spec.md', size: 10, type: 'text/markdown' });
+    const trial = { id: 1, text: 'Hello', box };
+    dropTrial = () => { trial.box = undefined; };
+
+    await assert.rejects(
+      () => store.createSession('h1', 'claude', '/work/app', {}, 'Hello', undefined, undefined, undefined, undefined, '', trial, undefined, 'req-keep'),
+      /host_restarted/,
+    );
+    assert.deepEqual(app.removed, [], 'unanswered disconnect must not discard attachment on host');
+  }
+
+  // Explicit host refusal while trial box is detached -> cleans up unused attachment on host.
+  {
+    let dropTrial;
+    const { app, store } = makeDelegateHarness({
+      includeH2: false,
+      onH1: (req) => {
+        if (req.method === 'sessions.create') {
+          dropTrial();
+          throw new HostCallError('invalid_params', 'Rejected');
+        }
+        return undefined;
+      },
+    });
+    const box = store.makeAttachmentDraft('h1', [], () => {});
+    box.addRecord({ id: 'att-drop', name: 'spec.md', size: 10, type: 'text/markdown' });
+    const trial = { id: 2, text: 'Hello', box };
+    dropTrial = () => { trial.box = undefined; };
+
+    await assert.rejects(
+      () => store.createSession('h1', 'claude', '/work/app', {}, 'Hello', undefined, undefined, undefined, undefined, '', trial, undefined, 'req-drop'),
+      /Rejected/,
+    );
+    assert.deepEqual(app.removed, [{ hostId: 'h1', id: 'att-drop' }]);
+  }
+});
+
+test('#2452: NewSubSessionPage carries requestId via sendOnce, rotates on refusal/edit, and preserves attachments on disconnect', async () => {
+  const { NewSubSessionPage } = loadNewSubSessionPage();
+
+  const makeSubPage = (onH1) => {
+    const { app, store } = makeDelegateHarness({ includeH2: false, onH1 });
+    const created = [];
+    const page = Object.assign(new NewSubSessionPage.struct(), {
+      store,
+      parentId: 'h1/s1',
+      palette: PALETTE,
+      strings: { language: 'en', nsStartFailed: 'Failed to start session' },
+      visible: true,
+      prompt: 'Investigate sub-task',
+      onCreated: (id) => created.push(id),
+    });
+    page.draft = store.makeAttachmentDraft('h1', [], () => { page.items = page.draft?.items ?? []; });
+    return { app, store, page, created };
+  };
+
+  // 1. Disconnect -> reuses requestId, shows maybeArrived, and keeps attachment even if page closes.
+  {
+    let attempts = 0;
+    const { app, page, created } = makeSubPage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new Error('host_restarted');
+      }
+      return undefined;
+    });
+    page.draft.addRecord({ id: 'sub-att-1', name: 'log.txt', size: 8, type: 'text/plain' });
+
+    await page.send();
+    assert.match(page.failure, /may have arrived|didn’t answer/i);
+    assert.deepEqual(app.removed, []);
+
+    await page.send();
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.equal(creates[0].params.parentId, 's1');
+    assert.ok(typeof creates[0].params.requestId === 'string' && creates[0].params.requestId.length > 0);
+    assert.equal(creates[1].params.requestId, creates[0].params.requestId);
+    assert.deepEqual(created, ['h1/created-h1']);
+  }
+
+  // 2. Explicit refusal -> rotates requestId; leaving after disconnect does not discard host attachment.
+  {
+    let attempts = 0;
+    const { app, page } = makeSubPage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new HostCallError('invalid_params', 'Refused');
+        if (attempts === 2) {
+          page.visible = false;
+          throw new Error('host_restarted');
+        }
+      }
+      return undefined;
+    });
+    page.draft.addRecord({ id: 'sub-att-2', name: 'log.txt', size: 8, type: 'text/plain' });
+
+    await page.send();
+    await page.send();
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.ok(creates[0].params.requestId && creates[1].params.requestId);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId);
+    assert.deepEqual(app.removed, [], 'leaving NewSubSessionPage during unanswered disconnect must not discard host attachments');
+  }
+
+  // 3. Edit one character after disconnect -> rotates requestId.
+  {
+    let attempts = 0;
+    const { app, page } = makeSubPage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new Error('timeout');
+      }
+      return undefined;
+    });
+
+    await page.send();
+    page.prompt = 'Investigate sub-task!';
+    await page.send();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.ok(creates[0].params.requestId && creates[1].params.requestId);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId);
+  }
 });

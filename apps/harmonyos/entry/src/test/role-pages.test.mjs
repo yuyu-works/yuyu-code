@@ -321,7 +321,9 @@ function newSession() {
     needsSessionAccountPick: () => false, hostConnectionGeneration: () => 1, sessionLoginId: (_, id) => 'login-' + id,
     hostRichAgent: (_, id) => ({ account: { id: 'login-' + id } }), hostAccountGuard: () => () => true,
     hostAgentsByHost: {}, sessionAgentCurrent: () => true, sessionAgentUnavailable: () => false,
-    hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {}, async createSession(...params) { this.created = params; return 's'; },
+    hostSettingsByHost: { mac: {}, studio: {} }, async refreshHostSettings() {},
+    sendOnce(_h, _p, _t, _s, send) { return send('req-role-test'); }, sendFailureWords: () => 'Failed',
+    async createSession(...params) { this.created = params; return 's'; },
   });
   const page = open(NewSessionPage, { store: app, palette: {}, strings: { language: 'en' } });
   Object.assign(page, { hostId: 'mac', hosts: [{ id: 'mac', connection: 'direct' }], prompt: 'go',
