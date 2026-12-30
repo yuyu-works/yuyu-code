@@ -37,6 +37,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
+import type { SessionTrial } from '../state/SessionRoles';
 import {
   encodeCancelContinueParams,
   encodeDelegateSessionParams,
@@ -860,7 +861,12 @@ export struct SessionDelegateSheet {
     const targetHostName = targetHost?.name ?? this.selectedHostId;
     const title = this.summary?.title ?? '';
     try {
-      if (this.selectedHostId === this.originHostId && this.sameHostAgents.length > 0) {
+      if (
+        this.selectedHostId === this.originHostId &&
+        this.sameHostAgents.length > 0 &&
+        this.selectedProjectPath === (this.summary?.projectPath ?? '') &&
+        !this.useWorktree
+      ) {
         const rawId = rawSessionIdOf(this.originFullSessionId, this.originHostId);
         const res = await this.store.sendOnce(this.originHostId, 'delegate', rawId, [this.selectedAgentId, title, prompt],
           (requestId: string): Promise<Object | null> => {
@@ -877,8 +883,13 @@ export struct SessionDelegateSheet {
         }
       }
       const worktree: NewWorktree | undefined = this.useWorktree && this.selectedProjectPath.length > 0
-        ? { base: '' }
+        ? { base: 'HEAD' }
         : undefined;
+      const trial: SessionTrial = {
+        id: 0,
+        text: prompt,
+        box: this.store.makeAttachmentDraft(this.selectedHostId, [], (): void => {}),
+      };
       const newFullId = await this.store.createSession(
         this.selectedHostId,
         this.selectedAgentId,
@@ -887,6 +898,10 @@ export struct SessionDelegateSheet {
         prompt,
         undefined,
         worktree,
+        undefined,
+        undefined,
+        '',
+        trial,
       );
       // Record cross-host delegation in the origin session when the origin host is online.
       if (this.selectedHostId !== this.originHostId && this.store.isHostConnected(this.originHostId)) {
@@ -1073,7 +1088,7 @@ export struct SessionDelegateSheet {
             .alignItems(HorizontalAlign.Start);
 
             // 4. Separate Git worktree toggle (Kettu blue)
-            if (this.selectedProjectPath.length > 0 && this.selectedHostId !== this.originHostId) {
+            if (this.selectedProjectPath.length > 0) {
               Row({ space: 10 }) {
                 Text(sessionStrings(this.lang).delegateWorktreeLabel)
                   .fontSize(scaledFont(14, this.textSizeIndex))
@@ -1189,25 +1204,16 @@ export struct ForkChoiceSheet {
         this.entryId.length > 0 ? this.entryId : undefined,
         this.hasGitProject ? mode : undefined,
       );
-      let newFullId: string | null = null;
-      try {
-        const res = await this.store.requestHost(this.hostId, 'sessions.fork', params as Object);
-        const forkedRaw = extractSessionIdFromResult(res);
-        if (forkedRaw.length > 0) {
-          newFullId = `${this.hostId}/${forkedRaw}`;
-        }
-      } catch {
-        // Fallback for older hosts that reject entryId/worktree params.
-        newFullId = await this.store.forkSession(this.fullSessionId);
-      }
-      if (newFullId !== null && newFullId.length > 0) {
+      const res = await this.store.requestHost(this.hostId, 'sessions.fork', params as Object);
+      const forkedRaw = extractSessionIdFromResult(res);
+      if (forkedRaw.length > 0) {
         this.onDismiss();
-        this.onForked(newFullId);
+        this.onForked(`${this.hostId}/${forkedRaw}`);
       } else {
         this.errorText = sessionStrings(this.lang).actionFailed;
       }
     } catch (error) {
-      this.errorText = (error as Error).message;
+      this.errorText = this.store.sendFailureWords(this.hostId, error as Error, this.lang);
     } finally {
       this.busy = false;
     }
