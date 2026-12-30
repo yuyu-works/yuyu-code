@@ -815,12 +815,12 @@ export struct BotChatPage {
   }
 
   private hostVersion(): string | undefined {
+    const summaryVersion = (this.store.hostById?.(this.hostId)?.version ?? '').trim();
+    if (summaryVersion.length > 0) return summaryVersion;
     const _rev = this.store.hostAdminRevision;
     void _rev;
     const detailsVersion = (this.store.hostDetailsByHost?.[this.hostId]?.version ?? '').trim();
-    if (detailsVersion.length > 0) return detailsVersion;
-    const summaryVersion = (this.store.hostById?.(this.hostId)?.version ?? '').trim();
-    return summaryVersion.length > 0 ? summaryVersion : undefined;
+    return detailsVersion.length > 0 ? detailsVersion : undefined;
   }
 
   /** Display-only permission mode aligned with what the computer will actually start in. */

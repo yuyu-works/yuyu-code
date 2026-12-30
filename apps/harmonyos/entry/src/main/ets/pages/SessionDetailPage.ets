@@ -1633,13 +1633,7 @@ export struct SessionDetailPage {
   }
 
   private activeHostVersion(): string | undefined {
-    const _rev = this.store.hostAdminRevision;
-    void _rev;
-    const hostId = this.resolvedHostId();
-    const detailsVersion = (this.store.hostDetailsByHost?.[hostId]?.version ?? '').trim();
-    if (detailsVersion.length > 0) return detailsVersion;
-    const activeVersion = (this.store.activeHost?.version ?? '').trim();
-    return activeVersion.length > 0 ? activeVersion : undefined;
+    return this.store.activeHost?.version;
   }
 
   private isLegacyPausedQueueBlocked(): boolean {
@@ -4282,7 +4276,7 @@ export struct SessionDetailPage {
       ComposerMenuLayer({
         canAttach: this.canAttach(),
         botChatCeiling: this.botChatCeiling,
-        hostVersion: this.botHostVersion.length > 0 ? this.botHostVersion : (this.activeHostVersion() ?? ''),
+        hostVersion: this.botHostVersion,
         modeFooterNote: this.modeFooterNote,
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),

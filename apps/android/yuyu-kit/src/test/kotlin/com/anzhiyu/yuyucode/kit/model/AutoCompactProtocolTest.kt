@@ -341,7 +341,7 @@ class AutoCompactProtocolTest {
 
         // Malformed permissionModes values (object, string, number) must not break decoding other host settings,
         // and Pi must treat them as disabled.
-        for (bad in listOf("{}", ""true"", "1")) {
+        for (bad in listOf("{}", """"true"""", "1")) {
             val decoded = ModelJson.decodeFromJsonElement<HostSettings>(
                 YuyuJson.parseToJsonElement(
                     """{"general":{"sessionTitles":false},"agents":{"pi":{"permissionModes":$bad},"antigravity":{"autoCompactThreshold":80}}}""",
