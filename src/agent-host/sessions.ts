@@ -14637,7 +14637,8 @@ export class SessionManager {
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
     const isCodex = harnessOf(live.record.agentId) === 'codex'
-    const filterTitle = hasKeyTitles(live.record.agentId) || harnessOf(live.record.agentId) === 'droid'
+    const filterTitle =
+      hasKeyTitles(live.record.agentId) || harnessOf(live.record.agentId) === 'droid'
     const userTitleUpdate =
       output.effects?.some((effect) => effect.kind === 'title' && effect.byUser === true) === true
     const keepTitle =

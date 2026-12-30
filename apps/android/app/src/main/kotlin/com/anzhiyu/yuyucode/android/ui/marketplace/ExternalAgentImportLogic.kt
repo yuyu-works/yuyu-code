@@ -57,7 +57,7 @@ internal data class ExternalAgentImportState(
         val normalized = nextName.lowercase(Locale.ROOT)
         val autoCheck = current.checked || normalized.isNotBlank()
         return copy(
-            mcpPicks = mcpPicks + (row.id to current.copy(name = normalized, checked = autoCheck)),
+            mcpPicks = mcpPicks + (row.id to current.rename(normalized).copy(checked = autoCheck)),
             editedMcpNameRowIds = editedMcpNameRowIds + row.id,
         )
     }

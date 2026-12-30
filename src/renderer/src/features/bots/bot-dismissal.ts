@@ -15,10 +15,6 @@ export function dismissalTargets(
   if (reqIds.length === 0 && handoffIds.length === 0) return null
   const total = reqIds.length + handoffIds.length
   const key =
-    total === 1
-      ? reqIds.length === 1
-        ? reqIds[0]!
-        : `handoff:${handoffIds[0]!}`
-      : 'archive-all'
+    total === 1 ? (reqIds.length === 1 ? reqIds[0]! : `handoff:${handoffIds[0]!}`) : 'archive-all'
   return { reqIds, handoffIds, key }
 }

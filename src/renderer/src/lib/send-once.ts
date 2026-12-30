@@ -165,7 +165,11 @@ export function sendOnce<T>(options: {
     return running.promise as Promise<T>
   }
   const before = kept.get(key)
-  const pending = nextSend(before?.pending, { scope, message, options: options.route ?? '' }, randomId)
+  const pending = nextSend(
+    before?.pending,
+    { scope, message, options: options.route ?? '' },
+    randomId,
+  )
   const onArrived = new Set<() => void>()
   if (options.onArrived) onArrived.add(options.onArrived)
   const entry: InFlightSend = {
