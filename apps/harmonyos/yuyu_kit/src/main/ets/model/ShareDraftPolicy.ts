@@ -96,3 +96,32 @@ export function rememberAttachmentFingerprint(record: AttachmentRecord, fingerpr
 export function attachmentFingerprintOf(record: AttachmentRecord): string | undefined {
   return attachmentFingerprints.get(record);
 }
+
+/** Immutable ownership tuple (share, account, pairing, project) required to claim a share import after unlock. */
+export interface ShareImportSnapshot {
+  readonly shareId: string;
+  readonly shareOwner: string;
+  readonly hostId: string;
+  readonly projectPath: string;
+  readonly scope: string;
+  readonly sessionGeneration: number | undefined;
+  readonly accountStatus: string;
+  readonly accountId: string | undefined;
+  readonly savedHostAccount: string | undefined;
+  readonly pairingKey: string;
+}
+
+export function sameShareImportSnapshot(expected: ShareImportSnapshot, current: ShareImportSnapshot): boolean {
+  return expected.shareId === current.shareId &&
+    expected.shareOwner.length > 0 &&
+    expected.shareOwner === current.shareOwner &&
+    expected.hostId === current.hostId &&
+    expected.projectPath.length > 0 &&
+    expected.projectPath === current.projectPath &&
+    expected.scope === current.scope &&
+    expected.sessionGeneration === current.sessionGeneration &&
+    expected.accountStatus === current.accountStatus &&
+    expected.accountId === current.accountId &&
+    expected.savedHostAccount === current.savedHostAccount &&
+    expected.pairingKey === current.pairingKey;
+}

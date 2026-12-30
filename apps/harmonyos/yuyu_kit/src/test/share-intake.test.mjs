@@ -1127,14 +1127,13 @@ test('a locked share receipt clears the sent version and waits to navigate until
   }
 });
 
-test('a lock, account change or disconnect during upload keeps the original and cannot open a draft', async () => {
-  for (const stop of ['account', 'lock', 'disconnect']) {
+test('an account change or disconnect during upload keeps the original and cannot open a draft', async () => {
+  for (const stop of ['account', 'disconnect']) {
     const app = computers([photo, { uri: 'file:///staged/b.jpg' }]);
     let count = 0;
     app.upload = (guard) => {
       if (++count !== 2) return;
       if (stop === 'account') app.owner = 'second';
-      if (stop === 'lock') { app.lock.isLocked = true; app.lock.lockCount++; }
       if (stop === 'disconnect') app.store.hosts[1].signal = 'offline';
       app.guarded = !guard();
       if (stop === 'disconnect') throw new Error('offline');
@@ -1146,6 +1145,103 @@ test('a lock, account change or disconnect during upload keeps the original and 
     assert.equal(app.disk.size, 0);
     assert.equal(app.removed, undefined);
     assert.deepEqual(app.store.offlineBotShares, []);
+  }
+});
+
+test('locking mid-upload writes nothing while locked, then claims and opens on the rebuilt sheet after unlock', async () => {
+  const app = computers([photo, { uri: 'file:///staged/b.jpg', title: 'b.jpg' }]);
+  let count = 0;
+  app.upload = (guard) => {
+    if (++count !== 1) return;
+    // Lock right as the first file finishes and unmount the original sheet.
+    app.lock.isLocked = true;
+    app.lock.lockCount++;
+    app.store.setDesktopLocked(true);
+    app.guarded = !guard();
+    app.sheet.aboutToDisappear();
+  };
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/p');
+  const pending = app.sheet.submitSaveDraft();
+  await tick();
+  await tick();
+  // While locked: second file has not started, nothing is written to disk or draft, and no route opened.
+  assert.equal(count, 1);
+  assert.equal(app.guarded, true);
+  assert.equal(app.disk.size, 0);
+  assert.equal(app.store.hasSharedDraft('share-one'), false);
+  assert.deepEqual(app.routes, []);
+
+  // Rebuilt sheet mounts on unlock for the same PendingSystemShare object.
+  const rebuilt = open(SystemShareSheet, {
+    store: app.store, palette: {}, lang: 'en', payload: app.record.payload,
+    saved: () => app.record, save: (next) => { app.record = next; return true; },
+    onNewSession: (...args) => app.routes.push(args),
+  });
+  assert.equal(rebuilt.submitting, true);
+  app.lock.isLocked = false;
+  app.store.setDesktopLocked(false);
+  await pending;
+  assert.equal(count, 2);
+  assert.equal(rebuilt.submitting, false);
+  assert.deepEqual(app.routes, [['h2', '/p', 'share-one']]);
+  assert.equal(app.writes.filter(([, method]) => method === 'attachments.add').length, 2);
+  assert.deepEqual(app.disk.get(app.store.newDraftKey('share-one')).attachments.map(a => a.id), ['up-1', 'up-2']);
+});
+
+test('unlocking after share, account, pairing, or project changed discards or drops uploads without writing', async () => {
+  for (const changed of ['share', 'account', 'pairing', 'project']) {
+    const app = computers([photo, { uri: 'file:///staged/b.jpg', title: 'b.jpg' }]);
+    const removedOnHost = [];
+    const origCall = app.store.clients.get('h2').call;
+    app.store.clients.get('h2').call = async (req, bytes, guard, mode) => {
+      if (req.method === 'attachments.remove') {
+        if (guard && !guard()) throw new Error('stale');
+        removedOnHost.push(req.params.id);
+        return {};
+      }
+      return origCall(req, bytes, guard, mode);
+    };
+    let count = 0;
+    app.upload = () => {
+      if (++count !== 1) return;
+      app.lock.isLocked = true;
+      app.lock.lockCount++;
+      app.store.setDesktopLocked(true);
+      app.sheet.aboutToDisappear();
+    };
+    await app.sheet.loadProjects('h2');
+    app.sheet.pickProject('/p');
+    const pending = app.sheet.submitSaveDraft();
+    await tick();
+    await tick();
+    assert.equal(app.disk.size, 0);
+    assert.deepEqual(removedOnHost, []);
+
+    if (changed === 'share') {
+      app.record = { ...app.record, projectPath: '/other' };
+    } else if (changed === 'account') {
+      app.owner = 'second';
+    } else if (changed === 'pairing') {
+      app.store.hostPairingKey = () => 'replacement-pairing';
+    } else if (changed === 'project') {
+      app.projects = [{ name: 'Archived', path: '/p', archivedAt: 1 }];
+    }
+
+    app.lock.isLocked = false;
+    app.store.setDesktopLocked(false);
+    await pending;
+    await tick();
+    assert.equal(app.disk.size, 0, changed);
+    assert.equal(app.store.hasSharedDraft('share-one'), false, changed);
+    assert.deepEqual(app.routes, [], changed);
+    if (changed === 'share' || changed === 'project') {
+      // Same account and pairing: uploaded attachment(s) are cleaned up on that computer.
+      assert.ok(removedOnHost.includes('up-1'), changed);
+    } else {
+      // Account or pairing changed: never write or remove under the new account/pairing.
+      assert.deepEqual(removedOnHost, [], changed);
+    }
   }
 });
 
