@@ -512,14 +512,17 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
       level: narrowedLevel,
       web: (unreadableHold || effectiveHold?.outside == true) ? false : scope.web)
 
-    // Never carry full-access or unknown modes; cap allowed tiers by hold.level.
+    // Never carry full-access; unknown/future presets fail closed to "ask"; cap allowed tiers by hold.level.
     let copiedPermissionMode: String? = {
-      guard let raw = permissionMode, ["ask", "accept-edits", "auto"].contains(raw) else { return nil }
-      guard let holdLevel = effectiveHold?.level, holdLevel != .full else { return raw }
+      guard let raw = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines),
+        !raw.isEmpty, raw != "full-access"
+      else { return nil }
+      let safe = ["ask", "accept-edits", "auto"].contains(raw) ? raw : "ask"
+      guard let holdLevel = effectiveHold?.level, holdLevel != .full else { return safe }
       switch holdLevel {
       case .read: return "ask"
-      case .write: return raw == "ask" ? "ask" : "accept-edits"
-      case .commands, .full: return raw
+      case .write: return safe == "ask" ? "ask" : "accept-edits"
+      case .commands, .full: return safe
       }
     }()
 

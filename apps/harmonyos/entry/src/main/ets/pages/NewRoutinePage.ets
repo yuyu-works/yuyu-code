@@ -129,6 +129,16 @@ export struct NewRoutinePage {
         } catch {
           // Keep created receipt if older host fails follow-up disable.
         }
+        if (created.enabled) {
+          this.store.showToast(
+            this.lang === 'zh-CN'
+              ? '副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。'
+              : 'The copy may still be on. Check the routines list and turn it off.',
+            '',
+            undefined,
+            'alert',
+          );
+        }
       }
       this.onCreated(created);
     } catch (e) {

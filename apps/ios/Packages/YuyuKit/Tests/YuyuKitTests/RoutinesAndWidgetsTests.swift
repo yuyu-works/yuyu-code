@@ -148,6 +148,12 @@ import YuyuKit
     #expect(standaloneSent["permissionMode"] == nil)
     #expect(standaloneSent["botFullAccess"] == nil)
 
+    // Unknown/future presets fail closed to "ask" instead of falling back to a wider scope.
+    let unknownPreset = try makeRoutine([
+      "botId": .null, "permissionMode": "future-preset", "scope": ["level": "commands", "web": true],
+    ])
+    #expect(try unknownPreset.duplicateDraft(name: "Copy").json["permissionMode"] == "ask")
+
     // Held routines are strictly narrowed and never carry allowSubsessions, full access, or outside web.
     let heldOutside = try makeRoutine([
       "botId": "bot-1", "botFullAccess": true, "permissionMode": "auto", "allowSubsessions": true,

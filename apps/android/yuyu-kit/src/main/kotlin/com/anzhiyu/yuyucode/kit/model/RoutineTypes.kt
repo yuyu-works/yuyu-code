@@ -1114,12 +1114,14 @@ data class Routine(
         )
 
         val copiedPermissionMode = permissionMode
-            ?.takeIf { it in ALLOWED_COPY_PERMISSION_MODES }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != "full-access" }
             ?.let { raw ->
+                val safe = if (raw in ALLOWED_COPY_PERMISSION_MODES) raw else "ask"
                 when (effectiveHold?.level) {
                     RoutineHold.Level.READ -> "ask"
-                    RoutineHold.Level.WRITE -> if (raw == "ask") "ask" else "accept-edits"
-                    RoutineHold.Level.COMMANDS, RoutineHold.Level.FULL, null -> raw
+                    RoutineHold.Level.WRITE -> if (safe == "ask") "ask" else "accept-edits"
+                    RoutineHold.Level.COMMANDS, RoutineHold.Level.FULL, null -> safe
                 }
             }
 

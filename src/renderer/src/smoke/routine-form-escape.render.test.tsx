@@ -323,6 +323,15 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     expect(standaloneFull.permissionMode).toBeUndefined()
     expect(standaloneFull.botFullAccess).toBeUndefined()
 
+    const unknownPreset = duplicateRoutineDraft({
+      ...base,
+      botId: undefined,
+      inheritBotAgent: undefined,
+      botFullAccess: undefined,
+      permissionMode: 'future-preset' as unknown as Routine['permissionMode'],
+    })
+    expect(unknownPreset.permissionMode).toBe('ask')
+
     const heldOutside = duplicateRoutineDraft({
       ...base,
       hold: { outside: true, level: 'read' },

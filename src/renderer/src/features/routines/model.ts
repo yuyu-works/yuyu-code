@@ -708,13 +708,17 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
   const hold = unreadableHold ? UNREAD_COPY_HOLD : routineHoldOf(routine)
   const held = heldRoutine(routine, hold)
   const heldBack = hold !== null && isHeldBack(hold)
-  // Never carry full access onto a copy; full access must be confirmed again on the copy itself.
-  const permissionMode =
-    held.permissionMode === 'ask' ||
-    held.permissionMode === 'accept-edits' ||
-    held.permissionMode === 'auto'
-      ? held.permissionMode
-      : undefined
+  // Never carry full access onto a copy; unknown/future presets fail closed to ask.
+  const rawPermissionMode =
+    typeof held.permissionMode === 'string' ? held.permissionMode.trim() : ''
+  const permissionMode: RoutineDraft['permissionMode'] =
+    rawPermissionMode === '' || rawPermissionMode === 'full-access'
+      ? undefined
+      : rawPermissionMode === 'ask' ||
+          rawPermissionMode === 'accept-edits' ||
+          rawPermissionMode === 'auto'
+        ? rawPermissionMode
+        : 'ask'
   return {
     name: duplicateRoutineName(routine.name),
     prompt: held.prompt,

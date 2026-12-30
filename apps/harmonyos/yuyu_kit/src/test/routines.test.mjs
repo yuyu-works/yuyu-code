@@ -605,4 +605,65 @@ test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji na
   assert.equal(switchedHost.readRoots, undefined);
   assert.equal(switchedHost.permissionMode, 'ask');
   assert.equal('timeZone' in switchedHost.schedule, false);
+
+  // Unknown/future preset fails closed to ask instead of falling back to a wider scope.
+  const unknownPreset = parseRoutine({
+    id: 'r-future', name: 'Future', prompt: 'Run', agentId: 'claude-code',
+    permissionMode: 'future-preset',
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  assert.equal(buildDuplicateRoutineDraft(unknownPreset, 'copy').permissionMode, 'ask');
+});
+
+test('NewRoutinePage warns when follow-up disable fails or leaves a duplicated routine enabled', async () => {
+  const { NewRoutinePage } = load('pages/NewRoutinePage.ets', {
+    ...kit,
+    friendlyErrorWords: (e) => String(e),
+    routineCopy: () => ({}),
+    RoutineScopeRows: () => {},
+    RoutineTimeLimitRow: () => {},
+    RoutineWhereRows: () => {},
+    ScheduleEditor: () => {},
+    TurnDots: () => {},
+  });
+  const source = parseRoutine({
+    id: 'r-orig', name: 'Daily', prompt: 'Check', agentId: 'claude-code',
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    enabled: true,
+  }, 'h1');
+  for (const mode of ['throw', 'still-on', 'turned-off']) {
+    const toasts = [];
+    const createdReceipts = [];
+    const page = open(NewRoutinePage, {
+      store: {
+        hosts: [{ id: 'h1', signal: 'connected' }],
+        selectedHostId: 'h1',
+        hostAgentsByHost: { h1: [{ id: 'claude-code' }] },
+        isHostConnected: () => true,
+        createRoutine: async (_hostId, draft) => ({ ...source, id: 'r-copy', name: draft.name, enabled: true }),
+        updateRoutine: async () => {
+          if (mode === 'throw') throw new Error('timeout');
+          return { ...source, id: 'r-copy', enabled: mode === 'still-on' };
+        },
+        showToast: (message, _a, _b, icon) => toasts.push({ message, icon }),
+      },
+      duplicateFrom: source,
+      palette: {},
+      lang: mode === 'throw' ? 'zh-CN' : 'en',
+      onCreated: (r) => createdReceipts.push(r),
+    });
+    page.aboutToAppear();
+    await page.submit();
+    assert.equal(createdReceipts.length, 1);
+    assert.equal(createdReceipts[0].id, 'r-copy');
+    if (mode === 'turned-off') {
+      assert.equal(toasts.length, 0);
+    } else {
+      assert.equal(toasts.length, 1);
+      assert.equal(toasts[0].icon, 'alert');
+      assert.match(toasts[0].message, mode === 'throw' ? /副本可能仍处于开启状态/ : /The copy may still be on/);
+    }
+  }
 });

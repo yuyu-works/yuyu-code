@@ -416,8 +416,10 @@ export function buildDuplicateRoutineDraft(routine: Routine, copySuffix: string)
     draft.botId = routine.botId;
     if (routine.inheritBotAgent === true) draft.inheritBotAgent = true;
   }
-  if (isAllowedCopyPermissionMode(routine.permissionMode) && routine.permissionMode !== undefined) {
-    draft.permissionMode = capPermissionModeForHold(routine.permissionMode, effectiveHold);
+  const rawPermissionMode = (routine.permissionMode ?? '').trim();
+  if (rawPermissionMode.length > 0 && rawPermissionMode !== 'full-access') {
+    const safeMode = isAllowedCopyPermissionMode(rawPermissionMode) ? rawPermissionMode : 'ask';
+    draft.permissionMode = capPermissionModeForHold(safeMode, effectiveHold);
   }
   if (!heldBack && routine.allowSubsessions === true) {
     draft.allowSubsessions = true;

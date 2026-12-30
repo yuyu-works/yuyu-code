@@ -119,6 +119,21 @@ class RoutineDuplicateDraftTest {
         assertNull(fullJson["permissionMode"])
         assertNull(fullJson["botFullAccess"])
 
+        val unknownPreset = YuyuJson.decodeFromString<Routine>(
+            """
+            {
+              "id": "r-111111111112",
+              "name": "Future",
+              "prompt": "Run",
+              "agentId": "claude-code",
+              "permissionMode": "future-preset",
+              "trigger": {"kind": "schedule", "schedule": {"kind": "weekly", "days": [1], "time": "09:00"}},
+              "scope": {"level": "commands", "web": true}
+            }
+            """.trimIndent(),
+        )
+        assertEquals("ask", unknownPreset.duplicateDraft { "$it (copy)" }.toJson()["permissionMode"]?.jsonPrimitive?.content)
+
         val heldOutside = YuyuJson.decodeFromString<Routine>(
             """
             {
