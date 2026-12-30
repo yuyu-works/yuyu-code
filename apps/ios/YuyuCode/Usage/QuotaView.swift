@@ -1,18 +1,16 @@
 import SwiftUI
 import YuyuKit
 
-/// Plan quota: how the shares read and in which order, a card an account with a row a window, and
-/// the sources the computers read beside their agents.
+/// The account overview, its ordered sections and the other sources on the same computers.
 struct QuotaView: View {
   let board: QuotaBoard
   let hosts: [HostModel]
-  /// One computer is chosen, so a card need not say where it is.
+  /// No other computers are included in the selected scope.
   let oneHost: Bool
   @Binding var sort: QuotaSort
   @Binding var opened: String?
   let open: (QuotaCard) -> Void
   let retry: (QuotaCard) -> Void
-  let spend: (QuotaCard) -> Void
   let reorder: ([String]) -> Void
   @Environment(AppModel.self) private var app
   @AppStorage(PlanLimitDisplayMode.storageKey) private var displayMode = PlanLimitDisplayMode.used
@@ -22,13 +20,13 @@ struct QuotaView: View {
       if board.empty {
         nothing
       } else {
-        tools
         if board.cards.isEmpty {
+          tools(nil)
           (oneHost ? Text("No plan account is signed in on this computer.") : Text("No plan account is signed in."))
             .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
             .padding(.bottom, 4)
         } else {
-          if YuyuBrand.SUBSCRIPTION_DATES { accountList } else { accounts }
+          accountList
         }
         if !board.sources.isEmpty || !board.money.isEmpty { others }
         note
@@ -39,24 +37,45 @@ struct QuotaView: View {
 
   // MARK: Tools
 
-  private var tools: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        shares.frame(width: 148)
-        Spacer(minLength: 0)
-        order
+  @Environment(\.usageScrollProxy) private var scroll
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.accessibilityReduceMotion) private var still
+  @State private var expanded = false
+  @State private var highlight: String?
+  @State private var frames = QuotaFrames()
+
+  @ViewBuilder private func heading(_ section: QuotaBoardPlan.Section?) -> some View {
+    if let section, section.id == .used || section.id == .usable {
+      HStack(spacing: 5) {
+        if section.id == .used { Text("Used up") } else { Text("Available", tableName: "Yuyu") }
+        Text(verbatim: "\(section.ids.count)").fontWeight(.medium).foregroundStyle(Palette.faint)
       }
-      .usageRoom(280)
-      VStack(alignment: .leading, spacing: 4) {
-        shares
+      .font(Typography.scaled(16, .semibold, relativeTo: .callout)).foregroundStyle(Palette.ink)
+      .padding(.leading, 4)
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+  }
+
+  private func tools(_ section: QuotaBoardPlan.Section?) -> some View {
+    ViewThatFits(in: .horizontal) {
+      if !typeSize.isAccessibilitySize {
+        HStack(spacing: 10) {
+          heading(section)
+          Spacer(minLength: 0)
+          order
+          shares.frame(width: 114)
+        }
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        heading(section)
         order
+        shares
       }
     }
-    .padding(.bottom, YuyuBrand.SUBSCRIPTION_DATES ? 7 : 12)
   }
 
   private var shares: some View {
-    Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, height: 34) { Text($0.shortLabel.shown) }
+    Segmented(selection: $displayMode, options: PlanLimitDisplayMode.allCases, height: 30) { Text($0.shortLabel.shown) }
       .accessibilityLabel(Text("Plan limit display"))
   }
 
@@ -66,7 +85,11 @@ struct QuotaView: View {
         .row(Self.name(each), icon: Self.icon(each), on: each == sort) { sort = each }
       }
     } label: {
-      UsagePick(icon: .sort, text: Text(verbatim: Self.name(sort)))
+      HStack(spacing: 4) {
+        Image(icon: .sort).font(Typography.icon(16)).foregroundStyle(Palette.iconInk)
+        Text(verbatim: Self.name(sort)).font(Typography.scaled(14, relativeTo: .subheadline)).lineLimit(1)
+        Image(icon: .chevronDown).font(Typography.icon(13)).foregroundStyle(Palette.faint)
+      }.frame(minHeight: 30).contentShape(Rectangle().inset(by: -5))
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Text("Order"))
@@ -97,17 +120,43 @@ struct QuotaView: View {
   // MARK: Accounts
 
   private var accountList: some View {
-    let attention = board.cards.filter { $0.risk != .other }
     let detail = board.cards.first { $0.id == opened }
-    return VStack(alignment: .leading, spacing: 20) {
-      if sort == .risk, !attention.isEmpty {
-        rows(attention, heading: Text("Needs attention", tableName: "Yuyu"))
-        rows(board.cards.filter { $0.risk == .other }, heading: Text("Others", tableName: "Yuyu"))
-      } else {
-        rows(board.cards)
+    let cards = Dictionary(board.cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let left = displayMode.showsRemaining
+    let plan = QuotaBoardPlan(
+      accounts: board.cards.map { .init(id: $0.id, risk: $0.risk, groups: $0.groups) }, sort: sort, left: left)
+    return VStack(alignment: .leading, spacing: 10) {
+      QuotaOverview(plan: plan, cards: cards, now: board.now, left: left) { id in
+        if plan.sections.contains(where: { $0.id == .used && $0.ids.dropFirst(3).contains(id) }) {
+          expanded = true
+        }
+        highlight = id
+      }
+      ForEach(plan.sections) { section in
+        let titled = section.id != plan.sections.first?.id || section.id == .usable
+        if section.id == plan.sections.last?.id {
+          tools(titled ? section : nil).padding(.top, 12)
+        } else if titled {
+          heading(section).frame(minHeight: 30).padding(.top, 12)
+        }
+        let items = section.ids.compactMap { cards[$0] }
+        if section.id == .need || section.id == .used {
+          rows(items, plan: plan, fold: section.id == .used && items.count > 4)
+        } else {
+          grid(items, plan: plan)
+        }
       }
     }
     .coordinateSpace(.named(QuotaReorder.space))
+    .environment(\.quotaFrames, frames)
+    .task(id: highlight) {
+      guard let highlight else { return }
+      await Task.yield()
+      guard !Task.isCancelled else { return }
+      withAnimation(still ? nil : .snappy) { scroll?.scrollTo(highlight, anchor: .center) }
+      try? await Task.sleep(for: .seconds(1.2))
+      if !Task.isCancelled { self.highlight = nil }
+    }
     .onChange(of: detail?.id) { previous, id in
       if let previous, id == nil, opened == previous { opened = nil }
     }
@@ -129,50 +178,55 @@ struct QuotaView: View {
     }
   }
 
-  @ViewBuilder private func rows(_ cards: [QuotaCard], heading: Text? = nil) -> some View {
-    if !cards.isEmpty {
-      VStack(alignment: .leading, spacing: 8) {
-        if let heading {
-          HStack(spacing: 6) {
-            heading.fontWeight(.medium)
-            Text(verbatim: "\(cards.count)").monospacedDigit().foregroundStyle(Palette.faint)
-          }
-          .font(Typography.scaled(13.5, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
-          .padding(.horizontal, 2)
-          .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+  private func rows(_ cards: [QuotaCard], plan: QuotaBoardPlan, fold: Bool) -> some View {
+    let shown = cards.prefix(fold && !expanded ? 3 : cards.count)
+    return VStack(spacing: 0) {
+      ForEach(shown) { card in
+        if card.id != cards.first?.id { Divider() }
+        if let item = plan.cards[card.id] {
+          panel(card, item: item, row: true)
         }
-        VStack(spacing: 0) {
-          ForEach(cards) { card in
-            if card.id != cards.first?.id { Divider() }
-            QuotaAccountRow(
-              card: card, now: board.now, displayMode: displayMode, custom: sort == .custom,
-              show: { opened = card.id }, retry: { retry(card) }
-            )
-            .modifier(QuotaReorder(id: card.id, ids: board.cards.map(\.id), on: sort == .custom, move: reorder))
+      }
+      if fold {
+        Divider()
+        Button {
+          withAnimation(still ? nil : .snappy) { expanded.toggle() }
+        } label: {
+          HStack(spacing: 5) {
+            if expanded { Text("Show less") } else { Text("\(cards.count - 3) more accounts", tableName: "Yuyu") }
+            Image(icon: .chevronDown).rotationEffect(.degrees(expanded ? 180 : 0))
           }
-        }.modifier(QuotaGround(bottom: 0))
+          .font(Typography.scaled(14, .medium, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
+          .frame(maxWidth: .infinity, minHeight: 42).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+      }
+    }.padding(.horizontal, 16).padding(.vertical, 2).modifier(UsageSurface())
+  }
+
+  private func grid(_ cards: [QuotaCard], plan: QuotaBoardPlan) -> some View {
+    let ids = cards.map(\.id)
+    return QuotaGrid(single: board.cards.count <= 4 || typeSize.isAccessibilitySize) {
+      ForEach(cards) { card in
+        if let item = plan.cards[card.id] {
+          let wide = if case .wide = item { true } else { false }
+          panel(card, item: item, row: false)
+            .modifier(QuotaReorder(id: card.id, ids: ids, on: sort == .custom, move: reorder))
+            .layoutValue(key: QuotaSpan.self, value: wide)
+        }
       }
     }
   }
 
-  private var accounts: some View {
-    QuotaColumns {
-      ForEach(board.cards) { card in
-        QuotaCardView(
-          card: card, now: board.now, displayMode: displayMode, place: place(card), custom: sort == .custom,
-          opened: $opened, open: { open(card) }, retry: { retry(card) }, spend: { spend(card) }
-        )
-        .modifier(QuotaReorder(id: card.id, ids: board.cards.map(\.id), on: sort == .custom, move: reorder))
-      }
+  private func panel(_ card: QuotaCard, item: QuotaBoardPlan.Card, row: Bool) -> some View {
+    QuotaPanel(
+      card: card, plan: item, now: board.now, left: displayMode.showsRemaining, few: board.cards.count <= 4,
+      row: row, show: { opened = card.id }, retry: { retry(card) }
+    )
+    .overlay {
+      RoundedRectangle(cornerRadius: row ? 10 : 22).strokeBorder(Palette.primaryInk, lineWidth: 2)
+        .opacity(highlight == card.id ? 1 : 0).allowsHitTesting(false)
     }
-    .coordinateSpace(.named(QuotaReorder.space))
-  }
-
-  private func place(_ card: QuotaCard) -> String {
-    if card.card.state == .reading { return String(localized: "Reading…") }
-    let names = card.card.hostNames
-    if names.count > 1, !oneHost { return String(localized: "\(names.count) computers") }
-    return names.first ?? ""
+    .id(card.id)
   }
 
   // MARK: Other sources
@@ -319,15 +373,12 @@ private struct QuotaReorder: ViewModifier {
   /// How far the lifted card is drawn from its own place.
   @State private var offset = CGSize.zero
   @State private var start: CGRect?
+  @State private var origin = CGPoint.zero
   @State private var way = CGSize.zero
   @Environment(\.quotaFrames) private var frames
 
   func body(content: Content) -> some View {
     content
-      .shadow(color: .black.opacity(held ? 0.16 : 0), radius: 17, y: 12)
-      .scaleEffect(held ? 1.015 : 1)
-      .offset(held ? offset : .zero)
-      .zIndex(held ? 1 : 0)
       .onGeometryChange(for: CGRect.self) {
         $0.frame(in: .named(Self.space))
       } action: { next in
@@ -335,6 +386,10 @@ private struct QuotaReorder: ViewModifier {
         frames.all[id] = next
         keep()
       }
+      .shadow(color: .black.opacity(held ? 0.16 : 0), radius: 17, y: 12)
+      .scaleEffect(held ? 1.015 : 1)
+      .offset(held ? offset : .zero)
+      .zIndex(held ? 1 : 0)
       .gesture(QuotaHold(on: on, follow: follow))
       .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
       .accessibilityActions {
@@ -348,19 +403,23 @@ private struct QuotaReorder: ViewModifier {
   /// Moves the card with the finger and swaps it with the one it passes.
   private func follow(_ hold: QuotaHold.Phase) {
     switch hold {
-    case .lifted:
+    case .lifted(let point):
+      origin = CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)
       start = frame
       withAnimation(.snappy(duration: 0.2)) { held = true }
     case .moved(let way):
-      guard let start else { return }
+      guard start != nil else { return }
       self.way = way
       keep()
-      let at = CGPoint(x: start.midX + way.width, y: start.midY + way.height)
+      let at = CGPoint(x: origin.x + way.width, y: origin.y + way.height)
       guard let index = ids.firstIndex(of: id) else { return }
       for (other, key) in ids.enumerated() where key != id {
-        guard let theirs = frames.all[key], theirs.minX < at.x, theirs.maxX > at.x else { continue }
+        guard let theirs = frames.all[key], theirs.contains(at) else { continue }
+        let horizontal = abs(frame.minY - theirs.minY) < 1
         let passed =
-          other > index ? at.y > theirs.midY && at.y < theirs.maxY : at.y < theirs.midY && at.y > theirs.minY
+          horizontal
+          ? (other > index ? at.x > theirs.midX : at.x < theirs.midX)
+          : (other > index ? at.y > theirs.midY : at.y < theirs.midY)
         if passed {
           step(from: index, to: other)
           break
@@ -394,7 +453,7 @@ private struct QuotaReorder: ViewModifier {
 /// A card held for a moment and then dragged. A finger that moves at once scrolls the page.
 private struct QuotaHold: UIGestureRecognizerRepresentable {
   enum Phase {
-    case lifted
+    case lifted(CGPoint)
     case moved(CGSize)
     case dropped
   }
@@ -425,7 +484,7 @@ private struct QuotaHold: UIGestureRecognizerRepresentable {
     switch press.state {
     case .began:
       context.coordinator.start = at
-      follow(.lifted)
+      follow(.lifted(context.converter.localLocation))
     case .changed:
       let start = context.coordinator.start
       follow(.moved(CGSize(width: at.x - start.x, height: at.y - start.y)))
@@ -513,7 +572,7 @@ private struct QuotaHead<Mark: View>: View {
   }
 }
 
-private extension PlanCard {
+extension PlanCard {
   @MainActor func lastRead(in app: AppModel, now: Double) -> String? {
     guard let readAt else { return nil }
     let offline = app.host(readOn ?? hostId)?.mayAnswer == false
@@ -667,6 +726,7 @@ struct QuotaFailureRow: View {
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
   var inDrawer = false
+  var compact = false
 
   private func manage(_ host: String, _ agent: String) {
     if inDrawer { putAway() }
@@ -674,17 +734,28 @@ struct QuotaFailureRow: View {
   }
 
   var body: some View {
-    QuotaLine(
-      title: Text(failure.text).foregroundStyle(Palette.usageBad),
-      note: card.card.lastRead(in: app, now: now).map { Text(verbatim: $0) }
-    ) {
-      switch failure {
-      case .signIn(let hostId, let agentId):
-        QuotaButton("Sign in") { manage(hostId, agentId) }
-      case .verify:
-        QuotaButton("Open agent") { manage(card.card.hostId, card.card.agentId) }
-      case .network, .other: QuotaButton("Retry", action: retry)
+    let last = card.card.lastRead(in: app, now: now)
+    if compact {
+      VStack(alignment: .leading, spacing: 4) {
+        Text(failure.text).foregroundStyle(Palette.usageBad)
+        if let last { Text(verbatim: last) }
+        action
       }
+    } else {
+      QuotaLine(
+        title: Text(failure.text).foregroundStyle(Palette.usageBad),
+        note: last.map { Text(verbatim: $0) }
+      ) { action }
+    }
+  }
+
+  @ViewBuilder private var action: some View {
+    switch failure {
+    case .signIn(let hostId, let agentId):
+      QuotaButton("Sign in") { manage(hostId, agentId) }
+    case .verify:
+      QuotaButton("Open agent") { manage(card.card.hostId, card.card.agentId) }
+    case .network, .other: QuotaButton("Retry", action: retry)
     }
   }
 }
@@ -964,13 +1035,15 @@ struct QuotaWindowRow: View {
 struct QuotaBar: View {
   let window: QuotaWindow
   let left: Bool
+  var shown: Int? = nil
+  var height: CGFloat = 6
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
     GeometryReader { proxy in
       let width = GeometrySafety.nonNegativeFinite(proxy.size.width)
       let percent = window.reached ? 100 : window.percent
-      let share = CGFloat(left ? 100 - percent : percent) / 100
+      let share = CGFloat(shown ?? (left ? 100 - percent : percent)) / 100
       let time = window.passed.map { CGFloat(left ? 1 - $0 : $0) }
       ZStack(alignment: .leading) {
         Capsule().fill(Palette.ink.opacity(0.08))
@@ -991,7 +1064,7 @@ struct QuotaBar: View {
         }
       }
     }
-    .frame(height: 6)
+    .frame(height: height)
     .accessibilityHidden(true)
   }
 }
@@ -1112,7 +1185,7 @@ private struct QuotaSourceView: View {
         }
       }
     }
-    .modifier(QuotaGround())
+    .padding(.horizontal, 14).padding(.bottom, 6).modifier(UsageSurface())
   }
 
   private var manage: String { String(localized: "Manage") }
@@ -1155,6 +1228,6 @@ private struct QuotaMoneyView: View {
         ) { EmptyView() }
       }
     }
-    .modifier(QuotaGround())
+    .padding(.horizontal, 14).padding(.bottom, 6).modifier(UsageSurface())
   }
 }

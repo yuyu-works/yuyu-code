@@ -1,9 +1,6 @@
 import SwiftUI
 import YuyuKit
 
-// The accounts under Plan quota: each account's card, the sources beside the agents, and what the
-// tile says of them all.
-
 /// One card under Plan limits: an account's plan windows, an OpenCode provider's, or the money an
 /// account or a provider holds when that is all it reports.
 struct PlanCard: Identifiable {
@@ -345,7 +342,6 @@ struct QuotaCard: Identifiable {
   var card: PlanCard
   var name: String
   var groups: [QuotaGroup]
-  var rings: [QuotaWindow]
   var risk: SubscriptionRisk
   var blocked: Bool { risk == .stopped || risk == .login }
 
@@ -372,6 +368,7 @@ struct QuotaCard: Identifiable {
       ? SubscriptionRisk(
         card.subscription, expired: card.expired != nil, today: SubscriptionDay.string(UsageFormat.date(now)))
       : .other
+    if case .signIn = card.failure, risk != .stopped { risk = .login }
     name = PlanCard.heading(card, among: cards)
     if let workspace = workspaces[card.key] {
       name += " · \(workspace)"
@@ -380,32 +377,12 @@ struct QuotaCard: Identifiable {
     }
     let credits = card.balances.contains { $0.amount > 0 }
     groups = card.limits.quotaGroups(credits: credits, now: now)
-    rings = card.limits.quotaRings(now: now)
   }
 }
 
-/// The accounts in their order, the sources beside them and what the tile says, at one moment.
+/// Accounts in their selected order and other sources at the same moment.
 struct QuotaBoard {
-  /// What the tile says of every account.
-  enum Summary: Hashable {
-    case attention(stopped: Int, login: Int, soon: Int)
-    case none, reading
-    /// The agents could not be read, so which accounts there are is not known.
-    case unread
-    case used(Int, early: Int, next: Double?)
-    case early(Int, next: Double?)
-    case fine(tightest: Int?)
-  }
-
-  struct Ring: Identifiable {
-    var id: String
-    var agentId: String?
-    var name: String
-    var rings: [QuotaWindow]
-    var group: QuotaGroup.Kind? = nil
-    var state: PlanCard.State
-    var risk: SubscriptionRisk = .other
-  }
+  enum Summary { case none, reading, unread }
 
   var now: Double
   var cards: [QuotaCard]
@@ -413,17 +390,15 @@ struct QuotaBoard {
   var money: [QuotaCard]
   var sources: [QuotaSource]
   var summary: Summary
-  var rings: [Ring]
   /// The agents with usage that report no quota.
   var silent: [String]
 
-  func currencies(for part: UsagePart) -> [String] {
+  var currencies: [String] {
     let plans = cards + money
     let limits = plans.flatMap(\.card.limits) + sources.flatMap(\.card.limits)
     let balances = plans.flatMap(\.card.balances) + sources.flatMap(\.card.balances)
     let units = limits.compactMap { $0.amount?.unit } + balances.map(\.currency)
-    let tile = rings.compactMap { $0.rings.max { $0.percent < $1.percent }?.limit.amount?.unit }
-    return (part == .quota ? units : tile).map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
+    return units.map { $0.trimmingCharacters(in: .whitespaces).uppercased() }
       .filter { Locale.commonISOCurrencyCodes.contains($0) }
   }
 
@@ -470,51 +445,20 @@ struct QuotaBoard {
     var names: Set<String> = []
     silent = found.unreported.filter { names.insert($0).inserted }
 
-    let counted = sources.filter { source in
-      !source.card.limits.isEmpty && shared.ring.contains(QuotaSources.key(source.hostId, source.card.sourceKey))
+    let duplicates = Dictionary(grouping: cards, by: \.name)
+    for index in cards.indices {
+      let card = cards[index]
+      if duplicates[card.name]?.contains(where: { $0.card.hostId != card.card.hostId }) == true,
+        let host = card.card.hostNames.first
+      {
+        cards[index].name += " · \(host)"
+      }
     }
-    rings =
-      cards.map {
-        Ring(
-          id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.blocked ? [] : $0.rings,
-          group: $0.groups.count > 1 ? $0.groups.primaryQuotaGroup?.kind : nil,
-          state: $0.card.state, risk: $0.risk)
-      }
-      + counted.map { source in
-        let limits = source.card.limits
-        let own = limits.quotaRings(now: now)
-        let groups = limits.quotaGroups(now: now)
-        return Ring(
-          id: source.id, agentId: nil, name: source.card.title,
-          rings: own.isEmpty ? limits.filter { $0.usedPercent != nil }.map { QuotaWindow($0, now: now) } : own,
-          group: groups.count > 1 ? groups.primaryQuotaGroup?.kind : nil,
-          state: .ready)
-      }
-    let windows = cards.flatMap(\.windows) + counted.flatMap { $0.card.limits.map { QuotaWindow($0, now: now) } }
-    let out = windows.count { $0.reached }
-    let early = windows.count { $0.runsOutAt != nil }
-    let next = windows.nextSummaryReset(now: now)
-    let stopped = cards.count { $0.risk == .stopped }
-    let login = cards.count { $0.risk == .login }
-    let soon = cards.count { $0.risk == .soon }
-    summary =
-      if stopped + login + soon > 0 {
-        .attention(stopped: stopped, login: login, soon: soon)
-      } else if cards.isEmpty && counted.isEmpty {
-        if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
-          .reading
-        } else {
-          hosts.contains { $0.gaps[.agents] != nil } ? .unread : .none
-        }
-      } else if out > 0 {
-        .used(out, early: early, next: next)
-      } else if early > 0 {
-        .early(early, next: next)
-      } else if windows.isEmpty {
-        cards.contains { $0.card.state == .reading } ? .reading : .fine(tightest: nil)
-      } else {
-        .fine(tightest: windows.filter { !$0.limit.isExtraUsage && $0.limit.amount == nil }.map(\.percent).max())
-      }
+    if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {
+      summary = .reading
+    } else {
+      summary = hosts.contains { $0.gaps[.agents] != nil } ? .unread : .none
+    }
   }
 }
 

@@ -30,7 +30,6 @@ struct UsageView: View {
   @State private var now = Date.now
   /// The window whose details show.
   @State private var opened: String?
-  @State private var spending: QuotaCard?
   @State private var datesShown = false
   @State private var toast: String?
   @State private var position = ScrollPosition(edge: .top)
@@ -55,7 +54,7 @@ struct UsageView: View {
   }
 
   private func currencySymbols(_ quota: QuotaBoard) -> UsageCurrencySymbols {
-    var codes = part == .quota ? quota.currencies(for: part) : []
+    var codes = part == .quota ? quota.currencies : []
     if part == .stats, let board = model.board, !board.empty {
       codes += board.allParts.pricedCurrencies.map(\.currency)
       if board.kind != .cost {
@@ -97,7 +96,7 @@ struct UsageView: View {
                 board: quota, hosts: hosts, oneHost: hosts.count == 1,
                 sort: Binding(get: { sort }, set: { storedSort = $0 }), opened: $opened,
                 open: { card in open(card) }, retry: { card in Task { await model.retry(card.card) } },
-                spend: { spending = $0 }, reorder: { savedOrder = $0.joined(separator: "\t") })
+                reorder: { savedOrder = $0.joined(separator: "\t") })
             }
           }
         }
@@ -168,7 +167,6 @@ struct UsageView: View {
       model.load()
     }
     .drawer(isPresented: $datesShown) { dates }
-    .drawer(item: $spending) { card in UsageResetDrawer(card: card) { say($0) } }
   }
 
   private struct Visit: Equatable {

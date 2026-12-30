@@ -8,7 +8,8 @@ import YuyuKit
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
     let page = try String(contentsOf: root.appendingPathComponent("YuyuCode/Usage/UsageView.swift"), encoding: .utf8)
-    for source in ["board.rows[model.group", "tile.currencyCosts", "quota.currencies", "board.allParts"] {
+    for source in ["board.rows[model.group", "$0.currencyCosts", "quota.currencies", "board.allParts.pricedCurrencies"]
+    {
       #expect(page.contains(source))
     }
     for name in ["UsageBoard", "UsageTrend", "StatsView", "QuotaView"] {
