@@ -122,6 +122,7 @@ describe('external channel formatting order and shared outbound gate', () => {
   it('strips internal links in ChannelOutbox without mutating input', async () => {
     const delivered: Array<{ event: string; payload: { body: string; title?: string } }> = []
     const transport: BotChannelPluginTransport = {
+      installedChannels: () => [],
       deliver: async (_pluginId, _trigger, event, data) => {
         delivered.push({
           event,

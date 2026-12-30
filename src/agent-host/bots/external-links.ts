@@ -8,8 +8,7 @@ import { URL_SCHEME } from '@shared/yuyu/brand'
 
 const LEGACY_SCHEME = 'kettu://'
 const APP_SCHEME = `${URL_SCHEME}://`
-const INTERNAL_SCHEMES: readonly string[] =
-  URL_SCHEME === 'kettu' ? [LEGACY_SCHEME] : [LEGACY_SCHEME, APP_SCHEME]
+const INTERNAL_SCHEMES: readonly string[] = [LEGACY_SCHEME, APP_SCHEME]
 
 const PRESERVED_URL_RE = /^(?:https?:\/\/|mailto:)[^\s<>()[\]"']+/i
 const PRESERVED_DEST_RE = /^(?:https?:\/\/|mailto:)/i
@@ -240,7 +239,7 @@ function formatStrippedLabel(label: string): string {
         i += preserved[0].length
         continue
       }
-      if (URL_SCHEME !== 'kettu' && label.startsWith(LEGACY_SCHEME, i)) {
+      if (label.startsWith(LEGACY_SCHEME, i)) {
         out += APP_SCHEME
         i += LEGACY_SCHEME.length
         continue
@@ -333,7 +332,7 @@ export function stripExternalChannelLinks(text: string): string {
         i += preserved[0].length
         continue
       }
-      if (URL_SCHEME !== 'kettu' && text.startsWith(LEGACY_SCHEME, i)) {
+      if (text.startsWith(LEGACY_SCHEME, i)) {
         out += APP_SCHEME
         i += LEGACY_SCHEME.length
         continue
