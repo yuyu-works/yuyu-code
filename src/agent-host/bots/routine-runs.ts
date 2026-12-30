@@ -2,6 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { harnessOf, type AgentId } from '@shared/agents'
 import {
+  BOT_TERMINAL_STATUSES,
   holdsBotSlot,
   checkBotExtraFolderSafety,
   type Bot,
@@ -34,15 +35,18 @@ import {
 } from '@shared/routines'
 import type { ConfigOption } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+import { t } from '../i18n'
 import { samePath } from '../paths'
 import { leastTrusted } from '../turn-origin'
 import { attribute } from './channel-chats'
 import type { BotChannelManager } from './channels/manager'
-import type { BotStorage, BotRoleSnapshot } from './storage'
+import type { BotChildHandoffOutcome, BotStorage, BotRoleSnapshot } from './storage'
 import type { BotManagerDeps } from './manager-deps'
 import { setWorkErrorTemplate } from './manager-state'
 import { makeId, cleanText } from './chat-text'
 import type { BotTargets } from './bot-targets'
+import { settledParentChildFailure } from './handoff-outcome'
+import type { SettledWaitingOutcome } from '../routines/subsessions'
 
 /** The key of a routine's run in the ledger, dropped when the run ends. */
 export const routineRunKey = (runId: string): string => `routine:${runId}`
@@ -54,9 +58,11 @@ export interface BotRoutineRunsHost {
   readonly channels: BotChannelManager
   readonly bots: Map<string, Bot>
   readonly requests: Map<string, BotRequest>
+  readonly requestChildHandoffs: ReadonlyMap<string, BotChildHandoffOutcome[]>
   readonly targets: BotTargets
   now(): number
   globalSettings(): BotGlobalSettings
+  running(request: BotRequest): boolean
   load(): Promise<void>
   isBotInFront(bot: Bot): boolean
   refreshRole(botId: string, options?: { forceRead?: boolean }): Promise<BotRoleSnapshot>
@@ -68,6 +74,8 @@ export interface BotRoutineRunsHost {
   persistRequests(): Promise<void>
   scheduleDrainForBots(botIds: Iterable<string>): void
   syncMainDispatchCard(bot: Bot, request: BotRequest): void
+  hasOpenOutgoingHandoff(request: BotRequest): boolean
+  handoffErrorOf(request: BotRequest): string | null
 }
 
 /** Runs of a Routine that a Bot carries out. */
@@ -295,7 +303,7 @@ export class BotRoutineRuns {
       let globalRunning = 0
       for (const req of this.host.requests.values()) {
         if (req.archivedAt !== null || req.supersededBy) continue
-        if (holdsBotSlot(req)) {
+        if (this.host.running(req)) {
           globalRunning++
           if (req.botId === bot.id) botRunning++
         }
@@ -542,44 +550,119 @@ export class BotRoutineRuns {
     await this.host.emitBotChanged(bot)
   }
 
-  /** Updates the Bot ledger when a bound Routine finishes and alerts the owner on failure/timeout. */
-  async notifyRoutineRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void> {
-    await this.host.load()
-    const bot = this.host.bots.get(botId)
-    if (!bot) return
-    const req =
+  private findRoutineRequest(botId: string, runId: string): BotRequest | undefined {
+    return (
       [...this.host.requests.values()].find(
         (r) =>
           r.botId === botId &&
           r.source.kind === 'routine' &&
-          r.dedupKey === routineRunKey(run.id) &&
+          r.dedupKey === routineRunKey(runId) &&
           !r.parentRequestId,
       ) ??
       [...this.host.requests.values()].find(
         (r) =>
           r.botId === botId &&
           r.source.kind === 'routine' &&
-          r.source.runId === run.id &&
+          r.source.runId === runId &&
           !r.parentRequestId,
       )
+    )
+  }
+
+  /**
+   * Whether a Bot-bound routine run still has open `report: true` child requests or outgoing
+   * nested hand-offs that will wake the routine session on completion.
+   */
+  hasOpenRoutineChildWork(botId: string, runId: string): boolean {
+    const parent = this.findRoutineRequest(botId, runId)
+    if (!parent || parent.archivedAt !== null || BOT_TERMINAL_STATUSES.has(parent.status)) {
+      return false
+    }
+    if (this.host.hasOpenOutgoingHandoff(parent)) return true
+    for (const child of this.host.requests.values()) {
+      if (
+        child.parentRequestId === parent.id &&
+        child.archivedAt === null &&
+        !child.supersededBy &&
+        !BOT_TERMINAL_STATUSES.has(child.status) &&
+        child.source.reportPolicy !== 'on_error' &&
+        child.source.reportPolicy !== 'never'
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Derives the settled outcome for a waiting Bot-bound routine run from its parent Bot ledger row
+   * or, if the routine settles before `settleWorkAfterDroppedHandoff` finishes, directly from its
+   * settled child handoffs and child requests.
+   */
+  settledChildWorkOutcome(botId: string, runId: string): SettledWaitingOutcome | null {
+    const parent = this.findRoutineRequest(botId, runId)
+    if (!parent) return null
+    if (
+      parent.status === 'failed' ||
+      parent.status === 'expired' ||
+      parent.status === 'approval_timeout'
+    ) {
+      return { status: 'failed', error: parent.error ?? t('routines.childWorkFailed') }
+    }
+    if (parent.status === 'cancelled') return { status: 'cancelled' }
+    if (parent.status === 'delivered') return { status: 'succeeded', output: parent.summary }
+    return settledParentChildFailure(
+      parent.id,
+      this.host.requests.values(),
+      this.host.requestChildHandoffs.get(parent.id),
+      (request) => this.host.handoffErrorOf(request),
+    )
+  }
+
+  /** Notifies RoutinesManager when a waiting routine parent settles after a dropped child report. */
+  onDroppedRoutineParent(parent: BotRequest): void {
+    if (
+      BOT_TERMINAL_STATUSES.has(parent.status) &&
+      parent.source.kind === 'routine' &&
+      parent.sessionId
+    ) {
+      this.host.deps.onRoutineChildWorkSettled?.(parent.sessionId)
+    }
+  }
+
+  /** Updates the Bot ledger when a bound Routine finishes and alerts the owner on failure/timeout. */
+  async notifyRoutineRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void> {
+    await this.host.load()
+    const bot = this.host.bots.get(botId)
+    if (!bot) return
+    const req = this.findRoutineRequest(botId, run.id)
+    let preserveFailed = false
     if (req) {
       const prevStatus = req.status
       // What the Bot asks of this session from here on is work of its own, not the run.
       req.dedupKey = null
-      if (run.status === 'succeeded') {
-        req.status = 'delivered'
-        req.summary = run.output ?? null
-        setWorkErrorTemplate(req, null)
-      } else if (run.status === 'cancelled') {
-        req.status = 'cancelled'
-      } else {
-        req.status = 'failed'
-        setWorkErrorTemplate(
-          req,
-          run.error?.message ?? `Routine ${run.status}`,
-          run.status === 'interrupted' ? 'bot_routine_interrupted' : undefined,
-        )
-        req.summary = run.output ?? null
+      preserveFailed =
+        run.status === 'succeeded' &&
+        (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout')
+      if (!preserveFailed) {
+        if (run.status === 'succeeded') {
+          req.status = 'delivered'
+          req.summary = run.output ?? null
+          setWorkErrorTemplate(req, null)
+        } else if (run.status === 'cancelled') {
+          req.status = 'cancelled'
+        } else {
+          req.status = 'failed'
+          const message = run.error?.message ?? req.error ?? `Routine ${run.status}`
+          if (run.status === 'interrupted' || message !== req.error) {
+            setWorkErrorTemplate(
+              req,
+              message,
+              run.status === 'interrupted' ? 'bot_routine_interrupted' : undefined,
+            )
+          }
+          req.summary = run.output ?? null
+        }
       }
       req.endedAt = run.endedAt ?? this.host.now()
       req.updatedAt = Math.max(req.updatedAt, this.host.now())
@@ -606,12 +689,16 @@ export class BotRoutineRuns {
     }
 
     // A Routine with a chat of its own says it there and nowhere else.
-    if (!routine.deliverTo && (run.status === 'failed' || run.status === 'timed_out')) {
-      const reason = run.error?.message ?? `Routine ${run.status}`
+    if (
+      !routine.deliverTo &&
+      (run.status === 'failed' || run.status === 'timed_out' || preserveFailed)
+    ) {
+      const reason =
+        (preserveFailed ? req?.error : null) ?? run.error?.message ?? `Routine ${run.status}`
       await this.host.channels.notifyOwnerAlert(
         botId,
         `Routine failed: ${routine.name}`,
-        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen ${PRODUCT_NAME} to inspect the session.`,
+        `Scheduled routine "${routine.name}" ended with ${preserveFailed ? 'failed' : run.status}: ${reason}\n\nOpen ${PRODUCT_NAME} to inspect the session.`,
       )
     }
   }

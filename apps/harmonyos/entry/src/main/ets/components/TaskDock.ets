@@ -45,6 +45,8 @@ export struct TaskDock {
   @Prop isDark: boolean = false;
   /** How these needs came to stand here; read once, when the dock comes up. */
   arrival: DockEntry = 'asked';
+  readDraft?: (need: string) => string;
+  onDraftChange?: (need: string, text: string) => void;
   onReview?: (roundId: string, approve: boolean, note?: string) => Promise<boolean>;
   onAnswer?: (roundId: string, outcome: string, note?: string) => Promise<boolean>;
   onRetryStep?: (stepId: string, note?: string) => void;
@@ -112,7 +114,7 @@ export struct TaskDock {
     const owner = JSON.stringify([this.hostId, this.taskView.summary?.id, key]);
     if (owner === this.noteNeed) return;
     this.noteNeed = owner;
-    this.editNote('');
+    this.editNote(this.readDraft?.(key) ?? '');
   }
 
   private askedNow(): AskedRequest | undefined {
@@ -413,7 +415,11 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.editNote(val); });
+          .onChange((val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+            this.onDraftChange?.(this.shownNeed, val);
+          });
 
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
@@ -478,7 +484,11 @@ export struct TaskDock {
           .backgroundColor(this.approvalPalette().subtle)
           .borderRadius(10)
           .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-          .onChange((val: string): void => { this.editNote(val); });
+          .onChange((val: string): void => {
+            if (this.shownNeed !== taskNeedKey(item)) return;
+            this.editNote(val);
+            this.onDraftChange?.(this.shownNeed, val);
+          });
 
         if (this.outcomesForStep(item.stepId).length > 0) {
           Flex({ wrap: FlexWrap.Wrap }) {

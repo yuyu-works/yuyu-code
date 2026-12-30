@@ -1115,6 +1115,9 @@ object SessionInterruptedSerializer : KSerializer<SessionInterrupted?> {
     }
 }
 
+@Serializable
+data class SessionAutoArchived(val at: Double, val inboxItemId: String? = null)
+
 /** 会话列表中的单条会话摘要。 */
 @Serializable
 data class SessionSummary(
@@ -1184,6 +1187,7 @@ data class SessionSummary(
     @Serializable(with = StillRunningSerializer::class)
     val stillRunning: StillRunning? = null,
     val activity: SessionActivity? = null,
+    val autoArchived: SessionAutoArchived? = null,
 ) {
     /** 实际工作目录：有 Worktree 时为其目录，否则为项目目录。 */
     val folder: String get() = worktree?.path ?: projectPath
@@ -3121,6 +3125,7 @@ data class SubagentInfo(
 data class SessionError(
     val message: String,
     val detail: String? = null,
+    val canStartOver: Boolean? = null,
 )
 
 /** Agent 在轮次旁运行的后台命令或监控任务。 */

@@ -39,6 +39,7 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SessionUiState
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -77,10 +78,10 @@ internal fun SessionBoardWork.lastLabel(): String {
 }
 
 private fun taskLabel(tasks: Int, zh: Boolean) =
-    if (zh) "$tasks 个后台任务" else if (tasks == 1) "1 background task" else "$tasks background tasks"
+    if (zh) "$tasks 个后台任务" else CountForms.english("%lld background {task|tasks}", tasks)
 
 private fun agentLabel(agents: Int, zh: Boolean) =
-    if (zh) "$agents 个子智能体" else if (agents == 1) "1 sub-agent" else "$agents sub-agents"
+    if (zh) "$agents 个子智能体" else CountForms.english("%lld {sub-agent|sub-agents}", agents)
 
 internal fun SessionBoardWork.unlistedLabel(): String? {
     val zh = YuyuStrings.isChinese()

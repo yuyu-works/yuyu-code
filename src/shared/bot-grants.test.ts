@@ -29,6 +29,7 @@ import {
   mcpToolGrantsOf,
   minGrantLevel,
   normalizeBotGrants,
+  remoteBotPermissionMode,
   removeBotMcpToolGrant,
   requestedModeGrantLevel,
   resolveBotHandoffWorkspaceLevel,
@@ -52,6 +53,23 @@ import { WORKFLOW_PERMISSION_MODES } from './permission-modes'
 import type { ConfigOption } from './thread'
 
 describe('Bot grant levels', () => {
+  it('preserves a trusted remote routine preset only within its scope and native mode', () => {
+    const commands = { level: 'commands', web: true } as const
+    const edit = { level: 'edit', web: false } as const
+    expect(remoteBotPermissionMode('routine', commands, 'auto', null)).toBe('auto')
+    expect(remoteBotPermissionMode('routine', commands, 'accept-edits', 'full')).toBe(
+      'accept-edits',
+    )
+    expect(remoteBotPermissionMode('routine', commands, 'full-access', 'write')).toBe(
+      'accept-edits',
+    )
+    expect(remoteBotPermissionMode('routine', edit, 'auto', null)).toBe('accept-edits')
+    expect(remoteBotPermissionMode('routine', edit, 'full-access', null)).toBeNull()
+    expect(remoteBotPermissionMode('routine', commands, 'auto', 'read')).toBeNull()
+    expect(remoteBotPermissionMode('routine', undefined, 'auto', null)).toBeNull()
+    expect(remoteBotPermissionMode(undefined, commands, 'auto', null)).toBeNull()
+  })
+
   it('runs a session at the lowest of its grant, its entry ceiling and what was asked for', () => {
     expect(minGrantLevel('full', 'commands')).toBe('commands')
     expect(minGrantLevel('write', 'full', 'read')).toBe('read')

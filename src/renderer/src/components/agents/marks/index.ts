@@ -28,6 +28,7 @@ import * as external from './external'
 import * as fakeAgent from './fake-agent'
 import * as fastAgent from './fast-agent'
 import * as gemini from './gemini'
+import * as gitlabDuo from './gitlab-duo'
 import * as glm from './glm'
 import * as goose from './goose'
 import * as grok from './grok'
@@ -125,6 +126,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   trae,
   doubao,
   openclaw,
+  'gitlab-duo': gitlabDuo,
   plugin,
   external,
   'fake-agent': fakeAgent,

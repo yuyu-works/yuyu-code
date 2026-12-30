@@ -3,6 +3,7 @@
 import {
   BOT_SHARE_QUEUE_MAX,
   composeSharedPrompt,
+  hasUnconfirmedShareSend,
   orderPinnedProjects,
   orderShareCandidateBots,
   pickDefaultShareBot,
@@ -46,7 +47,7 @@ interface ShareProjects {
 
 // The inbox keeps the same object across sheet rebuilds and replaces it on each edit.
 interface ShareSubmission {
-  resume?: (error: string) => void;
+  resume?: (error: string, outcome?: string) => void;
 }
 
 const submissions = new WeakMap<PendingSystemShare, ShareSubmission>();
@@ -136,10 +137,30 @@ export struct SystemShareSheet {
     this.newSession = item?.newSession ?? false;
     this.selectDefaultTarget();
     if (submission && item) {
-      submission.resume = (error: string): void => {
+      submission.resume = (error: string, outcome?: string): void => {
         if (!this.active || this.shownPayloadId !== id) return;
         this.submitting = false;
+        if (outcome === 'imported') {
+          if (item.newSession && item.hostId && item.projectPath && this.saved(id) === item &&
+            this.canShowResult(id) && this.store.hasSharedDraft(id)) {
+            this.onNewSession(item.hostId, item.projectPath, id);
+            return;
+          }
+        }
         if (item.newSession && item.hostId && this.saved(id) === item) {
+          if (outcome === 'projects_unsupported') {
+            this.selectedHostId = item.hostId;
+            this.projectPath = item.projectPath;
+            this.projectStatus = 'unsupported';
+            return;
+          }
+          if (outcome === 'project') {
+            this.selectedHostId = item.hostId;
+            this.projectPath = '';
+            this.projectStatus = 'error';
+            this.submitError = error;
+            return;
+          }
           void this.loadProjects(item.hostId, item.projectPath);
         }
         this.submitError = error;
@@ -384,6 +405,12 @@ export struct SystemShareSheet {
     return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files, this.shownPayloadId);
   }
 
+  private selectedTargetUnconfirmed(): boolean {
+    return this.newSession && !!this.selectedHostId && !!this.projectPath &&
+      hasUnconfirmedShareSend(this.store.sharedDraftForDiscard(this.shownPayloadId).shareSends,
+        this.selectedHostId, this.projectPath);
+  }
+
   /** Why the files cannot go into the draft now; empty when they can. */
   private draftNotice(): string {
     const c = this.copy();
@@ -496,12 +523,12 @@ export struct SystemShareSheet {
     return item;
   }
 
-  private endSubmission(id: string, item: PendingSystemShare | undefined): void {
+  private endSubmission(id: string, item: PendingSystemShare | undefined, outcome?: string): void {
     if (this.shownPayloadId === id) this.submitting = false;
     if (item) {
       const submission = submissions.get(item);
       submissions.delete(item);
-      submission?.resume?.(this.submitError);
+      submission?.resume?.(this.submitError, outcome);
     }
     this.onBusyChange(false, id);
   }
@@ -603,14 +630,17 @@ export struct SystemShareSheet {
       const current = (): boolean => this.active && this.projectRequest === request && this.payload?.id === p.id &&
         this.selectedHostId === host && this.projectPath === path && this.newSession;
       const item = this.beginSubmission(p.id);
+      let outcome = '';
       try {
         await this.store.importSessionShare(p.id, host, path, composeSharedPrompt(p, this.noteText),
           this.fileUrisOf(p), this.fileNamesOf(p), this.fileKindsOf(p), current);
+        outcome = 'imported';
         if (current() && this.canShowResult(p.id)) this.onNewSession(host, path, p.id);
       } catch (error) {
         const reason = (error as Error).message;
-        if (current() && reason === 'projects_unsupported') {
-          this.projectStatus = 'unsupported';
+        outcome = reason;
+        if (reason === 'projects_unsupported') {
+          if (current()) this.projectStatus = 'unsupported';
           return;
         }
         if (current() && reason === 'project') {
@@ -622,7 +652,7 @@ export struct SystemShareSheet {
           reason === 'share_upload_unconfirmed' ? this.copy().shareUploadUnconfirmed :
           reason === 'extra' ? this.copy().shareExtraFiles : this.copy().shareImportFailed;
       } finally {
-        this.endSubmission(p.id, item);
+        this.endSubmission(p.id, item, outcome);
       }
       return;
     }
@@ -1182,6 +1212,13 @@ export struct SystemShareSheet {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
+              }
+
+              if (this.selectedTargetUnconfirmed()) {
+                Text(this.copy().shareSendUnconfirmed)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .width('100%');
               }
 
               if (this.draftNotice().length > 0) {

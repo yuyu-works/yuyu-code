@@ -6,7 +6,7 @@ import { load } from './ets-page.mjs';
 
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
-  AnswerNotShown, DrawnItem, REVIEW_FILTER_MIN_ITEMS, ReviewDesk, SECOND_TAP_MS, SecondTap, activeReviewFilter,
+  AnswerNotShown, DrawnItem, ReviewDesk, SECOND_TAP_MS, SecondTap,
   pagerIndex, requestTakes, sendAnswer,
 } from '../main/ets/index.ts';
 
@@ -112,7 +112,7 @@ test('an item stays while its own answer is being sent', () => {
   assert.equal(desk.view.gone, true);
 });
 
-test('another filter shows an item of that filter', () => {
+test('opening another queue invalidates the previous item', () => {
   const all = queue('p1', 'd1', 'd2');
   const desk = deskOn('p1', all);
   const deliveries = queue('d1', 'd2');
@@ -139,12 +139,6 @@ test('a session row becomes its first request once the requests are read', () =>
   shows(desk, read, 'h/s::r1');
   desk.refresh(queue('z', 'h/s::r2'));
   assert.equal(desk.view.gone, true);
-});
-
-test('a filter whose chip is gone no longer hides the rest', () => {
-  assert.equal(activeReviewFilter('delivery', REVIEW_FILTER_MIN_ITEMS, 2), 'delivery');
-  assert.equal(activeReviewFilter('delivery', REVIEW_FILTER_MIN_ITEMS, 0), 'all');
-  assert.equal(activeReviewFilter('delivery', REVIEW_FILTER_MIN_ITEMS - 1, 2), 'all');
 });
 
 /** The page around the desk: what is drawn, and what reaches the computer. */
@@ -226,12 +220,18 @@ const source = (path) => readFileSync(new URL(`../../../entry/src/main/ets/${pat
 test('every answer given on the detail page is checked where it is sent', () => {
   const store = source('state/AppStore.ets');
   for (const [wire, id] of [
-    ['answerAgentInbox', 'id'], ['archiveAgentInbox', 'id'], ['botDeliveryAction', 'requestId'], ['answerBotChannelReply', 'replyId'],
+    ['botDeliveryAction', 'requestId'], ['answerBotChannelReply', 'replyId'],
   ]) {
     const calls = store.match(new RegExp(`[^\\n]*\\n[^\\n]*client\\.call\\(client\\.wire\\.${wire}\\(`, 'g'));
     assert.equal(calls.length, 1, wire);
     assert.ok(calls[0].includes(`sendAnswer(${id}, check, `), wire);
   }
+  const inbox = store.slice(store.indexOf('async answerAgentInbox('), store.indexOf('async archiveAgentInbox('));
+  assert.match(inbox, /check\?\.\(id\);[\s\S]*?this\.inboxWrites\.add\(writeKey\)/);
+  assert.match(inbox, /const valid = [\s\S]*?!unlocked\(\) \|\| !current\(\)[\s\S]*?check\?\.\(id\)/);
+  assert.match(inbox, /client\.wire\.archiveAgentInbox\(id\) : client\.wire\.answerAgentInbox\(id, answer, label\),\s*undefined, valid, 'noReplay'/);
+  assert.match(inbox, /if \(!receipt \|\| receipt\.id !== id \|\| receipt\.sessionId !== prev\.sessionId/);
+  assert.match(store, /return this\.answerAgentInbox\(hostId, id, 'archive', 'Archived', check\)/);
   const approval = store.slice(store.indexOf('private async callSessionApprovalWithBotWorkFallback('));
   assert.match(approval, /sendAnswer\(requestId, check, \(\): Promise<LiveSessionUpdate> =>\s*primaryTarget\.client\.call\(/);
   // Both permission entry points share one sender. Each must forward the check that guards the wire call.
@@ -240,8 +240,8 @@ test('every answer given on the detail page is checked where it is sent', () => 
     const body = store.slice(start, store.indexOf('\n  }', start));
     assert.ok(body.includes('this.sendPermissionChoice(sessionId, requestId, optionId, note, check)'), method);
   }
-  const page = source('pages/OverviewDetailPage.ets');
-  for (const send of ['archiveAgentInbox', 'answerAgentInbox', 'botDeliveryAction']) {
+  const page = source('yuyu/parity/YuyuInboxDetailPage.ets');
+  for (const send of ['archiveAgentInbox', 'answerAgentInbox', 'laterAgentInbox', 'botDeliveryAction', 'replyToCompletedInbox']) {
     const calls = page.match(new RegExp(`store\\.${send}\\([^;]*;`, 'g'));
     assert.ok(calls.length > 0 && calls.every((call) => call.includes('this.checkFor(item)')), send);
   }
@@ -279,18 +279,23 @@ test('the title on the screen names the item it draws', () => {
   assert.match(title, /@Prop @Watch\('onItemChanged'\) itemId: string;/);
   assert.match(title, /this\.drawn\?\.enter\(this\.itemId\)/);
   assert.match(title, /this\.drawn\?\.leave\(this\.token\)/);
-  const page = source('pages/OverviewDetailPage.ets');
+  const page = source('yuyu/parity/YuyuInboxDetailPage.ets');
   assert.match(page, /ReviewItemTitle\(\{\s*title: reviewItemTitle\(item, this\.lang\),\s*itemId: this\.desk\.idOf\(item\),/);
 });
 
 // ArkUI builds the page once: a builder keeps the values it was called with. The queue or the item
 // handed down from build() is what left the first item, and its buttons, on the page.
 test('the Overview pages draw from their state, not from values handed to the root builder', () => {
-  const page = (name) => readFileSync(new URL(`../../../entry/src/main/ets/pages/${name}.ets`, import.meta.url), 'utf8');
-  const detail = page('OverviewDetailPage');
+  const page = (name) => readFileSync(new URL(`../../../entry/src/main/ets/yuyu/parity/${name}.ets`, import.meta.url), 'utf8');
+  const detail = source('yuyu/parity/YuyuInboxDetailPage.ets');
   assert.match(detail, /ForEach\(\s*this\.stageItems\(\),\s*\(item: UnifiedReviewItem\) => \{ this\.Stage\(item\); \},\s*\(item: UnifiedReviewItem\): string => `\$\{this\.redraws\}\/\$\{reviewItemRevision\(/);
-  assert.equal(detail.match(/this\.(DetailStageScroll|StickyActionDock)\(/g).length, 2, 'text and buttons only inside the stage');
-  for (const source of [detail, page('OverviewPage')]) {
+  const stage = detail.slice(detail.indexOf('private Stage('), detail.indexOf('private ContextSheetBuilder('));
+  const scroll = detail.slice(detail.indexOf('private DetailStageScroll('), detail.indexOf('private StageHeader('));
+  assert.match(stage, /this\.DetailStageScroll\(item\);/);
+  assert.match(stage, /&& !this\.scrollActions\(\)\) {\s*this\.StickyActionDock\(item\);/);
+  assert.match(scroll, /&& this\.scrollActions\(\)\) {\s*this\.StickyActionDock\(item\);/);
+  assert.doesNotMatch(detail.replace(stage, '').replace(scroll, ''), /this\.(DetailStageScroll|StickyActionDock)\(/);
+  for (const source of [detail, page('YuyuNeedPage')]) {
     const root = source.slice(source.indexOf('\n  build() {'), source.indexOf('\n  @Builder', source.indexOf('\n  build() {')));
     assert.doesNotMatch(root, /buildUnifiedReviewItems|queueItems/);
   }

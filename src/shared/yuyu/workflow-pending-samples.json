@@ -1,0 +1,337 @@
+{
+  "valid": [
+    {
+      "id": "format-1",
+      "workflow": {
+        "format": 1,
+        "name": "Format 1 Release",
+        "description": "Legacy workflow with human step, parallel split, and minimal step.",
+        "locales": {},
+        "sendBackLimit": 3,
+        "steps": [
+          {
+            "id": "bare",
+            "name": "Bare",
+            "prompt": "Minimal step with no optional fields.",
+            "by": "agent",
+            "handIn": "note",
+            "outcomes": [
+              {
+                "name": "Next",
+                "to": ["confirm", "audit"]
+              }
+            ],
+            "youReview": false,
+            "reviewOf": [],
+            "tools": {
+              "mcp": [],
+              "skills": []
+            }
+          },
+          {
+            "id": "confirm",
+            "name": "Confirm",
+            "prompt": "Human confirmation before shipping.",
+            "by": "you",
+            "handIn": "outcome",
+            "outcomes": [
+              {
+                "name": "Ship",
+                "to": [],
+                "end": "done"
+              },
+              {
+                "name": "Cancel",
+                "to": [],
+                "end": "dropped"
+              }
+            ],
+            "youReview": false,
+            "reviewOf": [],
+            "tools": {
+              "mcp": [],
+              "skills": []
+            }
+          },
+          {
+            "id": "audit",
+            "name": "Audit",
+            "prompt": "Review bare step output.",
+            "by": "agent",
+            "handIn": "document",
+            "outcomes": [
+              {
+                "name": "Done",
+                "to": [],
+                "end": "done"
+              }
+            ],
+            "youReview": true,
+            "reviewOf": ["bare"],
+            "tools": {
+              "mcp": ["github"],
+              "skills": ["release"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "format-2",
+      "workflow": {
+        "format": 2,
+        "name": "Format 2 Ship",
+        "description": "Format 2 workflow with parallel limit, input step, and minimal step.",
+        "locales": {},
+        "sendBackLimit": 4,
+        "parallel": 2,
+        "steps": [
+          {
+            "id": "bare",
+            "name": "Bare",
+            "prompt": "Minimal step with no optional fields.",
+            "by": "agent",
+            "handIn": "note",
+            "outcomes": [
+              {
+                "name": "Split",
+                "to": ["ask", "verify"]
+              }
+            ],
+            "youReview": false,
+            "reviewOf": [],
+            "tools": {
+              "mcp": [],
+              "skills": []
+            }
+          },
+          {
+            "id": "ask",
+            "name": "Ask",
+            "mode": "input",
+            "output": "note",
+            "prompt": "Provide release target.",
+            "input": {
+              "placeholder": "v1.2.3",
+              "allowAttachments": true,
+              "required": true,
+              "choices": ["staging", "production"]
+            },
+            "by": "you",
+            "handIn": "note",
+            "outcomes": [
+              {
+                "name": "Done",
+                "to": [],
+                "end": "done"
+              }
+            ],
+            "youReview": false,
+            "interactive": false,
+            "reviewOf": [],
+            "tools": {
+              "mcp": [],
+              "skills": []
+            }
+          },
+          {
+            "id": "verify",
+            "name": "Verify",
+            "mode": "review",
+            "output": "document",
+            "prompt": "Review bare step.",
+            "by": "agent",
+            "handIn": "document",
+            "outcomes": [
+              {
+                "name": "Approved",
+                "to": [],
+                "end": "done"
+              },
+              {
+                "name": "Revise",
+                "to": ["bare"],
+                "limit": 2
+              }
+            ],
+            "youReview": true,
+            "interactive": false,
+            "reviewOf": ["bare"],
+            "tools": {
+              "mcp": ["github"],
+              "skills": ["review"]
+            },
+            "permission": "read-only",
+            "allowedPaths": ["src/**"]
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "id": "format-missing",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "delete"
+    },
+    {
+      "id": "format-null",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "set",
+      "value": null
+    },
+    {
+      "id": "format-zero",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "set",
+      "value": 0
+    },
+    {
+      "id": "format-negative",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "set",
+      "value": -1
+    },
+    {
+      "id": "format-three",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "set",
+      "value": 3
+    },
+    {
+      "id": "format-float",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "set",
+      "value": 1.5
+    },
+    {
+      "id": "format-string",
+      "base": "format-2",
+      "path": ["format"],
+      "op": "set",
+      "value": "2"
+    },
+    {
+      "id": "sendBackLimit-missing",
+      "base": "format-2",
+      "path": ["sendBackLimit"],
+      "op": "delete"
+    },
+    {
+      "id": "sendBackLimit-null",
+      "base": "format-2",
+      "path": ["sendBackLimit"],
+      "op": "set",
+      "value": null
+    },
+    {
+      "id": "sendBackLimit-zero",
+      "base": "format-2",
+      "path": ["sendBackLimit"],
+      "op": "set",
+      "value": 0
+    },
+    {
+      "id": "sendBackLimit-negative",
+      "base": "format-2",
+      "path": ["sendBackLimit"],
+      "op": "set",
+      "value": -1
+    },
+    {
+      "id": "sendBackLimit-float",
+      "base": "format-2",
+      "path": ["sendBackLimit"],
+      "op": "set",
+      "value": 2.5
+    },
+    {
+      "id": "sendBackLimit-string",
+      "base": "format-2",
+      "path": ["sendBackLimit"],
+      "op": "set",
+      "value": "3"
+    },
+    {
+      "id": "handIn-missing",
+      "base": "format-2",
+      "path": ["steps", 0, "handIn"],
+      "op": "delete"
+    },
+    {
+      "id": "handIn-null",
+      "base": "format-2",
+      "path": ["steps", 0, "handIn"],
+      "op": "set",
+      "value": null
+    },
+    {
+      "id": "handIn-unknown",
+      "base": "format-2",
+      "path": ["steps", 0, "handIn"],
+      "op": "set",
+      "value": "unknown"
+    },
+    {
+      "id": "handIn-invalid",
+      "base": "format-2",
+      "path": ["steps", 0, "handIn"],
+      "op": "set",
+      "value": "artifact"
+    },
+    {
+      "id": "handIn-number",
+      "base": "format-2",
+      "path": ["steps", 0, "handIn"],
+      "op": "set",
+      "value": 1
+    },
+    {
+      "id": "reviewOf-missing",
+      "base": "format-2",
+      "path": ["steps", 0, "reviewOf"],
+      "op": "delete"
+    },
+    {
+      "id": "reviewOf-null",
+      "base": "format-2",
+      "path": ["steps", 0, "reviewOf"],
+      "op": "set",
+      "value": null
+    },
+    {
+      "id": "reviewOf-blank-item",
+      "base": "format-2",
+      "path": ["steps", 0, "reviewOf"],
+      "op": "set",
+      "value": ["   "]
+    },
+    {
+      "id": "reviewOf-empty-item",
+      "base": "format-2",
+      "path": ["steps", 0, "reviewOf"],
+      "op": "set",
+      "value": ["bare", ""]
+    },
+    {
+      "id": "reviewOf-non-string-item",
+      "base": "format-2",
+      "path": ["steps", 0, "reviewOf"],
+      "op": "set",
+      "value": [123]
+    },
+    {
+      "id": "reviewOf-string",
+      "base": "format-2",
+      "path": ["steps", 0, "reviewOf"],
+      "op": "set",
+      "value": "bare"
+    }
+  ]
+}

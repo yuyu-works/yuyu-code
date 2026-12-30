@@ -53,6 +53,7 @@ import { pathKey } from '../paths'
 import { responseTimeout } from '../response-timeout'
 import type { FolderServer, FolderSettings } from '../project-settings'
 import type { AgyAutoCompactState } from '../acp/agy-compact'
+import type { BackgroundCompactTrigger } from './compact-usage'
 import type { LastRequest as SessionLastRequest } from '@shared/model-requests'
 import type { ModeRank, StartedScope } from '../started-mode'
 import type { SessionRecord } from '../storage'
@@ -170,6 +171,7 @@ export function resetWaitSegment(
   turn.reportedByWait = false
   turn.waitingTurnEndId = null
   turn.hadOutput = false
+  if (options?.spontaneous !== true) turn.userAttended = false
   turn.waitSpontaneousWake =
     options?.spontaneous === true && (turn.waitReported?.size ?? 0) > 0 ? true : undefined
 }
@@ -237,6 +239,12 @@ export interface Turn {
   endedFromWait?: boolean
   /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
   markReadOnEnd?: boolean
+  /** True once a human user sent or steered a message during this running turn. */
+  userInterrupted?: boolean
+  /** True when finishTurn scheduled an agent-requested auto-archive after a clean turn end. */
+  autoArchiveScheduled?: boolean
+  /** Callback registered by `endTurn` to emit one completion notice once auto-archive settles. */
+  autoArchiveNotify?: (outcome: 'archived' | 'failed', inboxItemId?: string) => void
   /** The window or device that sent the message, which a failed turn gives it back to. */
   portId: string | null
   ended: boolean
@@ -252,7 +260,7 @@ export interface Turn {
   /** The sender's mode came back between attempts. Wake held messages once the retry goes out. */
   wakeAfterRestore?: true
   /** Queued item ids that asked to steer before `promptDispatched` became true. */
-  deferredSteers?: Set<string>
+  deferredSteers?: Map<string, { quickReply?: true }>
   /** What must finish before the agent gets the prompt; the turn fails when it does. */
   ready?: Promise<void>
   /** Every prompt in this turn segment came from the user on this computer. */
@@ -312,8 +320,16 @@ export interface Turn {
   recoverGoneWorktree?: boolean
   /** Trailing `turn_failed` notice id from a manual retry so an output-free re-failure updates in place. */
   retryNoticeId: string | null
+  /** Automatic quota probe while no reset time is known. */
+  provisionalRetry?: boolean
+  /** Set only until the agent has reconnected for this scheduled retry. */
+  limitRetryTarget?: string
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
+  /** True once the human user directly steered a message in Kettu during this turn. */
+  userAttended?: boolean
+  /** True once this turn explicitly posted a `failed` item via `post_inbox`. */
+  postedFailedInbox?: boolean
   /** Told once it has ended, as an edit from a message waits for the turn it stops. */
   ends: (() => void)[]
   /** The next message the agent's tool suggested in the turn, shown once it ends normally. */
@@ -349,15 +365,19 @@ export interface Turn {
 }
 
 /**
- * An in-flight `/compact` of an idle session, Antigravity's or the user's setting's. Runs outside
- * normal turn status transitions so it never wakes parent Bots or emits spurious turn
- * notifications, and yields immediately when user input or teardown arrives.
+ * An in-flight Kettu-initiated background `/compact`: either Antigravity's post-turn context
+ * threshold compaction (`trigger: 'threshold'`) or the user's idle cache-expiry compaction
+ * (`trigger: 'idle'`). Runs outside normal turn status transitions so it never wakes parent Bots
+ * or emits spurious turn notifications, and yields immediately when user input or teardown arrives.
  */
 export interface ProactiveCompactRun {
+  trigger: BackgroundCompactTrigger
   connection: AgentConnection
   acpSessionId: string
   aborted: boolean
   cancelling: boolean
+  /** Compaction entry ids created while this run was active so settlement only touches its own. */
+  entryIds: Set<string>
   promise: Promise<void>
 }
 
@@ -900,10 +920,12 @@ export interface Live {
   contextOverflowCompactTried: boolean
   /** Prevents duplicate standalone context-overflow notices within one overflow episode. */
   contextOverflowNoticeShown: boolean
-  /** Idle-boundary proactive `/compact` eligibility and anti-loop state for Antigravity. */
+  /** Post-turn threshold auto-compact eligibility and anti-loop state for Antigravity. */
   agyAutoCompact: AgyAutoCompactState
-  /** Currently running `/compact` of the idle session, if any. */
+  /** Currently active Kettu-initiated background `/compact` run, if any. */
   proactiveCompact: ProactiveCompactRun | null
+  /** Number of background `/compact` promises still running (including timed-out aborts). */
+  backgroundCompactInFlight: number
   /** When its model list was last read again, and the read running now. */
   modelsReadAt: number | null
   modelsRead: Promise<void> | null
@@ -925,8 +947,8 @@ export interface Live {
   lastBreakdown: ContextBreakdown | null
   /** Latest completed main-thread request, preserved when checkpointing mid-request. */
   lastCompletedRequest: SessionLastRequest | null
-  /** The agent that asked for this session to be archived once its running turn ends. */
-  archiveAfterTurn: string | null
+  /** Pending agent-requested archive once this running turn ends cleanly. */
+  archiveAfterTurn: { byAgent: string; inboxItemId?: string; turnId?: string } | null
   /** Send now reserves this prompt through turn cleanup, compaction and deferred dispatch. */
   sendNext: string | null
   /** The waiting prompts the user sent on themselves, by item id. */

@@ -264,9 +264,19 @@ struct BotChatView: View {
             }
             .onScrollGeometryChange(for: Bool.self) { scroll in
               // A thread that fits stays at its top, however far a finger pulls it.
-              let insets = scroll.contentInsets.top + scroll.contentInsets.bottom
-              let room = scroll.contentSize.height + insets - scroll.containerSize.height
-              return min(scroll.contentOffset.y + scroll.contentInsets.top, room) < 24
+              let topInset = scroll.contentInsets.top
+              let bottomInset = scroll.contentInsets.bottom
+              let contentHeight = scroll.contentSize.height
+              let containerHeight = scroll.containerSize.height
+              let offsetY = scroll.contentOffset.y
+              guard topInset.isFinite, bottomInset.isFinite, contentHeight.isFinite, containerHeight.isFinite,
+                offsetY.isFinite
+              else {
+                return false
+              }
+              let insets = topInset + bottomInset
+              let room = contentHeight + insets - containerHeight
+              return min(offsetY + topInset, room) < 24
             } action: { _, atTop in
               header.setAtTop(atTop)
             }
@@ -290,6 +300,13 @@ struct BotChatView: View {
               .padding(.horizontal, 14)
               .padding(.vertical, 8)
               .background(Palette.app)
+            }
+          }
+          .onGeometryChange(for: CGFloat.self) {
+            GeometrySafety.nonNegativeFinite($0.size.height)
+          } action: { height in
+            if abs(height - header.insetHeight) > 0.5 || (height == 0 && header.insetHeight != 0) {
+              header.insetHeight = height
             }
           }
         }
@@ -1446,6 +1463,7 @@ struct BotChatView: View {
             .drawer(isPresented: $choosingFirstModel) {
               AgentPanel(
                 host: host, agentId: agentId, options: options,
+                loading: host.readingLists && !host.known.contains(.agentOptions),
                 set: { setFirstModelOption($0, value: $1, for: bot) },
                 choose: { picked, values, _ in
                   switchFirstAgent(picked, for: bot)

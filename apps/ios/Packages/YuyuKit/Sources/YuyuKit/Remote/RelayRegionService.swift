@@ -194,6 +194,7 @@ public actor RelayRegionService {
   private var relay: RelayToken?
   private var exchanging: Task<RelayToken?, Never>?
   private var exchangeOwner: PairingAccount?
+  private var tokenEpoch: UInt64 = 0
   private var reading: Task<Void, Never>?
   private var lastRead: Date?
   private var times: [String: (rtt: Int?, at: Date)] = [:]
@@ -391,14 +392,27 @@ public actor RelayRegionService {
       rdRetries.removeAll()
       saved.etag = nil
       etagOwner = nil
-      relayOwner = nil
-      relay = nil
+      invalidateRelayToken()
       sponsorList?.clearPoolPreference()
-      exchanging?.cancel()
-      exchanging = nil
     }
     reschedule()
     changed()
+  }
+
+  /// Invalidate pending token reads as well as exchanges, even if the relay stays enabled.
+  public func clearRelayToken() {
+    let had = relay != nil
+    invalidateRelayToken()
+    if had { changed() }
+  }
+
+  private func invalidateRelayToken() {
+    tokenEpoch &+= 1
+    relayOwner = nil
+    relay = nil
+    exchanging?.cancel()
+    exchanging = nil
+    exchangeOwner = nil
   }
 
   /// In the background nothing is read or timed; back in front, what is due is.
@@ -773,14 +787,17 @@ public actor RelayRegionService {
       return held.token
     }
     let owner = rdAccount?.pairingAccount
-    guard let access = await accessToken(refusedRelay ? nil : refused), active else { return nil }
+    let epoch = tokenEpoch
+    guard let access = await accessToken(refusedRelay ? nil : refused), active, epoch == tokenEpoch,
+      isOfThisSignIn(owner)
+    else { return nil }
     let reading = askFeatures()
     // Only a device that knows nothing of the main relay yet waits for what it takes.
     if features == nil && list == nil && verifiedForwarded.isEmpty { await reading?.value }
-    guard active else { return nil }
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
     let token = await relayTokenNow() ?? access
     // The sign-in may have ended while the account service took its time.
-    return active && isOfThisSignIn(owner) ? token : nil
+    return active && epoch == tokenEpoch && isOfThisSignIn(owner) ? token : nil
   }
 
   /// Whether `owner` is the sign-in of now, which no token outlives.
@@ -809,7 +826,14 @@ public actor RelayRegionService {
   }
 
   /// A new relay token; without one, the one held while it lasts.
-  private func renewRelayToken() async -> RelayToken? { await renewal().value }
+  private func renewRelayToken() async -> RelayToken? {
+    guard active else { return nil }
+    let epoch = tokenEpoch
+    let owner = rdAccount?.pairingAccount
+    let token = await renewal().value
+    guard active, epoch == tokenEpoch, isOfThisSignIn(owner) else { return nil }
+    return token
+  }
 
   /// The exchange for a new relay token under way, or a new one. One for a sign-in that ended is
   /// given up.
@@ -818,6 +842,7 @@ public actor RelayRegionService {
     let owner = rdAccount?.pairingAccount
     if let exchanging, exchangeOwner === owner { return exchanging }
     exchanging?.cancel()
+    let epoch = tokenEpoch
     let exchange = exchange
     let task = Task { () -> RelayToken? in
       let fresh: RelayToken?
@@ -827,7 +852,7 @@ public actor RelayRegionService {
         Logger.remote.warning("Could not get a relay token: \(error.localizedDescription)")
         fresh = nil
       }
-      guard !Task.isCancelled else { return nil }
+      guard !Task.isCancelled, self.active, self.tokenEpoch == epoch else { return nil }
       // Concurrent catalog readers must see the token before any waiter resumes.
       return self.applyRelayToken(fresh, owner: owner)
     }
@@ -856,7 +881,7 @@ public actor RelayRegionService {
   }
 
   private var hasRelayToken: Bool {
-    guard let relay else { return false }
+    guard let relay, isOfThisSignIn(relayOwner) else { return false }
     return relay.expiresAt > now()
   }
 
@@ -1603,7 +1628,7 @@ public actor RelayRegionService {
     let knownOfficial = officialOrigins()
     let live = hostOwn[hostId]
     let activeGroups = live?.groups ?? hostRelay.groups
-    let tokenGroups = pending ? nil : relay?.relayGroups
+    let tokenGroups = pending || !isOfThisSignIn(relayOwner) ? nil : relay?.relayGroups
     let effective = resolveEffectivePolicy(for: hostId, hostRelay: hostRelay, routePreference: routePreference)
 
     func cloudGroupPermitted(_ origin: String) -> Bool {
@@ -2331,7 +2356,7 @@ public actor RelayRegionService {
     for (origin, time) in times { if let rtt = time.rtt { snapshot.roundTrips[origin] = rtt } }
     for (origin, time) in ownTimes { if let rtt = time.rtt { snapshot.ownRoundTrips[origin] = rtt } }
     snapshot.officialOrigins = officialOrigins()
-    snapshot.relayTokenGroups = relay?.relayGroups
+    snapshot.relayTokenGroups = isOfThisSignIn(relayOwner) ? relay?.relayGroups : nil
     for (origin, endpoint) in ownRelays {
       if let name = endpoint.name, !name.isEmpty {
         snapshot.ownNames[origin] = name

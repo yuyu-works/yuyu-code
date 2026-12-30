@@ -14,7 +14,7 @@ export function ShortcutAccess({ menu = false }: { menu?: boolean }) {
   ) : (
     <button
       type="button"
-      className="k-rd-toggle-btn k-rd-bar-icon k-rd-bar-shortcuts"
+      className="k-rd-bar-icon k-rd-bar-shortcuts"
       title={hint}
       aria-label={hint}
       onClick={open}

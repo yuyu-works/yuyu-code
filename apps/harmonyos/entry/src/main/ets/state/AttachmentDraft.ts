@@ -1,3 +1,8 @@
+import {
+  addedAttachmentFingerprint,
+  computeAttachmentContentDigest,
+  rememberAttachmentFingerprint,
+} from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord } from './LiveSessions';
 
 export const ATTACHMENT_COUNT = 20;
@@ -44,6 +49,8 @@ export class AttachmentDraft {
   readonly hostId: string;
   items: DraftTile[];
   private checking = false;
+  private digestEnabled = false;
+  private readonly digestAborts: Map<string, () => void> = new Map();
   private uploads: Promise<void> = Promise.resolve();
   private readonly host: DraftHost;
   private readonly changed: () => void;
@@ -57,6 +64,19 @@ export class AttachmentDraft {
 
   get room(): number { return Math.max(0, ATTACHMENT_COUNT - this.items.length); }
   get ready(): boolean { return attachmentsReady(this.items); }
+
+  /** Content digests are only computed while a share editor is open; disabling stops waiting immediately. */
+  setContentDigestEnabled(enabled: boolean): void {
+    this.digestEnabled = enabled;
+    if (!enabled) this.abortPendingDigests();
+  }
+
+  private abortPendingDigests(): void {
+    if (this.digestAborts.size === 0) return;
+    const aborts = Array.from(this.digestAborts.values());
+    this.digestAborts.clear();
+    for (let i = 0; i < aborts.length; i++) aborts[i]();
+  }
 
   records(includeExpired: boolean = false): AttachmentRecord[] {
     return this.items.flatMap(item => item.record ? [item.record] :
@@ -98,9 +118,52 @@ export class AttachmentDraft {
       const data = await prepare();
       if (!this.items.some(item => item.key === tile.key)) return;
       if (data.thumb) this.update(tile.key, { thumb: data.thumb });
-      const record = await this.host.add(tile.name, data);
-      if (!this.items.some(item => item.key === tile.key)) this.host.remove(record.id);
-      else this.update(tile.key, { record });
+      let digestPromise: Promise<string | undefined> | undefined;
+      let stopDigest: (() => void) | undefined;
+      if (this.digestEnabled) {
+        let cancelled = false;
+        let resolveAbort: (() => void) | undefined;
+        const aborted = new Promise<undefined>((resolve): void => {
+          resolveAbort = (): void => {
+            cancelled = true;
+            resolve(undefined);
+          };
+        });
+        stopDigest = (): void => {
+          this.digestAborts.delete(tile.key);
+          resolveAbort?.();
+        };
+        this.digestAborts.set(tile.key, stopDigest);
+        const rawDigest = computeAttachmentContentDigest(data.bytes).catch((): undefined => undefined);
+        digestPromise = Promise.race([
+          rawDigest.then((value: string | undefined): string | undefined => cancelled ? undefined : value),
+          aborted,
+        ]);
+      }
+      try {
+        const record = await this.host.add(tile.name, data);
+        if (!this.items.some(item => item.key === tile.key)) {
+          stopDigest?.();
+          this.host.remove(record.id);
+          return;
+        }
+        const digest = digestPromise !== undefined && this.digestEnabled ? await digestPromise : undefined;
+        stopDigest?.();
+        if (!this.items.some(item => item.key === tile.key)) {
+          this.host.remove(record.id);
+          return;
+        }
+        if (digest !== undefined && this.digestEnabled) {
+          const mediaType = (record.mimeType && record.mimeType.length > 0)
+            ? record.mimeType
+            : (data.mimeType && data.mimeType.length > 0 ? data.mimeType : record.type);
+          const fingerprint = addedAttachmentFingerprint(record.name, mediaType, digest);
+          if (fingerprint.length > 0) rememberAttachmentFingerprint(record, fingerprint);
+        }
+        this.update(tile.key, { record });
+      } finally {
+        stopDigest?.();
+      }
     }).catch((error: Error): void => {
       if (tile.localUri !== undefined) this.host.releaseLocalUri?.(tile.localUri);
       this.update(tile.key, { error: error.message || 'upload_failed', localUri: undefined });
@@ -112,6 +175,7 @@ export class AttachmentDraft {
   remove(key: string): void {
     const item = this.items.find(tile => tile.key === key);
     if (!item) return;
+    this.digestAborts.get(key)?.();
     this.items = this.items.filter(tile => tile.key !== key);
     this.changed();
     if (item.record) this.host.remove(item.record.id);

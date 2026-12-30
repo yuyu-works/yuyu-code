@@ -4,6 +4,7 @@
 // no session id, so read those fallback rows directly.
 
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
+import { DOLLARS } from '@shared/usage'
 import type { SourceMap } from './db'
 import { QUARTER_MS } from './model'
 
@@ -16,14 +17,21 @@ const LOG_COVER_SLACK_MS = 10_000
 const MIXED_CODEX = `
   WITH buckets AS (
     SELECT quarter, source, agent_id, model, project, reported, currency, rows, input, output,
-      reasoning, cache_read, cache_write, cache_write_1h, turns, cost, saved, model_turns
+      reasoning, cache_read, cache_write, cache_write_1h, turns, cost, saved, model_turns, unknown_requests
     FROM main.buckets
     WHERE source <> 'kettu' OR agent_id NOT IN (SELECT value FROM json_each(?))
     UNION ALL
     SELECT k.at / ${QUARTER_MS}, k.source, k.agent_id, k.model, COALESCE(k.project, ''),
-      CASE WHEN k.cost IS NULL THEN 0 WHEN k.saved IS NULL THEN 1 ELSE 2 END,
-      k.currency, 1, k.input, k.output, COALESCE(k.reasoning, 0), k.cache_read, k.cache_write,
-      k.cache_write_1h, k.turn, COALESCE(k.cost, 0), COALESCE(k.saved, 0), k.model_turn
+      -- Match UsageDb.bucket: an unknown row contributes only to unknown_requests.
+      CASE WHEN k.usage_unknown OR k.cost IS NULL THEN 0 WHEN k.saved IS NULL THEN 1 ELSE 2 END,
+      CASE WHEN k.usage_unknown THEN '${DOLLARS}' ELSE k.currency END,
+      1 - k.usage_unknown,
+      iif(k.usage_unknown, 0, k.input), iif(k.usage_unknown, 0, k.output),
+      iif(k.usage_unknown, 0, COALESCE(k.reasoning, 0)), iif(k.usage_unknown, 0, k.cache_read),
+      iif(k.usage_unknown, 0, k.cache_write), iif(k.usage_unknown, 0, k.cache_write_1h),
+      iif(k.usage_unknown, 0, k.turn), iif(k.usage_unknown, 0, COALESCE(k.cost, 0)),
+      iif(k.usage_unknown, 0, COALESCE(k.saved, 0)), iif(k.usage_unknown, 0, k.model_turn),
+      k.usage_unknown
     FROM usage k
     WHERE k.source = 'kettu' AND k.agent_id IN (SELECT value FROM json_each(?))
       AND NOT EXISTS (

@@ -1,6 +1,6 @@
 // What a round of a step is, read from its record.
 
-import { stepModeOf, type StepPick } from '@shared/workflow'
+import { stepModeOf, type StepPick, type StuckReason } from '@shared/workflow'
 import { HostError, SESSION_CLOSING } from '../errors'
 import { stepOf } from './graph'
 import type { RoundRecord, TaskRecord } from './model'
@@ -16,6 +16,126 @@ export function samePick(a: StepPick | null, b: StepPick): boolean {
     (a.project ?? null) === (b.project ?? null) &&
     (a.permissionMode ?? null) === (b.permissionMode ?? null)
   )
+}
+
+/**
+ * Why a round is left for Retry when the host starts with its tasks paused, or null when starting
+ * does nothing with it: it waits for the user or a limit, or another computer works on it.
+ */
+export function heldAtStart(round: RoundRecord): StuckReason | null {
+  if (round.state === 'queued' || round.state === 'starting') return 'start_failed'
+  if (round.limited || round.question || round.awaitingUser || round.hostId) return null
+  // Both go on in the session the round has.
+  if (round.state === 'picking') return 'no_pick'
+  return round.state === 'working' ? 'no_report' : null
+}
+
+/** A host-wide startup hold is temporary. A real failure, retry or cancellation replaces it. */
+export class StartupHolds {
+  private readonly held = new Map<
+    RoundRecord,
+    Pick<RoundRecord, 'state' | 'endedAt' | 'sessionId' | 'stuck'>
+  >()
+  private timer: ReturnType<typeof setTimeout> | null = null
+  recover: (() => void) | null = null
+
+  pause(round: RoundRecord, stick: () => void): void {
+    const { state, endedAt, sessionId } = round
+    stick()
+    this.held.set(round, { state, endedAt, sessionId, stuck: round.stuck })
+  }
+
+  private original(round: RoundRecord): Pick<RoundRecord, 'state' | 'endedAt' | 'stuck'> | null {
+    const held = this.held.get(round)
+    if (!held || round.state !== 'stuck' || round.stuck !== held.stuck) return null
+    if (round.sessionId !== held.sessionId) return null
+    return { state: held.state, endedAt: held.endedAt, stuck: null }
+  }
+
+  has(task: TaskRecord): boolean {
+    return task.rounds.some((round) => this.original(round) !== null)
+  }
+
+  // A crash before the healthy interval ends must not leave an unrelated step stuck on disk.
+  forStorage(task: TaskRecord): TaskRecord {
+    if (!this.held.size) return task
+    const rounds = task.rounds.map((round) => {
+      const original = this.original(round)
+      return original ? { ...round, ...original } : round
+    })
+    return { ...task, rounds }
+  }
+
+  restore(round: RoundRecord): boolean {
+    const original = this.original(round)
+    this.held.delete(round)
+    if (!original) return false
+    Object.assign(round, original)
+    if (round.state === 'starting') round.state = 'queued'
+    return true
+  }
+
+  ready(): void {
+    const recover = this.recover
+    this.recover = null
+    if (!recover || !this.held.size) return
+    // Match the supervisor's healthy interval, measured from host readiness.
+    this.timer = setTimeout(recover, 60_000)
+    this.timer.unref?.()
+  }
+
+  close(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.recover = null
+    this.held.clear()
+  }
+}
+
+/** A round here that was queued and given up before it started, so it did nothing. */
+function neverStarted(round: RoundRecord): boolean {
+  return round.state === 'stopped' && round.startedAt === null && !round.sessionId && !round.hostId
+}
+
+/** Whether the round before this one of its step was refused for the very same choice. */
+export function refusedBefore(task: TaskRecord, round: RoundRecord): boolean {
+  const before = task.rounds.findLast((r) => r.stepId === round.stepId && r !== round)
+  return before !== undefined && neverStarted(before) && round.by !== null
+    ? samePick(before.by, round.by)
+    : false
+}
+
+/**
+ * Drops the rounds a step repeated without ever starting, which older versions could add without
+ * end, and keeps the last of each such run. True when the record changed.
+ */
+export function dropRepeatedRounds(task: TaskRecord): boolean {
+  const last = new Map<string, RoundRecord>()
+  const dropped = new Set<RoundRecord>()
+  for (const round of task.rounds) {
+    const before = last.get(round.stepId)
+    if (
+      before &&
+      neverStarted(before) &&
+      neverStarted(round) &&
+      round.by &&
+      samePick(before.by, round.by)
+    ) {
+      // Who picked it is told by the first of the run, since that one names a round that is kept.
+      round.pickedBy = before.pickedBy
+      dropped.add(before)
+    }
+    last.set(round.stepId, round)
+  }
+  if (dropped.size === 0) return false
+  task.rounds = task.rounds.filter((round) => !dropped.has(round))
+  const count = new Map<string, number>()
+  for (const round of task.rounds) {
+    const n = (count.get(round.stepId) ?? 0) + 1
+    count.set(round.stepId, n)
+    round.n = n
+  }
+  return true
 }
 
 /** 判断工作流步骤是否开启了多轮自由对话模式（`mode: 'collab'` 或 v1 `interactive: true`）。 */

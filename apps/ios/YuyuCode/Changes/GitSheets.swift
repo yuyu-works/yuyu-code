@@ -29,15 +29,31 @@ struct CommitSheet: View {
   let andPush: Bool
   @State private var subject = ""
   @State private var details = ""
-  private struct PushFailure {
-    let publish: Bool
-    let message: String
+  private enum PostCommitAlert {
+    case pushFailed(publish: Bool, message: String)
+    case refreshFailed(title: String, message: String)
+
+    var title: String {
+      switch self {
+      case .pushFailed(let publish, _):
+        publish
+          ? String(localized: "Committed, but couldn't publish")
+          : String(localized: "Committed, but couldn't push")
+      case .refreshFailed(let title, _): title
+      }
+    }
+
+    var message: String {
+      switch self {
+      case .pushFailed(_, let message), .refreshFailed(_, let message): message
+      }
+    }
   }
 
   /// The message as last drafted, so the note goes once it is changed.
   @State private var drafted: (subject: String, details: String)?
   @State private var drafting = false
-  @State private var pushFailure: PushFailure?
+  @State private var postCommitAlert: PostCommitAlert?
   @FocusState private var focused: Bool
   @Environment(\.putAway) private var putAway
 
@@ -124,13 +140,23 @@ struct CommitSheet: View {
     .onChange(of: subject) { keep() }
     .onChange(of: details) { keep() }
     .alert(
-      pushFailure?.publish == true
-        ? String(localized: "Committed, but couldn't publish") : String(localized: "Committed, but couldn't push"),
-      isPresented: Binding(get: { pushFailure != nil }, set: { if !$0 { pushFailure = nil } })
-    ) {
-      Button("OK", role: .cancel) { putAway() }
-    } message: {
-      Text(pushFailure?.message ?? "")
+      postCommitAlert?.title ?? "",
+      isPresented: Binding(get: { postCommitAlert != nil }, set: { if !$0 { postCommitAlert = nil } }),
+      presenting: postCommitAlert
+    ) { alert in
+      switch alert {
+      case .pushFailed:
+        Button("OK", role: .cancel) { putAway() }
+      case .refreshFailed:
+        Button("Try again") {
+          let model = model
+          putAway()
+          Task { await model.retryRefresh() }
+        }
+        Button("Done", role: .cancel) { putAway() }
+      }
+    } message: { alert in
+      Text(alert.message)
     }
   }
 
@@ -216,6 +242,9 @@ struct CommitSheet: View {
     Task {
       guard await model.commit(message: message, paths: paths) else { return }
       model.host.gitDrafts[key] = nil
+      subject = ""
+      details = ""
+      drafted = nil
       if push {
         let pushed = publish ? await model.publish() : await model.pushNow()
         guard pushed else {
@@ -226,9 +255,21 @@ struct CommitSheet: View {
             : String(localized: "The commit is saved on this computer. Try pushing again from Changes.")
           let reason = model.actionError
           model.actionError = nil
-          pushFailure = PushFailure(publish: publish, message: reason ?? fallback)
+          postCommitAlert = .pushFailed(publish: publish, message: reason ?? fallback)
           return
         }
+      }
+      if let failure = model.refreshFailure {
+        let title =
+          if push {
+            publish
+              ? String(localized: "Committed and published, but couldn't refresh")
+              : String(localized: "Committed and pushed, but couldn't refresh")
+          } else {
+            String(localized: "Committed, but couldn't refresh")
+          }
+        postCommitAlert = .refreshFailed(title: title, message: failure.message)
+        return
       }
       putAway()
     }

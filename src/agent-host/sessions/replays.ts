@@ -226,7 +226,7 @@ export class Replays {
         loading = run(signal)
         const setup = await raceAbort(loading, signal)
         // A detached OMP fallback did not complete a live replay, so its thread is not checked.
-        this.finish(live, !setup.modelFallback?.detached, kept)
+        this.finish(live, !setup.modelFallback?.detached, kept, before)
         return setup
       } catch (error) {
         this.abandon(live, before)
@@ -343,7 +343,7 @@ export class Replays {
    * mention are marked missing. After one that is not `whole`, every child goes back to the index,
    * to come back with the next attempt.
    */
-  finish(live: Live, whole: boolean, kept: readonly StoredOrigin[]): void {
+  finish(live: Live, whole: boolean, kept: readonly StoredOrigin[], before?: BeforeReplay): void {
     const { host } = this
     this.own.delete(live)
     live.replaying = false
@@ -368,7 +368,7 @@ export class Replays {
         `Replay of ${live.record.agentId} session ${live.id} (${live.record.acpSessionId}) returned 0 entries; skipping empty thread cache`,
       )
     }
-    this.settle(live, whole)
+    this.settle(live, whole, before)
   }
 
   /**
@@ -509,7 +509,7 @@ export class Replays {
   }
 
   /** Sends and stores once what a replay left for its end, and settles its subagents. */
-  private settle(live: Live, whole: boolean): void {
+  private settle(live: Live, whole: boolean, before?: BeforeReplay): void {
     const { host } = this
     if (this.owed.delete(live)) host.persist(live)
     const isAgy = host.harnessIsAgy(live)
@@ -517,6 +517,15 @@ export class Replays {
     for (const record of children) {
       const child = host.live.get(record.id)
       if (!child) continue
+      // A parent can finish even when reading a child failed. Check before restoring local
+      // entries, which could otherwise make an empty replay look like a replacement history.
+      if (before && whole && !isAgy && child.mentioned && child.thread.order.length === 0) {
+        const known = before.subagents.get(child.id)
+        if (known && (!known.live || known.live.entries.length > 0)) {
+          this.abandonSubagent(child.id, before)
+          continue
+        }
+      }
       this.own.delete(child)
       child.replaying = false
       this.restoreKept(child)

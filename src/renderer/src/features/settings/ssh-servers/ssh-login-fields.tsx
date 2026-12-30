@@ -13,6 +13,7 @@ import {
   ViewOffSlashIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { formatSshDialogError, sanitizeSshRawError } from '@shared/ssh-vault'
 import type {
   ManagedSshServer,
   SshAgentKeyInfo,
@@ -108,12 +109,26 @@ export function SavedLoginMenu({
 }: {
   options: SavedLoginOption[]
   onPick: (id: string) => void
-  onDelete: (id: string) => void
+  onDelete: (id: string) => void | Promise<void>
   disabled?: boolean
   label?: string
 }) {
   const { t } = useTranslation('settings')
+  const [deleting, setDeleting] = useState(false)
+  const [failure, setFailure] = useState<{ id: string; reason: string } | null>(null)
   if (options.length === 0) return null
+  const remove = async (id: string) => {
+    if (deleting) return
+    setDeleting(true)
+    setFailure(null)
+    try {
+      await onDelete(id)
+    } catch (error) {
+      setFailure({ id, reason: sanitizeSshRawError(formatSshDialogError(error)) })
+    } finally {
+      setDeleting(false)
+    }
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -138,16 +153,22 @@ export function SavedLoginMenu({
                 <small>
                   {formatCredentialOriginSummary(cred, t)} · {loginUsersText(users, t)}
                 </small>
+                {failure?.id === cred.id && (
+                  <small className="ss-field__error" role="alert">
+                    {t('sshServers.login.deleteFailed', { reason: failure.reason })}
+                  </small>
+                )}
               </span>
               {users.length === 0 && (
                 <button
                   type="button"
                   className="ss-mi-x"
+                  disabled={deleting}
                   aria-label={t('sshServers.login.deleteSaved', { name: cred.name })}
                   onClick={(event) => {
                     event.stopPropagation()
                     event.preventDefault()
-                    onDelete(cred.id)
+                    void remove(cred.id)
                   }}
                 >
                   <Icon icon={Cancel01Icon} size={12} />

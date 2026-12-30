@@ -31,9 +31,10 @@ import {
   isSafeAgyAppDataDir,
   isSafeAgySessionId,
 } from '../../acp/agy-store'
-import { normalizeLocalPath } from '../../paths'
+import { normalizeLocalPath, pathKey } from '../../paths'
 import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged, type OpenedLog } from '../lines'
+import { canonicalLocationKey } from '../locations'
 import {
   normalizeModel,
   type FileCursor,
@@ -126,8 +127,77 @@ function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): Gemin
   }
 }
 
-function dedupeKey(dir: string, platform: Platform): string {
-  return platform === 'win32' ? dir.toLowerCase() : dir
+function canResolveOnCurrentOs(platform: Platform): boolean {
+  return (platform === 'win32') === (process.platform === 'win32')
+}
+
+/**
+ * Normalizes a canonical path into a deduplication key: strips Windows extended-length prefixes,
+ * normalizes separators, trims trailing slashes, and folds case on `win32` and `darwin`.
+ */
+function canonicalPathKey(target: string, platform: Platform): string {
+  const key = pathKey(target, platform)
+  return platform === 'win32' || platform === 'darwin' ? key.toLowerCase() : key
+}
+
+/**
+ * Resolves symlinks on the deepest existing ancestor of `rawPath` synchronously, then rejoins any
+ * missing trailing segments so aliased folders deduplicate even before creation.
+ */
+function resolveCanonicalSync(rawPath: string, platform: Platform): string {
+  const p = pathModule(platform)
+  const resolved = p.resolve(rawPath)
+  if (!canResolveOnCurrentOs(platform)) return resolved
+  const realpathFn = realpathSync.native ?? realpathSync
+  const tail: string[] = []
+  let current = resolved
+  for (;;) {
+    try {
+      const real = realpathFn(current)
+      return tail.length === 0 ? real : p.join(real, ...tail.reverse())
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolved
+      const parent = p.dirname(current)
+      if (parent === current) return resolved
+      tail.push(p.basename(current))
+      current = parent
+    }
+  }
+}
+
+/** Async counterpart of `resolveCanonicalSync` for usage scanning. */
+async function resolveCanonical(rawPath: string, platform: Platform): Promise<string> {
+  const p = pathModule(platform)
+  const resolved = p.resolve(rawPath)
+  if (!canResolveOnCurrentOs(platform)) return resolved
+  const tail: string[] = []
+  let current = resolved
+  for (;;) {
+    try {
+      const real = await realpath(current)
+      return tail.length === 0 ? real : p.join(real, ...tail.reverse())
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return resolved
+      const parent = p.dirname(current)
+      if (parent === current) return resolved
+      tail.push(p.basename(current))
+      current = parent
+    }
+  }
+}
+
+function dedupePathsSync(paths: readonly string[], platform: Platform): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const target of paths) {
+    const key = canonicalPathKey(resolveCanonicalSync(target, platform), platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(target)
+  }
+  return out
 }
 
 /** Auto-discovers third-party isolated Antigravity ACP roots (e.g. T3 Code). */
@@ -228,17 +298,10 @@ function expandExtraRootsSync(
 }
 
 function dedupeProductRootsSync(roots: readonly ProductRoot[], platform: Platform): ProductRoot[] {
-  const p = pathModule(platform)
   const seen = new Set<string>()
   const out: ProductRoot[] = []
   for (const item of roots) {
-    let canonical: string
-    try {
-      canonical = realpathSync(item.root)
-    } catch {
-      canonical = p.resolve(item.root)
-    }
-    const key = dedupeKey(canonical, platform)
+    const key = canonicalPathKey(resolveCanonicalSync(item.root, platform), platform)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(item)
@@ -250,12 +313,10 @@ async function dedupeProductRoots(
   roots: readonly ProductRoot[],
   platform: Platform,
 ): Promise<ProductRoot[]> {
-  const p = pathModule(platform)
   const seen = new Set<string>()
   const out: ProductRoot[] = []
   for (const item of roots) {
-    const canonical = await realpath(item.root).catch(() => p.resolve(item.root))
-    const key = dedupeKey(canonical, platform)
+    const key = canonicalPathKey(await resolveCanonical(item.root, platform), platform)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(item)
@@ -385,10 +446,15 @@ export async function readWorkspaceMap(
   platform: Platform,
   log: ScanContext['log'],
 ): Promise<Map<string, string>> {
+  const p = pathModule(platform)
   const map = new Map<string, string>()
+  const seenDbFiles = new Set<string>()
   for (const root of roots) {
-    const dbFile = path.join(root, 'conversation_summaries.db')
-    const cacheKey = `${platform}\0${dbFile}`
+    const dbFile = p.join(root, 'conversation_summaries.db')
+    const dbKey = canonicalPathKey(await resolveCanonical(dbFile, platform), platform)
+    if (seenDbFiles.has(dbKey)) continue
+    seenDbFiles.add(dbKey)
+    const cacheKey = `${platform}\0${dbKey}`
     let info: SqliteWalStat | null
     try {
       info = await statSqliteWithWal(dbFile)
@@ -511,13 +577,15 @@ export async function readWorkspaceMap(
   return map
 }
 
-async function safeReaddir(dir: string, log: ScanContext['log']): Promise<Dirent[] | null> {
+type DirListResult = { kind: 'ok'; entries: Dirent[] } | { kind: 'missing' } | { kind: 'error' }
+
+async function safeReaddir(dir: string, log: ScanContext['log']): Promise<DirListResult> {
   try {
-    return await readdir(dir, { withFileTypes: true })
+    return { kind: 'ok', entries: await readdir(dir, { withFileTypes: true }) }
   } catch (error) {
-    if (isMissing(error)) return null
+    if (isMissing(error)) return { kind: 'missing' }
     log('warn', `Could not list ${dir}: ${(error as Error).message}`)
-    return []
+    return { kind: 'error' }
   }
 }
 
@@ -1568,15 +1636,19 @@ export const antigravityReader: LogReader = {
   locations(env, home, platform = process.platform, extraPaths) {
     const p = pathModule(platform)
     const roots = productRootsSync(env, home, platform, extraPaths)
-    const existing = roots
-      .map((entry) => p.join(entry.root, 'conversations'))
-      .filter((dir) => existsSync(dir))
+    const existing = dedupePathsSync(
+      roots.map((entry) => p.join(entry.root, 'conversations')).filter((dir) => existsSync(dir)),
+      platform,
+    )
     if (existing.length > 0) return existing
     const base = geminiBaseDir(env, home, platform)
-    return [
-      p.join(base, DEFAULT_AGY_APP_DATA_DIR, 'conversations'),
-      p.join(base, IDE_AGY_APP_DATA_DIR, 'conversations'),
-    ]
+    return dedupePathsSync(
+      [
+        p.join(base, DEFAULT_AGY_APP_DATA_DIR, 'conversations'),
+        p.join(base, IDE_AGY_APP_DATA_DIR, 'conversations'),
+      ],
+      platform,
+    )
   },
 
   async readableDirectories({ env, home, platform, extraPaths }) {
@@ -1603,6 +1675,7 @@ export const antigravityReader: LogReader = {
   },
 
   async scan(context) {
+    const p = pathModule(context.platform)
     const roots = await productRoots(
       context.env,
       context.home,
@@ -1611,37 +1684,85 @@ export const antigravityReader: LogReader = {
     )
     let foundAnyRoot = false
     const pendingDbs: PendingDb[] = []
+    const unreadableConvDirs = new Map<string, Set<AgentId>>()
     const dbSessionsWithUsage = new Set<string>()
+    const seenConvDirs = new Map<string, Set<AgentId>>()
+    const seenDbFiles = new Map<string, string>()
+    const dbFilesWithUsage = new Set<string>()
+    const dbRefs: { file: string; agentIds: Set<AgentId>; sessionId: string }[] = []
+    const sessionKeyOf = (agentId: AgentId, sessionId: string): string => `${agentId}:${sessionId}`
+    const storedCursorFor = (file: string, agentId: AgentId): FileCursor | null => {
+      const saved = (context.stored ?? context.cursor)(file)
+      return saved && saved.agentId === agentId ? saved : null
+    }
 
-    // 1. 收集各产品目录下已就绪的 conversations/*.db 文件。
+    // 1. Collect ready conversations/*.db files across deduplicated directories and files.
     for (const { agentId, root } of roots) {
-      const convDir = path.join(root, 'conversations')
-      const entries = await safeReaddir(convDir, context.log)
-      if (entries !== null) foundAnyRoot = true
-      if (!entries) continue
+      const convDir = p.join(root, 'conversations')
+      const canonicalConvDir = await resolveCanonical(convDir, context.platform)
+      const convKey = canonicalPathKey(canonicalConvDir, context.platform)
+      // Keep the live set on each DB reference: another account can share this directory.
+      const owners = seenConvDirs.get(convKey)
+      if (owners) {
+        owners.add(agentId)
+        continue
+      }
+      const agentIds = new Set([agentId])
+      seenConvDirs.set(convKey, agentIds)
+      const listed = await safeReaddir(convDir, context.log)
+      if (listed.kind !== 'missing') foundAnyRoot = true
+      if (listed.kind === 'error') {
+        const key = await canonicalLocationKey(convDir, context.home, context.platform)
+        unreadableConvDirs.set(key, agentIds)
+        continue
+      }
+      if (listed.kind !== 'ok') continue
 
-      for (const entry of entries) {
+      for (const entry of listed.entries) {
         if (entry.isDirectory()) continue
         const match = SESSION_DB_RE.exec(entry.name)
         if (!match?.[1]) continue
         const sessionId = match[1].toLowerCase()
-        const file = path.join(convDir, entry.name)
-        if (!isSqliteReadyForRead(file)) continue
+        const file = p.join(convDir, entry.name)
+        const canonicalFile =
+          entry.isFile() && !entry.isSymbolicLink()
+            ? p.join(canonicalConvDir, entry.name)
+            : await resolveCanonical(file, context.platform)
+        const fileKey = canonicalPathKey(canonicalFile, context.platform)
+        // A file link can also join otherwise independent directories. Only its first path
+        // owns the read and cursor, even when the link uses a different session name.
+        const firstFile = seenDbFiles.get(fileKey)
+        dbRefs.push({ file: firstFile ?? file, agentIds, sessionId })
+        if (firstFile !== undefined) continue
+        seenDbFiles.set(fileKey, file)
+        if (!isSqliteReadyForRead(file)) {
+          if (cursorHasSteps(storedCursorFor(file, agentId)?.state)) {
+            dbFilesWithUsage.add(file)
+          }
+          continue
+        }
 
         const info = await statSqliteWithWal(file)
-        if (!info) continue
+        if (!info) {
+          if (cursorHasSteps(storedCursorFor(file, agentId)?.state)) {
+            dbFilesWithUsage.add(file)
+          }
+          continue
+        }
         const cursor = context.cursor(file)
         // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
           const prevState = parseConversationCursorState(effectiveCursor?.state)
           if (prevState) {
-            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionId)
+            if (prevState.totalSteps > 0) dbFilesWithUsage.add(file)
             continue
           }
         }
         if (failed.waits(file, info)) {
-          if (cursorHasSteps(effectiveCursor?.state)) dbSessionsWithUsage.add(sessionId)
+          if (cursorHasSteps((effectiveCursor ?? storedCursorFor(file, agentId))?.state)) {
+            dbFilesWithUsage.add(file)
+          }
           continue
         }
         pendingDbs.push({
@@ -1686,7 +1807,7 @@ export const antigravityReader: LogReader = {
           if (read !== null) {
             const nextState = parseConversationCursorState(read.state)
             if (read.rows.length > 0 || (nextState !== null && nextState.totalSteps > 0)) {
-              dbSessionsWithUsage.add(item.sessionId)
+              dbFilesWithUsage.add(item.file)
             }
             context.commit(read.rows, {
               id: item.file,
@@ -1706,8 +1827,11 @@ export const antigravityReader: LogReader = {
         }
         // The transcript may number the same steps differently, so it never stands in for a database
         // that was counted before and only cannot be read right now.
-        if (read === null && cursorHasSteps(item.cursor?.state)) {
-          dbSessionsWithUsage.add(item.sessionId)
+        if (
+          read === null &&
+          cursorHasSteps((item.cursor ?? storedCursorFor(item.file, item.agentId))?.state)
+        ) {
+          dbFilesWithUsage.add(item.file)
         }
         context.done(item.stat.bytes)
         // Yield between databases so interactive queries can run.
@@ -1715,28 +1839,77 @@ export const antigravityReader: LogReader = {
       }
     }
 
-    // Fall back to the generated transcript when the database has no usage.
-    const pendingTranscripts: PendingTranscript[] = []
+    // Expand coverage only after all aliases and DB results are known. An unrelated account
+    // may have a transcript with the same session ID and no database of its own.
+    for (const { file, agentIds, sessionId } of dbRefs) {
+      if (!dbFilesWithUsage.has(file)) continue
+      for (const id of agentIds) dbSessionsWithUsage.add(sessionKeyOf(id, sessionId))
+    }
+
+    // When a conversations directory could not be listed, recover coverage from saved cursors.
+    if (unreadableConvDirs.size > 0 && context.storedCursors) {
+      const parentKeyCache = new Map<string, string>()
+      for (const cursor of context.storedCursors()) {
+        if (!cursorHasSteps(cursor.state)) continue
+        const match = SESSION_DB_RE.exec(p.basename(cursor.id))
+        if (!match?.[1]) continue
+        const parentDir = p.dirname(cursor.id)
+        let dirKey = parentKeyCache.get(parentDir)
+        if (dirKey === undefined) {
+          dirKey = await canonicalLocationKey(parentDir, context.home, context.platform)
+          parentKeyCache.set(parentDir, dirKey)
+        }
+        const owners = unreadableConvDirs.get(dirKey)
+        if (!owners?.has(cursor.agentId)) continue
+        const sessionId = match[1].toLowerCase()
+        for (const id of owners) dbSessionsWithUsage.add(sessionKeyOf(id, sessionId))
+      }
+    }
+
+    // 2. Fall back to brain/<id>/.system_generated/logs/transcript.jsonl when no .db usage exists.
+    const multipleAccounts = roots.some(({ agentId }) => agentId !== roots[0]?.agentId)
+    const brainDirs = new Map<string, { agentId: AgentId; brainDir: string; entries: Dirent[] }>()
+    const coveredTranscripts = new Set<string>()
+    const transcriptPath = (dir: string, name: string) =>
+      p.join(dir, name, '.system_generated', 'logs', 'transcript.jsonl')
+
+    // List each directory once, but check DB coverage for every account sharing it before
+    // considering any fallback. A different account can also link just the transcript file.
     for (const { agentId, root } of roots) {
       if (context.signal.aborted) break
-      const brainDir = path.join(root, 'brain')
-      const entries = await safeReaddir(brainDir, context.log)
-      if (entries !== null) foundAnyRoot = true
-      if (!entries) continue
+      const brainDir = p.join(root, 'brain')
+      const canonicalBrainDir = await resolveCanonical(brainDir, context.platform)
+      const brainKey = canonicalPathKey(canonicalBrainDir, context.platform)
+      let brain = brainDirs.get(brainKey)
+      if (!brain) {
+        const listed = await safeReaddir(brainDir, context.log)
+        if (listed.kind !== 'missing') foundAnyRoot = true
+        const entries = listed.kind === 'ok' ? listed.entries : []
+        brain = { agentId, brainDir, entries }
+        brainDirs.set(brainKey, brain)
+      }
+      if (!multipleAccounts || dbSessionsWithUsage.size === 0) continue
+      for (const entry of brain.entries) {
+        if (context.signal.aborted) break
+        if (!dbSessionsWithUsage.has(sessionKeyOf(agentId, entry.name.toLowerCase()))) continue
+        const file = transcriptPath(brainDir, entry.name)
+        coveredTranscripts.add(
+          canonicalPathKey(await resolveCanonical(file, context.platform), context.platform),
+        )
+      }
+    }
 
+    const seenTranscriptFiles = new Set<string>()
+    const pendingTranscripts: PendingTranscript[] = []
+    for (const { agentId, brainDir, entries } of brainDirs.values()) {
+      if (context.signal.aborted) break
       for (const entry of entries) {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
         if (!SESSION_UUID_RE.test(entry.name)) continue
         const sessionId = entry.name.toLowerCase()
-        if (dbSessionsWithUsage.has(sessionId)) continue
+        if (dbSessionsWithUsage.has(sessionKeyOf(agentId, sessionId))) continue
 
-        const file = path.join(
-          brainDir,
-          entry.name,
-          '.system_generated',
-          'logs',
-          'transcript.jsonl',
-        )
+        const file = transcriptPath(brainDir, entry.name)
         let info
         try {
           info = await stat(file, { bigint: true })
@@ -1746,6 +1919,12 @@ export const antigravityReader: LogReader = {
         if (!info.isFile()) continue
         const size = Number(info.size)
         if (size <= 0) continue
+        const fileKey = canonicalPathKey(
+          await resolveCanonical(file, context.platform),
+          context.platform,
+        )
+        if (coveredTranscripts.has(fileKey) || seenTranscriptFiles.has(fileKey)) continue
+        seenTranscriptFiles.add(fileKey)
         const cursor = context.cursor(file)
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         const prevState = parseTranscriptCursorState(effectiveCursor?.state)

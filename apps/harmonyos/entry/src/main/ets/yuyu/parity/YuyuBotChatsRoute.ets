@@ -1,4 +1,4 @@
-import type { SessionSummary } from '@yuyu/kit';
+import type { ArchivedBotFilter, BotHomeHostSnapshot, BotSessionRef, SessionSummary } from '@yuyu/kit';
 import { ArchiveWithChildrenSheet, userSubSessionsOf } from '../../components/HomeTreeRows';
 import type { ArchiveChildrenAsk } from '../../components/HomeTreeRows';
 import { stringsFor } from '../../theme/Strings';
@@ -10,7 +10,7 @@ import { ChatSelection, YuyuChatRename } from './YuyuChatActions';
 import type { ChatRename } from './YuyuChatActions';
 import type { ChatAction } from './YuyuBotChatsModel';
 import type { SwarmSidebarMember } from '../../state/SwarmProtocol';
-import { activeProjectOwnerByPath, allBotChats, projectGroupPath } from '@yuyu/kit';
+import { activeProjectOwnerByPath, allBotChats, matchesArchivedBot, projectGroupPath } from '@yuyu/kit';
 import type { AppStore } from '../../state/AppStore';
 import { emptySecuritySnapshot, SECURITY_LOCK_STATE_KEY, securityLock, SecurityLockSnapshot } from '../../state/SecurityLockStore';
 import type { ThemePalette } from '../../theme/Palette';
@@ -41,7 +41,7 @@ export struct YuyuBotChatsRoute {
   onOpenSession: (id: string, session: string) => void = () => {};
   onOpenChat: (id: string, bot: string, chat: string) => void = () => {};
   onNewChat: (id: string, bot: string) => void = () => {};
-  onOpenArchived: (id: string, path: string) => void = () => {};
+  onOpenArchived: (id: string, path: string, bot?: ArchivedBotFilter) => void = () => {};
   onWorkMenu: (id: string, bot: string, path: string) => void = () => {};
 
   @StorageProp(SECURITY_LOCK_STATE_KEY) @Watch('dismiss') security: SecurityLockSnapshot = emptySecuritySnapshot();
@@ -89,14 +89,28 @@ export struct YuyuBotChatsRoute {
     const projects = home.projectsByHost[worker] ?? [];
     const project = projects.find(p => p.path === this.workPath);
     const owners = this.workPath ? activeProjectOwnerByPath(projects) : undefined;
+    let workArchivedCount = 0;
+    if (this.workPath) {
+      const dustHidden = new Set<string>(this.store.dustHiddenSessionIds ?? []);
+      let snapshots: BotHomeHostSnapshot[] | undefined = undefined;
+      const botFilter: ArchivedBotFilter = { hostId: this.hostId, botId: this.botId };
+      const resolveOwner = (sessionHostId: string, botRef: BotSessionRef | undefined): string => {
+        if (botRef?.homeHostId && !snapshots) snapshots = this.store.botHomeHostSnapshots();
+        return this.store.resolveBotHomeHost(sessionHostId, botRef, snapshots);
+      };
+      workArchivedCount = this.store.archivedSessions.filter((s: SessionSummary): boolean =>
+        !dustHidden.has(s.id) &&
+        s.hostId === worker &&
+        projectGroupPath(owners, s.projectPath, s.scratch) === this.workPath &&
+        matchesArchivedBot(s, botFilter, resolveOwner)).length;
+    }
     this.input = {
       home, hostId: this.hostId, botId: this.botId, missing: source.missing,
       hostName: this.workPath ? work.hostName : source.hostName,
       phase: source.phase, archivedPhase: source.phase,
       workHostId: worker, workPath: this.workPath || undefined, workProject: project?.name,
       workMissing: work.missing, sentPhase: this.workPath ? work.phase : source.phase,
-      workArchivedCount: this.workPath ? this.store.archivedSessions.filter(s =>
-        s.hostId === worker && projectGroupPath(owners, s.projectPath, s.scratch) === this.workPath).length : 0,
+      workArchivedCount,
     };
   }
 
@@ -196,7 +210,8 @@ export struct YuyuBotChatsRoute {
         onSessionAction: (rows: ListRow[], action: ListAction) => this.actOnWork(rows, action),
         onNewChat: this.onNewChat, onWorkMenu: this.onWorkMenu,
         onOpenSwarm: (id: string, member: SwarmSidebarMember) => openListMember(this.store, id, member, this.onOpenSession),
-        onOpenWorkArchive: (worker: string, _bot: string, path: string) => this.onOpenArchived(worker, path),
+        onOpenWorkArchive: (worker: string, bot: string, path: string) =>
+          this.onOpenArchived(worker, path, { hostId: this.hostId, botId: bot }),
         onRetry: (id: string, tab: HomeTab) => this.retry(id, tab),
       });
       if (this.menuRow) {

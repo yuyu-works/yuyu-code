@@ -198,6 +198,7 @@ export class SessionWorktrees {
     if (typeof manager.copyLocalFiles === 'function') {
       await manager.copyLocalFiles(record.projectPath, fresh)
     }
+    await manager.restoreLocalFiles?.(record.projectPath, previous, fresh)
     if (live.closing || this.host.live.get(live.id) !== live) {
       if (!this.host.has(live.id)) {
         void this.discardWorktree(record.projectPath, fresh)
@@ -589,6 +590,13 @@ export class SessionWorktrees {
     return this.host.deps.worktrees?.settings(projectPath).botsOnCurrentBranch === true
   }
 
+  /** Whether `projectPath` has a Git repository that a worktree could be created from. */
+  async hasRepository(projectPath: string): Promise<boolean> {
+    const manager = this.host.deps.worktrees
+    if (!manager || typeof manager.hasRepository !== 'function') return true
+    return manager.hasRepository(projectPath)
+  }
+
   /** Creates a worktree and starts writing its branch name while the caller gets it ready. */
   async createWorktree(
     projectPath: string,
@@ -899,17 +907,22 @@ export class SessionWorktrees {
       throw notFound(t('session.noWorktree'))
     }
     const state = await manager.inspect(record.projectPath, worktree, deliveredInto)
-    const others = this.worktreeUsers(worktree.path)
+    const others = this.otherUsers(record, this.worktreeUsers(worktree.path))
+    return { ...state, others }
+  }
+
+  /** Apply the same sharing rules before reusing a check and before removing a worktree. */
+  otherUsers(record: SessionRecord, users: readonly SessionRecord[]): string[] {
+    return users
       .filter(
         (user) =>
-          user.id !== sessionId &&
+          user.id !== record.id &&
           user.origin !== 'subagent' &&
           !this.host.live.get(user.id)?.prepared &&
           !this.host.isArchived(user),
       )
       .filter((user) => this.topOf(user).id !== this.topOf(record).id)
       .map((user) => user.id)
-    return { ...state, others }
   }
 
   /** The sessions outside the task that work in the folder. */

@@ -211,7 +211,7 @@ export struct TaskDocumentScreen {
       const text = await this.store.readArtifactDocumentMarkdown(host, id, version);
       if (!this.sameDocument(page)) return;
       this.markdown = text ?? '';
-      this.blocks = parseMarkdown(this.markdown, { trackSource: true });
+      this.blocks = parseMarkdown(this.markdown, { trackSource: true, allowReplyCards: false });
       if (version > 1) {
         const prev = await this.store.readArtifactDocumentMarkdown(host, id, version - 1);
         if (!this.sameDocument(page)) return;
@@ -372,7 +372,8 @@ export struct TaskDocumentScreen {
   private async postComment(): Promise<void> {
     const anchor = this.passage;
     const page = this.pageId;
-    const body = this.commentText.trim();
+    const draft = this.commentText;
+    const body = draft.trim();
     if (!anchor || !body || !this.canComment() || this.showComments || this.showDiff) return;
     this.commentError = '';
     this.commentBusy = true;
@@ -380,9 +381,11 @@ export struct TaskDocumentScreen {
       const write = this.writeTarget(page);
       await postDocumentComment(this.store, write, anchor, this.markdown, body);
       if (!this.sameDocument(page)) return;
-      this.passage = null;
-      this.commentText = '';
-      this.showComments = true;
+      if (this.passage === anchor && this.commentText === draft) {
+        this.passage = null;
+        this.commentText = '';
+        this.showComments = true;
+      }
       await this.reloadComments(page, write.hostId, write.head.id);
     } catch (err) {
       if (this.sameDocument(page)) this.commentError = documentFailure(err as Error, this.lang, false);

@@ -8,6 +8,7 @@ import {
   type Ref,
 } from 'react'
 import { Icon } from '@renderer/components/affect/app-shell'
+import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import type { ActiveComponent, ThemedAction } from '@renderer/features/theme-components/active'
 import { leavesOut } from '@renderer/features/theme-components/placed'
 import { Themed } from '@renderer/features/theme-components/themed'
@@ -119,6 +120,7 @@ export function ThemedNav({
                   </div>
                 ),
             )}
+            {!phone && <HostNoticeCard className="mt-2" />}
           </>
         ),
       }}

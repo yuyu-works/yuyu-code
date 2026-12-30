@@ -101,6 +101,7 @@ import Testing
     #expect(!cold.canReceiveNewSessionDraft())
     let composer = try appSource("NewSession/NewSessionView.swift")
     #expect(composer.contains("surfaces: documents"))
+    #expect(composer.contains("restored.restore(saved.draft)"))
     #expect(composer.contains("appliedShares: Array(appliedShares)"))
     #expect(composer.contains("place.id == target.hostId"))
     #expect(composer.contains("drafts?.attachDocument(document.id, title: document.title)"))

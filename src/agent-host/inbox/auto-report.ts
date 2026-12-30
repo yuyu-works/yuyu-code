@@ -1,14 +1,20 @@
-// Pure helpers for unattended automatic turn-failure (`failed`) Overview inbox items.
-// Ordinary turn completions no longer auto-post `report` cards; only unattended automated runs
-// (Routine runs, Workflow task steps, and Bot work sessions) auto-enqueue turn failures.
+// Pure helpers for automatic Inbox failure messages (`failed` on turn failure for unattended work).
 
-import { AGENT_INBOX_LIMITS, type AgentInboxFact, type AgentInboxOption } from '@shared/agent-inbox'
+import {
+  AGENT_INBOX_LIMITS,
+  resolveAgentInboxSender,
+  type AgentInboxFact,
+  type AgentInboxOption,
+  type AgentInboxSender,
+} from '@shared/agent-inbox'
 import type { AgentId } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
 import { extractExitCode } from '../attention'
 import { tYuyu } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { CreateAgentInboxItemInput } from './store'
+
+export type AutoInboxPolicy = 'never' | 'failed-only'
 
 export interface InboxSessionMeta {
   sessionId: string
@@ -21,15 +27,21 @@ export interface InboxSessionMeta {
   routineId?: string
   taskTitle: string
   turnId?: string
+  sender?: AgentInboxSender
 }
 
-export interface UnattendedInboxSessionLike {
+export interface AutoInboxSessionLike {
   origin: SessionRecord['origin']
   startedBy?: string | null
+  remoteStartedBy?: unknown
+  side?: unknown
+  prepared?: boolean
   routine?: { routineId?: string; runId?: string } | null
   task?: { taskId?: string } | null
   bot?: { botId?: string; role?: 'main' | 'work'; requestId?: string } | null
 }
+
+export type UnattendedInboxSessionLike = AutoInboxSessionLike
 
 export interface AutoTurnFailureInput {
   meta: InboxSessionMeta
@@ -45,6 +57,40 @@ function clamp(text: string, max: number): string {
   const trimmed = text.trim()
   if (trimmed.length <= max) return trimmed
   return `${cutText(trimmed, Math.max(1, max - 1)).trimEnd()}…`
+}
+
+/**
+ * Resolves the canonical Inbox sender for a session record, matching `resolveAgentInboxSender`.
+ */
+export function senderOfSessionRecord(
+  session: Pick<SessionRecord, 'id' | 'routine' | 'task' | 'bot'>,
+): AgentInboxSender {
+  return resolveAgentInboxSender({
+    sessionId: session.id,
+    ...(session.routine?.routineId ? { routineId: session.routine.routineId } : {}),
+    ...(session.task?.taskId ? { taskId: session.task.taskId } : {}),
+    ...(session.bot?.botId ? { botId: session.bot.botId } : {}),
+  })
+}
+
+/**
+ * Whether turns on `session` post automatic `failed` Inbox messages (finished turns never post
+ * automatic `report` items for any session kind):
+ * - `'never'` for ordinary user sessions, subagents, sub-sessions started by another session,
+ *   side chats, prepared/hidden sessions, and Bot work sessions;
+ * - `'failed-only'` for routine runs, workflow steps, and a Bot's own chat.
+ */
+export function autoInboxPolicy(session: AutoInboxSessionLike): AutoInboxPolicy {
+  if (session.prepared === true) return 'never'
+  if (session.side != null) return 'never'
+  if (session.origin === 'subagent') return 'never'
+  if (typeof session.startedBy === 'string' && session.startedBy.trim() !== '') return 'never'
+  if (session.remoteStartedBy != null) return 'never'
+  if (session.origin === 'routine' || session.routine?.routineId) return 'failed-only'
+  if (session.origin === 'task' || session.task?.taskId) return 'failed-only'
+  if (session.origin === 'bot_work' || session.bot?.role === 'work') return 'never'
+  if (session.origin === 'bot_main') return 'failed-only'
+  return 'never'
 }
 
 /**
@@ -68,11 +114,12 @@ export function isUnattendedInboxSession(session: UnattendedInboxSessionLike): b
   return false
 }
 
-/** Builds an automatic `failed` Overview inbox item when an unattended turn ends in failure. */
+/** Builds an automatic `failed` Inbox item when an unattended turn ends in failure. */
 export function buildAutoTurnFailure(input: AutoTurnFailureInput): CreateAgentInboxItemInput {
   const title = clamp(input.title || tYuyu('turnFailure.generic'), AGENT_INBOX_LIMITS.maxTitleChars)
   const rawContext = input.description?.trim() || input.error.trim()
   const context = rawContext ? clamp(rawContext, 2_000) : undefined
+  const sender = resolveAgentInboxSender(input.meta)
   const facts: AgentInboxFact[] = []
   if (input.error.trim() !== '') {
     facts.push({
@@ -110,6 +157,7 @@ export function buildAutoTurnFailure(input: AutoTurnFailureInput): CreateAgentIn
 
   return {
     ...input.meta,
+    sender,
     kind: 'failed',
     renderKind: options ? 'decision' : 'question',
     title,

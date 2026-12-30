@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionMentionRef } from './bot-session-mentions'
+import type { HostMentionRef } from './host-mentions'
 import type { ModelMentionRef } from './model-mentions'
 import type { DelegateTarget, DraftQuote } from './prompt-stash'
 import { formatRewoundDraftMetadata, splitRewoundDraftMetadata } from './rewound-draft'
@@ -49,6 +50,16 @@ const SESSION_1: SessionMentionRef = {
   title: 'Auth refactor',
 }
 
+const HOST_1: HostMentionRef = {
+  kind: 'host',
+  id: 'h11223344',
+  hostId: 'host-remote-1',
+  clientHostId: 'host-remote-1',
+  name: 'friendMac',
+  platform: 'darwin',
+  status: 'online',
+}
+
 const DELEGATE_1: DelegateTarget = {
   agentId: 'codex',
   name: 'Codex',
@@ -79,6 +90,7 @@ describe('rewound draft metadata round-trip', () => {
       text: oneText,
       quotes: [QUOTE_1],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: null,
     })
@@ -96,6 +108,7 @@ describe('rewound draft metadata round-trip', () => {
       // Ordered by appearance in text and deduplicated.
       quotes: [QUOTE_1, QUOTE_2],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: null,
     })
@@ -108,6 +121,7 @@ describe('rewound draft metadata round-trip', () => {
       text: trailingSpace,
       quotes: [QUOTE_1],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: null,
     })
@@ -118,16 +132,40 @@ describe('rewound draft metadata round-trip', () => {
       text: trailingNewlines,
       quotes: [QUOTE_1],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: null,
     })
   })
 
   it('round-trips full metadata (quotes, model mentions, session mentions, delegate target) and delegate-only empty text', () => {
+    // Older v1 drafts have no host mentions, even when the delegate is remote.
     const text = `[[quote:${QUOTE_1.id}]] ask [[model:${MODEL_1.id}]] about [[session:${SESSION_1.id}]]`
+    const metadata = {
+      quotes: [QUOTE_1],
+      modelMentions: [MODEL_1],
+      sessionMentions: [SESSION_1],
+      delegateTarget: DELEGATE_1,
+    }
+    const payload = JSON.stringify({ v: 1, ...metadata })
+    const legacy = `<kettu-rewound-draft>${payload}</kettu-rewound-draft>`
+    const expected = { text, ...metadata, hostMentions: [] }
+    expect(splitRewoundDraftMetadata(`${text}\n\n${legacy}`)).toEqual(expected)
+    const encoded = formatRewoundDraftMetadata(text, metadata)
+    expect(encoded).not.toContain('"hostMentions"')
+    expect(splitRewoundDraftMetadata(encoded)).toEqual(expected)
+
+    const delegateOnly = formatRewoundDraftMetadata('', { delegateTarget: DELEGATE_1 })
+    expect(delegateOnly).not.toContain('"hostMentions"')
+    expect(splitRewoundDraftMetadata(delegateOnly)?.text).toBe('')
+  })
+
+  it('round-trips full metadata (quotes, model mentions, host mentions, session mentions, delegate target) and delegate-only empty text', () => {
+    const text = `[[quote:${QUOTE_1.id}]] ask [[model:${MODEL_1.id}]] on [[host:${HOST_1.id}]] about [[session:${SESSION_1.id}]]`
     const encoded = formatRewoundDraftMetadata(text, {
       quotes: [QUOTE_1],
       modelMentions: [MODEL_1],
+      hostMentions: [HOST_1],
       sessionMentions: [SESSION_1],
       delegateTarget: DELEGATE_1,
     })
@@ -135,6 +173,7 @@ describe('rewound draft metadata round-trip', () => {
       text,
       quotes: [QUOTE_1],
       modelMentions: [MODEL_1],
+      hostMentions: [HOST_1],
       sessionMentions: [SESSION_1],
       delegateTarget: DELEGATE_1,
     })
@@ -145,6 +184,7 @@ describe('rewound draft metadata round-trip', () => {
       text: '',
       quotes: [],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: DELEGATE_1,
     })
@@ -163,6 +203,7 @@ describe('rewound draft metadata round-trip', () => {
       text: withArtifactBlock,
       quotes: [QUOTE_1],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: null,
     })
@@ -177,6 +218,7 @@ describe('rewound draft metadata round-trip', () => {
       text: '[[quote:qcrlf1]] hi',
       quotes: [{ id: 'qcrlf1', text: 'line 1\nline 2' }],
       modelMentions: [],
+      hostMentions: [],
       sessionMentions: [],
       delegateTarget: null,
     })

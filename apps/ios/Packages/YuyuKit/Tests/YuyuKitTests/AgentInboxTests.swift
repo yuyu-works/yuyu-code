@@ -283,6 +283,29 @@ private func sampleInboxItemJSON(
     #expect(channel.methods == ["agentInbox.list", "agentInbox.markAllRead"])
   }
 
+  @Test func markAllReadKeepsItsPositionInTheHostEventStream() async throws {
+    struct MarkedHost: HostChannel {
+      let expected: UUID
+      func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        Issue.record("The channel dropped the request mark")
+        return ["count": 0]
+      }
+      func request(_ method: String, _ params: JSONValue, mark: UUID) async throws
+        -> (result: JSONValue, marked: Bool)
+      {
+        #expect(method == "agentInbox.markAllRead")
+        #expect(params == .object([:]))
+        #expect(mark == expected)
+        return (["count": 2], true)
+      }
+    }
+    let mark = UUID()
+    let client = HostClient(channel: AskingChannel(MarkedHost(expected: mark)))
+    let reply = try await client.agentInboxMarkAllRead(mark: mark)
+    #expect(reply.marked && reply.count == 2)
+  }
+
   @Test func decodesAgentInboxChangedHostEvents() throws {
     let itemEvent = try HostEvent(json: [
       "type": "agentInbox.changed",
@@ -423,27 +446,422 @@ private func sampleInboxItemJSON(
     #expect(draft.text == "Ready")
   }
 
+  @Test func offlineReadsOnlyFollowTheExactMessageOnTheSameComputer() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var state = AgentInboxReducerState()
+    for id in ["a", "b", "c", "d"] { state.applyList(hostId: id, items: [original]) }
+    let unread = state.unreadItems()
+    state.markAllRead()
+    for snapshot in unread { state.deferRead(snapshot) }
+    #expect(state.unreadOpenCount == 0)
+    state.removeHost("d")
+    var newer = original
+    newer.updatedAt += 1
+    state.applyList(hostId: "a", items: [original])
+    state.applyList(hostId: "b", items: [newer])
+    state.applyEvent(hostId: "c", event: AgentInboxChangedEvent(allRead: true))
+    state.applyList(hostId: "d", items: [original])
+    let retry = state.takeDeferredReads(hostId: "a")
+    #expect(retry == [original])
+    #expect(state.items["b/msg-1"]?.item == newer)
+    for id in ["a", "b", "c", "d"] {
+      let stale = state.takeDeferredReads(hostId: id)
+      #expect(stale.isEmpty)
+    }
+  }
+
+  @Test func failedBatchReadCannotReinsertRemovedMessagesOrUndoNewerEvents() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var state = AgentInboxReducerState()
+    for id in ["removed", "changed", "gone", "unchanged"] {
+      state.applyList(hostId: id, items: [original])
+    }
+    let unread = state.unreadItems()
+    state.markAllRead()
+    state.removeHost("removed")
+    var done = original
+    done.status = .done
+    done.unread = false
+    done.updatedAt += 1
+    state.applyEvent(hostId: "changed", event: AgentInboxChangedEvent(item: done))
+    state.applyEvent(hostId: "gone", event: AgentInboxChangedEvent(removedId: original.id))
+    for snapshot in unread { state.restoreUnread(snapshot) }
+    #expect(state.items["removed/msg-1"] == nil)
+    #expect(state.items["changed/msg-1"]?.item == done)
+    #expect(state.items["gone/msg-1"] == nil)
+    #expect(state.items["unchanged/msg-1"]?.item == original)
+  }
+
+  @Test func aLocalAllReadEventOnlyConfirmsTheOriginalBatchInEitherOrder() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let incoming = try sampleInboxItemJSON(id: "new").decode(as: AgentInboxItem.self)
+    for eventFirst in [true, false] {
+      var state = AgentInboxReducerState()
+      for id in ["a", "b", "offline"] { state.applyList(hostId: id, items: [original]) }
+      let started = state.beginMarkAllRead(hostId: "a")
+      let token = try #require(started)
+      #expect(state.items["a/msg-1"]?.item.unread == false)
+      state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(item: incoming))
+      let duplicate = state.beginMarkAllRead(hostId: "a")
+      #expect(duplicate == nil)
+      if !eventFirst { state.finishMarkAllRead(hostId: "a", token: token, count: 1, marked: true) }
+      state.markAllReadAnswered(hostId: "a", mark: UUID())
+      let external = state.applyEvent(hostId: "b", event: AgentInboxChangedEvent(allRead: true))
+      let local = state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(external && !local)
+      if eventFirst { state.finishMarkAllRead(hostId: "a", token: token, count: nil) }
+      else { state.markAllReadAnswered(hostId: "a", mark: token) }
+      #expect(state.items["a/msg-1"]?.item.unread == false)
+      #expect(state.items["a/new"]?.item == incoming)
+      #expect(state.items["b/msg-1"]?.item.unread == false)
+      #expect(state.items["offline/msg-1"]?.item == original)
+      // A later read on another device still applies to this computer.
+      state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(state.items["a/new"]?.item.unread == false)
+    }
+  }
+
+  @Test func anAbsentLocalEventCannotConsumeAnExternalReadAfterTheAnswer() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let incoming = try sampleInboxItemJSON(id: "new").decode(as: AgentInboxItem.self)
+    for markFirst in [true, false] {
+      var state = AgentInboxReducerState()
+      state.applyList(hostId: "a", items: [original])
+      let started = state.beginMarkAllRead(hostId: "a")
+      let token = try #require(started)
+      if markFirst { state.markAllReadAnswered(hostId: "a", mark: token) }
+      state.finishMarkAllRead(hostId: "a", token: token, count: 1, marked: true)
+      if !markFirst { state.markAllReadAnswered(hostId: "a", mark: token) }
+      state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(item: incoming))
+      let external = state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(external)
+      #expect(state.unreadItems(hostId: "a").isEmpty)
+    }
+  }
+
+  @Test func markAllReadFailureRestoresOnlyItsOwnUnconfirmedReads() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let other = try sampleInboxItemJSON(id: "other").decode(as: AgentInboxItem.self)
+    let removed = try sampleInboxItemJSON(id: "gone").decode(as: AgentInboxItem.self)
+    var state = AgentInboxReducerState()
+    for id in ["a", "b"] { state.applyList(hostId: id, items: [original, other, removed]) }
+    let first = state.beginMarkAllRead(hostId: "a")
+    let second = state.beginMarkAllRead(hostId: "b")
+    let a = try #require(first)
+    let b = try #require(second)
+    state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(removedId: removed.id))
+    state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(removedId: other.id))
+    state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(item: other))
+    let current = ScopedAgentInboxItem(hostId: "a", item: other)
+    state.markRead(current)
+    let newer = state.pendingReadToken(for: current)
+    state.finishMarkAllRead(hostId: "b", token: b, count: 0)
+    state.finishMarkAllRead(hostId: "a", token: a, count: nil)
+    #expect(state.items["a/msg-1"]?.item == original)
+    #expect(state.items["a/gone"] == nil)
+    #expect(state.items["a/other"]?.item.unread == false)
+    #expect(state.pendingReadToken(for: current) == newer)
+    #expect(state.unreadItems(hostId: "b").isEmpty)
+    state.applyEvent(hostId: "b", event: AgentInboxChangedEvent(item: original))
+    state.applyEvent(hostId: "b", event: AgentInboxChangedEvent(allRead: true))
+    #expect(state.unreadItems(hostId: "b").isEmpty)
+  }
+
+  @Test func anEarlierSingleReadCanOnlyRollBackIfTheWholeInboxReadAlsoFails() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let second = try sampleInboxItemJSON(id: "other").decode(as: AgentInboxItem.self)
+    let first = ScopedAgentInboxItem(hostId: "a", item: original)
+    for singleFirst in [true, false] {
+      for success in [true, false] {
+        var state = AgentInboxReducerState()
+        state.applyList(hostId: "a", items: [original, second])
+        state.markRead(first)
+        let started = state.beginMarkAllRead(hostId: "a")
+        let token = try #require(started)
+        if singleFirst {
+          state.restoreUnread(first)
+          #expect(state.items[first.id]?.item.unread == false)
+        }
+        state.finishMarkAllRead(hostId: "a", token: token, count: success ? 2 : nil)
+        if !singleFirst {
+          #expect(state.items[first.id]?.item.unread == false)
+          state.restoreUnread(first)
+        }
+        #expect(state.pendingReadToken(for: first) == nil)
+        #expect(state.items[first.id]?.item.unread == !success)
+        #expect(state.items["a/other"]?.item.unread == !success)
+      }
+    }
+  }
+
+  @Test func localAndRemoteAllReadOnlyClearNotificationsOfTheReadMessages() throws {
+    let first = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var second = try sampleInboxItemJSON(id: "second").decode(as: AgentInboxItem.self)
+    second.sessionId = "s-2"
+    var old = try sampleInboxItemJSON(id: "old", unread: false).decode(as: AgentInboxItem.self)
+    old.sessionId = "s-3"
+    var elsewhere = old
+    elsewhere.unread = true
+    let cutoff = Date(timeIntervalSince1970: 100)
+    for local in [true, false] {
+      var state = AgentInboxReducerState()
+      state.applyList(hostId: "a", items: [first, second, old])
+      state.applyList(hostId: "b", items: [elsewhere])
+      state.markRead(ScopedAgentInboxItem(hostId: "a", item: first))
+      let batch = state.notificationsForMarkAllRead(hostId: "a", through: cutoff)
+      let token = local ? state.beginMarkAllRead(hostId: "a") : nil
+      let external = state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(external == !local)
+      if let token { state.finishMarkAllRead(hostId: "a", token: token, count: 2) }
+
+      func clears(_ notice: PushNotice, at date: Date? = nil) -> Bool {
+        batch.includes(notice, signingId: "signer-a", deliveredAt: date ?? cutoff)
+      }
+      var notice = PushNotice(
+        host: "signer-a", hostName: "Studio", tag: "one", kind: .turnEnded, sessionId: first.sessionId,
+        inboxItemId: first.id)
+      #expect(clears(notice))
+      #expect(!clears(notice, at: cutoff.addingTimeInterval(1)))
+      notice.host = "signer-b"
+      #expect(!clears(notice))
+      notice.host = "signer-a"
+      notice.inboxItemId = second.id
+      #expect(!clears(notice))
+      notice.sessionId = second.sessionId
+      #expect(clears(notice))
+      notice.inboxItemId = nil
+      #expect(clears(notice))
+      notice.typed = "Unsent reply"
+      #expect(!clears(notice))
+      notice.typed = nil
+      notice.kind = .permission
+      #expect(!clears(notice))
+      notice.kind = .error
+      notice.sessionId = old.sessionId
+      #expect(!clears(notice))
+      notice.kind = .routineEnded
+      notice.sessionId = "unrelated"
+      #expect(!clears(notice))
+    }
+  }
+
+  @Test func reconnectOrRePairingInvalidatesAnOutstandingAllRead() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    for removing in [true, false] {
+      var state = AgentInboxReducerState()
+      state.applyList(hostId: "a", items: [original])
+      let started = state.beginMarkAllRead(hostId: "a")
+      let old = try #require(started)
+      if removing {
+        state.removeHost("a")
+        state.applyList(hostId: "a", items: [original])
+      } else {
+        state.cancelMarkAllRead(hostId: "a")
+      }
+      let next = state.beginMarkAllRead(hostId: "a")
+      let current = try #require(next)
+      state.finishMarkAllRead(hostId: "a", token: old, count: nil)
+      #expect(state.items["a/msg-1"]?.item.unread == false)
+      state.finishMarkAllRead(hostId: "a", token: current, count: nil)
+      #expect(state.items["a/msg-1"]?.item == original)
+    }
+  }
+
+  @Test func repeatedListsDoNotCancelOrDuplicateAReadInFlight() throws {
+    var pushed = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    pushed.sender = pushed.resolvedSender
+    let snapshot = ScopedAgentInboxItem(hostId: "h", item: pushed)
+    var state = AgentInboxReducerState()
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(item: pushed))
+    state.markAllRead()
+    state.deferRead(snapshot)
+    var listed = pushed
+    listed.sender = nil
+    state.applyList(hostId: "h", items: [listed])
+    let first = state.takeDeferredReads(hostId: "h")
+    #expect(first == [pushed])
+    state.applyList(hostId: "h", items: [listed])
+    let second = state.takeDeferredReads(hostId: "h")
+    #expect(second.isEmpty)
+    #expect(state.unreadOpenCount == 0)
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(allRead: true))
+    state.restoreUnread(snapshot)
+    #expect(state.unreadOpenCount == 0)
+    var confirmed = pushed
+    confirmed.unread = false
+    confirmed.updatedAt += 1
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(item: confirmed))
+    state.applyList(hostId: "h", items: [listed])
+    #expect(state.items[snapshot.id]?.item == confirmed)
+    listed.updatedAt += 2
+    state.applyList(hostId: "h", items: [listed])
+    #expect(state.unreadOpenCount == 1)
+  }
+
+  @Test func aSlowRefreshCannotUndoAReadConfirmedWhileTheListWasInFlight() throws {
+    let item = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let snapshot = ScopedAgentInboxItem(hostId: "h", item: item)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "h", items: [item])
+    state.markRead(snapshot)
+    state.deferRead(snapshot)
+    let start = state
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(allRead: true))
+    state.applyRefresh(hostId: "h", response: AgentInboxListResponse(items: [item]), since: start)
+    state.restoreUnread(snapshot)
+    #expect(state.items[snapshot.id]?.item.unread == false)
+    let retries = state.takeDeferredReads(hostId: "h")
+    #expect(retries.isEmpty)
+  }
+
+  @Test func aReadDuringRefreshWaitsForTheComputerToConfirmTheExactMessage() throws {
+    var item = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    item.sender = item.resolvedSender
+    let snapshot = ScopedAgentInboxItem(hostId: "h", item: item)
+    var state = AgentInboxReducerState()
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(item: item))
+    let start = state
+    state.markRead(snapshot)
+    state.deferRead(snapshot)
+    state.applyRefresh(hostId: "h", response: AgentInboxListResponse(items: []), since: start)
+    #expect(state.items[snapshot.id]?.item.unread == false)
+    let unconfirmed = state.takeDeferredReads(hostId: "h")
+    #expect(unconfirmed.isEmpty)
+
+    let reservation = state.beginReply(hostId: "h", item: item)
+    let token = try #require(reservation)
+    var listed = item
+    listed.sender = nil
+    let legacy = AgentInboxListResponse(items: [listed])
+    let reconnect = state
+    state.applyRefresh(hostId: "h", response: legacy, since: reconnect)
+    let confirmed = state.takeDeferredReads(hostId: "h")
+    #expect(confirmed == [item])
+    #expect(state.isCurrentReply(hostId: "h", itemId: item.id, token: token))
+
+    var receipt = listed
+    receipt.unread = false
+    receipt.updatedAt += 1
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(item: receipt))
+    #expect(state.isCurrentReply(hostId: "h", itemId: item.id, token: token))
+    var other = receipt
+    other.sender = AgentInboxSender(kind: .task, id: "another-task")
+    #expect(other.answerTarget != item.answerTarget)
+
+    let again = state
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(removedId: item.id))
+    state.applyRefresh(hostId: "h", response: legacy, since: again)
+    state.restoreUnread(snapshot)
+    #expect(state.items[snapshot.id] == nil)
+    #expect(!state.isCurrentReply(hostId: "h", itemId: item.id, token: token))
+  }
+
+  @Test func aLegacyReadDoesNotFollowAReplacementSender() throws {
+    let listed = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    let snapshot = ScopedAgentInboxItem(hostId: "h", item: listed)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "h", items: [listed])
+    state.markRead(snapshot)
+    state.deferRead(snapshot)
+    var replacement = listed
+    replacement.sender = AgentInboxSender(kind: .task, id: "another-task")
+    state.applyList(hostId: "h", items: [replacement])
+    let retries = state.takeDeferredReads(hostId: "h")
+    #expect(retries.isEmpty)
+    #expect(state.items[snapshot.id]?.item == replacement)
+  }
+
   @Test func aLateAnswerCannotCloseAReopenedMessageOrRestoreARemovedOne() throws {
     var state = AgentInboxReducerState()
     let open = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
-    var optimistic = open
-    optimistic.status = .done
-    optimistic.done = AgentInboxDone(answer: .decline, at: 101)
-    var confirmed = optimistic
+    state.applyList(hostId: "host", items: [open])
+    let started = state.beginReply(hostId: "host", item: open)
+    let token = try #require(started)
+    var confirmed = open
+    confirmed.status = .done
+    confirmed.done = AgentInboxDone(answer: .decline, at: 101)
     confirmed.updatedAt = 102
-    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: optimistic))
-    let accepted = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    let accepted = state.settleAnswer(
+      hostId: "host", token: token, submitted: open, answer: .decline, result: confirmed)
     #expect(accepted)
-    let eventAlreadyArrived = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    let eventAlreadyArrived = state.settleAnswer(
+      hostId: "host", token: token, submitted: open, answer: .decline, result: confirmed)
     #expect(eventAlreadyArrived)
     state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: open))
-    let afterReopen = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    let afterReopen = state.settleAnswer(
+      hostId: "host", token: token, submitted: open, answer: .decline, result: confirmed)
     #expect(!afterReopen)
     #expect(state.items["host/msg-1"]?.item.status == .open)
     state.removeHost("host")
-    let afterRemoval = state.settleAnswer(hostId: "host", optimistic: optimistic, result: confirmed)
+    let afterRemoval = state.settleAnswer(
+      hostId: "host", token: token, submitted: open, answer: .decline, result: confirmed)
     #expect(!afterRemoval)
     #expect(state.items.isEmpty)
+  }
+
+  @Test func repliesRequireTheDisplayedContentAndAllowReadReceipts() throws {
+    var state = AgentInboxReducerState()
+    let shown = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var changed = shown
+    changed.context = "A different question"
+    state.applyList(hostId: "host", items: [changed])
+    let stale = state.beginReply(hostId: "host", item: shown)
+    #expect(stale == nil)
+    changed = shown
+    changed.options?[0].title = "A different action"
+    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: changed))
+    let unseenOption = state.beginReply(hostId: "host", item: shown)
+    #expect(unseenOption == nil)
+    changed = shown
+    changed.status = .done
+    changed.done = AgentInboxDone(answer: .approve, at: 101)
+    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: changed))
+    let answeredElsewhere = state.beginReply(hostId: "host", item: shown)
+    #expect(answeredElsewhere == nil)
+    changed = shown
+    changed.autoArchiveSummary = true
+    state.applyList(hostId: "host", items: [changed])
+    let archived = state.beginReply(hostId: "host", item: changed)
+    #expect(archived == nil)
+
+    var read = shown
+    read.unread = false
+    read.updatedAt += 1
+    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: read))
+    let started = state.beginReply(hostId: "host", item: shown)
+    let token = try #require(started)
+    var done = read
+    done.status = .done
+    done.done = AgentInboxDone(answer: .approve, at: 102)
+    state.applyEvent(hostId: "host", event: AgentInboxChangedEvent(item: done))
+    let followUpWhileWaiting = state.beginReply(hostId: "host", item: done)
+    #expect(followUpWhileWaiting == nil)
+    let receipt = state.settleAnswer(hostId: "host", token: token, submitted: shown, answer: .approve, result: done)
+    #expect(receipt)
+    state.finishReply(hostId: "host", itemId: shown.id, token: token)
+    #expect(!state.isSending(hostId: "host", itemId: shown.id))
+  }
+
+  @Test func aPendingReplyIsSharedAcrossWindowsButNeverAcrossComputersOrPairings() throws {
+    var state = AgentInboxReducerState()
+    let shown = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    for host in ["mac", "pc"] { state.applyList(hostId: host, items: [shown]) }
+    let first = state.beginReply(hostId: "mac", item: shown)
+    let token = try #require(first)
+    let second = state.beginReply(hostId: "mac", item: shown)
+    #expect(second == nil)
+    let other = state.beginReply(hostId: "pc", item: shown)
+    #expect(other != nil)
+    state.removeHost("mac")
+    state.applyList(hostId: "mac", items: [shown])
+    let afterPairing = state.beginReply(hostId: "mac", item: shown)
+    let newToken = try #require(afterPairing)
+    state.finishReply(hostId: "mac", itemId: shown.id, token: token)
+    #expect(state.isCurrentReply(hostId: "mac", itemId: shown.id, token: newToken))
+    state.applyList(hostId: "mac", items: [])
+    state.applyList(hostId: "mac", items: [shown])
+    #expect(!state.isCurrentReply(hostId: "mac", itemId: shown.id, token: newToken))
+    #expect(state.isSending(hostId: "pc", itemId: shown.id))
   }
 
   @Test func approvalRPCSubmitsExactWirePayloadForDeclineWithNoteVsApproveAndSend() async throws {
@@ -660,5 +1078,731 @@ private func sampleInboxItemJSON(
     #expect(sections[1].items.map(\.id) == ["y1"])
     #expect(sections[2].bucket == .day(calendar.startOfDay(for: threeDaysAgo)))
     #expect(sections[2].items.map(\.id) == ["older"])
+  }
+}
+
+@Suite struct InboxSenderGroupingTabDotAndFallbackTests {
+  private func makeItem(
+    id: String,
+    sessionId: String = "s-1",
+    taskId: String? = nil,
+    routineId: String? = nil,
+    botId: String? = nil,
+    sender: AgentInboxSender? = nil,
+    kind: AgentInboxKind = .report,
+    status: AgentInboxStatus = .open,
+    unread: Bool = true,
+    createdAt: Double = 1_000,
+    updatedAt: Double? = nil,
+    done: AgentInboxDone? = nil,
+    finished: AgentInboxFinished? = nil
+  ) -> AgentInboxItem {
+    AgentInboxItem(
+      id: id,
+      sessionId: sessionId,
+      taskId: taskId,
+      routineId: routineId,
+      botId: botId,
+      sender: sender,
+      kind: kind,
+      renderKind: .question,
+      title: "Title \(id)",
+      taskTitle: "Sender \(id)",
+      createdAt: createdAt,
+      updatedAt: updatedAt ?? createdAt,
+      unread: unread,
+      status: status,
+      done: done,
+      finished: finished
+    )
+  }
+
+  @Test func passesFinishedTrueAndCallsSenderMuteRemoveRestoreRPCs() async throws {
+    let sender = AgentInboxSender(kind: .routine, id: "r-nightly")
+    let itemJSON: JSONValue = [
+      "id": "m-fin",
+      "sessionId": "s-run-1",
+      "routineId": "r-nightly",
+      "sender": ["kind": "routine", "id": "r-nightly"],
+      "kind": "report",
+      "renderKind": "question",
+      "title": "All checks passed",
+      "taskTitle": "Nightly sweep",
+      "createdAt": 100_000,
+      "updatedAt": 100_000,
+      "unread": true,
+      "status": "open",
+      "finished": [
+        "steps": 41,
+        "durationMs": 2_280_000,
+        "pullRequests": [
+          ["url": "https://github.com/example/repo/pull/208", "repo": "example/repo", "number": 208]
+        ],
+      ],
+    ]
+
+    let recorder = CallRecorder([
+      "agentInbox.list": ["items": [itemJSON], "muted": [["kind": "routine", "id": "r-muted"]]],
+      "agentInbox.mute": ["muted": [["kind": "routine", "id": "r-muted"], ["kind": "routine", "id": "r-nightly"]]],
+      "agentInbox.removeSender": ["removedIds": ["m-fin"], "undoUntil": 200_000],
+      "agentInbox.restoreSender": ["items": [itemJSON]],
+    ])
+    let client = HostClient(channel: recorder)
+
+    let response = try await client.agentInboxListResponse(status: .all, finished: true)
+    #expect(recorder.requests[0].method == "agentInbox.list")
+    #expect(recorder.requests[0].params["finished"]?.boolValue == true)
+    #expect(response.items.count == 1)
+    #expect(response.items[0].sender == sender)
+    #expect(response.items[0].finished?.steps == 41)
+    #expect(response.items[0].finished?.durationMs == 2_280_000)
+    #expect(response.items[0].finished?.pullRequests?.first?.number == 208)
+    #expect(response.muted == [AgentInboxSender(kind: .routine, id: "r-muted")])
+
+    let muted = try await client.agentInboxMute(sender: sender, muted: true)
+    #expect(recorder.requests[1].method == "agentInbox.mute")
+    #expect(recorder.requests[1].params["sender"]?["kind"]?.stringValue == "routine")
+    #expect(recorder.requests[1].params["sender"]?["id"]?.stringValue == "r-nightly")
+    #expect(recorder.requests[1].params["muted"]?.boolValue == true)
+    #expect(muted.count == 2)
+
+    let removed = try await client.agentInboxRemoveSender(sender)
+    #expect(recorder.requests[2].method == "agentInbox.removeSender")
+    #expect(removed.removedIds == ["m-fin"])
+    #expect(removed.undoUntil == 200_000)
+
+    let restored = try await client.agentInboxRestoreSender(sender)
+    #expect(recorder.requests[3].method == "agentInbox.restoreSender")
+    #expect(restored.map(\.id) == ["m-fin"])
+  }
+
+  @Test func decodesMutedInAgentInboxChangedEvent() throws {
+    let event = try HostEvent(json: [
+      "type": "agentInbox.changed",
+      "muted": [["kind": "session", "id": "s-quiet"]],
+    ])
+    guard case .agentInboxChanged(let payload) = event else {
+      Issue.record("Expected .agentInboxChanged")
+      return
+    }
+    #expect(payload.muted == [AgentInboxSender(kind: .session, id: "s-quiet")])
+  }
+
+  @Test func groupsBySenderAcrossComputersNewestFirstWithEarlierHistory() {
+    var state = AgentInboxReducerState()
+    let routineSender = AgentInboxSender(kind: .routine, id: "r-1")
+    let sessionSender = AgentInboxSender(kind: .session, id: "s-2")
+    let botSender = AgentInboxSender(kind: .bot, id: "b-1")
+    let taskSender = AgentInboxSender(kind: .task, id: "t-1")
+
+    state.applyList(
+      hostId: "h1",
+      items: [
+        makeItem(id: "r-old", sessionId: "run-1", sender: routineSender, status: .done, unread: false, createdAt: 100),
+        makeItem(id: "r-new", sessionId: "run-2", sender: routineSender, kind: .failed, unread: true, createdAt: 500),
+        makeItem(id: "s-msg", sessionId: "s-2", sender: sessionSender, unread: false, createdAt: 300),
+        makeItem(id: "b-msg", sessionId: "b-chat", sender: botSender, unread: true, createdAt: 600),
+      ],
+      muted: []
+    )
+    state.applyList(
+      hostId: "h2",
+      items: [
+        makeItem(id: "t-msg", sessionId: "t-s1", sender: taskSender, kind: .handOff, unread: true, createdAt: 400)
+      ],
+      muted: []
+    )
+
+    let threads = state.senderThreads()
+    #expect(threads.count == 4)
+    #expect(threads.map(\.latest.id) == ["b-msg", "r-new", "t-msg", "s-msg"])
+    #expect(threads[1].earlier.map(\.id) == ["r-old"])
+    #expect(threads[1].isUnreadFailure == true)
+    #expect(threads[2].hasWaitingHandOff == true)
+    #expect(threads[2].hasUnread == false)
+    #expect(threads.allSatisfy { $0.supportsSenderActions })
+  }
+
+  @Test func tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders() {
+    var state = AgentInboxReducerState()
+    let handOffSender = AgentInboxSender(kind: .routine, id: "r-todo")
+    let unreadSender = AgentInboxSender(kind: .session, id: "s-new")
+
+    #expect(state.tabDot == .none)
+
+    state.applyList(
+      hostId: "h1",
+      items: [
+        makeItem(id: "m-unread", sessionId: "s-new", sender: unreadSender, kind: .report, unread: true, createdAt: 200)
+      ],
+      muted: []
+    )
+    #expect(state.tabDot == .unread)
+
+    // Adding an open hand-off upgrades the dot from blue (.unread) to orange (.waiting).
+    state.applyEvent(
+      hostId: "h1",
+      event: AgentInboxChangedEvent(
+        item: makeItem(
+          id: "m-todo", sessionId: "s-run", sender: handOffSender, kind: .handOff, status: .open, unread: false,
+          createdAt: 300)
+      )
+    )
+    #expect(state.tabDot == .waiting)
+
+    // Muting the hand-off sender drops back to blue (.unread) from the other sender.
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(muted: [handOffSender]))
+    #expect(state.tabDot == .unread)
+
+    // Muting both senders clears the dot completely.
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(muted: [handOffSender, unreadSender]))
+    #expect(state.tabDot == .none)
+
+    // Unmuting and completing the hand-off + marking unread read leaves .none.
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(muted: []))
+    state.applyEvent(
+      hostId: "h1",
+      event: AgentInboxChangedEvent(
+        item: makeItem(
+          id: "m-todo", sessionId: "s-run", sender: handOffSender, kind: .handOff, status: .done, unread: false,
+          createdAt: 300)
+      )
+    )
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(allRead: true))
+    #expect(state.tabDot == .none)
+  }
+
+  @Test func olderHostFallbackGroupsByBotRoutineTaskSessionAndHidesSenderActions() {
+    var state = AgentInboxReducerState()
+    // Older host returns `muted == nil` and items without `sender`.
+    let botItem = makeItem(
+      id: "i-bot", sessionId: "s-b", taskId: "t-x", routineId: "r-x", botId: "bot-9", createdAt: 400)
+    let routineItem = makeItem(id: "i-r", sessionId: "s-r", taskId: "t-y", routineId: "r-7", createdAt: 300)
+    let taskItem = makeItem(id: "i-t", sessionId: "s-t", taskId: "t-5", createdAt: 200)
+    let sessionItem = makeItem(id: "i-s", sessionId: "s-only", createdAt: 100)
+
+    state.applyList(hostId: "legacy", items: [botItem, routineItem, taskItem, sessionItem], muted: nil)
+
+    #expect(state.supportsSenderActions(on: "legacy") == false)
+    let threads = state.senderThreads()
+    #expect(threads.count == 4)
+    #expect(threads[0].sender == AgentInboxSender(kind: .bot, id: "bot-9"))
+    #expect(threads[1].sender == AgentInboxSender(kind: .routine, id: "r-7"))
+    #expect(threads[2].sender == AgentInboxSender(kind: .task, id: "t-5"))
+    #expect(threads[3].sender == AgentInboxSender(kind: .session, id: "s-only"))
+    #expect(threads.allSatisfy { !$0.supportsSenderActions && !$0.isMuted })
+  }
+
+  @Test func routineExternalNavigationRoutesIntoLibraryTabWithBackfill() {
+    let context = ExternalSessionContext(
+      hostId: "h1",
+      sessionId: "s-run",
+      origin: .routine,
+      routineId: "r-daily")
+    let action = ExternalNavigationPlanner.planSession(
+      currentTab: .inbox,
+      currentStacks: [.inbox: []],
+      hostId: "h1",
+      sessionId: "s-run",
+      context: context,
+      hintRoutine: true)
+    #expect(
+      action
+        == .replace(
+          tab: .library,
+          stack: [
+            .routines(hostId: nil),
+            .routine(hostId: "h1", routineId: "r-daily"),
+            .routineRun(hostId: "h1", sessionId: "s-run"),
+          ],
+          needsBackfill: false))
+
+    // Cold-start without routineId opens Routines + RoutineRun and later backfills Routine in between.
+    let cold = ExternalNavigationPlanner.planSession(
+      currentTab: .home,
+      currentStacks: [.home: []],
+      hostId: "h1",
+      sessionId: "s-run",
+      context: nil,
+      hintRoutine: true)
+    #expect(
+      cold
+        == .replace(
+          tab: .library,
+          stack: [.routines(hostId: nil), .routineRun(hostId: "h1", sessionId: "s-run")],
+          needsBackfill: true))
+
+    let backfilled = ExternalNavigationPlanner.backfillSession(
+      tab: .library,
+      currentStack: [.routines(hostId: nil), .routineRun(hostId: "h1", sessionId: "s-run")],
+      context: context)
+    #expect(
+      backfilled == [
+        .routines(hostId: nil),
+        .routine(hostId: "h1", routineId: "r-daily"),
+        .routineRun(hostId: "h1", sessionId: "s-run"),
+      ])
+  }
+
+  @Test func archivedMessagesSessionsAndTasksAreHiddenConsistentlyAcrossThreadsAndTabDot() {
+    let archivedByLabel = AgentInboxItem(
+      id: "arch-label",
+      sessionId: "s-arch-label",
+      sender: AgentInboxSender(kind: .session, id: "s-arch-label"),
+      kind: .report,
+      renderKind: .question,
+      title: "Archived by label",
+      taskTitle: "Archived label session",
+      createdAt: 100,
+      updatedAt: 100,
+      unread: true,
+      status: .done,
+      done: AgentInboxDone(answer: .archive, at: 101, label: "Archived")
+    )
+    let archivedByOutcome = AgentInboxItem(
+      id: "arch-outcome",
+      sessionId: "s-arch-outcome",
+      sender: AgentInboxSender(kind: .session, id: "s-arch-outcome"),
+      kind: .handOff,
+      renderKind: .question,
+      title: "Archived by outcome",
+      taskTitle: "Archived outcome session",
+      createdAt: 110,
+      updatedAt: 110,
+      unread: true,
+      status: .done,
+      done: AgentInboxDone(answer: .archive, at: 111, label: nil, outcome: ["Archived"])
+    )
+    // Terminal non-archive closures must stay visible in Inbox.
+    let terminalLabels = ["Handled in session", "Superseded", "Resolved", "Retried", "Cancelled"]
+    let terminalItems = terminalLabels.enumerated().map { idx, label in
+      AgentInboxItem(
+        id: "term-\(idx)",
+        sessionId: "s-term-\(idx)",
+        sender: AgentInboxSender(kind: .session, id: "s-term-\(idx)"),
+        kind: .report,
+        renderKind: .question,
+        title: "Terminal \(label)",
+        taskTitle: "Terminal \(idx)",
+        createdAt: Double(200 + idx),
+        updatedAt: Double(200 + idx),
+        unread: false,
+        status: .done,
+        done: AgentInboxDone(answer: .archive, at: Double(200 + idx), label: label, outcome: [label])
+      )
+    }
+    // Sender with newer archived item and older visible item should fall back to older visible item.
+    let mixedOlderVisible = AgentInboxItem(
+      id: "mixed-old",
+      sessionId: "s-mixed",
+      sender: AgentInboxSender(kind: .session, id: "s-mixed"),
+      kind: .report,
+      renderKind: .question,
+      title: "Visible older message",
+      taskTitle: "Mixed session",
+      createdAt: 300,
+      updatedAt: 300,
+      unread: false,
+      status: .open
+    )
+    let mixedNewerArchived = AgentInboxItem(
+      id: "mixed-arch",
+      sessionId: "s-mixed",
+      sender: AgentInboxSender(kind: .session, id: "s-mixed"),
+      kind: .report,
+      renderKind: .question,
+      title: "Archived newer message",
+      taskTitle: "Mixed session",
+      createdAt: 350,
+      updatedAt: 350,
+      unread: true,
+      status: .done,
+      done: AgentInboxDone(answer: .archive, at: 351, label: "Archived")
+    )
+    // Open hand-off on an archived session, and unread report on an archived task (direct and via session.task).
+    let archivedSessionItem = AgentInboxItem(
+      id: "sess-arch",
+      sessionId: "s-gone",
+      sender: AgentInboxSender(kind: .session, id: "s-gone"),
+      kind: .handOff,
+      renderKind: .question,
+      title: "Waiting in archived session",
+      taskTitle: "Gone session",
+      createdAt: 400,
+      updatedAt: 400,
+      unread: true,
+      status: .open
+    )
+    let archivedTaskDirectItem = AgentInboxItem(
+      id: "task-arch-direct",
+      sessionId: "s-task-1",
+      taskId: "t-gone",
+      sender: AgentInboxSender(kind: .task, id: "t-gone"),
+      kind: .handOff,
+      renderKind: .question,
+      title: "Waiting in archived task",
+      taskTitle: "Gone task",
+      createdAt: 410,
+      updatedAt: 410,
+      unread: true,
+      status: .open
+    )
+    let archivedTaskViaSessionItem = AgentInboxItem(
+      id: "task-arch-session",
+      sessionId: "s-step-of-archived-task",
+      sender: AgentInboxSender(kind: .session, id: "s-step-of-archived-task"),
+      kind: .report,
+      renderKind: .question,
+      title: "Step of archived task",
+      taskTitle: "Step session",
+      createdAt: 420,
+      updatedAt: 420,
+      unread: true,
+      status: .open
+    )
+
+    var state = AgentInboxReducerState()
+    state.applyList(
+      hostId: "h1",
+      items: [
+        archivedByLabel, archivedByOutcome, mixedOlderVisible, mixedNewerArchived,
+        archivedSessionItem, archivedTaskDirectItem, archivedTaskViaSessionItem,
+      ] + terminalItems,
+      muted: []
+    )
+
+    let isSessionArchived: (String, String) -> Bool = { $0 == "h1" && $1 == "s-gone" }
+    let isTaskArchived: (String, String) -> Bool = { $0 == "h1" && $1 == "t-gone" }
+    let taskIdForSession: (String, String) -> String? = {
+      ($0 == "h1" && $1 == "s-step-of-archived-task") ? "t-gone" : nil
+    }
+
+    let threads = state.senderThreads(
+      isSessionArchived: isSessionArchived,
+      isTaskArchived: isTaskArchived,
+      taskIdForSession: taskIdForSession
+    )
+    let visibleIds = Set(threads.map(\.latest.id))
+    #expect(!visibleIds.contains("arch-label"))
+    #expect(!visibleIds.contains("arch-outcome"))
+    #expect(!visibleIds.contains("mixed-arch"))
+    #expect(!visibleIds.contains("sess-arch"))
+    #expect(!visibleIds.contains("task-arch-direct"))
+    #expect(!visibleIds.contains("task-arch-session"))
+    #expect(visibleIds.contains("mixed-old"))
+    for idx in terminalLabels.indices {
+      #expect(visibleIds.contains("term-\(idx)"))
+    }
+
+    // senderThread() uses the exact same predicate.
+    #expect(
+      state.senderThread(
+        hostId: "h1", sender: AgentInboxSender(kind: .session, id: "s-arch-label"),
+        isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived, taskIdForSession: taskIdForSession
+      ) == nil)
+    #expect(
+      state.senderThread(
+        hostId: "h1", sender: AgentInboxSender(kind: .session, id: "s-gone"),
+        isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived, taskIdForSession: taskIdForSession
+      ) == nil)
+    #expect(
+      state.senderThread(
+        hostId: "h1", sender: AgentInboxSender(kind: .task, id: "t-gone"),
+        isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived, taskIdForSession: taskIdForSession
+      ) == nil)
+    #expect(
+      state.senderThread(
+        hostId: "h1", sender: AgentInboxSender(kind: .session, id: "s-mixed"),
+        isSessionArchived: isSessionArchived, isTaskArchived: isTaskArchived, taskIdForSession: taskIdForSession
+      )?.latest.id == "mixed-old")
+
+    // tabDot uses the exact same predicate: none of the hidden unread/hand-off items light up the dot.
+    #expect(
+      state.tabDot(
+        isSessionArchived: isSessionArchived,
+        isTaskArchived: isTaskArchived,
+        taskIdForSession: taskIdForSession
+      ) == .none)
+
+    // Making a terminal closure unread still turns on the blue dot.
+    var unreadTerminal = terminalItems[0]
+    unreadTerminal.unread = true
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: unreadTerminal))
+    #expect(
+      state.tabDot(
+        isSessionArchived: isSessionArchived,
+        isTaskArchived: isTaskArchived,
+        taskIdForSession: taskIdForSession
+      ) == .unread)
+  }
+
+  @Test func detailReadTrackerHandlesForegroundBackgroundNewMessagesAndMarkAsUnread() {
+    let senderA = AgentInboxSender(kind: .session, id: "s-a")
+    let senderB = AgentInboxSender(kind: .session, id: "s-b")
+
+    let olderUnread = AgentInboxItem(
+      id: "m1", sessionId: "s-a", sender: senderA, kind: .report, renderKind: .question,
+      title: "Earlier unread", taskTitle: "Session A", createdAt: 100, updatedAt: 100, unread: true
+    )
+    let newerUnread = AgentInboxItem(
+      id: "m2", sessionId: "s-a", sender: senderA, kind: .report, renderKind: .question,
+      title: "Newest unread", taskTitle: "Session A", createdAt: 200, updatedAt: 200, unread: true
+    )
+
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "h1", items: [olderUnread, newerUnread], muted: [])
+
+    var tracker = InboxDetailReadTracker()
+    func check(_ thread: InboxSenderThread?, visible: Bool, foreground: Bool) -> Bool {
+      tracker.shouldAutoMarkSenderRead(thread: thread, isPageVisible: visible, isAppForeground: foreground)
+    }
+
+    // 1. Entering via either `.sender` or `.message(h1, m2)` resolves full thread with both unread items.
+    let initialThread = state.senderThread(hostId: "h1", sender: senderA)
+    #expect(initialThread?.allItems.map(\.id) == ["m2", "m1"])
+    // Background / invisible must not mark read.
+    #expect(!check(initialThread, visible: true, foreground: false))
+    #expect(!check(initialThread, visible: false, foreground: true))
+    // Foreground + visible marks the whole sender read.
+    #expect(check(initialThread, visible: true, foreground: true))
+    // If markRead fails and rolls back while staying on page, do not infinite-loop on the same unread ids.
+    #expect(!check(initialThread, visible: true, foreground: true))
+
+    // Simulate all items of senderA now read.
+    var m1Read = olderUnread
+    m1Read.unread = false
+    var m2Read = newerUnread
+    m2Read.unread = false
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m1Read))
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m2Read))
+    #expect(state.tabDot == .none)
+    #expect(!check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: true))
+
+    // 2. New message m3 arrives while app is in background -> must NOT be marked read yet.
+    let m3 = AgentInboxItem(
+      id: "m3", sessionId: "s-a", sender: senderA, kind: .report, renderKind: .question,
+      title: "Arrived in background", taskTitle: "Session A", createdAt: 300, updatedAt: 300, unread: true
+    )
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m3))
+    #expect(!check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: false))
+    // Returning to foreground marks m3 read immediately.
+    #expect(check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: true))
+
+    var m3Read = m3
+    m3Read.unread = false
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m3Read))
+
+    // 3. New message m4 arrives while app is in foreground and page is visible -> marked read immediately.
+    let m4 = AgentInboxItem(
+      id: "m4", sessionId: "s-a", sender: senderA, kind: .report, renderKind: .question,
+      title: "Arrived in foreground", taskTitle: "Session A", createdAt: 400, updatedAt: 400, unread: true
+    )
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m4))
+    #expect(check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: true))
+
+    var m4Read = m4
+    m4Read.unread = false
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m4Read))
+
+    // 4. User taps "Mark as unread" while staying on page (e.g. iPad split view / embedded).
+    tracker.didMarkUnread(sender: ScopedInboxSender(hostId: "h1", sender: senderA), latestItemId: "m4")
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m4))
+    // Must stay unread on immediate redraw and across background -> foreground transitions.
+    #expect(!check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: true))
+    #expect(!check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: false))
+    #expect(!check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: true))
+
+    // When a brand-new message m5 arrives for senderA, suppression clears once foregrounded.
+    let m5 = AgentInboxItem(
+      id: "m5", sessionId: "s-a", sender: senderA, kind: .report, renderKind: .question,
+      title: "Newer after manual unread", taskTitle: "Session A", createdAt: 500, updatedAt: 500, unread: true
+    )
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: m5))
+    #expect(!check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: false))
+    #expect(check(state.senderThread(hostId: "h1", sender: senderA), visible: true, foreground: true))
+
+    // Switching to senderB resets suppression and marks senderB read.
+    let b1 = AgentInboxItem(
+      id: "b1", sessionId: "s-b", sender: senderB, kind: .report, renderKind: .question,
+      title: "Other sender", taskTitle: "Session B", createdAt: 600, updatedAt: 600, unread: true
+    )
+    state.applyEvent(hostId: "h1", event: AgentInboxChangedEvent(item: b1))
+    #expect(check(state.senderThread(hostId: "h1", sender: senderB), visible: true, foreground: true))
+  }
+
+  @Test func optionSelectionScopesPerMessageAndHandOffPreservesChosenOption() throws {
+    let optionsM1 = [
+      AgentInboxOption(id: "opt-a", title: "Option A"),
+      AgentInboxOption(id: "opt-b", title: "Option B", recommended: true),
+    ]
+    let m1 = AgentInboxItem(
+      id: "m-1", sessionId: "s-1", kind: .handOff, renderKind: .pick,
+      title: "Choose build layout", taskTitle: "Build", createdAt: 100, updatedAt: 100, unread: true,
+      status: .open, options: optionsM1
+    )
+    var drafts: [String: InboxReplyDraft] = [:]
+    func activeOption(for item: AgentInboxItem) -> AgentInboxOption? {
+      drafts[item.id, default: InboxReplyDraft()].activeOption(for: item)
+    }
+    #expect(activeOption(for: m1)?.id == "opt-b")
+
+    drafts[m1.id, default: InboxReplyDraft()].selectedOptionId = "opt-a"
+    #expect(activeOption(for: m1)?.id == "opt-a")
+
+    // Done on an option-bearing hand-off preserves the picked option instead of sending .approve.
+    let handOffWithOption = AgentInboxHandOffSubmission.resolve(
+      item: m1, selectedOption: activeOption(for: m1)
+    )
+    #expect(handOffWithOption == AgentInboxHandOffSubmission(answer: .reply(option: "opt-a", text: nil), label: nil))
+    #expect(handOffWithOption.answer.json == ["option": "opt-a"])
+    #expect(m1.replyText(for: handOffWithOption.answer) == "Option A")
+    #expect(m1.replyText(for: .reply(option: "opt-a", text: "My note")) == "My note")
+    #expect(m1.replyText(for: .reply(option: "removed")) == "removed")
+
+    // A newly arriving message without options must never receive M1's stale option.
+    let m2NoOptions = AgentInboxItem(
+      id: "m-2", sessionId: "s-1", kind: .handOff, renderKind: .question,
+      title: "Follow-up without options", taskTitle: "Build", createdAt: 200, updatedAt: 200, unread: true,
+      status: .open, options: nil
+    )
+    #expect(activeOption(for: m2NoOptions) == nil)
+    let handOffPlain = AgentInboxHandOffSubmission.resolve(
+      item: m2NoOptions, selectedOption: activeOption(for: m2NoOptions)
+    )
+    #expect(handOffPlain == AgentInboxHandOffSubmission(answer: .approve, label: .done))
+
+    // Even when a newer message reuses the same option IDs, M1's pick must not leak to M3.
+    let m3SameIds = AgentInboxItem(
+      id: "m-3", sessionId: "s-1", kind: .defaultChosen, renderKind: .pick,
+      title: "Second decision", taskTitle: "Build", createdAt: 300, updatedAt: 300, unread: true,
+      status: .open,
+      options: [
+        AgentInboxOption(id: "opt-a", title: "Alpha"),
+        AgentInboxOption(id: "opt-c", title: "Gamma", recommended: true),
+      ]
+    )
+    #expect(activeOption(for: m3SameIds)?.id == "opt-c")
+
+    #expect(drafts[m3SameIds.id]?.selectedOptionId == nil)
+    #expect(activeOption(for: m1)?.id == "opt-a")
+
+    // Completed messages return no active open option.
+    var m1Done = m1
+    m1Done.status = .done
+    #expect(activeOption(for: m1Done) == nil)
+  }
+
+  @Test func messageLinkStaysOnTheOlderHandOffAndUndoKeepsNewerChanges() throws {
+    let sender = AgentInboxSender(kind: .routine, id: "nightly")
+    let older = makeItem(id: "old", sessionId: "first", sender: sender, kind: .handOff)
+    let newer = makeItem(id: "new", sessionId: "next", sender: sender, createdAt: 2_000)
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [older, newer], muted: [])
+    let direct = try #require(state.messageThread(hostId: "mac", itemId: "old", sessionId: "first"))
+    #expect(direct.allItems == [older])
+    #expect(!direct.supportsSenderActions)
+    #expect(state.messageThread(hostId: "mac", itemId: "old", sessionId: "next") == nil)
+    #expect(state.messageThread(hostId: "pc", itemId: "old", sessionId: "first") == nil)
+    #expect(state.messageThread(hostId: "mac", itemId: "gone", sessionId: "next") == nil)
+    #expect(state.messageThread(hostId: "mac", itemId: "old", sessionId: nil)?.latest == older)
+
+    let snapshot = state.removeSender(hostId: "mac", sender: sender)
+    var changed = older
+    changed.title = "Revised after removal"
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: changed))
+    state.restoreItems(hostId: "mac", items: snapshot)
+    #expect(state.items["mac/old"]?.item == changed)
+    #expect(state.items["mac/new"]?.item == newer)
+  }
+
+  @Test func aSlowRefreshCannotReopenAnAnswerOrRestoreRemovedMessages() {
+    let open = makeItem(id: "old", kind: .handOff)
+    let removed = makeItem(id: "removed")
+    let recent = makeItem(id: "new")
+    var state = AgentInboxReducerState()
+    state.applyList(hostId: "mac", items: [open, removed], muted: [])
+    let start = state
+    var done = open
+    done.status = .done
+    done.done = AgentInboxDone(answer: .approve, at: 2_000)
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: done))
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(removedId: removed.id))
+    state.applyEvent(hostId: "mac", event: AgentInboxChangedEvent(item: recent, muted: [recent.resolvedSender]))
+    state.applyRefresh(hostId: "mac", response: AgentInboxListResponse(items: [open, removed], muted: []), since: start)
+    #expect(state.items["mac/old"]?.item == done)
+    #expect(state.items["mac/removed"] == nil)
+    #expect(state.items["mac/new"]?.item == recent)
+    #expect(state.isMuted(hostId: "mac", sender: recent.resolvedSender))
+  }
+
+  @Test func failedSubmissionKeepsTheDraftOnTheOriginalMessage() throws {
+    var state = AgentInboxReducerState()
+    let item = makeItem(id: "m1", kind: .handOff)
+    state.applyList(hostId: "mac", items: [item])
+    var draft = InboxReplyDraft()
+    draft.text = "Message 1"
+    let sent = draft
+    let started = state.beginReply(hostId: "mac", item: item)
+    let token = try #require(started)
+    let answer = AgentInboxAnswer.reply(text: sent.text)
+    var wrong = item
+    wrong.status = .done
+    wrong.done = AgentInboxDone(answer: .decline, at: 2_000)
+    let differentAnswer = state.settleAnswer(
+      hostId: "mac", token: token, submitted: item, answer: answer, result: wrong)
+    #expect(!differentAnswer)
+    wrong.done = AgentInboxDone(answer: answer, at: 2_000)
+    wrong.sessionId = "other"
+    let differentSession = state.settleAnswer(
+      hostId: "mac", token: token, submitted: item, answer: answer, result: wrong)
+    #expect(!differentSession)
+    if differentAnswer || differentSession { draft.didSend(answer, snapshot: sent) }
+    state.finishReply(hostId: "mac", itemId: item.id, token: token)
+    #expect(draft == sent)
+    #expect(state.items["mac/m1"]?.item == item)
+    let retry = state.beginReply(hostId: "mac", item: item)
+    #expect(retry != nil)
+    var next = InboxReplyDraft()
+    next.text = "Message 2"
+    next.didSend(answer, snapshot: sent)
+    #expect(next.text == "Message 2")
+  }
+}
+
+@Suite struct InboxDetailIntegrationTests {
+  private func source(_ file: String) throws -> String {
+    let ios = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    return try String(contentsOf: ios.appending(path: "YuyuCode/Overview/" + file), encoding: .utf8)
+  }
+
+  @Test func messageActionsRecheckThePresentedItemAndRetainDraftsUntilAcknowledgement() throws {
+    let page = try source("InboxDetailPage.swift")
+    #expect(page.contains(".holdsAnswers(ofCards: [item.answerKey("))
+    #expect(page.contains("shown.latest.answerTarget == item.answerTarget"))
+    #expect(page.contains("host.welcomeGeneration == generation"))
+    #expect(page.contains("app.agentInbox[draft: route] == draft"))
+    #expect(page.contains("if !isSummary && !isSessionArchived"))
+    #expect(!page.contains(".didSend("))
+
+    let store = try source("AgentInboxStore.swift")
+    #expect(store.contains("state.beginReply(hostId: host.id, item: item)"))
+    #expect(store.contains("!isArchived(item, on: host)"))
+    #expect(!store.contains("restoringArchived:"))
+    #expect(!store.contains("unarchiveSession("))
+    let request = try #require(store.range(of: "try await host.client.agentInboxAnswer("))
+    let receipt = try #require(store.range(of: "state.settleAnswer("))
+    let consume = try #require(store.range(of: ".didSend(", range: request.upperBound..<store.endIndex))
+    #expect(request.lowerBound < receipt.lowerBound && receipt.upperBound < consume.lowerBound)
+  }
+
+  @Test func teamRowsRespectTheExistingSwitchAndDoNotShowAnEmptyInboxOverThem() throws {
+    let inbox = try source("InboxView.swift")
+    #expect(inbox.contains("app.teamInstancesEnabled && !app.teams.waiting.isEmpty"))
+    #expect(inbox.contains("app.teamInstancesEnabled && !app.teams.handled.isEmpty"))
+    #expect(inbox.contains("TeamInboxGroup()"))
+    #expect(inbox.contains("TeamInboxGroup(isDone: true)"))
+    #expect(inbox.contains("threads.isEmpty && !teamWaiting && !teamHandled"))
   }
 }

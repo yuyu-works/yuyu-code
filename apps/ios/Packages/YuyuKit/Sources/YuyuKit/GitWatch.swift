@@ -1,5 +1,22 @@
 import Foundation
 
+/// Reserve order before reading status, but supersede an earlier read only once we have
+/// a usable snapshot or the host has confirmed a write.
+public struct GitRefreshOrder: Sendable {
+  private var issued: UInt64 = 0
+  private var latest: UInt64 = 0
+
+  public init() {}
+
+  public mutating func begin() -> UInt64 {
+    issued &+= 1
+    return issued
+  }
+
+  public func canApply(_ sequence: UInt64) -> Bool { sequence >= latest }
+  public mutating func applied(_ sequence: UInt64) { latest = max(latest, sequence) }
+}
+
 /// A screen's watch on a project's repository. Reading the status has the host send `git.changed`
 /// for the project on this connection until `stop()`, which is how an agent's edits arrive. The
 /// host forgets the watch when the connection is made again and never sees an edit made outside

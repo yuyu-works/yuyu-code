@@ -125,6 +125,7 @@ struct SplitMain: View {
         swipes: !docked && !plan.showsDrawerSidebar && !isArtifactFullScreen && !nothingOpen && depth == 0,
         onSwipe: showList
       ) { x in
+        app.markWindowActive()
         let list = docked && !plan.slidesSidebarOut || plan.showsDrawerSidebar
         app.listActs = nothingOpen || (list && x <= frame.minX + listWidth + 20)
       }
@@ -297,16 +298,24 @@ struct SplitMain: View {
       newSession: { app.startNewSession() },
       search: { app.openInPlace(.search) },
       openYou: { app.openInPlace(.settings) },
-      toggleSidebar: { toggleList() },
+      toggleSidebar: {
+        app.markWindowActive()
+        toggleList()
+      },
       goBack: {
+        app.markWindowActive()
         if workbench.isOpen && workbench.selectedPanel != nil {
           workbench.backToGrid()
         } else if depth > 0 {
           app.goBack()
         }
       },
-      toggleHelp: { showingShortcuts.toggle() },
+      toggleHelp: {
+        app.markWindowActive()
+        showingShortcuts.toggle()
+      },
       closeOrLeave: {
+        app.markWindowActive()
         if workbench.isOpen {
           workbench.close()
         } else if !stack.isEmpty {
@@ -320,6 +329,7 @@ struct SplitMain: View {
       previousSession: { step(-1) },
       nextSession: { step(1) },
       toggleTerminal: {
+        app.markWindowActive()
         if case .session = column3Context {
           if workbench.isOpen && (workbench.selectedPanel == .terminal || workbench.selectedPanel == .surfaces) {
             workbench.close()
@@ -327,11 +337,12 @@ struct SplitMain: View {
             workbench.open(.terminal)
           }
         }
-        NotificationCenter.default.post(name: .kettuToggleTerminal, object: nil)
+        NotificationCenter.default.post(name: .kettuToggleTerminal, object: app.windowId)
       },
       newTerminal: {
+        app.markWindowActive()
         if case .session = column3Context { workbench.open(.terminal) }
-        NotificationCenter.default.post(name: .kettuNewTerminal, object: nil)
+        NotificationCenter.default.post(name: .kettuNewTerminal, object: app.windowId)
       }
     )
   }
@@ -554,13 +565,16 @@ struct TabletSessionWorkbenchGrid: View {
         onSelectPanel(panel)
       },
       onSideChat: {
-        NotificationCenter.default.post(name: .kettuToggleSideChat, object: nil)
+        app.markWindowActive()
+        NotificationCenter.default.post(name: .kettuToggleSideChat, object: app.windowId)
       },
       onOutline: {
-        NotificationCenter.default.post(name: .kettuJumpToMessage, object: nil)
+        app.markWindowActive()
+        NotificationCenter.default.post(name: .kettuJumpToMessage, object: app.windowId)
       },
       onInfo: {
-        NotificationCenter.default.post(name: .kettuShowSessionInfo, object: nil)
+        app.markWindowActive()
+        NotificationCenter.default.post(name: .kettuShowSessionInfo, object: app.windowId)
       },
       onOpenMarketplace: {
         app.open(.marketplace(hostId: session.host.id, tab: .plugins))

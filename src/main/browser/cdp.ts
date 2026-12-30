@@ -15,6 +15,7 @@ import {
 import {
   ControlWait,
   isControlStep,
+  type ControlOutcome,
   type ControlWaitOptions,
   type SurfaceControls,
 } from '@shared/control'
@@ -83,7 +84,7 @@ export interface BrowserCdpDeps {
   /** A tab's CDP target (Electron WebContents or external CdpTarget), or null when unavailable. */
   tabContents(tabId: string): CdpTargetLike | null
   /** Loads a URL in the agent's tab, making a tab when the browser has none. */
-  load(sessionId: string, url: string): Promise<LoadOutcome>
+  load(sessionId: string, url: string, options?: { keepOpen?: boolean }): Promise<LoadOutcome>
   back(sessionId: string): Promise<LoadOutcome>
   reload(sessionId: string): Promise<LoadOutcome>
   /** `browser_tabs`: lists, opens, selects or closes the session's tabs. */
@@ -125,10 +126,13 @@ export interface BrowserCdpDeps {
 export interface BrowserCdpUploadContext {
   files: BrowserUploadFileInfo[]
   approvedOrigin: string
+  /** Re-verifies approved file fingerprints right before injecting files into the page. */
+  verifyFiles?: () => Promise<void>
 }
 
 /** Optional coordination hooks for a single `BrowserCdp.call` execution. */
 export interface BrowserCdpCallOptions {
+  takeEarlyAnswer?: () => ControlOutcome | undefined
   /** Overrides the default bounded execution timeout for this call; `null` disables it. */
   timeoutMs?: number | null
   /** Whether the call is already paused waiting on the user (for example, an origin prompt). */
@@ -1100,7 +1104,11 @@ export class BrowserCdp {
     const target = siteOf(contents.getURL())
     let outcome
     try {
-      outcome = await this.deps.controls.ask(sessionId, { step, target, reason }, wait)
+      const early = options?.takeEarlyAnswer?.()
+      const pending = this.deps.controls.ask(sessionId, { step, target, reason }, wait)
+      // Even an early reply hands a page the user took over back to the agent.
+      if (early) this.deps.controls.answer(sessionId, early)
+      outcome = await pending
     } catch (error) {
       throw failure(error)
     }
@@ -1698,9 +1706,10 @@ export class BrowserCdp {
     args: Record<string, unknown>,
   ): Promise<BrowserCallResult> {
     const url = checkAgentNavigation(String(args.url ?? ''))
+    const keepOpen = args.keep_open === true
     let outcome: LoadOutcome
     try {
-      outcome = await this.deps.load(sessionId, url)
+      outcome = await this.deps.load(sessionId, url, keepOpen ? { keepOpen: true } : undefined)
     } catch (error) {
       const failed = failure(error)
       if (failed.code === 'not_allowed') this.clearTabBuffers(sessionId)
@@ -2494,6 +2503,9 @@ export class BrowserCdp {
       false,
     )
     const filePaths = files.map((file) => file.path)
+    if (uploadCtx?.verifyFiles) {
+      await uploadCtx.verifyFiles()
+    }
     await this.send(
       sessionId,
       'DOM.setFileInputFiles',

@@ -149,6 +149,19 @@ public final class ClientDataLane: Sendable {
     static let desktop = Keepalive(quiet: .seconds(3), answer: .seconds(3))
   }
 
+  private final class WeakLaneBox: Sendable {
+    private struct Inner {
+      weak var value: ClientDataLane?
+    }
+
+    private let inner = Mutex(Inner())
+
+    var value: ClientDataLane? {
+      get { inner.withLock { $0.value } }
+      set { inner.withLock { $0.value = newValue } }
+    }
+  }
+
   private struct State {
     var closed = false
     var closingReason: ClosingReason?
@@ -158,6 +171,7 @@ public final class ClientDataLane: Sendable {
     var idleTimerToken: UInt64 = 0
     var keepaliveTask: Task<Void, Never>?
     var readTask: Task<Void, Never>?
+    var onEnded: (@Sendable () -> Void)?
     var onActiveCountChangeForTesting: (@Sendable (_ count: Int, _ apply: @Sendable () -> Void) -> Void)?
   }
 
@@ -171,8 +185,8 @@ public final class ClientDataLane: Sendable {
   private let idleTimeout: Duration
   private let quietInterval: Duration
   private let answerTimeout: Duration
-  private let onEnded: (@Sendable () -> Void)?
-  private let state = Mutex(State())
+  private let selfBox: WeakLaneBox
+  private let state: Mutex<State>
 
   /// Creates an active `ClientDataLane` from an already-welcomed `NoiseChannel` and `Transport`.
   public init(
@@ -193,23 +207,23 @@ public final class ClientDataLane: Sendable {
     self.idleTimeout = idleTimeout
     self.quietInterval = quietInterval
     self.answerTimeout = answerTimeout
-    self.onEnded = onEnded
+    self.state = Mutex(State(onEnded: onEnded))
 
     // The lane owns its mux. A strong callback reference would retain every closed viewer.
-    struct WeakLane { weak var lane: ClientDataLane? }
-    let selfBox = Mutex(WeakLane())
+    let selfBox = WeakLaneBox()
+    self.selfBox = selfBox
     // It ends before a stream closes over the message, or that would look like the host's doing.
     let muxTransport = NoiseStreamMuxTransport(
-      transport: transport, channel: channel, onBroken: { selfBox.withLock { $0.lane }?.end() })
+      transport: transport, channel: channel, onBroken: { selfBox.value?.end() })
     self.muxTransport = muxTransport
     self.mux = StreamMux(
       role: .initiator,
       transport: muxTransport,
       onActiveCountChange: { count in
-        selfBox.withLock { $0.lane }?.handleActiveCountChange(count)
+        selfBox.value?.handleActiveCountChange(count)
       }
     )
-    selfBox.withLock { $0.lane = self }
+    selfBox.value = self
 
     // Dedicated receive channel for inbound decryption (receive cipher state is independent of send).
     let receiveChannel = channel
@@ -971,8 +985,8 @@ public final class ClientDataLane: Sendable {
   private func handleActiveCountChange(_ count: Int) {
     guard !isClosed else { return }
     if let hook = state.withLock({ $0.onActiveCountChangeForTesting }) {
-      hook(count) { [self] in
-        self.applyActiveCountChange()
+      hook(count) { [weak self] in
+        self?.applyActiveCountChange()
       }
     } else {
       applyActiveCountChange()
@@ -1034,18 +1048,21 @@ public final class ClientDataLane: Sendable {
   private func end() {
     let teardown = state.withLock {
       state -> (
-        reason: ClosingReason?, idle: Task<Void, Never>?, keepalive: Task<Void, Never>?, read: Task<Void, Never>?
+        reason: ClosingReason?, idle: Task<Void, Never>?, keepalive: Task<Void, Never>?, read: Task<Void, Never>?,
+        onEnded: (@Sendable () -> Void)?
       )? in
       guard !state.closed else { return nil }
       state.closed = true
-      let info = (state.closingReason, state.idleTimer, state.keepaliveTask, state.readTask)
+      let info = (state.closingReason, state.idleTimer, state.keepaliveTask, state.readTask, state.onEnded)
       state.idleTimer = nil
       state.keepaliveTask = nil
       state.readTask = nil
+      state.onEnded = nil
       state.onActiveCountChangeForTesting = nil
       return info
     }
     guard let teardown else { return }
+    selfBox.value = nil
     teardown.idle?.cancel()
     teardown.keepalive?.cancel()
     teardown.read?.cancel()
@@ -1054,7 +1071,7 @@ public final class ClientDataLane: Sendable {
     let msg = teardown.reason.map { "Data lane closed by host (\($0.rawValue))" } ?? "Data lane closed"
     mux.close(HostRequestError(code: code, message: msg))
     transport.close()
-    onEnded?()
+    teardown.onEnded?()
   }
 }
 

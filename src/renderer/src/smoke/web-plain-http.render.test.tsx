@@ -1,6 +1,6 @@
 // A page over plain http has no `crypto.randomUUID`, `crypto.subtle` or `navigator.clipboard`;
 // `getRandomValues` stays.
-import { beforeAll, expect, it } from 'vitest'
+import { beforeAll, expect, it, vi } from 'vitest'
 
 beforeAll(() => {
   const { crypto } = globalThis
@@ -35,6 +35,65 @@ it('loads what the web client starts with on a page over plain http', async () =
   ])
   expect(bootstrap).toBeTypeOf('function')
   expect(renderApp).toBeTypeOf('function')
+})
+
+it('keeps a slow dial on bandwidth changes and redials on online', async () => {
+  const { HostLink } = await import('@shared/remote/link')
+  type HostLinkInstance = InstanceType<typeof HostLink>
+  const { launchApp } = await import('@renderer/web/launch')
+  const { WebSettings } = await import('@renderer/web/settings')
+  const { runWebTeardown } = await import('@renderer/web/lock-lifecycle')
+  const media = await import('@renderer/web/media')
+  vi.spyOn(media, 'startMediaWorker').mockImplementation(() => {})
+  const connection = Object.assign(new EventTarget(), { downlink: 4 })
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'connection')
+  Object.defineProperty(navigator, 'connection', { configurable: true, value: connection })
+  vi.stubGlobal('kettu', {})
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const dial = vi.fn<(signal?: AbortSignal) => Promise<never>>(() => new Promise(() => {}))
+  const started = new Error('stop before mounting')
+  const start = HostLink.prototype.start
+  vi.spyOn(HostLink.prototype, 'start').mockImplementationOnce(function (this: HostLinkInstance) {
+    start.call(this)
+    throw started
+  })
+  try {
+    await expect(
+      launchApp(
+        {
+          dial,
+          // This dial stays pending and never enters the handshake.
+          key: { publicKey: new Uint8Array(32), privateKey: { x25519: new Uint8Array(32) } },
+          hostKey: new Uint8Array(32),
+          known: { name: 'Host', deviceName: 'Web' },
+          paired: null,
+          client: { kind: 'web', version: '1', platform: 'linux' },
+          settings: new WebSettings(null),
+          address: null,
+          storage: null,
+          forget: vi.fn(),
+          removed: vi.fn(),
+          remember: vi.fn(),
+        },
+        document.createElement('div'),
+      ),
+    ).rejects.toBe(started)
+    vi.advanceTimersByTime(3_000)
+    connection.downlink = 1
+    connection.dispatchEvent(new Event('change'))
+    expect(dial).toHaveBeenCalledOnce()
+    expect(dial.mock.calls[0]![0]?.aborted).toBe(false)
+    window.dispatchEvent(new Event('online'))
+    expect(dial).toHaveBeenCalledTimes(2)
+    expect(dial.mock.calls[0]![0]?.aborted).toBe(true)
+  } finally {
+    runWebTeardown()
+    if (previous) Object.defineProperty(navigator, 'connection', previous)
+    else Reflect.deleteProperty(navigator, 'connection')
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  }
 })
 
 it('makes a comment on a file on a page over plain http', async () => {

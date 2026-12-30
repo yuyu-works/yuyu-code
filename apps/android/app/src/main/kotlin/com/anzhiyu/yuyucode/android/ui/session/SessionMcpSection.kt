@@ -1910,11 +1910,15 @@ private fun SessionMcpSignInSheet(
         extractOAuthDisplayDomain(serverUrl = server.spec.url, fallback = serverTitle)
     }
 
-    var connectStart by remember(server.id) { mutableStateOf<ConnectStart?>(null) }
-    var starting by remember(server.id) { mutableStateOf(!isBrowserFlow) }
+    var signInState by remember(server.id) {
+        mutableStateOf(SessionMcpSignInState(starting = !isBrowserFlow))
+    }
     var reopenBusy by remember(server.id) { mutableStateOf(false) }
     var hostOpenDegraded by remember(server.id) { mutableStateOf(false) }
-    var error by remember(server.id) { mutableStateOf<String?>(null) }
+
+    val connectStart = signInState.connectStart
+    val starting = signInState.starting
+    val error = signInState.error
 
     val pendingLogin = rememberPendingMcpLoginHandle(
         host = host,
@@ -1928,13 +1932,14 @@ private fun SessionMcpSignInSheet(
     }
 
     fun beginConnect() {
+        val previous = pendingLogin
+        signInState = signInState.onBeginConnect()
+        hostOpenDegraded = false
+        previous?.cancelIfPending()
         scope.launch {
-            starting = true
-            error = null
-            hostOpenDegraded = false
             try {
                 val started = host.client.marketConnect(server.id, openOnHost = true)
-                connectStart = started
+                signInState = signInState.onConnectStarted(started)
                 if (started is ConnectStart.Open) {
                     onConnected()
                     onDismiss()
@@ -1942,9 +1947,7 @@ private fun SessionMcpSignInSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                error = failureWords(e, hostState.name)
-            } finally {
-                starting = false
+                signInState = signInState.onConnectFailed(failureWords(e, hostState.name))
             }
         }
     }
@@ -1960,17 +1963,25 @@ private fun SessionMcpSignInSheet(
         host.channel.events.collect { ev ->
             val obj = ev.payload as? JsonObject ?: return@collect
             val change = MarketConnectionChange.fromEvent(obj) ?: return@collect
-            if (change.serverId != server.id) return@collect
-            when (val conn = change.connection) {
-                is MarketConnection.Connected -> {
+            val (nextState, outcome) = signInState.onConnectionChange(
+                serverId = server.id,
+                change = change,
+                fallbackError = YuyuStrings.t("Could not start sign-in"),
+            )
+            signInState = nextState
+            when (outcome) {
+                SessionMcpConnectionOutcome.Ignore -> Unit
+                SessionMcpConnectionOutcome.Connected -> {
                     latestPendingLogin?.markCompleted()
                     onConnected()
                     onDismiss()
                 }
-                is MarketConnection.Error -> {
-                    error = conn.message.ifBlank { change.error ?: YuyuStrings.t("Could not start sign-in") }
+                is SessionMcpConnectionOutcome.Failed -> {
+                    val pending = latestPendingLogin
+                    if (pending != null && shouldMarkPendingLoginCompletedOnFailure(pending.loginId, change.loginId)) {
+                        pending.markCompleted()
+                    }
                 }
-                else -> Unit
             }
         }
     }
@@ -2060,52 +2071,72 @@ private fun SessionMcpSignInSheet(
                     }
                 }
                 connectStart is ConnectStart.Device -> {
-                    val device = connectStart as ConnectStart.Device
-                    Text(
-                        text = YuyuStrings.t("Copy this one-time code, open the verification page, and authorize Kettu."),
-                        style = YuyuType.facts,
-                        color = colors.ink2,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = colors.subtle,
-                        border = BorderStroke(0.5.dp, colors.line),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    val device = connectStart
+                    if (signInState.showsDeviceErrorRetry) {
+                        HostBanner(text = error!!, tone = "danger")
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            SelectionContainer(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = device.userCode,
-                                    style = YuyuType.code.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
-                                    color = colors.ink,
-                                )
-                            }
                             YuyuButton(
-                                text = YuyuStrings.t("Copy"),
-                                icon = YuyuIcon.Copy,
+                                text = YuyuStrings.t("Cancel"),
                                 style = YuyuButtonStyle.Subtle,
-                                compact = true,
-                                onClick = {
-                                    copySensitiveText(context, "code", device.userCode)
-                                    host.app?.showToast(YuyuStrings.t("Device code copied"))
-                                },
+                                onClick = ::cancelAndDismiss,
+                            )
+                            YuyuButton(
+                                text = YuyuStrings.t("Retry"),
+                                style = YuyuButtonStyle.Primary,
+                                modifier = Modifier.weight(1f),
+                                onClick = { beginConnect() },
                             )
                         }
+                    } else {
+                        Text(
+                            text = YuyuStrings.t("Copy this one-time code, open the verification page, and authorize Kettu."),
+                            style = YuyuType.facts,
+                            color = colors.ink2,
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.subtle,
+                            border = BorderStroke(0.5.dp, colors.line),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SelectionContainer(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = device.userCode,
+                                        style = YuyuType.code.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+                                        color = colors.ink,
+                                    )
+                                }
+                                YuyuButton(
+                                    text = YuyuStrings.t("Copy"),
+                                    icon = YuyuIcon.Copy,
+                                    style = YuyuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = {
+                                        copySensitiveText(context, "code", device.userCode)
+                                        host.app?.showToast(YuyuStrings.t("Device code copied"))
+                                    },
+                                )
+                            }
+                        }
+                        YuyuButton(
+                            text = YuyuStrings.t("Open"),
+                            icon = YuyuIcon.External,
+                            style = YuyuButtonStyle.Primary,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                openExternalUrl(context, device.verificationUri)
+                            },
+                        )
                     }
-                    YuyuButton(
-                        text = YuyuStrings.t("Open"),
-                        icon = YuyuIcon.External,
-                        style = YuyuButtonStyle.Primary,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            openExternalUrl(context, device.verificationUri)
-                        },
-                    )
                 }
                 connectStart is ConnectStart.Browser -> {
                     val browser = connectStart as ConnectStart.Browser
@@ -2153,7 +2184,7 @@ private fun SessionMcpSignInSheet(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 reopenBusy = true
-                                error = null
+                                signInState = signInState.copy(error = null)
                                 scope.launch {
                                     when (val outcome = executeMarketOpenConnect(host.client, browser.loginId)) {
                                         ReopenBrowserOutcome.Reopened -> {
@@ -2177,11 +2208,11 @@ private fun SessionMcpSignInSheet(
                                                 onConnected()
                                                 onDismiss()
                                             } else {
-                                                error = YuyuStrings.t("This sign-in session has expired. Close and try signing in again.")
+                                                signInState = signInState.copy(error = YuyuStrings.t("This sign-in session has expired. Close and try signing in again."))
                                             }
                                         }
                                         is ReopenBrowserOutcome.Failed -> {
-                                            error = outcome.message
+                                            signInState = signInState.copy(error = outcome.message)
                                         }
                                     }
                                     reopenBusy = false

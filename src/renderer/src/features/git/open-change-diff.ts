@@ -3,7 +3,7 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { diffId, diffKey, openDiff, useFilesStore } from '@renderer/stores/files'
 import { isPathWithinRepo, sameRepoPath } from '@renderer/stores/project-repos'
 import type { OpenDocOptions } from '@renderer/stores/view'
-import { projectRelative } from './sync'
+import { projectRelative } from './sync-plan'
 import { peekFileDiff } from './use-git-data'
 
 export interface OpenChangeDiffOptions extends OpenDocOptions {

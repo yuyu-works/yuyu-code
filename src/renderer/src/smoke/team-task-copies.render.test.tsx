@@ -37,8 +37,16 @@ function board(myAccountId: string, hasProject: boolean) {
     members: [],
     projects: hasProject
       ? [
-          { projectId: 'current', code: 'APP', myRole: 'member', members: [], repo: null },
-          { projectId: 'former', myRole: null },
+          {
+            teamId: scope.teamId,
+            projectId: 'current',
+            code: 'APP',
+            myRole: 'member',
+            members: [],
+            repo: null,
+            lockState: { level: 'none' },
+          },
+          { teamId: scope.teamId, projectId: 'former', myRole: null },
         ]
       : [],
   } as unknown as TeamDetailSnapshot

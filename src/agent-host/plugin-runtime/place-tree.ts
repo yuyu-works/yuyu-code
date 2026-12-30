@@ -74,6 +74,13 @@ interface OpenBelow {
 
 type Lists = Pick<FilesService, 'exclusive' | 'list' | 'search'>
 
+interface Source {
+  real: string
+  info: BigIntStats
+  /** Only a directory copy may omit the protected PDF skill sample. */
+  skipped?: string
+}
+
 const STAT_BATCH = 64
 const COPY_CHUNK_BYTES = 1024 * 1024
 /** The most lines one search of contents goes through, all its pages together. */
@@ -343,8 +350,8 @@ export class PlaceTree {
   }
 
   /** Copies the entry at `from` to `to`; the repositories' own folders in it stay behind. */
-  async copy(from: Spot, to: Spot, replace: boolean): Promise<void> {
-    const source = await this.paths.entry(from)
+  async copy(from: Spot, to: Spot, replace: boolean): Promise<boolean> {
+    const source: Source = await this.paths.entry(from)
     if (source.info.isDirectory() && (await isGitFolder(source.real))) {
       throw new FileError(`${shownPath(from.shown)} is a repository's own folder, not one to copy`)
     }
@@ -352,19 +359,24 @@ export class PlaceTree {
     await this.arrive(from, to, source, replace, (target) =>
       this.copyWhole(from, to, source, target, { replace, all: false }),
     )
+    return source.skipped !== undefined
   }
 
   /** Copies an entry, and takes back what it made of a folder it could not copy in full. */
   private async copyWhole(
     from: Spot,
     to: Spot,
-    source: { real: string; info: BigIntStats },
+    source: Source,
     target: string,
     options: { replace: boolean; all: boolean },
   ): Promise<void> {
     try {
       const look = await this.paths.closed.look()
-      await this.copyEntry(from, to, source.real, source.info, target, { ...options, look })
+      await this.copyEntry(from, to, source.real, source.info, target, {
+        ...options,
+        look,
+        skipped: source.skipped,
+      })
     } catch (error) {
       if (source.info.isDirectory() && (await this.paths.steady(target))) {
         await rm(target, { recursive: true, force: true }).catch(() => {})
@@ -395,11 +407,7 @@ export class PlaceTree {
    * Refuses a folder that a closed one, or the place itself, is in, and for a `change` one that
    * holds what starts programs or an agent reads by itself, or a link that stands for one.
    */
-  private async whole(
-    spot: Spot,
-    source: { real: string; info: BigIntStats },
-    { change }: { change: boolean },
-  ): Promise<void> {
+  private async whole(spot: Spot, source: Source, { change }: { change: boolean }): Promise<void> {
     const look = await this.paths.closed.look()
     if (change && source.info.isSymbolicLink()) {
       if (await look.lands(source.real, reachOf(spot), 'goes')) {
@@ -412,7 +420,12 @@ export class PlaceTree {
     }
     let held: Held | null
     try {
-      held = await look.holds(source.real, change ? reachOf(spot) : undefined)
+      const directCopy = !change && source.real === this.paths.p.join(spot.root, spot.path)
+      held = await look.holds(
+        source.real,
+        change ? reachOf(spot) : undefined,
+        directCopy ? source : undefined,
+      )
     } catch (error) {
       throw fileError(error, spot.shown)
     }
@@ -423,7 +436,7 @@ export class PlaceTree {
   private async refusal(
     from: Spot,
     to: Spot,
-    source: { real: string; info: BigIntStats },
+    source: Source,
     target: string,
   ): Promise<FileError | null> {
     const look = await this.paths.closed.look()
@@ -431,7 +444,10 @@ export class PlaceTree {
     if (info.isSymbolicLink()) {
       return (await look.lands(target, reachOf(to), 'comes')) ? notThere(from, to) : null
     }
-    const refused = await look.brings(real, target, reachOf(to), { folder: info.isDirectory() })
+    const refused = await look.brings(real, target, reachOf(to), {
+      folder: info.isDirectory(),
+      skipped: source.skipped,
+    })
     if (refused === null || refused === 'closed') return refused && notThere(from, to)
     const below = this.paths.p.relative(real, refused.file).split(this.paths.p.sep).join('/')
     return grants(below === '' ? from.shown : this.paths.below(from, below), refused.grant)
@@ -440,7 +456,7 @@ export class PlaceTree {
   private async arrive(
     from: Spot,
     to: Spot,
-    source: { real: string; info: BigIntStats },
+    source: Source,
     replace: boolean,
     put: (target: string) => Promise<void>,
   ): Promise<void> {
@@ -488,7 +504,7 @@ export class PlaceTree {
     real: string,
     info: BigIntStats,
     target: string,
-    options: { replace: boolean; all: boolean; look: Look },
+    options: { replace: boolean; all: boolean; look: Look; skipped?: string },
   ): Promise<void> {
     const { replace, all, look } = options
     if (!(await this.paths.steady(target))) throw this.paths.changed(to)
@@ -512,6 +528,12 @@ export class PlaceTree {
       if (isGitName(name)) continue
       const at = this.paths.p.join(real, name)
       const child = await lstat(at, { bigint: true })
+      if (!all && options.skipped === at) {
+        if (!child.isFile() || child.nlink !== 1n || !(await this.paths.steady(at))) {
+          throw notWhole(from, 'closed')
+        }
+        continue
+      }
       const next = this.paths.p.join(target, name)
       // Asked of each entry, since it may have come meanwhile, or be a closed folder mounted here.
       // A link is copied as one, and gives nothing of what it leads to.

@@ -1,5 +1,5 @@
 import { evaluateAnswerOutcome } from '../main/ets/state/RequestAnswerFeedback.ts';
-import { ownAnswers } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, ownAnswers } from '../main/ets/state/HostSessions.ts';
 // What a workflow's cards and pages are made of: their words, their rules and the small parts they share. A test
 // loads a page with these, and gives its own stand-in for whatever it wants to look at or press.
 
@@ -30,7 +30,7 @@ const FILES = [
 /** Everything by its name. `given` takes the place of what has the same name, also inside the parts. */
 export function workflowParts(given = {}) {
   const parts = {
-    ...kit, ownAnswers, evaluateAnswerOutcome, scaledFont: n => n, ANSWER_WAIT_OPACITY: 0.5,
+    ...kit, HostCallError, HOST_FOREGROUND_KEY: 'kettu_host_foreground', ownAnswers, evaluateAnswerOutcome, scaledFont: n => n, ANSWER_WAIT_OPACITY: 0.5,
     mayHaveArrived, WorkflowStepOver, partsWords, pendingErrorMessage, rpcFailureWords, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
     ...text, ...words, agentMarkMedia: () => null, LengthMetrics: { vp: n => n },
     // The clock of a page that is drawn only for a test would keep the test from ending.

@@ -9,15 +9,30 @@
 import { showAppAlert } from '../state/AppAlert';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { vibrator } from '@kit.SensorServiceKit';
-import { AGENT_DOT_COLORS, isAgentNameTooLong, manualSetupHint, normalizedAgentName, picksFullAccess, wordedText } from '@yuyu/kit';
+import {
+  AGENT_DOT_COLORS,
+  AGY_AUTO_COMPACT_MAX_PERCENT,
+  AGY_AUTO_COMPACT_MIN_PERCENT,
+  SINCE_KETTU_0_1_109,
+  agyAutoCompactPatch,
+  antigravityAutoCompactThreshold,
+  hostSupportsAgyAutoCompact,
+  isAgentNameTooLong,
+  manualSetupHint,
+  picksFullAccess,
+  wordedText,
+  normalizedAgentName,
+} from '@yuyu/kit';
 import type {
   AgentDotColor,
   AgentProviderAccount,
   AgentProviderInfo,
   AgentProviderMethod,
+  AutoCompactThresholdPatch,
   ConfigChoice,
   ClaudeSettings,
   HostSignal,
+  HostSettings,
   RichAgentStatus,
   SessionConfig,
 } from '@yuyu/kit';
@@ -33,7 +48,7 @@ import type { AgentStartOptions } from '../state/BotProtocol';
 import { securityLock } from '../state/SecurityLockStore';
 import { fullAccessVerifyPrompt } from '../yuyu/YuyuNewBotText';
 import { takesStartMode } from '../state/HostAgentsProtocol';
-import { PROMPT_CACHE_TTLS } from '../state/AgentSettingsModel';
+import { PROMPT_CACHE_TTLS, compactLabel, compactSteps, parseCompactInput } from '../state/AgentSettingsModel';
 import type { AutoCompactSettings } from '../state/SessionInfoModel';
 import type { ThemePalette } from '../theme/Palette';
 import { providersThemesStrings } from '../theme/ProvidersThemesStrings';
@@ -51,6 +66,10 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { yuyuAgentText } from '../yuyu/YuyuAgentText';
 import { codexSignInText } from '../yuyu/YuyuCodexSignInText';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
+
+const AGY_COMPACT: AutoCompactSettings = {
+  unit: 'percent', min: AGY_AUTO_COMPACT_MIN_PERCENT, max: AGY_AUTO_COMPACT_MAX_PERCENT,
+};
 
 /** One of a few values to pick from. */
 @Component
@@ -126,6 +145,8 @@ export struct HostAgentDetailPage {
   @State showLogSheet: boolean = false;
   @State showCodexSignInSheet: boolean = false;
   @State confirmRemove: string = '';
+  @State compactDraft: string = '';
+  @State compactError: string = '';
   @State autoCompact: AutoCompactSettings | null = null;
   @State claudeSettings: ClaudeSettings | null = null;
   @State busy: boolean = false;
@@ -176,10 +197,11 @@ export struct HostAgentDetailPage {
           if (cs !== undefined) this.claudeSettings = cs;
         }).catch((): void => {});
       }
-      // The host refuses a harness that has no such setting, whose page then shows none.
-      void this.store.fetchHostAutoCompact(this.hostId, this.agentId).then((ac?: AutoCompactSettings): void => {
-        if (ac !== undefined) this.autoCompact = ac;
-      }).catch((): void => {});
+      if (!this.isAntigravityAgent()) {
+        void this.store.fetchHostAutoCompact(this.hostId, this.agentId).then((ac?: AutoCompactSettings): void => {
+          if (ac !== undefined) this.autoCompact = ac;
+        }).catch((): void => {});
+      }
     }
   }
 
@@ -402,6 +424,135 @@ export struct HostAgentDetailPage {
       const next = await this.store.setHostPromptCacheTtl(this.hostId, this.agentId, value);
       if (next !== undefined) this.claudeSettings = next;
     });
+  }
+
+  private isAntigravityAgent(): boolean {
+    const harness = this.agent()?.harnessId;
+    if (harness !== undefined && harness.length > 0) return harness === 'antigravity';
+    return this.agentId === 'antigravity' || this.agentId.startsWith('antigravity~');
+  }
+
+  private hostSettings(): HostSettings | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    return this.store.hostSettingsByHost[this.hostId];
+  }
+
+  private hostVersion(): string | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const detailsVersion = (this.store.hostDetailsByHost[this.hostId]?.version ?? '').trim();
+    if (detailsVersion.length > 0) return detailsVersion;
+    const summaryVersion = (this.store.hostById(this.hostId)?.version ?? '').trim();
+    return summaryVersion.length > 0 ? summaryVersion : undefined;
+  }
+
+  private agyAutoCompactSupported(): boolean {
+    const settings = this.hostSettings();
+    return settings !== undefined && hostSupportsAgyAutoCompact(this.hostVersion(), settings, SINCE_KETTU_0_1_109);
+  }
+
+  private agyAutoCompactThreshold(): number | null {
+    return antigravityAutoCompactThreshold(this.hostSettings());
+  }
+
+  private agyAutoCompactValues(): number[] {
+    const steps = compactSteps(AGY_COMPACT);
+    const current = this.agyAutoCompactThreshold();
+    if (current !== null && !steps.includes(current)) steps.push(current);
+    return steps;
+  }
+
+  private agyAutoCompactLine(): string {
+    const current = this.agyAutoCompactThreshold();
+    const copy = hostAdminStrings(this.strings.language);
+    if (current === null) return copy.agentAgyCompactOffLine;
+    return copy.agentAgyCompactAtLine.replace('{percent}', compactLabel('percent', current));
+  }
+
+  private agyAutoCompactUsable(): boolean {
+    return this.online() && !this.busy && this.agyAutoCompactSupported();
+  }
+
+  private async setAgyAutoCompact(value: AutoCompactThresholdPatch): Promise<void> {
+    if (!this.agyAutoCompactSupported()) return;
+    const current = this.agyAutoCompactThreshold();
+    if ((value === false && current === null) || (typeof value === 'number' && current === value)) {
+      this.compactDraft = '';
+      this.compactError = '';
+      return;
+    }
+    const saved = await this.change(async (): Promise<void> => {
+      await this.store.updateHostSettingsPatch(this.hostId, agyAutoCompactPatch(value));
+    });
+    if (saved) {
+      this.compactDraft = '';
+      this.compactError = '';
+    }
+  }
+
+  private saveAgyCompactDraft(): void {
+    if (!this.agyAutoCompactSupported()) return;
+    const value = parseCompactInput(AGY_COMPACT, this.compactDraft);
+    if (value === undefined) {
+      this.compactError = hostAdminStrings(this.strings.language).agentCompactRange
+        .replace('{min}', compactLabel('percent', AGY_AUTO_COMPACT_MIN_PERCENT))
+        .replace('{max}', compactLabel('percent', AGY_AUTO_COMPACT_MAX_PERCENT));
+      return;
+    }
+    void this.setAgyAutoCompact(value);
+  }
+
+  @Builder
+  private AgyAutoCompactSection() {
+    Column({ space: 8 }) {
+      Text(hostAdminStrings(this.strings.language).agentAutoCompact)
+        .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
+      Text(this.agyAutoCompactLine())
+        .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+      Text(hostAdminStrings(this.strings.language).agentAgyCompactDesc)
+        .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+      Flex({ wrap: FlexWrap.Wrap }) {
+        AgentChoice({
+          label: hostAdminStrings(this.strings.language).agentCompactOff,
+          chosen: this.agyAutoCompactThreshold() === null,
+          usable: this.agyAutoCompactUsable(), palette: this.palette, textStep: this.store.textSizeIndex,
+          onChoose: (): void => { void this.setAgyAutoCompact(false); },
+        });
+        ForEach(this.agyAutoCompactValues(), (value: number) => {
+          AgentChoice({
+            label: compactLabel('percent', value),
+            chosen: this.agyAutoCompactThreshold() === value,
+            usable: this.agyAutoCompactUsable(), palette: this.palette, textStep: this.store.textSizeIndex,
+            onChoose: (): void => { void this.setAgyAutoCompact(value); },
+          });
+        }, (value: number): string => `${value}`);
+      }.width('100%');
+      Row({ space: 8 }) {
+        TextInput({
+          text: this.compactDraft,
+          placeholder: hostAdminStrings(this.strings.language).agentCompactTypePercent,
+        })
+          .placeholderColor(this.palette.faint)
+          .height(40).borderRadius(10).backgroundColor(this.palette.subtle).layoutWeight(1)
+          .fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink)
+          .enabled(this.agyAutoCompactUsable())
+          .onChange((v: string): void => { this.compactDraft = v; this.compactError = ''; });
+        AgentSaveButton({
+          label: hostAdminStrings(this.strings.language).save,
+          usable: this.compactDraft.trim().length > 0 && this.agyAutoCompactUsable(),
+          palette: this.palette, textStep: this.store.textSizeIndex,
+          onSave: (): void => this.saveAgyCompactDraft(),
+        });
+      }.width('100%');
+      if (this.compactError.length > 0) {
+        Text(this.compactError)
+          .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line }).width('100%');
   }
 
   private async saveCompact(model?: string, value?: number): Promise<void> {
@@ -1090,7 +1241,9 @@ export struct HostAgentDetailPage {
               .alignItems(HorizontalAlign.Start).width('100%');
             }
 
-            if (this.autoCompact !== null) {
+            if (this.isAntigravityAgent() && this.agyAutoCompactSupported()) {
+              this.AgyAutoCompactSection();
+            } else if (this.autoCompact !== null) {
               Column() {
                 AgentCompactCard({
                   settings: this.autoCompact,

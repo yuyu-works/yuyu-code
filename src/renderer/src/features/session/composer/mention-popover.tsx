@@ -290,18 +290,20 @@ export function ModelCandidateMentionItem({
       <AgentDotWrap color={dot} size={16}>
         <AgentMark agent={candidate.agentId} size={16} hostId={hostId} />
       </AgentDotWrap>
-      <span className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate">
+      <span className="flex min-w-0 flex-auto items-baseline gap-1.5">
         <span className="truncate font-medium text-primary">{candidate.modelName}</span>
-        <span className="shrink-0 truncate text-hint text-tertiary">{candidate.agentName}</span>
+        {candidate.defaultEffortLabel && (
+          <span className="shrink-0 text-hint text-secondary">{candidate.defaultEffortLabel}</span>
+        )}
+      </span>
+      <span className="flex min-w-0 shrink-9999 items-baseline gap-1.5">
+        <span className="shrink-0 text-hint text-tertiary">{candidate.agentName}</span>
         {candidate.providerName && (
-          <span className="max-w-48 min-w-0 shrink-9999 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
+          <span className="max-w-48 min-w-0 truncate rounded bg-subtle px-1 py-0.5 text-caption leading-none text-tertiary">
             {candidate.providerName}
           </span>
         )}
       </span>
-      {candidate.defaultEffortLabel && (
-        <span className="shrink-0 text-caption text-tertiary">{candidate.defaultEffortLabel}</span>
-      )}
       <button
         type="button"
         tabIndex={-1}
@@ -450,7 +452,7 @@ export function DelegateAgentMentionItem({
 }
 
 /** Highlights case-insensitive substring matches of `query` in the fox match tint. */
-function HighlightSubstring({ text, query }: { text: string; query?: string }) {
+export function HighlightSubstring({ text, query }: { text: string; query?: string }) {
   const needle = query?.trim()
   if (!needle) return text
   const lower = text.toLowerCase()
@@ -521,7 +523,7 @@ export function BrowseSessionsMentionItem({
 }
 
 /** Title line of a second-level `@` view: the way back, its name, the typed query and its keys. */
-function BrowseHeader({
+export function BrowseHeader({
   id,
   title,
   query,

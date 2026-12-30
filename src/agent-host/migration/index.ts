@@ -25,7 +25,9 @@ export {
   scanMigrationTextForSecrets,
 } from './secret-scan'
 export {
+  createProjectChangeBatcher,
   MigrationService,
   type MigrationServiceAgentInfo,
   type MigrationServiceDeps,
+  type ProjectChangeBatcher,
 } from './service'

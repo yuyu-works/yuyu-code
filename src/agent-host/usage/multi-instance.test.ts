@@ -1,4 +1,13 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1701,4 +1710,633 @@ describe('reimport guards', () => {
       await manager.close()
     }
   })
+
+  it('ignores clearRecord after stop without deleting stored rows or firing changed', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const at = Date.UTC(2026, 11, 18, 12, 0, 0)
+    let changedCalls = 0
+    const store = new UsageStore({
+      file: path.join(root, 'state', 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, [claudeReader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [claudeReader],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {
+        changedCalls++
+      },
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    try {
+      await store.ready
+      await store.write([
+        {
+          key: 'ob:s1:t1:claude-sonnet-4-6',
+          source: 'kettu',
+          agentId: 'claude-code',
+          sessionId: 's1',
+          project: null,
+          model: 'claude-sonnet-4-6',
+          at,
+          input: 1000,
+          output: 200,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'kettu', rows: 1 }),
+        ]),
+      )
+
+      manager.stop()
+      changedCalls = 0
+      await manager.clearRecord()
+
+      expect(changedCalls).toBe(0)
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'kettu', rows: 1 }),
+        ]),
+      )
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('ignores clearRecord while unavailable without clearing Antigravity subagent cache', async () => {
+    const home = tempDir()
+    const childId = '33333333-4444-5555-6666-777777777777'
+    const logDir = path.join(
+      home,
+      '.gemini',
+      'antigravity-cli',
+      'brain',
+      childId,
+      '.system_generated',
+      'logs',
+    )
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(
+      path.join(logDir, 'transcript.jsonl'),
+      JSON.stringify({
+        created_at: '2026-12-18T11:00:00.000Z',
+        model: 'gemini-3-pro',
+        input_tokens: 400,
+        output_tokens: 100,
+      }) + '\n',
+      'utf8',
+    )
+
+    let unavailable = false
+    let writeCalls = 0
+    let clearRecordCalls = 0
+    let changedCalls = 0
+    const store = {
+      ready: Promise.resolve('ok' as const),
+      write: async (rows: unknown[]) => {
+        writeCalls++
+        return rows.length
+      },
+      clearRecord: async () => {
+        clearRecordCalls++
+        if (unavailable) throw new Error('The usage database is not open')
+      },
+      stats: async () => [],
+      cancel: async () => {},
+      close: async () => {},
+    } as unknown as UsageStore
+
+    const manager = new UsageManager({
+      store,
+      readers: [],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {
+        changedCalls++
+      },
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+
+    const target = {
+      agentId: 'antigravity' as const,
+      excludeSessionIds: ['00000000-0000-0000-0000-000000000000'],
+      childSessionIds: [childId],
+      includeDescendants: false,
+      project: null,
+    }
+    try {
+      await manager.recordAntigravitySubagents(target)
+      expect(writeCalls).toBe(1)
+
+      unavailable = true
+      changedCalls = 0
+      manager.storeStatus('unavailable')
+      await expect.poll(() => changedCalls).toBe(1)
+      changedCalls = 0
+
+      await expect(manager.clearRecord()).resolves.toBeUndefined()
+      expect(clearRecordCalls).toBe(0)
+      expect(changedCalls).toBe(0)
+
+      // Subagent signature cache must still be intact once the database recovers.
+      unavailable = false
+      manager.storeStatus('ok')
+      await manager.recordAntigravitySubagents(target)
+      expect(writeCalls).toBe(1)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('returns silently when reimport or clearRecord runs during startup before an unavailable database settles', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    // Passing a directory as the SQLite file forces UsageDb.open to fail asynchronously.
+    const dbDir = path.join(root, 'not-a-db-file')
+    mkdirSync(dbDir, { recursive: true })
+    const store = new UsageStore({
+      file: dbDir,
+      createWorker: (file) => inUsageWorker(file, [claudeReader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [claudeReader],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false, firstScanMs: 60_000 },
+    })
+    try {
+      manager.start()
+      await expect(
+        Promise.all([manager.reimport('claude-code'), manager.clearRecord()]),
+      ).resolves.toEqual([undefined, undefined])
+      expect(manager.status().unavailable).toBe(true)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('preserves Codex logs when a custom log path is offline and clears once it returns', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultCodex = path.join(home, '.codex')
+    const extraCodex = path.join(root, 'extra-codex')
+    const offlineCodex = path.join(root, 'extra-codex-offline')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    const defaultFile1 = writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000001', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 1000,
+      output: 100,
+    })
+    writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000002', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 2000,
+      output: 200,
+    })
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ codex: {} }),
+      customLogPaths: { codex: [extraCodex] },
+    })
+    const codexTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'codex')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      // Custom directory goes offline while default directory gets a new rollout.
+      renameSync(extraCodex, offlineCodex)
+      writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000003', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 500,
+        output: 50,
+      })
+
+      await manager.reimport('codex')
+      expect(await codexTotals()).toMatchObject({ input: 3500, output: 350 })
+
+      // Reconnect custom directory and delete one old default rollout to confirm full clear.
+      renameSync(offlineCodex, extraCodex)
+      rmSync(defaultFile1)
+      await manager.reimport('codex')
+      expect(await codexTotals()).toMatchObject({ input: 2500, output: 250 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('preserves Claude logs when a custom log path is offline and clears once it returns', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const extraClaude = path.join(root, 'extra-claude')
+    const offlineClaude = path.join(root, 'extra-claude-offline')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    const defaultFile1 = writeClaudeLog(defaultClaude, 'sess-default-1', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+    ])
+    writeClaudeLog(extraClaude, 'sess-extra-1', [
+      { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 2000, output: 200 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+      customLogPaths: { 'claude-code': [extraClaude] },
+    })
+    const claudeTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'claude-code')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await claudeTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      // Custom directory goes offline while default directory gets a new session.
+      renameSync(extraClaude, offlineClaude)
+      writeClaudeLog(defaultClaude, 'sess-default-2', [
+        { id: 'msg_3', timestamp: ts, model: 'claude-sonnet-4-6', input: 500, output: 50 },
+      ])
+
+      await manager.reimport('claude-code')
+      expect(await claudeTotals()).toMatchObject({ input: 3500, output: 350 })
+
+      // Reconnect custom directory and delete one old default session to confirm full clear.
+      renameSync(offlineClaude, extraClaude)
+      rmSync(defaultFile1)
+      await manager.reimport('claude-code')
+      expect(await claudeTotals()).toMatchObject({ input: 2500, output: 250 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('rescans without clearing when readableDirectories leaves no accounts to clear', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const at = Date.UTC(2026, 11, 10, 15, 0, 0)
+    const sawNullCursor: boolean[] = []
+    let scanCount = 0
+    const reader: LogReader = {
+      agentId: 'antigravity',
+      locations: () => [path.join(home, 'brain')],
+      readableDirectories: async () => new Map(),
+      async scan(context) {
+        scanCount++
+        sawNullCursor.push(context.cursor('agy:1') === null)
+        context.commit(
+          [
+            {
+              key: `agy:step-${scanCount}`,
+              source: 'log',
+              agentId: 'antigravity',
+              sessionId: 's1',
+              project: null,
+              model: 'gemini-3-pro',
+              at,
+              input: 100,
+              output: 10,
+              reasoning: null,
+              cacheRead: 0,
+              cacheWrite: 0,
+              cacheWrite1h: 0,
+              turn: 0,
+            },
+          ],
+          {
+            id: 'agy:1',
+            agentId: 'antigravity',
+            size: 10,
+            mtimeNs: 10n,
+            offset: 10,
+            tail: null,
+            state: null,
+          },
+        )
+        return true
+      },
+    }
+    const store = new UsageStore({
+      file: path.join(root, 'state', 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, [reader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [reader],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    try {
+      await store.ready
+      await manager.sync()
+      expect(scanCount).toBe(1)
+      await manager.reimport('antigravity')
+      expect(scanCount).toBe(2)
+      expect(sawNullCursor).toEqual([true, true])
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'antigravity', source: 'log', rows: 2 }),
+        ]),
+      )
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Claude history and rescans readable files when one stored log denies read access',
+    async () => {
+      const root = tempDir()
+      const home = path.join(root, 'home')
+      const defaultClaude = path.join(home, '.claude')
+      const ts = '2026-12-10T15:00:00.000Z'
+      const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+      writeClaudeLog(defaultClaude, 'sess-readable', [
+        { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+      ])
+      const blockedFile = writeClaudeLog(defaultClaude, 'sess-blocked', [
+        { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 2000, output: 200 },
+      ])
+
+      const { store, manager } = createHarness({
+        root,
+        home,
+        envMap: () => ({ 'claude-code': {} }),
+      })
+      const claudeTotals = async () => {
+        const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+        return summary.days.find((day) => day.agentId === 'claude-code')
+      }
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await claudeTotals()).toMatchObject({ input: 3000, output: 300 })
+
+        chmodSync(blockedFile, 0o000)
+        writeClaudeLog(defaultClaude, 'sess-readable', [
+          { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+          { id: 'msg_3', timestamp: ts, model: 'claude-sonnet-4-6', input: 500, output: 50 },
+        ])
+
+        await manager.reimport('claude-code')
+        expect(await claudeTotals()).toMatchObject({ input: 3500, output: 350 })
+      } finally {
+        chmodSync(blockedFile, 0o600)
+        await manager.close()
+      }
+    },
+  )
+
+  it('clears and reimports Claude history when a stored log was deleted', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-keep', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+    ])
+    const deletedFile = writeClaudeLog(defaultClaude, 'sess-delete', [
+      { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 2000, output: 200 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+    })
+    const claudeTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'claude-code')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await claudeTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      rmSync(deletedFile)
+      await manager.reimport('claude-code')
+      expect(await claudeTotals()).toMatchObject({ input: 1000, output: 100 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Codex logs when a custom home sessions subdir denies read access',
+    async () => {
+      const root = tempDir()
+      const home = path.join(root, 'home')
+      const defaultCodex = path.join(home, '.codex')
+      const extraCodex = path.join(root, 'extra-codex')
+      const extraSessions = path.join(extraCodex, 'sessions')
+      const ts = '2026-12-10T15:00:00.000Z'
+      const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+      writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000011', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 1000,
+        output: 100,
+      })
+      writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000012', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 2000,
+        output: 200,
+      })
+
+      const { store, manager } = createHarness({
+        root,
+        home,
+        envMap: () => ({ codex: {} }),
+        customLogPaths: { codex: [extraCodex] },
+      })
+      const codexTotals = async () => {
+        const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+        return summary.days.find((day) => day.agentId === 'codex')
+      }
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+        // Parent custom home stays listable, while its nested sessions folder denies access.
+        chmodSync(extraSessions, 0o000)
+        await manager.reimport('codex')
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+      } finally {
+        chmodSync(extraSessions, 0o700)
+        await manager.close()
+      }
+    },
+  )
+
+  it('clears and reimports Codex when a custom home has no archived_sessions dir', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultCodex = path.join(home, '.codex')
+    const extraCodex = path.join(root, 'extra-codex')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    const defaultFile = writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000021', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 1000,
+      output: 100,
+    })
+    writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000022', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 2000,
+      output: 200,
+    })
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ codex: {} }),
+      customLogPaths: { codex: [extraCodex] },
+    })
+    const codexTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'codex')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      // extraCodex has only sessions/ and no archived_sessions/; deleting defaultFile proves clear ran.
+      rmSync(defaultFile)
+      await manager.reimport('codex')
+      expect(await codexTotals()).toMatchObject({ input: 2000, output: 200 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Codex logs when an auto-discovered custom home sessions subdir denies access',
+    async () => {
+      const root = tempDir()
+      const home = path.join(root, 'home')
+      const defaultCodex = path.join(home, '.codex')
+      const extraCodex = path.join(home, '.codex-work')
+      const extraSessions = path.join(extraCodex, 'sessions')
+      const ts = '2026-12-10T15:00:00.000Z'
+      const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+      writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000031', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 1000,
+        output: 100,
+      })
+      writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000032', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 2000,
+        output: 200,
+      })
+
+      const { store, manager } = createHarness({
+        root,
+        home,
+        envMap: () => ({ codex: {} }),
+        customLogPaths: { codex: [extraCodex] },
+      })
+      const codexTotals = async () => {
+        const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+        return summary.days.find((day) => day.agentId === 'codex')
+      }
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+        // .codex-work under home is both auto-discovered and explicitly configured.
+        chmodSync(extraSessions, 0o000)
+        await manager.reimport('codex')
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+      } finally {
+        chmodSync(extraSessions, 0o700)
+        await manager.close()
+      }
+    },
+  )
 })

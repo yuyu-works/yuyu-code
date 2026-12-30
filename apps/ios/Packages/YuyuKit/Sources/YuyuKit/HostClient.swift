@@ -317,26 +317,42 @@ public struct HostClient: Sendable {
     try await send("sessions.resumeQueue", ["sessionId": .string(sessionId)])
   }
 
+  /// Resumes a session that was interrupted while running (e.g. after host restart or disconnect).
+  public func resumeInterrupted(_ sessionId: String) async throws -> Bool {
+    struct Reply: Decodable { let resumed: Bool }
+    let reply: Reply = try await call("sessions.resumeInterrupted", ["sessionId": .string(sessionId)])
+    return reply.resumed
+  }
+
   public func cancel(_ sessionId: String) async throws {
     try await send("sessions.cancel", ["sessionId": .string(sessionId)])
   }
 
   /// Runs again what failed: a turn the agent stopped in or its provider refused for want of
-  /// credit, a resume, or a sign-in.
+  /// credit, a resume, or a sign-in. When `startOver` is true, asks the host to open a new agent
+  /// conversation carrying the saved history (`sessions.retry { sessionId, startOver: true }`).
   @discardableResult
-  public func retry(_ sessionId: String, failure: RetryTarget = .untargeted) async throws -> Bool {
-    try await sendRetry(sessionId, failure: failure, switchAgent: nil)
+  public func retry(
+    _ sessionId: String, failure: RetryTarget = .untargeted, startOver: Bool = false
+  ) async throws -> Bool {
+    try await sendRetry(sessionId, failure: failure, switchAgent: nil, startOver: startOver)
   }
 
-  private func sendRetry(_ id: String, failure: RetryTarget, switchAgent: JSONObject?) async throws -> Bool {
+  private func sendRetry(
+    _ id: String, failure: RetryTarget, switchAgent: JSONObject?, startOver: Bool = false
+  ) async throws -> Bool {
     var params: JSONObject = ["sessionId": .string(id)]
-    switch failure {
-    case .stale: return false
-    case .untargeted: break
-    case .failure(let noticeId, let turnId):
-      params["failure"] = ["noticeId": .string(noticeId), "turnId": .string(turnId)]
+    if startOver {
+      params["startOver"] = .bool(true)
+    } else {
+      switch failure {
+      case .stale: return false
+      case .untargeted: break
+      case .failure(let noticeId, let turnId):
+        params["failure"] = ["noticeId": .string(noticeId), "turnId": .string(turnId)]
+      }
+      if let switchAgent { params["switchAgent"] = .object(switchAgent) }
     }
-    if let switchAgent { params["switchAgent"] = .object(switchAgent) }
     return try await channel.request("sessions.retry", .object(params)) != .string("skipped")
   }
 

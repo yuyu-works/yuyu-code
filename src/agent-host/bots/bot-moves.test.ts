@@ -22,6 +22,7 @@ import path from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
+import { botDeliveryCanAct } from '@shared/bot-delivery'
 import {
   botChats,
   DEFAULT_BOT_LIMITS,
@@ -675,6 +676,73 @@ describe('moving a Bot to another computer', () => {
         workspace: true,
       }),
     ).rejects.toThrow(/is paused/)
+  })
+
+  it('stops dispatch when relocation sync pauses the Bot during workspace preparation', async () => {
+    const storage = studio.bots['storage']
+    const prepare = storage.ensureWorkspace.bind(storage)
+    vi.spyOn(storage, 'ensureWorkspace').mockImplementationOnce(async (...args) => {
+      await studio.bots.syncUpsertPersona({
+        ...persona,
+        relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+      })
+      return prepare(...args)
+    })
+    const create = vi.fn<BotSessionBridge['createWorkSession']>()
+    studio.bots['deps'].sessions.createWorkSession = create
+    await expect(
+      studio.bots.dispatch({
+        botId: BOT,
+        title: 'New task',
+        prompt: 'Start a task',
+        targetHostId: null,
+        projectPath: '',
+        workspace: true,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    expect([...studio.bots['requests'].values()]).toHaveLength(0)
+    expect(create).not.toHaveBeenCalled()
+    const send = vi.fn<BotSessionBridge['sendMessage']>().mockResolvedValue(undefined)
+    studio.bots['deps'].sessions.sendMessage = send
+    await studio.bots.sendChat({ botId: BOT, chatId: 'main', text: 'Hello' })
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['chat-main'])
+  })
+
+  it('stops a remote retry when relocation sync arrives during target discovery', async () => {
+    const remote = vi.fn(studio.bots['deps'].remote!)
+    studio.bots['deps'].remote = remote
+    const targets = studio.bots['targets']
+    const discover = targets.discoverAllTargetsWithStatus.bind(targets)
+    let online = false
+    vi.spyOn(targets, 'discoverAllTargetsWithStatus').mockImplementation(async (options) => {
+      const result = await discover(options)
+      const target = result.targets.find((host) => host.hostId === 'laptop')!
+      target.projects = [{ path: '/repo', name: 'repo' }]
+      target.agents = [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }]
+      target.online = online
+      if (online) {
+        await studio.bots.syncUpsertPersona({
+          ...persona,
+          relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+        })
+      }
+      return result
+    })
+    const request = await studio.bots.dispatch({
+      botId: BOT,
+      targetHostId: 'laptop',
+      projectPath: '/repo',
+      title: 'Review',
+      prompt: 'Review the change',
+      once: 'commands',
+    })
+    expect(request.status).toBe('waiting_host')
+
+    online = true
+    await expect(studio.bots.retryPending(request.id)).rejects.toThrow(/is paused/)
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    expect(remote.mock.calls.map(([call]) => call.kind)).not.toContain('dispatch_session')
   })
 
   it('allows takeover when relocation sync beats the lost reply', async () => {
@@ -1624,6 +1692,67 @@ describe('the work sessions of a Bot that moves (#9919)', () => {
     expect(sessions.botRefOf('work-copy')?.botName).toBe('Mover')
     expect(homeOf('work-other')).toBe('laptop')
   }
+
+  function queueFailedDelivery(source: BotManager) {
+    const item = source['requests'].get('req-own')!
+    item.worktree = true
+    item.branch = 'feature'
+    item.delivery = {
+      summary: 'Fix a bug',
+      checks: [],
+      checksMs: null,
+      rule: 'Open a PR and wait for CI',
+      steps: [
+        { kind: 'push', state: 'done' },
+        { kind: 'pr', state: 'done', pr: 42 },
+        { kind: 'ci', state: 'failed' },
+      ],
+      base: 'dev',
+      added: 2,
+      removed: 1,
+      files: 1,
+      reportedAt: 20,
+      triaging: true,
+    }
+    source['deliveryTriage'].markPending(item.id)
+    source['pendingReports'].set(BOT, [item])
+    return item
+  }
+
+  it('leaves delivery triage out of the bundle and keeps the report if the move fails', async () => {
+    const source = computers.studio!.bots
+    const item = queueFailedDelivery(source)
+    const send = vi.fn<BotSessionBridge['sendMessage']>().mockResolvedValue(undefined)
+    source['deps'].sessions.sendMessage = send
+    deliver = async (bundle) => {
+      expect(botDeliveryCanAct(bundle.requests[0]?.delivery)).toBe(true)
+      return { ok: false, code: 'conflict', message: 'Move rejected' }
+    }
+    await expect(source.moveHome(BOT, 'laptop')).rejects.toThrow('Move rejected')
+    expect(item.delivery?.triaging).toBe(true)
+    await source['flushMainReports'](BOT)
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['chat-topic'])
+  })
+
+  it('makes a failed delivery actionable on retry of an older bundle with chat triage', async () => {
+    const source = computers.studio!.bots
+    const target = computers.laptop!.bots
+    const item = queueFailedDelivery(source)
+    deliver = async (bundle) => {
+      const legacy = { ...bundle, requests: [{ ...item }] }
+      // Interrupt the move after the Bot was saved, before its work reached the ledger.
+      vi.spyOn(target['requests'], 'set').mockImplementationOnce(() => {
+        throw new Error('Interrupted')
+      })
+      await expect(target.moveIn(legacy, 'device-studio')).rejects.toThrow('Interrupted')
+      return { ok: true, data: await target.moveIn(legacy, 'device-studio') }
+    }
+    await source.moveHome(BOT, 'laptop')
+    expect((await target.get(BOT)).needsYouCount).toBe(1)
+    const [moved] = await target.workOf(BOT)
+    expect(moved?.delivery?.triaging).toBeUndefined()
+    expect(botDeliveryCanAct(moved?.delivery)).toBe(true)
+  })
 
   it('resumes a paused Bot with its work history after a restart', async () => {
     await computers.studio!.bots.setPaused(BOT, true)

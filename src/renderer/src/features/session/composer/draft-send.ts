@@ -38,6 +38,7 @@ import {
   writeDraft,
   writePendingSend,
 } from './drafts'
+import { hydrateDraftHostMentions, setDraftHostMentions } from './host-mentions'
 import { hydrateDraftModelMentions, setDraftModelMentions } from './model-mentions'
 import { hydrateDraftMentions, setDraftMentions } from './plugin-mentions'
 import { normalizeLineBreaks } from './editor-selection'
@@ -105,6 +106,7 @@ export function showRestoredDraft(draft: string, hostId: string): void {
   hydrateDraftQuotes(draft)
   hydrateDraftSessionMentions(draft)
   hydrateDraftModelMentions(draft)
+  hydrateDraftHostMentions(draft)
   hydrateDraftArtifactAttachments(draft)
   hydrateDraftBrowserAnnotations(draft)
   hydrateDraftDelegateTarget(draft)
@@ -203,6 +205,7 @@ function emptyDraft(draft: string): void {
   setDraftQuotes(draft, [])
   setDraftSessionMentions(draft, [])
   setDraftModelMentions(draft, [])
+  setDraftHostMentions(draft, [])
   setDraftArtifactAttachments(draft, [])
   setDraftBrowserAnnotations(draft, [])
   setDraftDelegateTarget(draft, null)

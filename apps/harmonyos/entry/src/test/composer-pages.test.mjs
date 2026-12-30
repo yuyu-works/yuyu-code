@@ -278,7 +278,7 @@ test('only the same server and account restore draft workflow steps, keeping tex
       signedInAccount: account, workflowsLoadedByHost: { h1: true },
       workflows: ['one', 'two'].map(id => ({ hostId: 'h1', id, approval: 'approved', workflow: {}, problems: [] })),
       canUpload: () => false, availableAgents: async () => [{ id: 'pi' }], listProjects: async () => [{ path: '/p' }],
-      refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+      refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
     });
     store.projectWorkflow('h1', '/p', remembered);
     const page = Object.assign(new NewSessionPage.struct(), { store, hosts: store.hosts, visible: true, strings,
@@ -333,7 +333,7 @@ test('an explicit workflow takes priority over the same project draft and rememb
     workflows: ['draft', 'link'].map(id => ({ hostId: 'h1', id, approval: 'approved', workflow: {}, problems: [] })),
     restoreAttachments() {}, availableAgents: async () => [{ id: 'pi' }],
     listProjects: async () => [{ path: '/p' }], refreshWorkflows() {}, refreshHostModelProviders() {},
-    refreshAgentOptions() {}, refreshPluginRefs() {}, setDraftOptions() {}, startTask() { runs++; },
+    refreshAgentOptions: async () => true, refreshPluginRefs() {}, setDraftOptions() {}, startTask() { runs++; },
     draftOptions: () => ({ hostId: 'h1', projectPath: '/p', workflowOwner: store.workflowOwner(),
       workflowId: 'draft', pins: { step: { agentId: 'pi' } } }),
   });
@@ -601,7 +601,7 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder,
     },
     hostAgentsByHost: { h1: [{ id: 'pi' }], h2: [{ id: 'pi' }] },
     availableAgents: async () => [{ id: 'pi' }], listProjects: async () => projects,
-    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
     upsertTask() {}, upsertTaskView() {},
   });
   answers['sessions.create'] = { summary: { id: 'new' } };
@@ -1972,7 +1972,7 @@ function recoveringEditor(disk, notices) {
   Object.assign(store, {
     showToast: message => notices.push(message), canUpload: () => false,
     availableAgents: async () => [{ id: 'pi' }], listProjects: async () => [],
-    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
+    refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions: async () => true, refreshPluginRefs() {},
   });
   const { NewSessionPage } = load('pages/NewSessionPage.ets', {
     ...parts, NEW_SESSION_DRAFT: 'new-session', ...load('theme/HomeNewSessionStrings.ets'),

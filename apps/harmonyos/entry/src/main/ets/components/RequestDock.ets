@@ -223,6 +223,7 @@ export struct RequestDock {
     return resolveProtectedPalette(this.isDark);
   }
   @State activeIndex: number = 0;
+  private pageChoice: number = 0;
   // Dock-wide busy flag used solely by extension-approval submissions.
   @State busy: boolean = false;
   @State private pendingTick: number = 0;
@@ -282,6 +283,7 @@ export struct RequestDock {
   onOpenRequest: (entryId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
   onOpenDecisionCompare?: (entry: DecisionEntry, selectedOptionId: string) => void;
   @State private comparison: DockComparison | undefined = undefined;
@@ -402,7 +404,11 @@ export struct RequestDock {
     let outcome: AnswerOutcome | undefined = undefined;
     const result = await this.pendingActions.run(
       `${this.pendingGroup(reqId)}:${actionId}`,
-      async (): Promise<void> => { outcome = await send(); },
+      async (): Promise<void> => {
+        const reading = this.pendingRead?.();
+        if (reading && (!await reading || key !== this.shownKey())) return;
+        outcome = await send();
+      },
       { groupKey: this.pendingGroup(reqId), timeoutMs: url ? 15000 : undefined },
     );
     // A late answer must never dismiss another request or overwrite its draft.
@@ -780,6 +786,8 @@ export struct RequestDock {
   private stepPage(delta: number): void {
     // While requests come up by themselves, a tap on the arrows was meant for the message too.
     if (this.requests.length <= 1 || this.pause.comesUp) return;
+    // An automatic advance can already have removed the link whose receipt is pending.
+    this.pageChoice++;
     const permission = this.current()?.entry?.permission;
     if (permission?.elicitation?.url) this.store.cancelLinkOpening(this.sessionId, permission.requestId);
     const len = this.requests.length;
@@ -1313,9 +1321,12 @@ export struct RequestDock {
           if (perm !== undefined) {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
             const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
+            const page = this.pageChoice;
+            const visible = this.linkVisible;
             outcome = url
               ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck(), {
-                context: this.getUIContext().getHostContext() as common.UIAbilityContext, visible: this.linkVisible,
+                context: this.getUIContext().getHostContext() as common.UIAbilityContext,
+                visible: (): boolean => this.pageChoice === page && visible(),
               })
               : await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }

@@ -18,7 +18,7 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { usePersonalBotId, usePersonalBotIds } from '@renderer/features/bots/personal-agent'
-import { useBotOpenWork } from '@renderer/features/bots/use-bot-open-work'
+import { useBotOpenWork, useSidebarOpenWork } from '@renderer/features/bots/use-bot-open-work'
 import { MenuGlyph } from '@renderer/features/shell/glyph'
 import { moveBotToGroup, reorderBotGroups, useBotGroupsStore } from '@renderer/stores/bot-groups'
 import { setBotOrder } from '@renderer/stores/bot-order'
@@ -396,7 +396,8 @@ function BotGroupSection({
   const workBot = useOpenWorkMark((s) =>
     !open && entries.some(({ bot }) => bot.id === s.botId) ? s.botId : null,
   )
-  const work = useBotOpenWork(workBot ?? '', away)
+  const workBotEntry = workBot ? entries.find(({ bot }) => bot.id === workBot)?.bot : undefined
+  const work = useSidebarOpenWork(workBotEntry, useBotOpenWork(workBot ?? '', away))
   const holdsShown = useViewStore(
     ({ main }) => main.kind === 'session' && work.some(({ id }) => id === main.sessionId),
   )

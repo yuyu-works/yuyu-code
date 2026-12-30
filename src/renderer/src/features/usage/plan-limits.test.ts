@@ -1,16 +1,12 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlanLimit } from '@shared/agent-host'
-import { limitLevel, shortLimitScope, type LimitView } from '@shared/plan-limits'
-import {
-  analyzeQuotaWindow,
-  groupQuotaWindows,
-  showQuotaGroupHeadings,
-  summarizeQuotaCards,
-} from '@shared/plan-quota'
+import type { AgentId, HarnessId } from '@shared/thread'
+import { shortLimitScope, type LimitView } from '@shared/plan-limits'
+import { sortQuotaCards, summarizeQuotaCards } from '@shared/plan-quota'
 import { PlanRings, type PlanRing } from '@renderer/components/plan-rings'
 import type { UsageCard } from './plan-cards'
-import type { PlanQuotaState, QuotaCardModel, QuotaWindowItem } from './use-plan-quota'
+import type { PlanQuotaState, QuotaCardModel } from './use-plan-quota'
 
 // ---- Minimal React hooks test harness (no react-dom dependency) ----
 
@@ -197,9 +193,13 @@ vi.mock('@renderer/components/plan-limit-view', () => ({
   LimitViewSwitch: () => null,
 }))
 
+vi.mock('@renderer/components/glide-list', () => ({
+  GlideList: ({ children }: { children?: ReactNode }) => children ?? null,
+}))
+
 vi.mock('@renderer/components/ui/hover-card', () => ({
-  HoverCard: () => null,
-  HoverCardTrigger: () => null,
+  HoverCard: ({ children }: { children?: ReactNode }) => children ?? null,
+  HoverCardTrigger: ({ children }: { children?: ReactNode }) => children ?? null,
   HoverCardContent: () => null,
 }))
 
@@ -222,12 +222,22 @@ vi.mock('@renderer/lib/format', () => ({
   calendarDate: () => 'Dec 21',
   clockTime: () => '12:00',
   limitLength: (limit: Pick<PlanLimit, 'label' | 'window'>) => limit.label || limit.window,
+  limitShortScope: (limit: Pick<PlanLimit, 'label' | 'window'>) => shortLimitScope(limit),
   longAgo: () => '1m ago',
   monthDay: () => 'Dec 21',
   monthDayTime: () => 'Dec 21 12:00',
   planAmount: (used: number, total: number, unit: string) => `${used}/${total} ${unit}`,
   planBalance: (amount: number, unit: string) => `${amount} ${unit}`,
   shortAgo: () => '1m',
+  subscriptionSeenAt: () => 'Dec 21',
+}))
+
+vi.mock('@renderer/lib/host', () => ({
+  errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
+}))
+
+vi.mock('@renderer/lib/use-now', () => ({
+  useNow: () => NOW,
 }))
 
 vi.mock('@renderer/lib/i18n', () => ({
@@ -238,6 +248,28 @@ vi.mock('@renderer/stores/agents', () => ({
   agentsOn: () => ({ byId: {} }),
   isRunnableHarness: () => true,
   useAgentsStore: (selector: (s: unknown) => unknown) => selector({}),
+  usePlanReadings: () => ({}),
+}))
+
+vi.mock('@renderer/stores/agent-providers', () => ({
+  isAgentOfficialDisabled: () => false,
+  refreshHostProviderBalances: vi.fn(),
+  useAgentProvidersStore: (selector: (s: unknown) => unknown) => selector({}),
+}))
+
+vi.mock('@renderer/stores/external-quotas', () => ({
+  externalQuotaHostKey: () => '',
+  externalSourcePrefKey: () => '',
+  refreshExternalQuotas: vi.fn(),
+  toggleExternalSourceCollapsed: vi.fn(),
+  toggleExternalSourceInRing: vi.fn(),
+  useExternalQuotasStore: (selector: (s: unknown) => unknown) => selector({}),
+  useHostsExternalQuotas: () => ({}),
+}))
+
+vi.mock('@renderer/stores/hosts', () => ({
+  otherHosts: () => [],
+  useHostsStore: (selector: (s: unknown) => unknown) => selector({}),
 }))
 
 vi.mock('@renderer/stores/overlays', () => ({
@@ -248,6 +280,7 @@ vi.mock('@renderer/stores/plan-order', () => ({
   movePlanCard: vi.fn(),
   setPlanCardOrder: vi.fn(),
   setPlanQuotaSort: vi.fn(),
+  usePlanCardOrder: () => [],
   usePlanOrderStore: { getState: () => ({ order: [] }) },
 }))
 
@@ -257,6 +290,12 @@ vi.mock('@renderer/stores/settings', () => ({
 
 vi.mock('@renderer/stores/usage', () => ({
   openUsageAccount: vi.fn(),
+  planLimitWays: () => [],
+  reachable: () => true,
+  readLimitsThrough: vi.fn(),
+  useUsageHost: () => null,
+  useUsageHostAgents: () => [],
+  useUsageHostAway: () => false,
 }))
 
 vi.mock('@renderer/features/settings/host-sections', () => ({
@@ -332,63 +371,35 @@ function makeLimit(overrides: Partial<PlanLimit> = {}): PlanLimit {
   }
 }
 
-function makeCardModel(key: string, name: string, limits: readonly PlanLimit[]): QuotaCardModel {
-  const rings = limits.map((limit) => {
-    const stale = limit.resetsAt !== null && limit.resetsAt <= NOW
-    const percent = stale ? 0 : Math.round(limit.usedPercent ?? 0)
-    const level = stale ? 'ok' : limitLevel(limit)
-    const reached = !stale && (limit.state === 'reached' || percent >= 100)
-    return { limit, percent, level, reached }
-  })
+let analyzeCardModelFn: typeof import('./use-plan-quota').analyzeCardModel
+let cardRingsFn: typeof import('./plan-cards').cardRings
 
-  const windows: QuotaWindowItem[] = rings.map((ring) => ({
-    ring,
-    analysis: analyzeQuotaWindow(
-      {
-        limit: ring.limit,
-        percent: ring.percent,
-        level: ring.level,
-        reached: ring.reached,
-      },
-      NOW,
-    ),
-    percent: ring.percent,
-    resetsAt: ring.limit.resetsAt,
-  }))
-
-  const groups = groupQuotaWindows(
-    windows,
-    (item) => item.ring.limit,
-    (limit) => shortLimitScope(limit),
-  )
-
+function makeCardModel(
+  key: string,
+  name: string,
+  limits: readonly PlanLimit[],
+  overrides: Partial<UsageCard> = {},
+): QuotaCardModel {
+  const agentId = overrides.agentId ?? 'claude-code'
+  const harnessId = overrides.harnessId ?? 'claude-code'
   const card: UsageCard = {
     key,
-    agentId: 'claude-code',
-    harnessId: 'claude-code',
+    agentId,
+    harnessId,
     hostId: null,
     name,
     email: null,
     plan: 'Claude Pro',
     tier: 'Pro',
-    rings,
+    rings: cardRingsFn(limits, NOW),
     state: 'ready',
     readAt: NOW - 30_000,
-    places: [{ hostId: null, agentId: 'claude-code', agentName: name }],
+    places: [{ hostId: null, agentId, agentName: name }],
     resets: null,
     showHostLabel: false,
+    ...overrides,
   }
-
-  return {
-    key,
-    name,
-    tier: 'Pro',
-    state: 'ready',
-    card,
-    windows,
-    groups,
-    showGroupHeadings: showQuotaGroupHeadings(groups),
-  }
+  return analyzeCardModelFn(card, NOW)
 }
 
 function makeQuotaState(summaryCards: QuotaCardModel[]): PlanQuotaState {
@@ -417,9 +428,13 @@ function makeQuotaState(summaryCards: QuotaCardModel[]): PlanQuotaState {
 
 describe('QuotaSummaryTile', () => {
   let QuotaSummaryTile: typeof import('./plan-limits').QuotaSummaryTile
+  let PlanWindows: typeof import('./plan-window-rows').PlanWindows
 
   beforeAll(async () => {
     ;({ QuotaSummaryTile } = await import('./plan-limits'))
+    ;({ PlanWindows } = await import('./plan-window-rows'))
+    ;({ analyzeCardModel: analyzeCardModelFn } = await import('./use-plan-quota'))
+    ;({ cardRings: cardRingsFn } = await import('./plan-cards'))
   })
 
   beforeEach(() => {
@@ -508,5 +523,275 @@ describe('QuotaSummaryTile', () => {
     ;(found[1]!.props.onRead as () => void)()
     expect(textContent(tile.current)).toContain('Account 1')
     expect(textContent(rendered(tile.current, 'AccountWindows'))).toContain('80%')
+  })
+
+  function renderPlanGroups(model: QuotaCardModel) {
+    const mounted = mountComponent(() => PlanWindows({ model, now: NOW }))
+    return findElements(
+      mounted.current,
+      (el) =>
+        el.type === 'div' &&
+        (el.props.className === 'k-plan-main' || el.props.className === 'k-plan-extra'),
+    ).map((groupEl) => {
+      const heading = findElements(
+        groupEl,
+        (el) =>
+          el.type === 'span' &&
+          (el.props.className === 'k-u-qgh' || el.props.className === 'sr-only'),
+      )[0]
+      const rows = findElements(
+        groupEl,
+        (el) => typeof el.type === 'function' && el.type.name === 'QuotaBarRow',
+      ).map((rowEl) => {
+        const item = rowEl.props.item as QuotaCardModel['windows'][number]
+        return { window: item.ring.limit.window, percent: item.percent }
+      })
+      return {
+        className: groupEl.props.className as string,
+        heading: heading ? textContent(heading) : null,
+        rows,
+      }
+    })
+  }
+
+  it('aligns Antigravity rings, group order, and risk sorting with the Gemini primary pool', () => {
+    const antigravity = makeCardModel(
+      'ag',
+      'Antigravity',
+      [
+        makeLimit({
+          window: 'seven_day_gemini',
+          label: 'Weekly · Gemini',
+          usedPercent: 47,
+          resetsAt: NOW + 2 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini',
+          label: '5-hour · Gemini',
+          usedPercent: 61,
+          resetsAt: NOW + 1 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_claude',
+          label: 'Weekly · Claude and GPT',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'five_hour_claude',
+          label: '5-hour · Claude and GPT',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 3 * HOUR,
+        }),
+      ],
+      { agentId: 'antigravity', harnessId: 'antigravity', plan: 'Antigravity' },
+    )
+    const exhaustedClaude = makeCardModel('cc', 'Claude Code', [
+      makeLimit({
+        window: 'seven_day',
+        label: 'Weekly',
+        usedPercent: 100,
+        state: 'reached',
+        resetsAt: NOW + 3 * DAY,
+      }),
+    ])
+
+    const tile = renderTile([antigravity])
+    expect(rings(tile.current)).toMatchObject([
+      {
+        circles: [
+          { id: 'short', percent: 61, level: 'ok' },
+          { id: 'long', percent: 47, level: 'ok' },
+        ],
+        percent: '61%',
+      },
+    ])
+
+    expect(renderPlanGroups(antigravity)).toEqual([
+      {
+        className: 'k-plan-main',
+        heading: 'Gemini',
+        rows: [
+          { window: 'seven_day_gemini', percent: 47 },
+          { window: 'five_hour_gemini', percent: 61 },
+        ],
+      },
+      {
+        className: 'k-plan-extra',
+        heading: 'Claude and GPT',
+        rows: [
+          { window: 'seven_day_claude', percent: 100 },
+          { window: 'five_hour_claude', percent: 100 },
+        ],
+      },
+    ])
+
+    expect(sortQuotaCards([antigravity, exhaustedClaude], 'risk', NOW).map((c) => c.key)).toEqual([
+      'cc',
+      'ag',
+    ])
+    expect(summarizeQuotaCards([antigravity], NOW)).toEqual({
+      kind: 'reached',
+      reachedCount: 2,
+      outCount: 0,
+      nextResetAt: NOW + 3 * HOUR,
+    })
+  })
+
+  it('keeps Claude whole-plan plus Opus slice rings and group order unchanged', () => {
+    const claude = makeCardModel('cc-opus', 'Claude Code', [
+      makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 60, resetsAt: NOW + 4 * DAY }),
+      makeLimit({
+        window: 'five_hour',
+        label: '5-hour',
+        usedPercent: 20,
+        resetsAt: NOW + 3 * HOUR,
+      }),
+      makeLimit({
+        window: 'seven_day_opus',
+        label: 'Weekly · Opus',
+        usedPercent: 100,
+        state: 'reached',
+        resetsAt: NOW + 4 * DAY,
+      }),
+    ])
+
+    const tile = renderTile([claude])
+    expect(rings(tile.current)).toMatchObject([
+      {
+        circles: [
+          { id: 'short', percent: 20, level: 'ok' },
+          { id: 'long', percent: 100, level: 'bad' },
+        ],
+        percent: '100%',
+      },
+    ])
+
+    expect(renderPlanGroups(claude)).toEqual([
+      {
+        className: 'k-plan-main',
+        heading: 'Opus',
+        rows: [{ window: 'seven_day_opus', percent: 100 }],
+      },
+      {
+        className: 'k-plan-extra',
+        heading: 'quota.allModels',
+        rows: [
+          { window: 'seven_day', percent: 60 },
+          { window: 'five_hour', percent: 20 },
+        ],
+      },
+    ])
+  })
+
+  it('reports the reached window reset instead of an earlier non-reached window reset', () => {
+    const card = makeCardModel(
+      'reset-match',
+      'Antigravity',
+      [
+        makeLimit({
+          window: 'seven_day_claude',
+          label: 'Weekly · Claude and GPT',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini',
+          label: '5-hour · Gemini',
+          usedPercent: 30,
+          resetsAt: NOW + 27 * 60_000,
+        }),
+      ],
+      { agentId: 'antigravity', harnessId: 'antigravity' },
+    )
+
+    expect(summarizeQuotaCards([card], NOW)).toEqual({
+      kind: 'reached',
+      reachedCount: 1,
+      outCount: 0,
+      nextResetAt: NOW + 2 * HOUR,
+    })
+  })
+
+  it('handles external cards without windows, balances, failed reads, and expired windows', () => {
+    const balanceOnly = makeCardModel('ext-bal', 'Provider', [], {
+      agentId: 'custom' as AgentId,
+      harnessId: 'custom' as HarnessId,
+      externalSource: {
+        kind: 'provider',
+        sourceKey: 'p1',
+        title: 'Provider',
+        pooledCount: null,
+        activeRoute: false,
+        error: null,
+      },
+      balances: [{ label: 'Credit', amount: 12.5, currency: 'USD' }],
+    })
+    const failed = makeCardModel('ext-fail', 'Plugin', [], {
+      agentId: 'custom' as AgentId,
+      harnessId: 'custom' as HarnessId,
+      state: 'failed',
+      limitsError: 'Network error',
+      externalSource: {
+        kind: 'plugin',
+        sourceKey: 'plug',
+        title: 'Plugin',
+        pooledCount: null,
+        activeRoute: false,
+        error: 'Network error',
+      },
+    })
+    const expiredWindow = makeLimit({
+      window: 'five_hour_gemini',
+      label: '5-hour · Gemini',
+      usedPercent: 90,
+      resetsAt: NOW - 60_000,
+    })
+    const withExpired = makeCardModel(
+      'ag-exp',
+      'Antigravity',
+      [
+        makeLimit({
+          window: 'seven_day_gemini',
+          label: 'Weekly · Gemini',
+          usedPercent: 40,
+          resetsAt: NOW + 4 * DAY,
+        }),
+        expiredWindow,
+        makeLimit({
+          window: 'seven_day_claude',
+          label: 'Weekly · Claude and GPT',
+          usedPercent: 100,
+          state: 'reached',
+          resetsAt: NOW + 4 * DAY,
+        }),
+      ],
+      { agentId: 'antigravity', harnessId: 'antigravity' },
+    )
+
+    expect(balanceOnly.windows).toEqual([])
+    expect(balanceOnly.main).toEqual([])
+    expect(failed.windows).toEqual([])
+    expect(failed.main).toEqual([])
+    const tile = renderTile([balanceOnly, failed])
+    expect(
+      rendered(tile.current, 'AccountRing').map((ring) =>
+        textContent(findElements(ring, (el) => el.type === 'b')),
+      ),
+    ).toEqual(['—', '—'])
+    expect(textContent(rendered(renderTile([balanceOnly]).current, 'AccountWindows'))).toContain(
+      '12.5 USD',
+    )
+    expect(renderPlanGroups(balanceOnly)).toEqual([])
+    expect(renderPlanGroups(failed)).toEqual([])
+
+    const mainExpired = withExpired.main.find((w) => w.ring.limit.window === 'five_hour_gemini')
+    expect(mainExpired).toBe(
+      withExpired.windows.find((w) => w.ring.limit.window === 'five_hour_gemini'),
+    )
+    expect(mainExpired?.ring.limit).toBe(expiredWindow)
   })
 })

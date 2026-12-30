@@ -2,8 +2,17 @@
 // answered, withdrawn, cancelled, or reset requests never leave stale drafts behind.
 
 import { decisionCardDraftKey } from '@shared/card-drafts'
-import type { Patch, ThreadState } from '@shared/thread'
+import type { DecisionEntry, Patch, ThreadEntry, ThreadState } from '@shared/thread'
+import { entryKey, forgetOwnAnswer } from '@renderer/lib/own-answers'
 import { clearCardDraft, clearCardDraftByRequest, pruneCardDrafts } from './drafts'
+
+// An answer and its undo can collapse into one update, leaving the same waiting version.
+const reopens = new WeakMap<DecisionEntry, number>()
+let nextReopen = 0
+
+export function decisionReopen(entry: DecisionEntry): number {
+  return reopens.get(entry) ?? 0
+}
 
 /** Active permission request IDs and waiting decision keys in a live thread state. */
 function activeCardDraftKeys(state: ThreadState): Set<string> {
@@ -18,9 +27,27 @@ function activeCardDraftKeys(state: ThreadState): Set<string> {
   return active
 }
 
-/** Drops card drafts not matching any pending permission or decision in a live snapshot. */
-export function pruneThreadCardDrafts(sessionId: string, state: ThreadState): void {
-  pruneCardDrafts(sessionId, activeCardDraftKeys(state))
+/** Only a complete snapshot can vouch for missing requests or cached earlier pages. */
+export function pruneThreadCardDrafts(
+  sessionId: string,
+  state: ThreadState,
+  partialPage?: readonly ThreadEntry[],
+): void {
+  if (!partialPage) {
+    pruneCardDrafts(sessionId, activeCardDraftKeys(state))
+    return
+  }
+  for (const entry of partialPage) {
+    if (entry.kind !== 'decision') continue
+    const current = state.byId[entry.id]
+    if (
+      entry.status !== 'waiting' ||
+      (current?.kind === 'decision' &&
+        (current.status !== 'waiting' || current.version !== entry.version))
+    ) {
+      clearCardDraft(sessionId, decisionCardDraftKey(entry.id, entry.version))
+    }
+  }
 }
 
 /** Drops card drafts whose underlying permission or decision settled, withdrew, or was reset. */
@@ -62,8 +89,20 @@ export function cleanupSettledCardDrafts(
       if (currReqId !== prev.permission.requestId) {
         clearCardDraftByRequest(sessionId, prev.permission.requestId)
       }
-    } else if (prev.kind === 'decision' && prev.status === 'waiting') {
+    } else if (prev.kind === 'decision') {
+      const reopened =
+        curr?.kind === 'decision' &&
+        curr.version === prev.version &&
+        curr.status === 'waiting' &&
+        'answer' in patch.changes &&
+        patch.changes.answer === null
+      if (reopened) {
+        reopens.set(curr, ++nextReopen)
+        forgetOwnAnswer(entryKey(sessionId, curr.id))
+      }
+      if (prev.status !== 'waiting') continue
       if (
+        reopened ||
         !curr ||
         curr.kind !== 'decision' ||
         curr.status !== 'waiting' ||

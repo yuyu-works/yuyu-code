@@ -77,10 +77,13 @@ internal class LinkReplies(private val scope: CoroutineScope) {
         // The host can still acknowledge the call after the UI has stopped waiting for it.
         val receipt = scope.async(start = CoroutineStart.UNDISPATCHED) {
             runCatching {
-                val target = attempt.target
+                var target = primary
                 if (previous != null) {
+                    val last = previous.target
+                    val fresh = primary.takeIf { last.matches(it) } ?: fallback?.takeIf { last.matches(it) }
                     if (previous.request.approvalSubject() != request.approvalSubject() ||
-                        (!target.matches(primary) && !target.matches(fallback)) || !target.waiting(request)
+                        fresh == null || (last.bot != null && fresh.bot?.retainCardFrom(last.bot) != true) ||
+                        !fresh.waiting(request)
                     ) {
                         if (current()) {
                             primary.bot?.openChat()
@@ -88,6 +91,7 @@ internal class LinkReplies(private val scope: CoroutineScope) {
                         }
                         changed()
                     }
+                    target = fresh
                     if (target.matches(fallback) && retry != null) return@runCatching send(target, retry)
                 }
                 try {

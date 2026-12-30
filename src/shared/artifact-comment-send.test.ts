@@ -478,6 +478,62 @@ describe('createCommentSendCoordinator', () => {
 })
 
 describe('createCommentSendCoordinator with comment batches', () => {
+  it('keeps a retargeted snapshot without batch metadata on the legacy route', async () => {
+    const calls: string[] = []
+    const coordinator = createCommentSendCoordinator({
+      formatPrompt: () => 'Please revise',
+      supportsBatches: (_, target) => target === 's2',
+      queuesBatch: () => true,
+      createBatchId: () => 'batch',
+      formatBatchMessage: () => {
+        throw new Error('No source threads to format')
+      },
+      startBatch: async () => {
+        calls.push('unbound batch')
+        return { id: 'batch' }
+      },
+      sendToSession: async (_, target) => {
+        calls.push(target)
+        if (target === 's1') throw new Error('busy')
+        return 'sent'
+      },
+      markSent: async ({ sessionId }) => {
+        calls.push('mark:' + sessionId)
+      },
+    })
+    const op = coordinator.createOperation(ARTIFACT, [makeThread(T1, [])], 's1')
+    await expect(coordinator.execute(op)).rejects.toMatchObject({ phase: 'enqueue' })
+    await expect(coordinator.retry(op, { nextTarget: 's2' })).resolves.toBe('sent')
+    expect(calls).toEqual(['s1', 's2', 'mark:s2'])
+  })
+
+  it('retries the comment snapshot writeback after delivery clears a staged switch', async () => {
+    let staged = true
+    const events: string[] = []
+    const coordinator = createCommentSendCoordinator({
+      formatPrompt: () => 'Please revise',
+      supportsBatches: () => !staged,
+      startBatch: async () => {
+        events.push('batch')
+        return { id: 'unbound' }
+      },
+      sendToSession: async () => {
+        staged = false
+        events.push('switch')
+        return 'sent'
+      },
+      markSent: async () => {
+        events.push('mark')
+        if (events.length === 2) throw new Error('interrupted')
+      },
+    })
+    const operation = coordinator.createOperation(ARTIFACT, [makeThread(T1, [])], 's1')
+    await expect(coordinator.execute(operation)).rejects.toMatchObject({ phase: 'markSent' })
+    await expect(coordinator.retry(operation)).resolves.toBe('sent')
+    expect(events).toEqual(['switch', 'mark', 'mark'])
+    expect(coordinator.pendingSyncCount()).toBe(0)
+  })
+
   it('retries a rejected send with a fresh batch and the original request and snapshot', async () => {
     const stopped = new Set<string>()
     const starts: string[] = []

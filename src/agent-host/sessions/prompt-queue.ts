@@ -1,11 +1,13 @@
 // Queued prompts and what they hold.
 
+import { createHash, randomUUID } from 'node:crypto'
 import {
   formatAgentInboxAnswerNote,
   withAgentInboxAnswerNote,
   type AgentInboxCardRef,
 } from '@shared/agent-inbox'
 import { retryTurnId, type RetryTarget } from '@shared/continue-turn'
+import type { CommentBatchMessage } from '@shared/artifact-comments'
 import { NOT_QUEUED } from '@shared/agent-host'
 import { findSkillTokens, leadingCommands } from '@shared/slash'
 import {
@@ -15,6 +17,8 @@ import {
   retryableTurn,
   trailingRetryableNotice,
   type EndedTurn,
+  type FromChannel,
+  type FromSession,
   type ThreadState,
   type ThreadEntry,
   type InterSessionKind,
@@ -22,14 +26,29 @@ import {
   type QueuedPrompt,
   type UserContent,
 } from '@shared/thread'
-import type { HeldUnqueuedPrompt } from './live'
-import type { PromptBlock } from '../connection'
+import type { HeldUnqueuedPrompt, Live } from './live'
+import type { PromptBlock, RequeuedMessage } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { combineReportTexts } from '../session-tools/reports'
+import type { CommentDelivery } from '../sends'
+import type { TurnSource } from '../turn-origin'
 import type { SessionRecord } from '../storage'
 import { canSend } from './agent-tasks'
 import { mayShareTurn } from './outside-turns'
+
+export interface QueueOptions {
+  kettu?: true
+  from?: FromSession
+  language?: string
+  channel?: FromChannel
+  requestId?: string
+  source?: TurnSource
+  madeAt?: number
+  commentBatch?: CommentBatchMessage
+  unarchive?: boolean
+  commentDelivery?: CommentDelivery
+}
 
 /** The error for a queued message that was sent or taken out already. */
 export function notQueued(): HostError {
@@ -45,10 +64,49 @@ export function promptAttachmentIds(item: Pick<QueuedPrompt, 'content'>): string
 
 export function steerRequeueContent(
   content: readonly UserContent[],
+  wire?: readonly PromptBlock[],
 ): readonly UserContent[] | undefined {
-  return content.some((part) => part.type !== 'text' || part.command !== undefined)
+  // Keep host instructions and tool reminders out of a withdrawn message.
+  if (wire && wire.length !== content.length) return content
+  return content.some((part, index) => {
+    if (part.type !== 'text' || part.command !== undefined) return true
+    const block = wire?.[index]
+    return block && (block.type !== 'text' || block.text !== part.text)
+  })
     ? content
     : undefined
+}
+
+/** Restore the original content when present, including already stored attachments. */
+export function returnedPrompts(
+  unsent: readonly RequeuedMessage[],
+  blobs: Live['blobs'],
+  at: number,
+): { queued: QueuedPrompt[]; addedBlob: boolean } {
+  let addedBlob = false
+  const queued: QueuedPrompt[] = unsent.map((entry) => {
+    if (typeof entry === 'string') {
+      return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
+    }
+    if (entry.queued) return { ...entry.queued, id: randomUUID() }
+    if (entry.content && entry.content.length > 0) {
+      return { id: randomUUID(), content: [...entry.content], at }
+    }
+    const content: UserContent[] = []
+    if (entry.text !== '') content.push({ type: 'text', text: entry.text })
+    for (const image of entry.images ?? []) {
+      const bytes = Buffer.from(image.data, 'base64')
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      if (!blobs.has(hash)) {
+        blobs.set(hash, { hash, mime: image.mimeType, data: new Uint8Array(bytes) })
+        addedBlob = true
+      }
+      content.push({ type: 'ref', ref: { kind: 'image', mimeType: image.mimeType, blob: hash } })
+    }
+    if (content.length === 0) content.push({ type: 'text', text: '' })
+    return { id: randomUUID(), content, at }
+  })
+  return { queued, addedBlob }
 }
 
 /**

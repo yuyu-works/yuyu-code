@@ -432,6 +432,7 @@ export interface BotChat {
   id: string;
   kind: BotChatKind;
   sessionId?: string;
+  titleManuallySet?: boolean;
   title: string;
   archived: boolean;
   createdAt: number;
@@ -1081,11 +1082,12 @@ export interface BotDelivery {
   cleanedAt?: number;
   empty?: boolean;
   stoppedAt?: number;
-  /**
-   * When the user moved on in chat instead of picking an action on the card. An older computer never
-   * sends it.
-   */
+  /** When a stuck rule-based delivery is being triaged by the Bot's owning chat. */
+  triaging?: boolean;
+  /** A legacy or reworked delivery stays closed unless the host explicitly marks a chat handoff. */
   passedAt?: number;
+  /** Newer hosts send this marker on its own when chat quiets the reminder. */
+  passedInChat?: boolean;
   reportedAt: number;
 }
 
@@ -1099,9 +1101,23 @@ export function isBotDeliveryMerged(delivery: BotDelivery | undefined): boolean 
   return false;
 }
 
+/** Whether a delivery already opened a pull request (completed `pr` step or recorded number). */
+export function botDeliveryHasPr(delivery: BotDelivery | undefined): boolean {
+  if (delivery === undefined) return false;
+  for (let i = 0; i < delivery.steps.length; i++) {
+    const step = delivery.steps[i];
+    if (step.kind === 'pr' && (step.state === 'done' || step.pr !== undefined)) return true;
+  }
+  return false;
+}
+
 export interface BotDeliveryStuckInfo {
   step: BotDeliveryStep;
   failed: boolean;
+}
+
+function botDeliveryPassed(delivery: BotDelivery): boolean {
+  return delivery.passedAt !== undefined || delivery.passedInChat === true;
 }
 
 /**
@@ -1111,7 +1127,12 @@ export interface BotDeliveryStuckInfo {
  */
 export function findBotDeliveryStuck(delivery: BotDelivery | undefined): BotDeliveryStuckInfo | null {
   if (delivery === undefined || delivery.empty === true || delivery.choice === 'discard') return null;
-  if (delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || isBotDeliveryMerged(delivery)) {
+  if (
+    delivery.cleanedAt !== undefined ||
+    botDeliveryPassed(delivery) ||
+    delivery.triaging === true ||
+    isBotDeliveryMerged(delivery)
+  ) {
     return null;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -1138,7 +1159,7 @@ export function botDeliveryIsUnfinished(delivery: BotDelivery): boolean {
 /** Whether nobody has said yet how to deliver a change that no rule delivers. */
 export function botDeliveryAwaitsChoice(delivery: BotDelivery): boolean {
   if (delivery.choice !== undefined || delivery.empty === true || delivery.cleanedAt !== undefined ||
-    delivery.passedAt !== undefined) {
+    botDeliveryPassed(delivery) || delivery.triaging === true) {
     return false;
   }
   return !delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup');
@@ -1155,8 +1176,8 @@ export function botDeliveryStoppedKind(delivery: BotDelivery): BotDeliveryStoppe
 
 export function botDeliveryCanHold(delivery: BotDelivery): boolean {
   if (delivery.rule === undefined || delivery.held === true || delivery.stoppedAt !== undefined ||
-    delivery.cleanedAt !== undefined || delivery.passedAt !== undefined || delivery.empty === true ||
-    isBotDeliveryMerged(delivery)) {
+    delivery.cleanedAt !== undefined || botDeliveryPassed(delivery) || delivery.empty === true ||
+    delivery.triaging === true || isBotDeliveryMerged(delivery)) {
     return false;
   }
   for (let i = 0; i < delivery.steps.length; i++) {
@@ -1169,7 +1190,8 @@ export function botDeliveryCanHold(delivery: BotDelivery): boolean {
 /** Whether the user stopped it before the merge. The computer takes no other way to deliver it then. */
 export function botDeliveryHeldBack(delivery: BotDelivery): boolean {
   return delivery.held === true && delivery.choice !== 'discard' && delivery.empty !== true &&
-    delivery.cleanedAt === undefined && delivery.passedAt === undefined && !isBotDeliveryMerged(delivery);
+    delivery.cleanedAt === undefined && !botDeliveryPassed(delivery) &&
+    delivery.triaging !== true && !isBotDeliveryMerged(delivery);
 }
 
 /** Whether a delivery waits for the user, by the computer's own rule (`botDeliveryWaits`). */
@@ -1178,14 +1200,27 @@ export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): bool
   return botDeliveryAwaitsChoice(delivery) || botDeliveryIsUnfinished(delivery);
 }
 
+/** Only an explicit chat handoff leaves the card actionable without restoring the reminder. */
+export function botDeliveryCanActAfterChat(delivery: BotDelivery): boolean {
+  return delivery.passedInChat === true &&
+    delivery.empty !== true && delivery.triaging !== true && delivery.choice !== 'discard' &&
+    delivery.cleanedAt === undefined && !isBotDeliveryMerged(delivery) &&
+    (delivery.stoppedAt !== undefined ||
+      !delivery.steps.some((step: BotDeliveryStep): boolean => step.state === 'running'));
+}
+
+/** Whether the card still accepts a delivery choice, independently of the reminder. */
+export function botDeliveryCanAct(delivery: BotDelivery): boolean {
+  return botDeliveryAwaitsAction(delivery) || botDeliveryCanActAfterChat(delivery);
+}
+
 export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryAction[] {
-  if (botDeliveryAwaitsChoice(delivery)) {
+  if (botDeliveryCanAct(delivery)) {
+    // A recorded PR may have been closed without merging. The host decides whether to reuse it.
+    if (delivery.choice === undefined && delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup')) {
+      return ['continue', 'push_pr', 'merge', 'discard'];
+    }
     return ['push_pr', 'merge', 'discard'];
-  }
-  if (botDeliveryIsUnfinished(delivery)) {
-    // Without a rule there is nothing to continue: the user chooses again.
-    return delivery.choice === undefined
-      ? ['continue', 'push_pr', 'merge', 'discard'] : ['push_pr', 'merge', 'discard'];
   }
   if (botDeliveryHeldBack(delivery)) {
     return ['continue', 'discard'];

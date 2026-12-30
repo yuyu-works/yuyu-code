@@ -1,6 +1,45 @@
-// Servers named in an SSH tool's call that could be more than one.
+// SSH tool target selection and list diagnostics.
 
-import { sshServersCalled, type ManagedSshServer } from '@shared/ssh-vault'
+import {
+  MAX_SSH_BATCH_CONCURRENCY,
+  sshServersCalled,
+  type ManagedSshServer,
+} from '@shared/ssh-vault'
+
+const LIST_TRUST_BUDGET_MS = 1500
+
+/** List hints share a deadline. Connecting still checks trust separately, without this shortcut. */
+export async function trustedListTargets(
+  servers: readonly ManagedSshServer[],
+  check: (server: ManagedSshServer) => Promise<boolean>,
+): Promise<Set<ManagedSshServer>> {
+  const trusted = new Set<ManagedSshServer>()
+  let next = 0
+  let finished = false
+  const worker = async (): Promise<void> => {
+    while (!finished && next < servers.length) {
+      const server = servers[next++]!
+      if (server.lastCheck?.errorCode === 'known_hosts_unreadable') continue
+      try {
+        if ((await check(server)) && !finished) trusted.add(server)
+      } catch {
+        // An unreadable mount or failed alias lookup affects only this row.
+      }
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, LIST_TRUST_BUDGET_MS)
+  })
+  const length = Math.min(MAX_SSH_BATCH_CONCURRENCY, servers.length)
+  try {
+    await Promise.race([Promise.all(Array.from({ length }, worker)), deadline])
+  } finally {
+    finished = true
+    clearTimeout(timer)
+  }
+  return trusted
+}
 
 /**
  * Why a call that names a server in `server` or `servers` cannot go on: several servers have that
