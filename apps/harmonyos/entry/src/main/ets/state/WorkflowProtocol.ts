@@ -2,7 +2,7 @@
 // task delivery blocks, git branches, artifact comments, and session outputs.
 // Mirrors YuyuKit/WorkflowTypes.swift, HostClient+Tasks.swift, ProjectTypes.swift, HostClient+Overview.swift.
 
-import { parseSessionPinScope, parseTaskSummaryEdges } from '../../../../../yuyu_kit/src/main/ets/index';
+import { STEP_PICK_EXTRA_KEYS, parseSessionPinScope, parseTaskSummaryEdges, readStepPickExtra } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
   ApprovedWorkflow,
   ArrowView,
@@ -215,17 +215,27 @@ export function parseStepPick(value: unknown): StepPick | undefined {
   if (agentId.length === 0) return undefined;
   const model = typeof raw.model === 'string' && raw.model.length > 0 ? raw.model : null;
   const effort = typeof raw.effort === 'string' && raw.effort.length > 0 ? raw.effort : null;
-  return { agentId, model, effort };
+  const pick: StepPick = { agentId, model, effort };
+  const extra = readStepPickExtra(raw as Object);
+  if (extra !== undefined) pick.extra = extra;
+  return pick;
 }
 
 export function encodeStepPick(pick: StepPick | null): WireObj | null {
   if (pick === null) return null;
   // The computer refuses a pick without both; null leaves them to the agent.
-  return {
-    agentId: pick.agentId,
-    model: pick.model !== undefined && pick.model !== null && pick.model.length > 0 ? pick.model : null,
-    effort: pick.effort !== undefined && pick.effort !== null && pick.effort.length > 0 ? pick.effort : null,
-  };
+  const wire: WireObj = {};
+  if (pick.extra !== undefined) {
+    const keys = Object.keys(pick.extra);
+    for (let i = 0; i < STEP_PICK_EXTRA_KEYS.length; i++) {
+      const key = STEP_PICK_EXTRA_KEYS[i];
+      if (keys.includes(key) && pick.extra[key] !== undefined) wire[key] = pick.extra[key];
+    }
+  }
+  wire.agentId = pick.agentId;
+  wire.model = pick.model !== undefined && pick.model !== null && pick.model.length > 0 ? pick.model : null;
+  wire.effort = pick.effort !== undefined && pick.effort !== null && pick.effort.length > 0 ? pick.effort : null;
+  return wire;
 }
 
 function parsePinsMap(value: unknown): Record<string, StepPick> {

@@ -2057,6 +2057,40 @@ fun List<ConfigOption>.speedOption(): ConfigOption? =
     firstOrNull { it.isSpeedSelect } ?: firstOrNull { it.isFast }
 
 /**
+ * Returns these options as the composer and its model picker show them: any non-boolean `model`
+ * option with a host-queued [ConfigOption.pending] target displays `pending.value` while keeping
+ * `pending` intact; every other option stays untouched. Returns `this` unchanged when nothing
+ * changes.
+ */
+fun List<ConfigOption>.showingPendingModel(): List<ConfigOption> {
+    var changed = false
+    for (option in this) {
+        val pendingValue = option.pending?.value
+        if (option.category == ConfigOption.Category.MODEL &&
+            !option.isBoolean &&
+            !pendingValue.isNullOrEmpty() &&
+            option.stringValue != pendingValue
+        ) {
+            changed = true
+            break
+        }
+    }
+    if (!changed) return this
+    return map { option ->
+        val pendingValue = option.pending?.value
+        if (option.category == ConfigOption.Category.MODEL &&
+            !option.isBoolean &&
+            !pendingValue.isNullOrEmpty() &&
+            option.stringValue != pendingValue
+        ) {
+            option.copy(value = ConfigValue.Text(pendingValue))
+        } else {
+            option
+        }
+    }
+}
+
+/**
  * Returns the active non-standard speed tier across these options, preferring a multi-tier
  * `service-tier` select over a legacy boolean fast switch.
  */

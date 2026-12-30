@@ -9,6 +9,7 @@ import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import { approvalToolTitle, displayYuyuMcpToolName, displayYuyuServerName } from '../yuyu/YuyuBrand';
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
+import { isBooleanOption } from './ConfigOptions';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
 import { isHostVersionKnownOlderThan } from '../yuyu/StableVersion';
@@ -882,6 +883,72 @@ export function isBotPermissionModeAllowed(
     return rank !== undefined ? rank <= maxRank : ceiling !== 'read';
   }
   return unrankedAllowed;
+}
+
+export function isPermissionModeNotBroader(
+  agentId: string,
+  picked: string,
+  given: string | undefined,
+  hostVersion?: string,
+): boolean {
+  if (given !== undefined && picked === given) return true;
+  const harnessId = botPermissionHarness(agentId);
+  const ranked = usesHarnessModeRules(harnessId, hostVersion) && rankedModesOfHarness(harnessId) !== undefined;
+  const rank = (mode: string): number | undefined => {
+    if (ranked) {
+      const level = rankedPermissionModeLevel(harnessId, mode);
+      if (level !== undefined) return level;
+      return isExactBotFullAccessMode(mode, agentId) ? 4 : undefined;
+    }
+    if (isUnrankedFullAccessMode(mode, agentId)) return 4;
+    if (isSafeUnrankedMode(mode)) return 1;
+    return undefined;
+  };
+  const pickedRank = rank(picked);
+  const givenRank = given !== undefined ? rank(given) : undefined;
+  if (pickedRank === 4 && givenRank !== 4) return false;
+  if (pickedRank === undefined || givenRank === undefined) return true;
+  return pickedRank <= givenRank;
+}
+
+export function workflowStartOptions(
+  options: Record<string, string | boolean>,
+  picked: Map<string, string | boolean>,
+  givenConfig: SessionConfig[],
+  agentId: string,
+  hostVersion?: string,
+  usedConfig: SessionConfig[] = givenConfig,
+): Record<string, string | boolean> {
+  const modeIds: Set<string> = new Set();
+  for (let i = 0; i < usedConfig.length; i++) {
+    const opt = usedConfig[i];
+    if (opt.category === 'mode' && !isBooleanOption(opt)) modeIds.add(opt.id);
+  }
+  for (let i = 0; i < givenConfig.length; i++) {
+    const opt = givenConfig[i];
+    if (opt.category === 'mode' && !isBooleanOption(opt)) modeIds.add(opt.id);
+  }
+  if (modeIds.size === 0) return options;
+  const result: Record<string, string | boolean> = {};
+  const keys = Object.keys(options);
+  for (let i = 0; i < keys.length; i++) {
+    const id = keys[i];
+    const value = options[id];
+    if (!modeIds.has(id)) {
+      result[id] = value;
+      continue;
+    }
+    const pickedVal = picked.get(id);
+    if (typeof pickedVal !== 'string' || typeof value !== 'string' || pickedVal !== value) continue;
+    const givenOpt = givenConfig.find(
+      (opt: SessionConfig): boolean => opt.id === id && opt.category === 'mode' && !isBooleanOption(opt),
+    );
+    const givenVal = givenOpt !== undefined && typeof givenOpt.value === 'string' ? givenOpt.value : undefined;
+    if (isPermissionModeNotBroader(agentId, value, givenVal, hostVersion)) {
+      result[id] = value;
+    }
+  }
+  return result;
 }
 
 export function defaultBotPermissionMode(

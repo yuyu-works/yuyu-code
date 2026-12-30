@@ -2706,6 +2706,12 @@ final class SessionModel {
       return
 
     case .cancelPending, .queueProvider, .applyInPlace, .applySameProtocol:
+      if nextView == nil, currentBase == nil, session?.pendingProvider == nil, providerSwitchNotice == nil,
+        let modelOpt = session?.config.first(where: { $0.category == .model && !$0.isBoolean }),
+        modelOpt.matchesPending(.string(selection.modelId))
+      {
+        return
+      }
       if switchingTo == currentAgentId {
         switchingTo = nil
         switchProvider = nil

@@ -1493,9 +1493,15 @@ export interface ProjectWorktreeSettings {
    * client leaves it out of a save, the host keeps what it has.
    */
   setupMinutes?: SetupMinutes
-  /** Default repositories selected for multi-repo worktrees; omitted uses the <= 8 rule. */
+  /**
+   * Default repositories selected for multi-repo worktrees; the <= 8 rule until one is chosen. When a
+   * client leaves it out of a save, the host keeps what it has.
+   */
   repositories?: 'all' | string[]
-  /** Project-level override for new sessions' default workspace; omitted or 'inherit' follows global. */
+  /**
+   * Project-level override for new sessions' default workspace; 'inherit' follows global. When a
+   * client leaves it out of a save, the host keeps what it has.
+   */
   defaultWorkspace?: ProjectNewSessionWorkspace
   /**
    * Lets a Bot start work that changes files on the project's current branch, without a worktree,

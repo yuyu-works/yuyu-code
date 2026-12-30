@@ -234,6 +234,7 @@ import com.anzhiyu.yuyucode.kit.model.modelName
 import com.anzhiyu.yuyucode.kit.model.modelWords
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import com.anzhiyu.yuyucode.kit.model.scope
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 import com.anzhiyu.yuyucode.kit.model.shownEffortLabel
 import com.anzhiyu.yuyucode.kit.model.stripLeadingBotMention
 import com.anzhiyu.yuyucode.kit.model.switches
@@ -532,7 +533,9 @@ fun ComposerTray(
             emptyList()
         }
     }
-    val effectiveOptions = pendingSwitchConfig.ifEmpty { if (switchTargetId != null) emptyList() else options }
+    val effectiveOptions = remember(pendingSwitchConfig, switchTargetId, options) {
+        pendingSwitchConfig.ifEmpty { if (switchTargetId != null) emptyList() else options.showingPendingModel() }
+    }
 
     val sessionModelOption = remember(options) {
         options.firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }

@@ -110,7 +110,7 @@ struct ComposerArea: View {
     if activeSessionAgentId != session.agentId {
       return model.host.startOptions(of: activeSessionAgentId, picks: [:], provider: activeProvider)
     }
-    return model.config
+    return model.config.showingPendingModel()
   }
 
   private func setOption(_ id: String, _ value: ConfigValue) {
@@ -1081,8 +1081,10 @@ struct ComposerArea: View {
           let showOfficialLimit =
             activeProvider == nil
             && (!model.host.isOfficialDisabled(for: agentId) || (!switchingOtherAgent && model.hasTurns))
+          let limitOptions =
+            switchingOtherAgent || activeSessionAgentId != session.agentId ? options : model.config
           let modelOption =
-            options.first { $0.category == .model }
+            limitOptions.first { $0.category == .model }
             ?? (model.switchingTo == nil ? ConfigOption.modelOption(nil, value: model.summary?.model) : nil)
           if showOfficialLimit,
             let agent = model.host.agents.first(where: { $0.id == agentId }),

@@ -36,6 +36,7 @@ import {
   replaceMentionQuery,
   resolveHardwareReturnKey,
   shortPermissionModeLabel,
+  showingPendingModel,
   shownEffortName,
   ultracodeOn,
   waitingPermission,
@@ -972,8 +973,12 @@ export struct ComposerBar {
     this.onCancelModeSwitch(option.id);
   }
 
+  private composerConfig(): SessionConfig[] {
+    return showingPendingModel(this.config());
+  }
+
   private modelOption(): SessionConfig | undefined {
-    return this.config().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
+    return this.composerConfig().find((option: SessionConfig): boolean => option.category === 'model' && !isBooleanOption(option));
   }
 
   private modeChipValue(): string {
@@ -1032,21 +1037,21 @@ export struct ComposerBar {
 
   /** The effort on the button, where neither a speed nor Ultracode stands in its place. */
   private shownEffort(): string {
-    return this.speedBadge() === null && !ultracodeOn(this.config()) ? this.effortName() : '';
+    return this.speedBadge() === null && !ultracodeOn(this.composerConfig()) ? this.effortName() : '';
   }
 
   private speedBadge(): string | null {
-    const speed = activeSpeed(this.config());
+    const speed = activeSpeed(this.composerConfig());
     if (speed === null) return null;
     return speed.ultrafast ? 'ultrafast' : 'fast';
   }
 
   private speedLabel(): string {
-    return activeSpeed(this.config())?.label ?? '';
+    return activeSpeed(this.composerConfig())?.label ?? '';
   }
 
   private effortName(): string {
-    const effort = this.config().find((option: SessionConfig): boolean => option.category === 'thought_level' && !isBooleanOption(option));
+    const effort = this.composerConfig().find((option: SessionConfig): boolean => option.category === 'thought_level' && !isBooleanOption(option));
     if (effort === undefined) return '';
     return shownEffortName(effort) ?? '';
   }

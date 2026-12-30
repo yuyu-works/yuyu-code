@@ -651,7 +651,6 @@ export interface BotV2Strings {
   replyModeLabel: string;
   replyModeAuto: string;
   replyModeReview: string;
-  replyModeSilent: string;
   defaultProjectLabel: string;
   webhookSecretWarning: string;
   endpointUrlLabel: string;
@@ -672,7 +671,6 @@ export interface BotV2Strings {
   privateBotLabel: string;
   privateBotBody: string;
   collabAllowExceptions: string;
-  collabBlockExceptions: string;
   notificationsHeader: string;
   notifyWhenWaiting: string;
   notifyWhenDone: string;
@@ -1463,7 +1461,6 @@ const EN_BOT_V2: BotV2Strings = {
   replyModeLabel: 'Reply mode',
   replyModeAuto: 'Auto',
   replyModeReview: 'Review first',
-  replyModeSilent: 'Silent',
   defaultProjectLabel: 'Default project',
   webhookSecretWarning: 'Save this signing secret now. It will not be shown again.',
   endpointUrlLabel: 'Endpoint URL',
@@ -1484,7 +1481,6 @@ const EN_BOT_V2: BotV2Strings = {
   privateBotLabel: 'Private Bot',
   privateBotBody: 'Hide this Bot from other Bots unless listed as an exception.',
   collabAllowExceptions: 'Allow handoffs only from these Bots',
-  collabBlockExceptions: 'Block handoffs from these Bots',
   notificationsHeader: 'Notifications',
   notifyWhenWaiting: 'When waiting for approval',
   notifyWhenDone: 'When a task finishes',
@@ -2262,7 +2258,6 @@ const ZH_BOT_V2: BotV2Strings = {
   replyModeLabel: '回复策略',
   replyModeAuto: '自动回复',
   replyModeReview: '先审核再发送',
-  replyModeSilent: '静默',
   defaultProjectLabel: '默认项目',
   webhookSecretWarning: '请立即保存签名密钥，关闭后将无法再次查看。',
   endpointUrlLabel: '接收地址',
@@ -2283,7 +2278,6 @@ const ZH_BOT_V2: BotV2Strings = {
   privateBotLabel: '私有 Bot',
   privateBotBody: '除例外名单外，对其他 Bot 隐藏此 Bot。',
   collabAllowExceptions: '仅允许以下 Bot 交接任务',
-  collabBlockExceptions: '屏蔽以下 Bot 交接任务',
   notificationsHeader: '通知提醒',
   notifyWhenWaiting: '等待你审批时',
   notifyWhenDone: '任务完成时',

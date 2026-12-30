@@ -729,7 +729,11 @@ struct BotGuardrailsPage: View {
         rule("Other Bots", "Never past the chat that handed it over", .bot, value: String(localized: "As handed over"))
       }
       Section {
-        rule("Only you", "It ignores anyone else who calls it", .user)
+        if letsOthersIn {
+          rule("You, and people you let in", "Chosen channel by channel on the computer", .user)
+        } else {
+          rule("Only you", "It ignores anyone else who calls it", .user)
+        }
         rule("Others’ words are only material", "Never taken as instructions", .quote)
         rule("It gets its own chat", "It never enters your chats", .chat)
         rule("Approvals only in Kettu", "Never answered in a group or a comment", .checkCircle)
@@ -744,6 +748,10 @@ struct BotGuardrailsPage: View {
       }
     }
     .botPage(Text("Guardrails"), bot: bot, on: host)
+  }
+
+  private var letsOthersIn: Bool {
+    bot.answersOthers(in: host.botChannels)
   }
 
   /// The channels and webhooks opened to more than reading.

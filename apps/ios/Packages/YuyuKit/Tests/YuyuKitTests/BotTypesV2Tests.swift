@@ -1852,6 +1852,155 @@ struct BotTypesV2Tests {
     #expect(!BotPermissionMode.isAllowed(agentId: "doubao", mode: "auto", ceiling: .read, hostVersion: "0.2.19"))
     #expect(BotPermissionMode.isAllowed(agentId: "grok", mode: "plan", ceiling: .read, hostVersion: "0.2.19"))
   }
+
+  @Test func channelViewDecodesReplyReviewLenientlyAndComputesDefaultReplyMode() throws {
+    func decode(_ raw: JSONValue) throws -> BotChannelView {
+      let viaValue = try raw.decode(as: BotChannelView.self)
+      let viaData = try JSONDecoder().decode(BotChannelView.self, from: JSONEncoder().encode(raw))
+      #expect(viaValue == viaData)
+      return viaValue
+    }
+
+    let autoChannel = try decode([
+      "channelKey": "plugin:demo:main", "pluginId": "demo", "channelId": "main", "replyReview": false,
+    ])
+    #expect(autoChannel.replyReview == false)
+    #expect(autoChannel.defaultReplyMode == "auto")
+
+    let reviewChannel = try decode([
+      "channelKey": "plugin:demo:main", "pluginId": "demo", "channelId": "main", "replyReview": true,
+    ])
+    #expect(reviewChannel.replyReview == true)
+    #expect(reviewChannel.defaultReplyMode == "review_first")
+
+    let omittedChannel = try decode([
+      "channelKey": "plugin:demo:main", "pluginId": "demo", "channelId": "main",
+    ])
+    #expect(omittedChannel.replyReview == nil)
+    #expect(omittedChannel.defaultReplyMode == "review_first")
+
+    let badValues: [JSONValue] = [.null, "false", "true", 0, 1, [:], []]
+    for bad in badValues {
+      let decoded = try decode([
+        "channelKey": "plugin:demo:main", "pluginId": "demo", "channelId": "main", "replyReview": bad,
+      ])
+      #expect(decoded.replyReview == nil)
+      #expect(decoded.defaultReplyMode == "review_first")
+    }
+
+    // Explicit binding replyMode takes precedence over channel default.
+    let explicitReview = BotChannelBinding(enabled: true, replyMode: "review_first")
+    #expect((explicitReview.replyMode ?? autoChannel.defaultReplyMode) == "review_first")
+    let explicitKettuOnly = BotChannelBinding(enabled: true, replyMode: "kettu_only")
+    #expect((explicitKettuOnly.replyMode ?? autoChannel.defaultReplyMode) == "kettu_only")
+    let explicitAuto = BotChannelBinding(enabled: true, replyMode: "auto")
+    #expect((explicitAuto.replyMode ?? reviewChannel.defaultReplyMode) == "auto")
+    let unset = BotChannelBinding(enabled: true, replyMode: nil)
+    #expect((unset.replyMode ?? autoChannel.defaultReplyMode) == "auto")
+    #expect((unset.replyMode ?? reviewChannel.defaultReplyMode) == "review_first")
+  }
+
+  @Test func channelBindingAnswersOthersAndToleratesMalformedAccessInBotList() throws {
+    let pairedChannel = BotChannelView(
+      channelKey: "plugin:tg:bot", pluginId: "tg", channelId: "bot",
+      capabilities: BotChannelCapabilities(group: true, pairing: true))
+    let openChannel = BotChannelView(
+      channelKey: "plugin:gh:issues", pluginId: "gh", channelId: "issues",
+      capabilities: BotChannelCapabilities(group: true, pairing: false))
+
+    // No access on pairing channel -> only you
+    #expect(!BotChannelBinding(enabled: true).answersOthers(on: pairedChannel))
+    // Only owner -> only you
+    #expect(!BotChannelBinding(enabled: true, access: ["owner": "act"]).answersOthers(on: pairedChannel))
+    #expect(!BotChannelBinding(enabled: true, access: ["owner": "ask"]).answersOthers(on: pairedChannel))
+    // Member ignored -> only you
+    #expect(
+      !BotChannelBinding(enabled: true, access: ["owner": "act", "member": "ignore"]).answersOthers(on: pairedChannel))
+    // Member ask / act -> answers others
+    #expect(
+      BotChannelBinding(enabled: true, access: ["owner": "act", "member": "ask"]).answersOthers(on: pairedChannel))
+    #expect(
+      BotChannelBinding(enabled: true, access: ["owner": "act", "member": "act"]).answersOthers(on: pairedChannel))
+    // Only one group in chatAccess lets member in -> answers others
+    #expect(
+      BotChannelBinding(
+        enabled: true,
+        access: ["owner": "act", "member": "ignore"],
+        chatAccess: ["group-1": ["member": "ask"], "group-2": ["member": "ignore"]]
+      ).answersOthers(on: pairedChannel))
+    #expect(
+      !BotChannelBinding(
+        enabled: true,
+        access: ["owner": "act", "member": "ignore"],
+        chatAccess: ["group-1": ["owner": "act", "member": "ignore"]]
+      ).answersOthers(on: pairedChannel))
+    // Channel without pairing and no access -> answers others; explicit ignore closes it
+    #expect(BotChannelBinding(enabled: true).answersOthers(on: openChannel))
+    #expect(
+      !BotChannelBinding(enabled: true, access: ["owner": "act", "other": "ignore"]).answersOthers(on: openChannel))
+
+    // Bot-level check only considers enabled channels.
+    let disabledOthers = BotView(
+      id: "b1", name: "Dev", handle: "dev",
+      channels: ["plugin:tg:bot": BotChannelBinding(enabled: false, access: ["owner": "act", "member": "ask"])])
+    #expect(!disabledOthers.answersOthers(in: [pairedChannel]))
+    let enabledOthers = BotView(
+      id: "b2", name: "Dev", handle: "dev",
+      channels: ["plugin:tg:bot": BotChannelBinding(enabled: true, access: ["owner": "act", "member": "ask"])])
+    #expect(enabledOthers.answersOthers(in: [pairedChannel]))
+
+    // Malformed access / chatAccess never fails BotList decoding or drops the binding.
+    let rawList: JSONValue = [
+      "bots": [
+        [
+          "id": "b-bad", "name": "Dev", "handle": "dev",
+          "channels": [
+            "plugin:tg:bot": [
+              "enabled": true, "replyMode": "auto", "maxLevel": "commands",
+              "access": "broken", "chatAccess": [1, 2, 3],
+            ],
+            "plugin:gh:issues": [
+              "enabled": true,
+              "access": ["member": 123],
+              "chatAccess": ["g1": "bad", "g2": ["member": "act"]],
+            ],
+          ],
+        ]
+      ],
+      "requests": [],
+      "channels": [
+        [
+          "channelKey": "plugin:tg:bot", "pluginId": "tg", "channelId": "bot",
+          "capabilities": ["pairing": true], "replyReview": false,
+        ],
+        [
+          "channelKey": "plugin:gh:issues", "pluginId": "gh", "channelId": "issues",
+          "capabilities": ["pairing": false], "replyReview": "wrong",
+        ],
+      ],
+    ]
+    let decodedList = try rawList.decode(as: BotList.self)
+    #expect(try JSONDecoder().decode(BotList.self, from: JSONEncoder().encode(rawList)) == decodedList)
+    #expect(decodedList.bots.count == 1)
+    let bot = try #require(decodedList.bots.first)
+    let tgBinding = try #require(bot.binding(for: "plugin:tg:bot"))
+    #expect(tgBinding.enabled)
+    #expect(tgBinding.replyMode == "auto")
+    #expect(tgBinding.maxLevel == .commands)
+    #expect(tgBinding.access == nil)
+    #expect(tgBinding.chatAccess == nil)
+    #expect(!tgBinding.answersOthers(on: pairedChannel))
+
+    let ghBinding = try #require(bot.binding(for: "plugin:gh:issues"))
+    #expect(ghBinding.access == nil)
+    #expect(ghBinding.chatAccess == ["g2": ["member": "act"]])
+    #expect(ghBinding.answersOthers(on: openChannel))
+
+    // Patch payload never carries access or chatAccess.
+    let patchJson = BotChannelBindingPatch(enabled: true, replyMode: "auto", maxLevel: .commands).json
+    #expect(patchJson["access"] == nil)
+    #expect(patchJson["chatAccess"] == nil)
+  }
 }
 
 private struct V2RecordingChannel: HostChannel {

@@ -2,8 +2,8 @@
 // cards or as a chart, and over them what waits for the user or a line to the step at work.
 
 import {
-  archivedRoot, currentWorkflowStep, workflowLocaleName, workflowNoteSession, workflowSourceId, workflowStepDisplayName,
-  DockPlace, effectiveSessionPinScope,
+  archivedRoot, currentWorkflowStep, phoneStepPick, workflowLocaleName, workflowNoteSession, workflowSourceId,
+  workflowStepDisplayName, DockPlace, effectiveSessionPinScope,
 } from '@yuyu/kit';
 import type {
   RoundView,
@@ -1118,12 +1118,18 @@ export struct TaskScreen {
           onConfirm: (pick: StepPick | null, pinForEveryTask: boolean): void => {
             const targetStep = this.pickingStep;
             const wfId = this.summary()?.workflowId ?? '';
+            const ownTaskPin = targetStep !== undefined ? this.pickFor(targetStep.id) : undefined;
+            const wfPin = targetStep !== undefined && wfId.length > 0
+              ? this.store.workflowFor(this.hostId, wfId)?.pins[targetStep.id]
+              : undefined;
             this.pickingStep = undefined;
             if (targetStep === undefined) return;
+            const taskPick = phoneStepPick(pick, ownTaskPin, wfPin);
+            const workflowPick = pinForEveryTask && wfId.length > 0 ? phoneStepPick(pick, wfPin) : null;
             void this.runAction(async (): Promise<void> => {
-              await this.store.pinTaskStep(this.hostId, this.taskId, targetStep.id, pick);
+              await this.store.pinTaskStep(this.hostId, this.taskId, targetStep.id, taskPick);
               if (pinForEveryTask && wfId.length > 0) {
-                await this.store.pinWorkflowStep(this.hostId, wfId, targetStep.id, pick);
+                await this.store.pinWorkflowStep(this.hostId, wfId, targetStep.id, workflowPick);
               }
             });
           },

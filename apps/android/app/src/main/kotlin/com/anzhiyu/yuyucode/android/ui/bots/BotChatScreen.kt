@@ -200,6 +200,7 @@ import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
+import com.anzhiyu.yuyucode.kit.model.showingPendingModel
 import java.util.UUID
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
@@ -1056,7 +1057,7 @@ fun BotChatScreen(
                 picks = sessionState?.pendingSwitchOptions.orEmpty(),
             )
             // A session resolves its own.
-            hasMainSession -> ownModelOptions
+            hasMainSession -> ownModelOptions.showingPendingModel()
             else -> hostState.served(
                 options = ownModelOptions,
                 provider = activeBotProvider,
@@ -3092,7 +3093,14 @@ fun BotChatScreen(
                         botProjectsLabel = botProjectsLabel,
                         footerMetrics = botFooterMetrics,
                         onOpenSessionInfo = if (sessionModel != null) ({ showSessionInfo = true }) else null,
-                        onOpenBotProjects = if (host.isOnline) ({ showProjectsSheet = true }) else null,
+                        onOpenBotProjects = if (host.isOnline) {
+                            {
+                                val accessRoute = botChatProjectsRoute(host.id, bot)
+                                if (accessRoute != null) onNavigate(accessRoute) else showProjectsSheet = true
+                            }
+                        } else {
+                            null
+                        },
                         agentId = composerAgentId,
                         modeOption = resolvedModeOption,
                         modePickerOpen = showModePicker,
@@ -5489,6 +5497,13 @@ private fun BotMissingView(onBack: () -> Unit) {
         }
     }
 }
+
+internal fun botChatProjectsRoute(hostId: String, bot: BotView): AppRoute? =
+    if (bot.grants != null) {
+        AppRoute.BotSettings(hostId = hostId, botId = bot.id, tab = BotSettingsTab.Access)
+    } else {
+        null
+    }
 
 internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): String? {
     val raw = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null
