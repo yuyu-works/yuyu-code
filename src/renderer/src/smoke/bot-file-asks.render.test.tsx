@@ -6,6 +6,9 @@ import { botChats, type BotWorkspaceEntry } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSpacePreview } from '@renderer/features/bots/bot-panel-views'
 import { shouldShowSelectionActions } from '@renderer/features/files/passage-send'
+import SelectionActions, {
+  clearSelectionCommentDrafts,
+} from '@renderer/features/files/selection-actions'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -28,8 +31,9 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  clearSelectionCommentDrafts()
   document.getSelection()?.removeAllRanges()
-  composer.destroy()
+  composer?.destroy()
   cleanup()
   document.body.replaceChildren()
   guard.restore()
@@ -338,4 +342,188 @@ it('keeps selection actions mounted only while writing when commenting and askin
       writing: true,
     }),
   ).toBe(false)
+})
+
+it('isolates an open comment draft when switching to another Bot at the same relative path and keeps it on return', async () => {
+  const OTHER_BOT_ID = 'other-bot'
+  const OTHER_SESSION_ID = 'other-bot-main'
+  const queued = vi.fn(async () => ({ itemId: 'q1' }))
+  const { agents } = window.kettu
+  Object.assign(window.kettu, { agents: { request: queued } })
+
+  const baseBot = useBotsStore.getState().byId[BOT_ID]!
+  const baseSession = useSessionsStore.getState().byId['bot-main']!
+  useSessionsStore.setState((state) => ({
+    byId: {
+      ...state.byId,
+      [OTHER_SESSION_ID]: { ...baseSession, id: OTHER_SESSION_ID, title: 'Other Bot main' },
+    },
+  }))
+  useBotsStore.setState((state) => ({
+    byId: {
+      ...state.byId,
+      [OTHER_BOT_ID]: {
+        ...baseBot,
+        id: OTHER_BOT_ID,
+        name: 'Other Bot',
+        handle: 'other',
+        mainSessionId: OTHER_SESSION_ID,
+        chats: [
+          {
+            ...botChats(baseBot)[0]!,
+            id: 'other-main',
+            sessionId: OTHER_SESSION_ID,
+          },
+        ],
+      },
+    },
+    homes: { ...state.homes, [BOT_ID]: 'studio' },
+    readWorkspaceFile: async (botId: string, filePath: string) => ({
+      path: filePath,
+      content: botId === BOT_ID ? 'Bot A release plan notes.
+' : 'Bot B release plan notes.
+',
+      truncated: false,
+      size: 26,
+      binary: false,
+      workspacePath: `/bots/${botId}`,
+    }),
+  }))
+
+  const box = document.createElement('div')
+  box.dataset.composerSession = 'bot-main'
+  document.body.append(box)
+  composer = new EditorView({ parent: box })
+
+  function SwitchablePreview({ botId }: { botId: string }) {
+    const bot = useBotsStore((state) => state.byId[botId]!)
+    return (
+      <BotSpacePreview
+        bot={bot}
+        entry={{ name: 'plan.md', path: 'notes/plan.md', size: 26, updatedAt: 1 } as BotWorkspaceEntry}
+        currentFolder={null}
+        onBack={() => undefined}
+      />
+    )
+  }
+
+  try {
+    const view = render(
+      <TooltipProvider>
+        <SwitchablePreview botId={BOT_ID} />
+      </TooltipProvider>,
+      guard.rootOptions,
+    )
+    await settle()
+
+    // Open a comment draft on Bot A's notes/plan.md, then take Bot A's host offline.
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    const draftBox = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+    fireEvent.change(draftBox, { target: { value: 'Draft only for Bot A' } })
+    setRemoteHostState('offline')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Comment/ }).disabled).toBe(true)
+
+    // Switch to online Bot B at the exact same relative path: Bot A's draft must not appear or send there.
+    view.rerender(
+      <TooltipProvider>
+        <SwitchablePreview botId={OTHER_BOT_ID} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+    expect(screen.queryByDisplayValue('Draft only for Bot A')).toBeNull()
+    expect(document.body.textContent).toContain('Bot B release plan notes.')
+    expect(queued).not.toHaveBeenCalled()
+
+    // Returning to Bot A's notes/plan.md restores Bot A's unfinished draft intact.
+    view.rerender(
+      <TooltipProvider>
+        <SwitchablePreview botId={BOT_ID} />
+      </TooltipProvider>,
+    )
+    await settle()
+    const restoredBox = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+    expect(restoredBox.value).toBe('Draft only for Bot A')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Comment/ }).disabled).toBe(true)
+
+    // Bringing Bot A back online sends the restored draft to Bot A, never Bot B.
+    setRemoteHostState('online')
+    await act(
+      async () => void fireEvent.click(screen.getByRole('button', { name: /^Comment/ })),
+    )
+    await waitFor(() => expect(queued).toHaveBeenCalled())
+    const sent = JSON.stringify(queued.mock.calls)
+    expect(sent).toContain('bot-main')
+    expect(sent).toContain('Draft only for Bot A')
+    expect(sent).not.toContain(OTHER_SESSION_ID)
+
+    // Explicitly cancelling a draft clears it so returning later does not resurrect it.
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+      target: { value: 'Discard me' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    view.rerender(
+      <TooltipProvider>
+        <SwitchablePreview botId={OTHER_BOT_ID} />
+      </TooltipProvider>,
+    )
+    await settle()
+    view.rerender(
+      <TooltipProvider>
+        <SwitchablePreview botId={BOT_ID} />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+  } finally {
+    Object.assign(window.kettu, { agents })
+    act(() => useBotsStore.setState({ homes: {} }))
+  }
+})
+
+it('resets SelectionActions comment state when path changes without unmounting', async () => {
+  const onComment = vi.fn(async () => undefined)
+  const onAsk = vi.fn()
+  const view = render(
+    <TooltipProvider>
+      <SelectionActions
+        path="notes/a.md"
+        agent={{ name: 'Agent', mark: null }}
+        canComment
+        queued={false}
+        onComment={onComment}
+        onAsk={onAsk}
+        flow
+      >
+        <div>Alpha passage text</div>
+      </SelectionActions>
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  await select('Alpha passage')
+  fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+  fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+    target: { value: 'Stale note' },
+  })
+
+  view.rerender(
+    <TooltipProvider>
+      <SelectionActions
+        path="notes/b.md"
+        agent={{ name: 'Agent', mark: null }}
+        canComment
+        queued={false}
+        onComment={onComment}
+        onAsk={onAsk}
+        flow
+      >
+        <div>Beta passage text</div>
+      </SelectionActions>
+    </TooltipProvider>,
+  )
+  expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+  expect(screen.queryByRole('toolbar', { name: /selected/i })).toBeNull()
 })

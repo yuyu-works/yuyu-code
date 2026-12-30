@@ -2,7 +2,7 @@
 // Markdown file's reading view, laid over the stage. The pages scroll under it, so a scroll drops
 // them. A Bot's file column wraps its Markdown and code in one too, which scrolls with them.
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
 import type { FilePassage } from './file-quote'
 import {
@@ -19,8 +19,40 @@ interface ShadowSelectableRoot extends ShadowRoot {
   getSelection?: () => Selection | null
 }
 
+interface SelectedPassage {
+  passage: FilePassage
+  at: PassageAt
+  width: number
+}
+
+interface KeptSelectionComment extends SelectedPassage {
+  text: string
+}
+
+const MAX_KEPT_DRAFTS = 32
+const keptCommentDrafts = new Map<string, KeptSelectionComment>()
+
+function readKeptDraft(draftKey: string | undefined): KeptSelectionComment | null {
+  return draftKey ? (keptCommentDrafts.get(draftKey) ?? null) : null
+}
+
+function saveKeptDraft(draftKey: string, entry: KeptSelectionComment): void {
+  keptCommentDrafts.delete(draftKey)
+  keptCommentDrafts.set(draftKey, entry)
+  if (keptCommentDrafts.size > MAX_KEPT_DRAFTS) {
+    const oldest = keptCommentDrafts.keys().next().value
+    if (oldest !== undefined) keptCommentDrafts.delete(oldest)
+  }
+}
+
+/** Clears stashed selection comment drafts across files (used by tests). */
+export function clearSelectionCommentDrafts(): void {
+  keptCommentDrafts.clear()
+}
+
 export default function SelectionActions({
   path,
+  draftKey,
   agent,
   canComment,
   commentDisabledReason = null,
@@ -34,6 +66,8 @@ export default function SelectionActions({
 }: {
   /** The file as a quote names it. */
   path: string
+  /** Optional owner+file scope that keeps an unfinished comment draft across switches. */
+  draftKey?: string
   agent: PassageAgent | null
   canComment: boolean
   /** Shown when an open comment box can no longer send (e.g. host offline or Bot paused). */
@@ -50,16 +84,28 @@ export default function SelectionActions({
   children: ReactNode
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const [selected, setSelected] = useState<{
-    passage: FilePassage
-    at: PassageAt
-    width: number
-  } | null>(null)
+  const scopeKey = `${draftKey ?? ''}\0${path}`
+  const [prevScope, setPrevScope] = useState(scopeKey)
+  const [selected, setSelected] = useState<SelectedPassage | null>(() => {
+    const kept = readKeptDraft(draftKey)
+    return kept ? { passage: kept.passage, at: kept.at, width: kept.width } : null
+  })
   // While a comment is written its words keep their place, though the focus took the selection.
-  const [writing, setWriting] = useState(false)
-  const writingRef = useRef(false)
+  const [writing, setWriting] = useState(() => readKeptDraft(draftKey) !== null)
+  const [initialDraft, setInitialDraft] = useState(() => readKeptDraft(draftKey)?.text ?? '')
+  if (prevScope !== scopeKey) {
+    const kept = readKeptDraft(draftKey)
+    setPrevScope(scopeKey)
+    setSelected(kept ? { passage: kept.passage, at: kept.at, width: kept.width } : null)
+    setWriting(kept !== null)
+    setInitialDraft(kept?.text ?? '')
+  }
+  const writingRef = useRef(writing)
   const onSelectRef = useRef(onSelect)
   const passageOfRef = useRef(passageOf)
+  useLayoutEffect(() => {
+    writingRef.current = writing
+  }, [writing])
   useEffect(() => {
     onSelectRef.current = onSelect
     passageOfRef.current = passageOf
@@ -137,7 +183,7 @@ export default function SelectionActions({
           writing,
         }) && (
           <PassageActions
-            key={selected.passage.text}
+            key={`${scopeKey}\0${selected.passage.text}`}
             path={path}
             passage={selected.passage}
             at={selected.at}
@@ -146,6 +192,21 @@ export default function SelectionActions({
             canComment={canComment}
             commentDisabledReason={commentDisabledReason}
             queued={queued}
+            initialWriting={writing}
+            initialText={initialDraft}
+            onDraftChange={(text) => {
+              if (!draftKey) return
+              if (text.trim()) {
+                saveKeptDraft(draftKey, {
+                  passage: selected.passage,
+                  at: { ...selected.at, range: null },
+                  width: selected.width,
+                  text,
+                })
+              } else {
+                keptCommentDrafts.delete(draftKey)
+              }
+            }}
             onComment={onComment}
             onAsk={(passage) => {
               window.getSelection()?.removeAllRanges()
@@ -157,8 +218,10 @@ export default function SelectionActions({
               setWriting(true)
             }}
             onClose={() => {
+              if (draftKey) keptCommentDrafts.delete(draftKey)
               writingRef.current = false
               setWriting(false)
+              setInitialDraft('')
               setSelected(null)
             }}
           />
