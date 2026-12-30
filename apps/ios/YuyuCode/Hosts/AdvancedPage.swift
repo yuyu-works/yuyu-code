@@ -140,20 +140,15 @@ private struct KettuToolsPage: View {
       if let settings = admin.settings {
         let agents = host.setUpAgents
         let off = settings.mcp.kettu.off
-        if let missing = host.missing(of: [.agents]) {
+        let missing = host.missing(of: [.agents])
+        if let missing {
           Section {
             SetRow(Text("Couldn't load \(missing)"), lead: .icon(.alert)) {
               Button("Retry") { host.retry() }.buttonStyle(.secondary(.small)).disabled(host.readingLists)
             }
           }
-        } else if agents.isEmpty {
-          Section {
-            SetRow(
-              Text("No agents yet"),
-              note: Text("Install a harness on \(host.displayName) and its agent shows here."),
-              lead: .icon(.robot))
-          }
-        } else {
+        }
+        if !agents.isEmpty {
           Section {
             ForEach(agents, id: \.id) { agent in
               SetSwitch(
@@ -166,6 +161,13 @@ private struct KettuToolsPage: View {
             FormFootnoteMark { Text("Plans, artifacts and sessions for agents") }
           }
           .disabled(!host.state.isConnected || saving)
+        } else if missing == nil {
+          Section {
+            SetRow(
+              Text("No agents yet"),
+              note: Text("Install a harness on \(host.displayName) and its agent shows here."),
+              lead: .icon(.robot))
+          }
         }
       } else {
         Section { LoadingRow(host: host) }
