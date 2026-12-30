@@ -1835,6 +1835,7 @@ describe('reimport guards', () => {
       excludeSessionIds: ['00000000-0000-0000-0000-000000000000'],
       childSessionIds: [childId],
       includeDescendants: false,
+      project: null,
     }
     try {
       await manager.recordAntigravitySubagents(target)
