@@ -1082,7 +1082,8 @@ export struct RequestSheet {
               Row({ space: 0 }) {
                 Stack({ alignContent: Alignment.Center }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
+                    YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 })
+                      .accessibilityLevel('no-hide-descendants');
                   }
                   .width(30)
                   .height(30)
@@ -1103,7 +1104,8 @@ export struct RequestSheet {
 
                 Stack({ alignContent: Alignment.Center }) {
                   Stack({ alignContent: Alignment.Center }) {
-                    YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
+                    YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 })
+                      .accessibilityLevel('no-hide-descendants');
                   }
                   .width(30)
                   .height(30)
@@ -1122,7 +1124,8 @@ export struct RequestSheet {
 
             Stack({ alignContent: Alignment.Center }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(32)
               .height(32)

@@ -315,7 +315,8 @@ export struct TaskDock {
           Row({ space: 0 }) {
             Stack({ alignContent: Alignment.Center }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(28)
               .height(28)
@@ -338,7 +339,8 @@ export struct TaskDock {
 
             Stack({ alignContent: Alignment.Center }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(28)
               .height(28)

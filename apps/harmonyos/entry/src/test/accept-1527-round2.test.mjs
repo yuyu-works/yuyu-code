@@ -171,3 +171,23 @@ test('Review cleanup: SettingsPage centers all scrolled subpages at 760 vp on wi
   const matches = block.match(/\.constraintSize\(\{\s*maxWidth:\s*760\s*\}\)/g) ?? [];
   assert.equal(matches.length, 2, 'Both connection and general subpage Scroll columns should cap width at 760');
 });
+
+test('Review cleanup: BotChat switcher groups a11y and RequestDock/RequestSheet/TaskDock hide decorative icons', () => {
+  const bot = readEts('pages/BotChatPage.ets');
+  assert.match(bot, /accessibilityGroup\(true\)\s*\n\s*\.accessibilityText\(botV2Strings\(this\.lang\(\)\)\.allChats\)/);
+  assert.match(bot, /icon:\s*'chevron-down',\s*iconSize:\s*11,\s*tint:\s*this\.palette\.ink3\s*\}\)\s*\n\s*\.accessibilityLevel\('no-hide-descendants'\)/);
+  for (const [rel, icons] of [
+    ['components/RequestDock.ets', ['chevron-up', 'chevron-left', 'chevron-right']],
+    ['components/RequestSheet.ets', ['chevron-left', 'chevron-right', 'close']],
+    ['components/TaskDock.ets', ['chevron-left', 'chevron-right']],
+  ]) {
+    const src = readEts(rel);
+    for (const icon of icons) {
+      assert.match(
+        src,
+        new RegExp(`'${icon}'[^;]*\.accessibilityLevel\('no-hide-descendants'\)`),
+        `${rel} icon '${icon}' should hide descendants from screen reader`,
+      );
+    }
+  }
+});

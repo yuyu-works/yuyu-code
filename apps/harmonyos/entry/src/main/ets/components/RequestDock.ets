@@ -1865,7 +1865,8 @@ export struct RequestDock {
 
         if (this.showsPermissionLine()) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: this.targetOpen() ? 'chevron-down' : 'chevron-up', iconSize: 13, tint: this.approvalPalette().ink2 });
+            YuyuIcon({ icon: this.targetOpen() ? 'chevron-down' : 'chevron-up', iconSize: 13, tint: this.approvalPalette().ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
           .width(48)
           .height(48)
@@ -1889,7 +1890,8 @@ export struct RequestDock {
           Row({ space: 0 }) {
             Stack({ alignContent: Alignment.Center }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(28)
               .height(28)
@@ -1911,7 +1913,8 @@ export struct RequestDock {
 
             Stack({ alignContent: Alignment.Center }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
+                YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(28)
               .height(28)

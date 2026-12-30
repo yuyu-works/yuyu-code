@@ -1450,10 +1450,12 @@ export struct BotChatPage {
             }
             if (this.onAbout) {
               Button() {
-                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(32).height(24).padding(0).backgroundColor(Color.Transparent)
               .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
+              .accessibilityGroup(true)
               .accessibilityText(botV2Strings(this.lang()).allChats)
               .onClick((): void => { this.switcherOpen = true; });
             } else {
