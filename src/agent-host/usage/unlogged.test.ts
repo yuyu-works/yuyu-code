@@ -62,7 +62,9 @@ const row = (
   turn: 0,
 })
 const counted = (agentId: AgentId = 'codex') =>
-  db.totals(T0, T0 + 3_600_000, { [agentId]: 'log' }).find((item) => item.agentId === agentId)
+  db
+    .totals(T0, T0 + 3_600_000, { [agentId]: 'log' as const })
+    .find((item) => item.agentId === agentId)
 
 describe("Kettu's record among the logs", () => {
   const turn = row('ob:app:turn-1:gpt-5.4', 'GONE', 190)
@@ -403,7 +405,14 @@ function kettuTurn(
     at,
     model: 'gpt-5.4',
     models: [],
-    tokens: { total: input + output, input, output },
+    tokens: {
+      total: input + output,
+      input,
+      output,
+      thought: null,
+      cacheRead: null,
+      cacheWrite: null,
+    },
   })
 }
 
