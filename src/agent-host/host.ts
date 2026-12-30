@@ -3897,6 +3897,7 @@ export class AgentHost {
     const taskHooks: TaskSessionHooksRef = { current: null }
     this.worktrees = new WorktreeManager({
       git: createWorktreeGit({
+        userDataPath: options.userDataPath,
         exec: this.execRunner.exec,
         platform,
         homeDir: options.homeDir ?? os.homedir(),

@@ -5,9 +5,12 @@ import { execFileSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -18,7 +21,9 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
+import { WorktreeManager } from './manager'
 import type { Platform } from '@shared/platform'
 import { cleanupAutoFixWorkspace } from '../autofix/git-ops'
 import { classifyExecPool, createExec } from '../git/exec'
@@ -28,6 +33,11 @@ import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './a
 import { inspection } from '../validate/git'
 import { taskWorktreeRemoval } from '../workflow/branch-worktrees'
 import { createWorktreeGit } from './git'
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) }
+})
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -1452,6 +1462,23 @@ describe('linked worktrees of a submodule', () => {
     return { work, part, linked, admin, gitDir: partGitDir(work.at) }
   }
 
+  it('keeps a submodule with an ignored local file during AutoFix cleanup', async () => {
+    const { work, part, gitDir } = await prepare()
+    git(work.at, 'commit', '-q', '-m', 'add part')
+    git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    await appendFile(path.join(gitDir, 'info', 'exclude'), '\n.env\n')
+    const file = path.join(part, '.env')
+    await writeFile(file, 'only here')
+    await expect(
+      worktrees.remove(work.project, work.record, {
+        branch: 'discard',
+        expected: await worktrees.inspect(work.project, work.record),
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+    expect(await readFile(file, 'utf8')).toBe('only here')
+  })
+
   it('allows AutoFix cleanup only when the parent and the linked checkout are clean', async () => {
     const { work, gitDir } = await prepare()
     const { project, record, at } = work
@@ -1547,5 +1574,364 @@ describe('linked worktrees of a submodule', () => {
     await writeFile(log, 'not a reflog\n')
     await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unknown' } })
     expect(await isThere(log)).toBe(true)
+  })
+})
+
+describe('local file retention', () => {
+  async function setup(
+    names = ['app'],
+    intercept?: (args: readonly string[], cwd: string) => string | void | Promise<void>,
+  ) {
+    const data = await mkdtemp(path.join(dir, 'data-'))
+    const files = path.join(data, 'worktree-files')
+    const run = createExec(() => ENV).exec
+    let now = Date.now()
+    const logs: string[] = []
+    const log = (_level: string, message: string) => logs.push(message)
+    const trees = createWorktreeGit({
+      userDataPath: data,
+      platform: PLATFORM,
+      homeDir: dir,
+      now: () => now,
+      log,
+      exec: async (file, args, opts) => {
+        const note = await intercept?.(args, opts.cwd!)
+        const result = await run(file, args, opts)
+        return note ? { ...result, stderr: result.stderr + note } : result
+      },
+    })
+    const manager = new WorktreeManager({
+      git: trees,
+      platform: PLATFORM,
+      log,
+      settings: () => DEFAULT_WORKTREE_SETTINGS,
+      root: () => null,
+      env: async () => ENV,
+    })
+    const { project, record, folders, at } = await makeWork(names, trees)
+    for (const repo of record.repositories?.map((part) => part.repo) ?? [project]) {
+      await appendFile(
+        path.join(repo, '.git/info/exclude'),
+        '\n.env*\nnode_modules/\ndist/\n.DS_Store\n',
+      )
+    }
+    const remove = async () =>
+      manager.remove(project, record, {
+        branch: 'keep',
+        onlySettled: true,
+        expected: await manager.inspect(project, record),
+      })
+    return {
+      manager,
+      project,
+      record,
+      folders,
+      at,
+      files,
+      logs,
+      remove,
+      advance: (days: number) => {
+        now += days * 86400000
+      },
+    }
+  }
+
+  it('restores only the repository actually recreated after interrupted cleanup', async () => {
+    let first = ''
+    const { manager, project, record, folders, files, logs, remove } = await setup(
+      ['api', 'web'],
+      async (args, cwd) => {
+        if (args.includes('worktree') && args.includes('remove')) first = args.at(-1)!
+        if (first && args.includes('--ignored=matching') && cwd !== first) {
+          expect(await isThere(first)).toBe(false)
+          await writeFile(path.join(cwd, '.env'), 'newer')
+        }
+      },
+    )
+    for (const folder of folders) await writeFile(path.join(folder, '.env'), 'before')
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    expect(folders).toContain(first)
+    const other = folders.find((folder) => folder !== first)!
+    expect(await isThere(first)).toBe(false)
+    expect(await readFile(path.join(other, '.env'), 'utf8')).toBe('newer')
+    const [id] = await readdir(files)
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(first, '.env'), 'utf8')).toBe('before')
+    expect(await readFile(path.join(other, '.env'), 'utf8')).toBe('newer')
+    expect(await readdir(files)).toEqual([id])
+    expect(logs.at(-1)).toMatch(/1 local file/)
+    expect(logs.join(' ')).not.toMatch(/\.env|newer|before/)
+  })
+
+  it('leaves another checkout at the same path untouched until its contents match', async () => {
+    const { manager, project, record, at, files, remove } = await setup()
+    const file = path.join(at, '.env')
+    await writeFile(file, 'before')
+    await remove()
+    git(project, 'worktree', 'add', '-q', '-b', 'other', at, 'main')
+    await writeFile(file, 'newer')
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('newer')
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(file)
+    await manager.recreate(project, record)
+    expect(await isThere(file)).toBe(false)
+    expect(await readdir(files)).toHaveLength(1)
+    await writeFile(file, 'before')
+    await manager.recreate(project, record)
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it.each([
+    ['warning: optional setting ignored\nhint: git version 2.48\n', true],
+    ["warning: unable to access '/etc/gitconfig': Permission denied\n", true],
+    ["warning: could not open directory 'private/': Permission denied\n", false],
+    ["warning: unable to access '.gitignore': Permission denied\n", false],
+    ['fatal: incomplete list\n', false],
+  ] as const)('checks the ignored list despite %s', async (diagnostic, complete) => {
+    const { at, remove, files } = await setup(['app'], (args) => {
+      if (args.includes('--ignored=matching') || args.includes('--show-toplevel')) return diagnostic
+    })
+    await writeFile(path.join(at, '.env'), 'draft')
+    if (complete) {
+      await remove()
+      expect(await isThere(at)).toBe(false)
+      expect(await readdir(files)).toHaveLength(1)
+    } else {
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('draft')
+    }
+  })
+
+  it('keeps a same-size draft with different contents', async () => {
+    const { manager, project, record, at, remove } = await setup()
+    await writeFile(path.join(project, '.env'), 'alpha')
+    await writeFile(path.join(at, '.env'), 'bravo')
+    await remove()
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('bravo')
+  })
+
+  it.each(['absent', 'different size', 'total'])(
+    'stops before reading the first over-limit file or inspecting later files (%s)',
+    async (reason) => {
+      const { project, at, remove } = await setup()
+      const limit = 5 * 1024 * 1024
+      const over = path.join(at, '.env.over')
+      const later = path.join(at, '.env.zzz')
+      if (reason === 'total') {
+        for (let i = 0; i < 10; i++)
+          await writeFile(path.join(at, '.env.' + i), Buffer.alloc(limit))
+      }
+      if (reason === 'different size') await writeFile(path.join(project, '.env.over'), 'short')
+      await writeFile(over, Buffer.alloc(reason === 'total' ? 1 : limit + 1))
+      await writeFile(later, 'later')
+      vi.mocked(open).mockClear()
+      vi.mocked(lstat).mockClear()
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(vi.mocked(open).mock.calls.filter(([name]) => name === over)).toHaveLength(0)
+      expect(vi.mocked(lstat).mock.calls.filter(([name]) => name === later)).toHaveLength(0)
+    },
+  )
+
+  it('restores a private draft over the project copy when reopening the branch', async () => {
+    const { project, record, at, manager, remove, files, logs } = await setup()
+    const file = path.join(at, '.env.local')
+    await writeFile(path.join(project, '.env.local'), 'project')
+    await writeFile(path.join(project, '.worktreeinclude'), '.env.local\n')
+    await writeFile(file, 'draft')
+    await chmod(file, 0o640)
+    await remove()
+    expect(await isThere(at)).toBe(false)
+    const entries = await readdir(files)
+    expect(entries).toHaveLength(1)
+    if (PLATFORM !== 'win32')
+      expect((await stat(path.join(files, entries[0]!))).mode & 0o777).toBe(0o700)
+    expect(logs.join(' ')).not.toMatch(/\.env|draft/)
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('draft')
+    if (PLATFORM !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o640)
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('skips identical files, ignored directories, system files and links', async () => {
+    const { project, at, files, remove } = await setup()
+    for (const base of [project, at]) await writeFile(path.join(base, '.env'), 'same')
+    for (const name of ['node_modules', 'dist']) {
+      await mkdir(path.join(at, name))
+      await writeFile(path.join(at, name, 'output'), 'generated')
+    }
+    await writeFile(path.join(at, '.DS_Store'), 'system')
+    if (PLATFORM !== 'win32') await symlink(path.join(project, '.env'), path.join(at, '.env.link'))
+    await remove()
+    expect(await isThere(at)).toBe(false)
+    expect(await isThere(files)).toBe(false)
+  })
+
+  it.each(['oversize', 'total', 'copy', 'list', 'compare', 'changed'])(
+    'keeps the tree on %s',
+    async (reason) => {
+      let scans = 0
+      const { at, files, remove } = await setup(['app'], async (args, cwd) => {
+        if (!args.includes('--ignored=matching')) return
+        if (reason === 'list') throw new Error('cannot list')
+        if (reason === 'changed' && ++scans === 2) await writeFile(path.join(cwd, '.env'), 'later')
+      })
+      const file = path.join(at, '.env')
+      await writeFile(file, reason === 'oversize' ? Buffer.alloc(5 * 1024 * 1024 + 1) : 'first')
+      if (reason === 'total') {
+        for (let i = 0; i < 10; i++) await writeFile(file + i, Buffer.alloc(5 * 1024 * 1024))
+      }
+      if (reason === 'copy') await writeFile(files, 'occupied')
+      if (reason === 'compare')
+        await mkdir(path.join(git(at, 'rev-parse', '--git-common-dir'), '..', '.env'))
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(await isThere(file)).toBe(true)
+      if (reason === 'changed') expect(await readFile(file, 'utf8')).toBe('later')
+    },
+  )
+
+  it('retains the latest edit on retry without copying an unchanged file again', async () => {
+    let scans = 0
+    const { at, project, record, manager, files, remove } = await setup(
+      ['app'],
+      async (args, cwd) => {
+        if (args.includes('--ignored=matching') && ++scans === 2)
+          await writeFile(path.join(cwd, '.env'), 'later')
+      },
+    )
+    const file = path.join(at, '.env')
+    await writeFile(file, 'first')
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      manager.remove(project, record, {
+        expected: await manager.inspect(project, record),
+        branch: 'keep',
+        onlySettled: true,
+        stillWanted: () => false,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    const before = await readdir(files)
+    await remove()
+    expect(await readdir(files)).toEqual(before)
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('later')
+  })
+
+  it('uses missing ignore rules from the index after a partial removal', async () => {
+    const { at, project, record, manager } = await setup()
+    await commit(at, '.gitignore', '.inside/\nprivate.txt\n')
+    git(project, 'merge', '--ff-only', record.branch)
+    git(project, 'worktree', 'remove', at)
+    await mkdir(at)
+    await writeFile(path.join(at, 'private.txt'), 'draft')
+    const expected = await manager.inspect(project, record)
+    expect(expected).toMatchObject({ unlisted: true, uncommitted: 0 })
+    await manager.remove(project, record, {
+      expected,
+      branch: 'keep',
+      onlySettled: true,
+      finishLeftover: true,
+    })
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(at, 'private.txt'), 'utf8')).toBe('draft')
+  })
+
+  it('keeps a damaged snapshot even after expiry', async () => {
+    const { manager, files, remove, at, advance } = await setup()
+    await writeFile(path.join(at, '.env'), 'draft')
+    await remove()
+    const [id] = await readdir(files)
+    await writeFile(path.join(files, id!, 'index.json'), '{')
+    advance(31)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toEqual([id])
+  })
+
+  it('keeps the backup until restoration succeeds in the right checkout', async () => {
+    const { project, record, at, manager, remove, files } = await setup()
+    await writeFile(path.join(at, '.env'), 'draft')
+    await remove()
+    const fresh = await manager.create(project, { text: 'new', base: 'main' })
+    await manager.restoreLocalFiles(
+      project,
+      { ...record, localFilesId: fresh.localFilesId! },
+      fresh,
+    )
+    const dest = path.join(fresh.path, '.env')
+    expect(await isThere(dest)).toBe(false)
+    await mkdir(dest)
+    await expect(manager.restoreLocalFiles(project, record, fresh)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(dest, { recursive: true })
+    await manager.restoreLocalFiles(project, record, fresh)
+    expect(await readFile(dest, 'utf8')).toBe('draft')
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('restores each repository to the right place in a fresh task', async () => {
+    const { manager, project, record, folders, remove, files } = await setup(['api', 'web'])
+    for (const folder of folders) await writeFile(path.join(folder, '.env'), folder)
+    await remove()
+    const fresh = await manager.create(project, {
+      text: 'fresh',
+      base: 'main',
+      repositories: record.repositories!.map((part) => part.repo),
+    })
+    await manager.restoreLocalFiles(project, record, fresh)
+    for (const part of fresh.repositories!) {
+      expect(await readFile(path.join(part.path, '.env'), 'utf8')).toBe(
+        record.repositories!.find((old) => old.repo === part.repo)!.path,
+      )
+    }
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('expires only readable backups of absent worktrees after thirty days', async () => {
+    const { manager, remove, files, at, advance } = await setup()
+    await writeFile(path.join(at, '.env'), 'private')
+    await remove()
+    advance(29)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toHaveLength(1)
+    await mkdir(at)
+    advance(2)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(at, { recursive: true })
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toEqual([])
+  })
+
+  it('requires a fresh manual confirmation and never retains the files', async () => {
+    const { manager, project, record, at, files } = await setup()
+    const file = path.join(at, '.env.local')
+    await writeFile(file, 'first')
+    const state = await manager.inspect(project, record)
+    const remove = (hiddenWork: string) =>
+      manager.remove(project, record, {
+        branch: 'delete',
+        confirmed: true,
+        fromClient: true,
+        checkHiddenWork: true,
+        expected: { ...state, hiddenWork },
+      })
+    const warn = async (token: string) => {
+      const error = await remove(token).catch((e: unknown) => e)
+      expect(error).toMatchObject({
+        message: expect.stringContaining('.env.local'),
+        data: { hiddenWork: expect.any(String) },
+      })
+      return (error as { data: { hiddenWork: string } }).data.hiddenWork
+    }
+    const first = await warn('')
+    await writeFile(file, 'later')
+    const second = await warn(first)
+    expect(second).not.toBe(first)
+    await remove(second)
+    expect(await isThere(at)).toBe(false)
+    expect(await isThere(files)).toBe(false)
   })
 })

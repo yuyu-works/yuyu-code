@@ -718,6 +718,8 @@ export interface ProjectRecord {
  * or removed both; a record that does not read keeps the session read-only as `branch`.
  */
 export interface WorktreeRecord {
+  /** A later worktree can reuse both the same path and branch. */
+  localFilesId?: string
   path: string
   /** Working directory inside a task folder matching projectPath; omitted when equal to `path`. */
   cwd?: string
@@ -2133,6 +2135,7 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       branch: value.branch,
       base: value.base,
       baseOid: value.baseOid,
+      ...(isString(value.localFilesId) ? { localFilesId: value.localFilesId } : {}),
       ...(repositories ? { repositories } : {}),
       ...agentCopiesOf(value.agentCopies),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
