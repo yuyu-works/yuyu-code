@@ -443,7 +443,10 @@
     "atLimit.takeover.a11y": "从 %1$@ 换到 %2$@，%3$@ 接着跑",
     "Compact context while idle": "会话空闲时压缩上下文",
     "Compact before cache expires": "缓存过期前触发",
-    "Include 5-minute short caches": "对 5 分钟短缓存也生效"
+    "Include 5-minute short caches": "对 5 分钟短缓存也生效",
+    "you and people you let in": "你，和你放行的人",
+    "You, and people you let in": "你，和你放行的人",
+    "Chosen channel by channel on the computer": "在电脑上按渠道定"
   },
   "YuyuWidgets/Localizable.xcstrings": {
     "Kettu": "鱼鱼 Code",
