@@ -272,6 +272,10 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
       }
 
       void opening.then((transport: FrameTransport): void => {
+        if (transport.relayCurrent?.() === false) {
+          transport.close();
+          throw new RelayDialCancelledError();
+        }
         const wasPending = pending.delete(attemptId);
         if (settled || localCancel.signal.aborted || !wasPending) {
           transport.close();

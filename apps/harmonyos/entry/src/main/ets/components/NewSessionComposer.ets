@@ -7,7 +7,7 @@
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
-import type { KeepVoice, VoiceDraft } from '../state/VoiceInputController';
+import type { KeepAccountVoice, KeepVoice, VoiceDraft } from '../state/VoiceInputController';
 import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
 import { camera } from '@kit.CameraKit';
@@ -141,6 +141,8 @@ export struct NewSessionComposer {
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
   keepVoice?: KeepVoice;
+  keepAccountVoice?: KeepAccountVoice;
+  voiceRevision?: (id: string) => number;
   @Prop readUnsupported: boolean = false;
   readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
@@ -352,6 +354,7 @@ export struct NewSessionComposer {
             original: this.voice, target: this.host?.id ?? '',
             palette: this.palette, language: this.strings.language, editor: this.editor,
             draft: (): VoiceDraft => this.voiceDraft(),
+            keepAccountVoice: this.keepAccountVoice, voiceRevision: this.voiceRevision,
             keepVoice: this.keepVoice, connected: this.host !== undefined,
             insert: (text: string, caret: number): void => {
               this.caret = caret;

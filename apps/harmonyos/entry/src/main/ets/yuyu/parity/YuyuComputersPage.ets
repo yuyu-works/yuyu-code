@@ -193,6 +193,7 @@ export struct YuyuComputersPage {
     if (host.signal === 'reconnecting') return hostAdminStrings(s.language).reconnecting;
     if (host.connectionReason === 'update_client') return copy.updateClient;
     if (host.connectionReason === 'update_host') return copy.updateHost;
+    if (host.signal === 'unreachable' && host.connectionReason === 'company_relay') return yuyuInstanceCopy(s.language).ownRelayDenied;
     if (host.signal === 'unreachable') return s.hostsCantConnect;
     if (host.signal === 'offline' || host.connection === 'offline') return s.hostsOffline;
     if (host.connection === 'direct') return s.hostsOnline + ' · ' + providersThemesStrings(s.language).localNetworkLabel;
@@ -794,8 +795,9 @@ export struct YuyuComputersPage {
     if (lines.length) cards.push({ title: this.adding ? w.account : s.acctDevicesTitle, lines });
     const own = d.own.map(row => this.discovered(row, true));
     if (this.own.status === 'loading') own.push({ title: sessionStrings(s.language).loading, icon: 'search' });
-    if (this.own.status === 'keyRefused' || this.own.status === 'unsupported' || this.own.status === 'unreachable') {
-      own.push({ icon: 'relay', title: this.own.status === 'keyRefused' ? s.ownDiscKeyRefused :
+    if (this.own.status === 'companyBlocked' || this.own.status === 'keyRefused' || this.own.status === 'unsupported' || this.own.status === 'unreachable') {
+      own.push({ icon: 'relay', title: this.own.status === 'companyBlocked' ? yuyuInstanceCopy(s.language).ownRelayDenied :
+        this.own.status === 'keyRefused' ? s.ownDiscKeyRefused :
         this.own.status === 'unsupported' ? s.ownDiscUnsupported : s.ownDiscUnreachable,
         tap: (): void => void this.onOpen('ownRelay') });
     }

@@ -2360,6 +2360,7 @@ export struct NewSessionPage {
         NewSessionComposer({
           currentHost: (): string => this.hostId,
           currentPrompt: (): string => this.prompt,
+          keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
           keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
           editor: this.editor,
           text: this.prompt,

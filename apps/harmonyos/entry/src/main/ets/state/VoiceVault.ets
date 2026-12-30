@@ -1,6 +1,7 @@
 import { asset } from '@kit.AssetStoreKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
-import { AccountViewState, normalizeVoiceCredentials, utf8Decode, utf8Encode, VoiceCredentials, VoicePolish } from '@yuyu/kit';
+import { AccountReading, AccountViewState, newSessionDraftKey, normalizeVoiceCredentials, utf8Decode, utf8Encode,
+  VoiceCredentials, VoicePolish } from '@yuyu/kit';
 
 export const VOLCENGINE_SELECTED = 'voice.volcengine';
 export const VOICE_OWNER_REVISION = 'voice.ownerRevision';
@@ -22,8 +23,15 @@ class VoiceVault {
   private owner: string = '';
   private pendingRemoval: boolean = false;
   private scope?: string;
+  private draftOwner: string = '';
+  private checking?: AccountReading;
+  private checked?: () => void;
+  private readonly suspended = new Set<(owner: string) => void>();
+  private readonly recordings = new Set<(owner: string) => void>();
   private observers: Set<() => void> = new Set();
   revision: number = 0;
+
+  get recordingOwner(): string { return this.draftOwner; }
 
   get needsRemoval(): boolean { return this.pendingRemoval; }
 
@@ -32,17 +40,79 @@ class VoiceVault {
     return (): void => { this.observers.delete(cancel); };
   }
 
+  /** Account changes must reach both engines before cloud credential invalidation cancels capture. */
+  watchAccount(stop: (owner: string) => void): () => void {
+    this.recordings.add(stop);
+    return (): void => { this.recordings.delete(stop); };
+  }
+
+  /** Keep only the words and their original destination while the foreground profile is pending. */
+  suspend(restore: (owner: string) => void): void {
+    const owner = this.draftOwner;
+    if (owner) this.suspended.add((): void => restore(owner));
+  }
+
+  afterForegroundCheck(): () => void {
+    // Foreground and settings can share one request. Joining it must not move
+    // its cutoff past a newer interruption.
+    if (this.checked) return this.checked;
+    const pending = Array.from(this.suspended);
+    return (): void => {
+      for (const restore of pending) this.suspended.delete(restore);
+    };
+  }
+
   private invalidate(): void {
     this.revision++;
     this.observers.forEach((cancel: () => void): void => cancel());
     AppStorage.setOrCreate<boolean>(VOLCENGINE_SELECTED, false);
   }
 
+  willBind(scope: string, state: AccountViewState): void {
+    const switched = this.scope !== undefined && scope !== this.scope;
+    if (state.status === 'loading' && !switched) return;
+    const account = state.status === 'signedIn' ? state.reading?.account.id ?? '' : '';
+    // With server selection off the account binding is empty, but drafts still use the official scope.
+    const draftScope = scope || 'official';
+    const next = newSessionDraftKey(draftScope, account);
+    if (next === this.draftOwner) {
+      // Settings and account pages also check the profile. Offline answers keep
+      // the original reading, and a slow answer only settles its own snapshot.
+      if (state.busy && state.reading) {
+        if (!this.checking) {
+          this.checking = state.reading;
+          this.checked = this.afterForegroundCheck();
+        }
+      } else {
+        if (state.reading && state.reading !== this.checking) this.checked?.();
+        this.checking = undefined;
+        this.checked = undefined;
+      }
+      return;
+    }
+    this.checking = undefined;
+    this.checked = undefined;
+    const pending = Array.from(this.suspended);
+    this.suspended.clear();
+    // A switch can publish a loading state before the new sign-in is known. A refresh on the same
+    // server, on the other hand, must not interrupt dictation until it actually changes accounts.
+    if (this.draftOwner && (switched || scope.startsWith('inst_') || this.draftOwner !== newSessionDraftKey(draftScope))) {
+      for (const restore of pending) {
+        try { restore(this.draftOwner); } catch { /* The original editor may have closed. */ }
+      }
+      this.recordings.forEach((stop: (owner: string) => void): void => {
+        try { stop(this.draftOwner); } catch { /* A closed editor must not block publication of the new account. */ }
+      });
+    }
+    this.draftOwner = next;
+  }
+
   bind(scope: string, state: AccountViewState): void {
+    this.willBind(scope, state);
     if (state.status === 'loading') return;
+    const switched = this.scope !== undefined && scope !== this.scope;
     const owner = state.error === 'storage' && !state.reading ? '' :
       JSON.stringify([scope, state.reading?.account.id ?? '']);
-    const switched = this.scope !== undefined && scope !== this.scope;
     this.scope = scope;
     if (owner === this.owner && !this.pendingRemoval && !switched) return;
     const changed = this.owner !== '' && owner !== this.owner;

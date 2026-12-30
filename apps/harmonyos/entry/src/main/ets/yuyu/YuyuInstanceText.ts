@@ -248,6 +248,7 @@ export interface YuyuInstanceCopy {
   disabledRelayText: string;
   disabledMarketplaceText: string;
   managedRelayOff: string;
+  ownRelayDenied: string;
   managedMarketplaceOff: string;
   managedSharingOff: string;
   managedCloudSyncOff: string;
@@ -501,6 +502,7 @@ const ZH: YuyuInstanceCopy = {
   disabledRelayText: '在{server}里不走官方中继。',
   disabledMarketplaceText: '公司服务器不连公网，这里用不了市场。要装插件或技能，找公司 IT。',
   managedRelayOff: '公司关掉了官方中继。',
+  ownRelayDenied: '公司没有允许这个中继。',
   managedMarketplaceOff: '公司关掉了市场。要装插件或技能，找公司 IT。',
   managedSharingOff: '公司关掉了公开分享。已经分享出去的，还能在这里取消。',
   managedCloudSyncOff: '公司关掉了云同步。',
@@ -753,6 +755,7 @@ const EN: YuyuInstanceCopy = {
   disabledRelayText: 'Official relays aren’t used on {server}.',
   disabledMarketplaceText: 'Company servers stay off the internet, so the marketplace isn’t available. Ask IT for plugins or skills.',
   managedRelayOff: 'Your company has turned off official relays.',
+  ownRelayDenied: 'Your company hasn’t allowed this relay.',
   managedMarketplaceOff: 'Your company has turned off the marketplace. Ask IT for plugins or skills.',
   managedSharingOff: 'Your company has turned off public sharing. You can still stop sharing what’s already out.',
   managedCloudSyncOff: 'Your company has turned off cloud sync.',

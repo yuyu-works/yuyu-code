@@ -871,6 +871,7 @@ import {
 } from './OfflineShareStore';
 import {
   boxIsEmpty, boxIsUnedited, canHold, ComposerDrafts, firstBotDelivery, isFirstBotSend, sharedMessage, withRefs,
+  workflowNoteOnServer,
 } from './ComposerDrafts';
 import type { DraftOptions, DraftShare, DraftStorage, HeldMessage, SessionDraft, SharedSessionSend } from './ComposerDrafts';
 import type { RoleEdit } from './RoleEditor';
@@ -1125,6 +1126,8 @@ export interface PairingMemberView {
 }
 
 interface PairingMember extends PairingMemberView {
+  /** Recheck the winning relay even after the pairing socket has closed for a successful welcome. */
+  relayCurrent?: () => boolean;
   target: AccountHost;
   pairing?: AccountPairing;
   transcript?: DiscoveryTranscript;
@@ -7807,7 +7810,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Where the draft of a Bot without a chat is stored, beside the drafts of the sessions. */
   private botFirstDraftId(hostId: string, botId: string): string {
-    return `${hostId}/bot:${botId}`;
+    const scope = currentHostStorageScope();
+    if (!scope.startsWith('inst_')) return `${hostId}/bot:${botId}`;
+    // The share can leave the inbox before a chat picks it up. Never append company text
+    // to the personal draft of the same computer and Bot.
+    const owner = newSessionDraftKey(scope, shareAccountOf(accountSession.state).id);
+    return `${hostId}/bot-share/${encodeURIComponent(botId)}/${owner}`;
   }
 
   /** What was put into the draft of a Bot without a chat, which stays stored until it is sent. */
@@ -8066,6 +8074,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   loadOfflineBotShares(): void {
     const reader = beginOfflineShareLoad();
+    reader.forgetScope = (scope: string): void => {
+      this.botShareClaims.forEach((claim: BotShareClaim, id: string): void => {
+        if (claim.item.scope === scope) this.botShareClaims.delete(id);
+      });
+      this.botShares?.forgetScope(scope);
+    };
     this.shareReader = reader;
     if (!reader.pending) {
       this.restoreOfflineBotShares();
@@ -8332,12 +8346,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private selectNewSessionDraft(): void {
     const key = this.newSessionDraftId;
+    const rebound = this.drafts.selectVoiceOwner(key);
+    if (rebound !== null && rebound === this.activeSessionId) this.syncActiveDraftState(rebound);
     if (key === this.selectedNewDraft) return;
     if (this.selectedNewDraft) this.flushDraft(this.selectedNewDraft);
     this.selectedNewDraft = key;
     this.newDraftRevision++;
     this.newTiles = this.attachmentDrafts.get(key)?.items ?? [];
   }
+
+  /** The old editor may be gone by the time storage finishes. Do not write through its replacement. */
+  readonly voiceRevision = (id: string): number => this.drafts.voiceRevision(id);
+  readonly keepAccountVoice = (owner: string, id: string, before: string, text: string): Promise<boolean> => {
+    return this.drafts.keepVoice(owner, id, before, text);
+  };
 
   // Keep each share apart from ordinary new-session text, options and attachment ids.
   newDraftKey(shareId: string): string {
@@ -8506,6 +8528,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         for (let i = 0; i < uploaded.length; i++) ids[indexes[i]] = uploaded[i].id;
         const next: SessionDraft = { text: previous ? draft.text : text, held: [], sharedFileIds: ids,
           shareSends: draft.shareSends, attachments: uploaded.slice(), attachmentHost: hostId, options };
+        if (share.owner.startsWith('["inst_')) next.shareOwner = NEW_SESSION_DRAFT_PREFIX + share.owner;
         this.updateDraft(key, next);
         if (moving) this.attachmentDrafts.delete(key);
         this.attachmentBox(key, hostId).replaceRecords(uploaded);
@@ -12850,7 +12873,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     // A removal leaves an empty placeholder in the cache. Never revive it, even for an empty recording base.
     if (!id || !this.knownDraftIds.has(id)) return;
     const host = id.startsWith(NEW_SESSION_DRAFT_PREFIX) ? original.target : undefined;
-    if (!this.drafts.keepVoice(id, original.storedText ?? original.text, text, host, original.caret)) return;
+    if (!this.drafts.keepDraftVoice(id, original.storedText ?? original.text, text, host, original.caret)) return;
     this.syncActiveDraftState(id);
     this.tileWatchers.get(id)?.(this.drafts.load(id).text);
   };
@@ -13099,7 +13122,21 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.attachmentDrafts.get(id) === box) this.discardSessionDraft(id);
   }
 
-  private discardSessionDraft(fullSessionId: string, removingHost: boolean = false): void {
+  forgetCompanyDrafts(scope: string, shareIds: string[] = []): void {
+    this.workflowNotes.forEach((note: WorkflowNote, id: string): void => {
+      if (!workflowNoteOnServer(id, scope)) return;
+      note.retire();
+      this.workflowNotes.delete(id);
+      this.tileWatchers.delete(id);
+    });
+    this.drafts.forgetCompany(scope, (id: string): void => {
+      this.tileWatchers.delete(id);
+      // The current server can have pictures under the same host and attachment ids.
+      this.discardSessionDraft(id, true, false);
+    }, shareIds);
+  }
+
+  private discardSessionDraft(fullSessionId: string, removingHost: boolean = false, clearPictures: boolean = true): void {
     this.botDraftClaims.delete(fullSessionId);
     const draft = this.loadDraft(fullSessionId);
     const hostId = draft.attachmentHost ?? fullSessionId.substring(0, fullSessionId.indexOf('/'));
@@ -13117,10 +13154,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (box !== undefined) {
       for (const item of box.items) if (item.record !== undefined) addAttachment(box.hostId, item.record.id);
     }
-    attachmentsByHost.forEach((attachments: Set<string>, attachmentHost: string): void => {
-      const pictures = this.deviceCache?.pictures?.of(attachmentHost);
-      attachments.forEach((attachmentId: string): void => pictures?.removed(attachmentId));
-    });
+    if (clearPictures) {
+      attachmentsByHost.forEach((attachments: Set<string>, attachmentHost: string): void => {
+        const pictures = this.deviceCache?.pictures?.of(attachmentHost);
+        attachments.forEach((attachmentId: string): void => pictures?.removed(attachmentId));
+      });
+    }
     if (box !== undefined) {
       box.releaseTiles(box.items);
       this.attachmentDrafts.delete(fullSessionId);
@@ -15447,6 +15486,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.syncSelection();
     this.restoreCachedThread(id);
     this.syncActiveThread(id);
+    this.drafts.selectVoiceOwner(this.newSessionDraftId);
     const draft = this.drafts.open(id);
     this.showDraft(id, draft);
     this.noteUnsure(id, draft);
@@ -17048,6 +17088,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private isCurrentMember(round: AccountPairingRound, member: PairingMember): boolean {
     return this.accountRound === round && this.pairingCurrent(round.generation, round.session, round.account) &&
+      member.relayCurrent?.() !== false &&
       (relayRegions.relayOn || isOwnRelayDiscoveredHost(member.target)) &&
       round.members.includes(member) && member.id === member.target.relayId;
   }
@@ -17073,6 +17114,20 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           phase: item.phase, code: item.code, failure: item.failure };
       }) : undefined,
     };
+  }
+
+  private ownPairingFailure(target: AccountHost): string {
+    const access = relayRegions.companyRelays;
+    if (access && isOwnRelayDiscoveredHost(target) && target.relays.length > 0 &&
+      target.relays.every(origin => !access.allows(origin))) return 'company_relay';
+    return 'unreachable';
+  }
+
+  private companyBlocksRelay(relay?: HostRelay): boolean {
+    const access = relayRegions.companyRelays;
+    if (!access || !relay || !isOwnRelay(relay, RELAY_URL)) return false;
+    const own = hostOwnRelays(relay, RELAY_URL);
+    return own.length > 0 && own.every(endpoint => !access.allows(endpoint.url));
   }
 
   private async startPairingMember(round: AccountPairingRound, member: PairingMember,
@@ -17102,7 +17157,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       ), async (signal: CancelSignal) => {
         const dialer = new HarmonyTransportDialer();
         if (isOwn) {
-          return dialOwnRelayHost(target, dialer, { signal });
+          const ownRelayAccess = relayRegions.companyRelays;
+          const opened = await dialOwnRelayHost(target, dialer, { signal, ownRelayAccess });
+          member.relayCurrent = opened.transport.relayCurrent;
+          return opened;
         }
         dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
         const pairingToken = async (refused: string, mainOnly: boolean): Promise<string | null> => {
@@ -17127,7 +17185,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           this.closePairingSheet();
           if (!this.isAppLocked()) {
             this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '',
-              errorMessage: '', failure: 'signed_out' };
+              errorMessage: '', failure: member.relayCurrent?.() === false ? this.ownPairingFailure(target) : 'signed_out' };
           }
           return;
         }
@@ -17142,7 +17200,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private failMember(round: AccountPairingRound, member: PairingMember, failure: string): void {
     member.phase = 'failed';
-    member.failure = failure;
+    member.failure = failure === 'unreachable' ? this.ownPairingFailure(member.target) : failure;
     member.pairing?.cancel();
     member.pairing = undefined;
     if (member.review) {
@@ -17257,9 +17315,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!review || !current()) return;
     keepDeviceLocalState(host, this.savedHosts.get(host.id));
     try {
-      await LiveHost.savePairedHost(host, privateKey, { review, current });
+      await LiveHost.savePairedHost(host, privateKey, {
+        review, current,
+        // After the atomic write the next connection chooses and checks its own route.
+        committed: (): void => { member.relayCurrent = undefined; },
+      });
     } catch {
-      if (current()) this.failMember(round, member, 'storage');
+      const withdrawn = member.relayCurrent?.() === false;
+      // A retry starts a fresh dial. Keep the review of the interrupted pairing.
+      if (withdrawn) member.relayCurrent = undefined;
+      if (current()) this.failMember(round, member, withdrawn ? 'unreachable' : 'storage');
       else this.rememberReview(review);
       return;
     }
@@ -17736,7 +17801,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const summary: HostSummary = {
       id: host.id, name: shownHostName(host), version: host.version,
       platform: host.platform === 'darwin' ? 'darwin' : host.platform === 'win32' ? 'win32' : 'linux',
-      connection, signal, connectionReason: reason, latencyMs: null, addresses: host.addresses.map((address) => address.host),
+      connection, signal, connectionReason: signal === 'unreachable' && !reason && this.companyBlocksRelay(host.relay)
+        ? 'company_relay' : reason,
+      latencyMs: null, addresses: host.addresses.map((address) => address.host),
       activeSessions: 0, needsYouCount: 0, pairedAt: previous?.pairedAt ?? Date.now(),
       restoredAt: signal === 'connected' && previous?.signal === 'reconnecting' ? Date.now() : previous?.restoredAt,
       cpuPercent: previous?.cpuPercent,
@@ -18042,6 +18109,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         relayRegions.mainCredential(refused ?? ''),
       getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
       getSponsorNode: (origin: string): SponsorNode | null => relayRegions.sponsorNode(origin),
+      ownRelayAccess: relayRegions.companyRelays,
       isRelayBarred: (origin: string): boolean => relayRegions.isRelayBarred(origin),
       isOfficialRelayAllowed: (): boolean =>
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&
@@ -18759,7 +18827,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         void link.discardPairing();
         if (!current()) return false;
         this.pairing = { active: true, kind: 'link', step: 'error', verificationCode: '',
-          errorMessage: 'connection', failure: needsReview ? 'unconfirmed' : '' };
+          errorMessage: !needsReview && this.companyBlocksRelay(parsed.relay) ? 'company_relay' : 'connection',
+          failure: needsReview ? 'unconfirmed' : '' };
       }
       return false;
     }

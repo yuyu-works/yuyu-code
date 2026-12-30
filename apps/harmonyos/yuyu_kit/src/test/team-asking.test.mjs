@@ -26,7 +26,7 @@ test('a phone asks once, with keys of its own, and goes on with them after a res
   const { sign, kem } = parseTeamEnrollment(bytesOf(row.body));
   assert.deepEqual(asking, {
     step: 'waiting', requestId: row.requestId, fingerprint: await teamFingerprint(sign, kem),
-    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, cameBy: '', inviterId: '',
+    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, followsDecline: false, cameBy: '', inviterId: '',
     inviterName: '', checkers: [], digits: null, facts: null, isConfirmed: false, end: null,
   });
   await phone.ask(MODEL);
@@ -124,6 +124,7 @@ test('the server says why it takes no request, and nothing is left of it', async
   for (let i = 0; i < 5; i++) await askToJoin(world, tang, { at: world.time, status: 'withdrawn' });
   await refuses('too-often');
   world.time += HOUR;
+  phone.now += HOUR;
   await phone.ask(MODEL);
   assert.equal(phone.asking.step, 'waiting');
   // Who runs the team sees everybody's requests, and is told about their own.
@@ -161,6 +162,7 @@ test('a request that is over says how, also after a restart, and makes room for 
     await phone.ask(MODEL);
     assert.deepEqual([phone.asking.step, phone.asking.isScannable, phone.asking.end], ['waiting', isScannable, null]);
     assert.equal(phone.team.needsDigits, !isScannable);
+    assert.equal(phone.asking.followsDecline, reason === 'declined');
     assert.notEqual(world.requests.at(-1).deviceId, deviceId);
   };
   await phone.ask(MODEL);
@@ -172,6 +174,65 @@ test('a request that is over says how, also after a restart, and makes room for 
   world.time += 49 * HOUR;
   await ends('expired', '', false);
   assert.deepEqual([world.requests.length, phone.code, world.alarms], [4, '', []]);
+});
+
+for (const blocked of ['marks.json', 'keys']) {
+  test(`a declined request stays recoverable while ${blocked} cannot be written`, async () => {
+    const { world, phone, computer, tang } = await newPhone();
+    await phone.ask(MODEL);
+    const { requestId } = phone.asking;
+    assert.ok(phone.code);
+    await world.act(computer, requestId, 'decline');
+    phone.files.fails = (step) => step.startsWith('write ') && step.endsWith('/' + blocked);
+    await phone.sync.refresh().catch((error) => assert.match(error.message, /no storage/));
+    assert.equal((await phone.saved()).keys.request.id, requestId);
+    await phone.restart();
+    assert.deepEqual([phone.code, phone.asking.end?.reason, phone.asking.end?.by], ['', 'declined', tang.id]);
+    assert.equal(await obstacleOf(phone.ask(MODEL)), 'cannot-keep');
+    assert.equal(world.requests.length, 1);
+    phone.files.fails = () => false;
+    await phone.sync.refresh();
+    const saved = await phone.saved();
+    assert.deepEqual([saved.marks.end.reason, saved.marks.needsDigits, saved.keys.request], ['declined', true, null]);
+    await phone.ask(MODEL);
+    assert.deepEqual([phone.code, phone.asking.followsDecline], ['', true]);
+  });
+}
+
+test('the reason to compare digits survives a busy server and a restart', async () => {
+  const { world, phone, computer, tang } = await newPhone();
+  await phone.ask(MODEL);
+  await world.act(computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  world.answer = async (request) => isAsking(request) ? reply(429, { error: 'rate_limited' }) : null;
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  world.answer = null;
+  await phone.restart();
+  assert.deepEqual([phone.asking.end.reason, phone.asking.end.by], ['declined', tang.id]);
+  await phone.ask(MODEL);
+  await phone.restart();
+  assert.deepEqual([phone.asking.followsDecline, phone.asking.isScannable, phone.code], [true, false, '']);
+});
+
+test('a request limit affects only that operation in that team across manual attempts', async () => {
+  const { world, phone } = await newPhone();
+  const base = `/api/v1/teams/${world.teamId}`;
+  const sent = () => world.seen.filter(isAsking).length;
+  world.answer = async (request) => isAsking(request) ? reply(429, { error: 'rate_limited', retryAfter: 60 }) : null;
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  phone.now += 59_999;
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  assert.equal(sent(), 1);
+  const other = '/api/v1/teams/2cf6f6ad-f08e-462b-b169-836d2f6988e7';
+  world.answer = async () => reply(200, {});
+  for (const path of [other + '/devices/requests', base + '/leave/preview', base + '/envelopes']) {
+    assert.equal((await phone.sync.sender({ method: 'POST', path })).status, 200);
+    assert.equal(world.seen.at(-1).path, path);
+  }
+  world.answer = null;
+  phone.now += 1;
+  await phone.ask(MODEL);
+  assert.equal(sent(), 3);
 });
 
 test('how the last request ended is told before there is another one', async () => {
@@ -202,6 +263,7 @@ test('what nobody answers, or somebody other than the server, changes nothing ab
     assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), why);
   }
   world.answer = null;
+  phone.now += MINUTE;
   await phone.check();
   assert.deepEqual([phone.asking, phone.team.connection, world.requests.length], [asking, 'online', 1]);
 });
@@ -221,6 +283,112 @@ test('an approval between two questions is not missed', async () => {
   await phone.sync.refresh();
   assert.deepEqual([phone.team.approval, phone.team.deviceId, phone.asking, phone.team.connection],
     ['approved', world.request(requestId).deviceId, null, 'online']);
+});
+
+test('an approval ahead of every record in this pass survives a restart', async () => {
+  const { world, phone, computer } = await newPhone();
+  await phone.ask(MODEL);
+  const { requestId } = phone.asking;
+  let oldRecord;
+  let looks = 0;
+  world.answer = async (request, who) => {
+    if (request.path.includes('/chain/from/')) {
+      oldRecord ??= await world.route(request, who);
+      return oldRecord;
+    }
+    if (isLooking(request) && looks++ === 0) {
+      await world.readCode(phone.code, computer);
+      await world.approve(requestId, computer, 1);
+    }
+    return null;
+  };
+  await phone.sync.refresh();
+  assert.equal(looks, 3);
+  assert.equal(phone.asking?.requestId, requestId);
+  assert.notEqual(phone.team.approval, 'approved');
+  world.answer = null;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.approval, phone.team.deviceId], ['approved', world.request(requestId).deviceId]);
+});
+
+for (const status of [403, 404]) {
+  for (const stage of ['pending', 'old chain', 'reader']) {
+    test(`a single ${status} while checking an application preserves the device at ${stage}`, async () => {
+      const { world, phone, computer } = await newPhone();
+      await phone.ask(MODEL);
+      const { requestId } = phone.asking;
+      const device = world.request(requestId).deviceId;
+      const approve = async () => {
+        await world.readCode(phone.code, computer);
+        await world.approve(requestId, computer, 1);
+      };
+      if (stage === 'reader') await approve();
+      let record;
+      let denied = false;
+      let queries = 0;
+      world.answer = async (request, who) => {
+        if (stage === 'old chain' && request.path.includes('/chain/from/')) {
+          record ??= await world.route(request, who);
+          return record;
+        }
+        if (!isLooking(request)) return null;
+        if (stage === 'old chain' && ++queries === 1) {
+          await approve();
+          return null;
+        }
+        if (denied) return null;
+        denied = true;
+        return reply(status, { error: status === 403 ? 'forbidden' : 'not_found' });
+      };
+      await phone.sync.refresh();
+      assert.equal(denied, true);
+      assert.equal(phone.asking?.requestId, requestId);
+      assert.equal((await phone.saved()).keys.request.device.id, device);
+      assert.notEqual(phone.team.approval, 'approved');
+      world.answer = null;
+      await phone.restart();
+      if (stage === 'pending') await approve();
+      await phone.sync.refresh();
+      assert.deepEqual([phone.team.approval, phone.team.deviceId, world.requests.length], ['approved', device, 1]);
+    });
+  }
+}
+
+test('a conflict followed by an unreadable application preserves the submitted keys', async () => {
+  const { world, phone } = await newPhone();
+  world.answer = async (request, who) => {
+    if (isAsking(request)) {
+      await world.route(request, who);
+      return reply(409, { error: 'team_conflict' });
+    }
+    return isLooking(request) ? reply(404, { error: 'not_found' }) : null;
+  };
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'unreached');
+  assert.equal(phone.asking?.requestId, world.requests[0].requestId);
+  world.answer = null;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.equal(phone.asking.requestId, world.requests[0].requestId);
+  assert.equal(world.requests.length, 1);
+});
+
+test('an unknown request status cannot expire the device', async () => {
+  const { world, phone } = await newPhone();
+  await phone.ask(MODEL);
+  const { requestId } = phone.asking;
+  world.answer = async (request, who) => {
+    if (!isLooking(request)) return null;
+    const current = await world.route(request, who);
+    return reply(200, { ...JSON.parse(current.body), status: 'processing' });
+  };
+  await phone.sync.refresh();
+  assert.equal(phone.asking?.requestId, requestId);
+  assert.equal(phone.team.connection, 'offline');
+  world.answer = null;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.equal(phone.asking.requestId, requestId);
 });
 
 test('a request can be taken back, and the next one has other keys', async () => {
@@ -363,13 +531,18 @@ test('an approval waits until it is known who read the code', async () => {
 });
 
 for (const isApproved of [true, false]) {
-  test(`a request that the server has no more is over${isApproved ? ', also with an approval' : ''}`, async () => {
+  test(`a missing request is not an expiry (approved: ${isApproved})`, async () => {
     const { world, phone, computer } = await newPhone();
     await phone.ask(MODEL);
-    if (isApproved) await world.approve(phone.asking.requestId, computer, 1);
-    world.requests.length = 0;
+    const { requestId } = phone.asking;
+    if (isApproved) await world.approve(requestId, computer, 1);
+    const [row] = world.requests.splice(0);
     await phone.check();
-    assert.deepEqual([phone.team.approval, phone.asking.end.reason, world.alarms], ['none', 'expired', []]);
+    assert.deepEqual([phone.team.approval, phone.asking.requestId, world.alarms], ['none', requestId, []]);
+    // An explicit end from the server still makes room for another device.
+    world.requests.push({ ...row, status: 'expired' });
+    await phone.sync.refresh();
+    assert.equal(phone.asking.end.reason, 'expired');
     await phone.ask(MODEL);
     assert.deepEqual([phone.asking.step, phone.asking.isScannable], ['waiting', true]);
   });
@@ -533,4 +706,65 @@ test('an app that is stopped at any time goes on from there', async () => {
       assert.ok(last < 20, what);
     }
   }
+});
+
+for (const conflict of [false, true]) {
+  test('a lost receipt survives a rate limit on ' + (conflict ? 'conflict lookup' : 'resend'), async () => {
+    const { world, phone } = await newPhone();
+    world.answer = async (request, who) => {
+      if (!isAsking(request)) return null;
+      await world.route(request, who);
+      return NO_NETWORK();
+    };
+    assert.equal(await obstacleOf(phone.ask(MODEL)), 'unreached');
+    const [{ requestId, deviceId }] = world.requests;
+    let looks = 0;
+    let posts = 0;
+    const limited = { status: 429, body: '', headers: { 'Retry-After': '90' } };
+    world.answer = async request => {
+      if (isLooking(request)) {
+        if (++looks === 1) return reply(404, { error: 'not_found' });
+        phone.now += 5_000;
+        return limited;
+      }
+      if (!isAsking(request)) return null;
+      posts++;
+      if (!conflict) phone.now += 5_000;
+      return conflict ? reply(409, { error: 'team_conflict' }) : limited;
+    };
+    await phone.sync.refresh();
+    assert.deepEqual([posts, looks], [1, conflict ? 2 : 1]);
+    assert.equal(phone.asking?.requestId, requestId);
+    assert.equal((await phone.saved()).keys.request?.device.id, deviceId);
+    await phone.restart();
+    phone.now += 89_999;
+    await phone.sync.refresh();
+    assert.deepEqual([posts, looks], [1, conflict ? 2 : 1]);
+    world.answer = null;
+    phone.now += 1;
+    await phone.sync.refresh();
+    assert.equal(phone.asking.requestId, requestId);
+    assert.equal(phone.asking.expiresAt, Date.parse(world.requests[0].expiresAt));
+    await phone.ask(MODEL);
+    assert.deepEqual(world.requests.map(row => [row.requestId, row.deviceId]), [[requestId, deviceId]]);
+  });
+}
+
+test('a conflict on the first POST followed by a busy lookup is not a refusal', async () => {
+  const { world, phone } = await newPhone();
+  world.answer = async (request, who) => {
+    if (isAsking(request)) {
+      await world.route(request, who);
+      return reply(409, { error: 'team_conflict' });
+    }
+    if (isLooking(request)) return reply(429, { error: 'rate_limited', retryAfter: 90 });
+    return null;
+  };
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  await phone.restart();
+  world.answer = null;
+  phone.now += 90_000;
+  await phone.sync.refresh();
+  assert.equal(phone.asking.requestId, world.requests[0].requestId);
+  assert.equal(world.requests.length, 1);
 });

@@ -23,6 +23,8 @@ import { isValidPin, pinnedTarget } from './RelayPin';
 import type { PairedHost } from './HostConnection';
 import type { HelloMessage, OwnRelayEndpoint } from './ProtocolTypes';
 import { CancelController } from '../transport/Transport';
+import { dialOwnRelay } from '../transport/OwnRelayAccess';
+import type { OwnRelayAccess } from '../transport/OwnRelayAccess';
 import type { CancelSignal, FrameTransport, TransportDialer } from '../transport/Transport';
 import { isForbiddenOwnRelayHost } from '../yuyu/YuyuBrand';
 
@@ -179,6 +181,7 @@ export class AccountPairing {
     }
     const transport = opened.transport;
     this.transport = transport;
+    if (transport.relayCurrent?.() === false) return this.fail('unreachable');
     const reader = new PairingFrameReader(transport);
     try {
       const remoteKey = decodeBase64Url(this.host.publicKey);
@@ -274,6 +277,7 @@ export class AccountPairing {
       if (this.done) {
         return;
       }
+      if (transport.relayCurrent?.() === false) return this.fail('unreachable');
       this.code = code;
       const transcript: DiscoveryTranscript = {
         hash: encodeBase64Url(hash), hostNonce: encodeBase64Url(hostNonce), deviceNonce: encodeBase64Url(nonce),
@@ -293,7 +297,9 @@ export class AccountPairing {
           continue;
         }
         if (value?.['type'] !== 'welcome') continue;
-        if (!this.matched || this.lastClosing !== null) return this.fail('confirmation_incomplete');
+        if (!this.matched || this.lastClosing !== null || transport.relayCurrent?.() === false) {
+          return this.fail('confirmation_incomplete');
+        }
         let endpoint: PairedHost;
         if (isOwnRelayDiscoveredHost(this.host)) {
           let ownPin: string | undefined = undefined;
@@ -369,6 +375,7 @@ export class AccountPairing {
     if (this.code === null || this.matched || this.channel === null) {
       return;
     }
+    if (this.transport?.relayCurrent?.() === false) return this.fail('unreachable');
     this.matched = true;
     try {
       await this.channel.send({ kind: 'json', value: { type: 'pair-confirm' } });
@@ -496,6 +503,7 @@ class PairingFrameReader {
 }
 
 export interface DialOwnRelayHostOptions {
+  ownRelayAccess?: OwnRelayAccess;
   timeout?: number;
   stagger?: number;
   signal?: CancelSignal;
@@ -571,7 +579,7 @@ export async function dialOwnRelayHost(
     staggerMs: stagger,
     signal: options.signal,
     open: (endpoint: RelayEndpoint, signal: CancelSignal): Promise<FrameTransport> =>
-      dialer.dialRelay(endpoint.origin, host.relayId, null, undefined, endpoint.pin ?? undefined, {
+      dialOwnRelay(options.ownRelayAccess, dialer, endpoint.origin, host.relayId, undefined, endpoint.pin ?? undefined, {
         timeoutMs: timeout,
         signal,
       }),
