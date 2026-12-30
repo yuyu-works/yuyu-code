@@ -271,7 +271,9 @@ class MarketplaceCancelledLoadTest {
             stalled.cancel()
         }
         assertFalse(key in holder.state.value.installingKeys)
-        assertFalse(holder.state.value.error.isNullOrBlank())
+        val message = holder.state.value.error.orEmpty()
+        assertTrue(message.isNotBlank())
+        assertFalse("600000" in message)
 
         channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", bothInstalled)
         assertTrue(install()?.isSuccess == true)

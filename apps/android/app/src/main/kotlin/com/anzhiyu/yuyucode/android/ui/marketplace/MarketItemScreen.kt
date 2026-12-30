@@ -415,13 +415,15 @@ private fun MarketItemContent(
     val market by activeHost.marketplaceState.state.collectAsState()
     val cardBusy = market.routes === routes && cardKey in market.installingKeys
     val installingSkill = resolvedKindFilter == DiscoverKindFilter.Skills && cardBusy
-    // The detail page may have read its settings before the card finished installing.
-    val openedDuringInstall = remember(routes, cardKey) { cardBusy }
-    val skills = if (openedDuringInstall && market.routes === routes) market.settings.skills else settings.skills
+    var wasInstalling by remember(routes, cardKey) { mutableStateOf(installingSkill) }
+    LaunchedEffect(routes, cardKey, installingSkill) {
+        if (wasInstalling && !installingSkill && market.routes === routes) settings = market.settings
+        wasInstalling = installingSkill
+    }
     val installedSkill = when (itemKind) {
-        "skill" -> skills.firstOrNull { it.id == itemId }
+        "skill" -> settings.skills.firstOrNull { it.id == itemId }
         "community" -> if (resolvedKindFilter == DiscoverKindFilter.Skills) {
-            skills.firstOrNull { it.id == CommunityIds.kept(itemId) || it.id == itemId }
+            settings.skills.firstOrNull { it.id == CommunityIds.kept(itemId) || it.id == itemId }
         } else {
             null
         }
