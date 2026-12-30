@@ -1249,7 +1249,7 @@ import {
   runAccessReduced,
   runConfig,
 } from './sessions/routine-access'
-import { RunRemovals, startedBelow, type RunRemoval } from './sessions/run-removals'
+import { RunRemovals, startedBelow, takenOver, type RunRemoval } from './sessions/run-removals'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -41325,6 +41325,8 @@ export class SessionManager {
     value: string | boolean,
     opts?: { remember?: boolean },
   ): Promise<void> {
+    const keeping = this.runRemovals.beforeMode(sessionId, optionId, this.live.get(sessionId))
+    if (keeping) await keeping
     // A level set before it goes first, as the last one set holds.
     const level = this.botLevels.pending(sessionId)
     if (level) await level
@@ -48580,10 +48582,7 @@ export class SessionManager {
     }
   }
 
-  /**
-   * With `routineAccessRevoked`, the session is a run's whose routine is going: what it started and
-   * leaves behind keeps only the permissions of sessions the user starts themselves.
-   */
+  /** Revoking a routine also narrows access in the sessions it leaves behind. */
   async delete(sessionId: string, routineAccessRevoked = false, guard?: RunRemoval): Promise<void> {
     const record = this.recordOf(sessionId)
     if (record.origin === 'subagent') {
@@ -48737,11 +48736,7 @@ export class SessionManager {
     return this.runRemovals.begin(sessionId, this.descendants(sessionId))
   }
 
-  /**
-   * Whether a routine must leave the session of an older run alone, which it would delete with all
-   * below it: the user pinned it or has it open, someone wrote in it since, it works or waits for
-   * the user, or its worktree holds changes. True as well when that cannot be told.
-   */
+  /** Keep the whole run when any session in it is in use or cannot be checked. */
   async mustStay(sessionId: string): Promise<boolean> {
     const family = () => [this.recordOf(sessionId), ...this.descendants(sessionId)]
     const inUse = () => family().some((record) => this.stillInUse(record))
@@ -48772,7 +48767,11 @@ export class SessionManager {
     const live = this.live.get(record.id)
     if (record.origin === 'subagent')
       return live !== undefined && this.subagentActivity(live) !== null
+    const changing =
+      removing !== undefined &&
+      (this.userActions.has(record.id) || this.configQueues.has(record.id))
     return (
+      takenOver(record, live, changing) ||
       record.pinnedAt !== undefined ||
       this.inFront(record.id) ||
       (this.teardownPending.get(record.id) ?? 0) > (record.id === removing ? 1 : 0) ||

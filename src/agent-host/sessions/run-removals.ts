@@ -2,6 +2,7 @@ import { HostError, notFound, SESSION_CLOSING } from '../errors'
 import { t } from '../i18n'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
+import { managedRun } from './routine-access'
 
 export type RunRemoval = ReturnType<RunRemovals['begin']>
 
@@ -23,7 +24,14 @@ export class RunRemovals {
     return removal
   }
 
-  /** Never start a user's turn with the permissions of a departing routine. */
+  /** A closed session may not have told us which option sets its mode yet. */
+  beforeMode(id: string, optionId: string, live?: Live): Promise<void> | undefined {
+    if (!this.pending.has(id)) return
+    const option = live?.thread.session.config.find((item) => item.id === optionId)
+    if (!option || option.category === 'mode') return this.beforeWrite(id)
+  }
+
+  /** Never act for the user with the permissions of a departing routine. */
   beforeWrite(id: string): Promise<void> | undefined {
     return this.retain(id)?.finished.then((kept) => {
       if (!kept) throw new HostError('busy', t('session.closing'), { reason: SESSION_CLOSING })
@@ -41,6 +49,11 @@ export class RunRemovals {
       for (const { id } of records) this.pending.set(id, state)
     }
     include([{ id }, ...children])
+    const release = (except?: string) => {
+      for (const [key, value] of this.pending) {
+        if (value === state && key !== except) this.pending.delete(key)
+      }
+    }
     return {
       include,
       // A refused deletion goes through the routine's normal keep path.
@@ -48,12 +61,26 @@ export class RunRemovals {
         if (state.retained || inUse) throw new Error('Run is now in use')
         state.committed = true
       },
+      // Once the family stays, children can reconnect while narrowMode checks their stored modes.
+      keeping: () => release(id),
       end: (kept = false) => {
-        for (const [key, value] of this.pending) if (value === state) this.pending.delete(key)
+        release()
         resolve(kept)
       },
     }
   }
+}
+
+// A mode change can take over a run without adding anything to its message history.
+export function takenOver(
+  record: SessionRecord,
+  live: Live | undefined,
+  changing: boolean,
+): boolean {
+  return (
+    record.origin === 'routine' &&
+    (!managedRun(record) || live?.routineUserTakenOver === true || changing)
+  )
 }
 
 /** The user's sessions below a run, each after the one it is from, even if moved out of there. */

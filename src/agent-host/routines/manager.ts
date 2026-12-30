@@ -1218,6 +1218,7 @@ export class RoutinesManager {
         // A run still being created is checked again by `discard`.
         if (live?.creating && live.run.sessionId === sessionId) return
         if (sessions.keep) {
+          guard?.keeping()
           await sessions.keep(sessionId, routine.name)
           kept = true
         }

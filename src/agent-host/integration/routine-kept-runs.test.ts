@@ -649,27 +649,65 @@ async function runWithAnotherProject() {
   return { host, window, sessionId, duringRevocation, internals }
 }
 
-it.each(['sessions.prompt', 'sessions.queue'] as const)(
+it.each(['sessions.prompt', 'sessions.queue', 'sessions.setConfigOption'] as const)(
   'keeps a run on %s alone during revocation',
   async (method) => {
     const { host, window, sessionId, duringRevocation } = await runWithAnotherProject()
     let result: Promise<unknown> | undefined
     await duringRevocation(() => {
-      const request = window.request(method, {
-        sessionId,
-        content: [{ type: 'text', text: 'Continue here' }],
-      })
+      const request =
+        method === 'sessions.setConfigOption'
+          ? window.request(method, { sessionId, optionId: 'mode', value: 'plan' })
+          : window.request(method, {
+              sessionId,
+              content: [{ type: 'text', text: 'Continue here' }],
+            })
       result = request.then(
-        () => 'sent',
+        () => 'accepted',
         (error: unknown) => error,
       )
     })
-    expect(await result).toBe('sent')
+    expect(await result).toBe('accepted')
     expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
     await window.open(sessionId)
-    expect(modeOf(window, sessionId)).toBe('agent')
+    expect(modeOf(window, sessionId)).toBe(method === 'sessions.setConfigOption' ? 'plan' : 'agent')
   },
 )
+
+it('keeps a run taken over by a mode change that finishes during revocation', async () => {
+  const { host, window, sessionId, duringRevocation, internals } = await runWithAnotherProject()
+  await window.open(sessionId)
+  expect(modeOf(window, sessionId)).toBe('agent-full-access')
+  const { connection, record } = internals.live.get(sessionId)!
+  const change = connection.setConfigOption.bind(connection)
+  const resume = Promise.withResolvers<void>()
+  const changing = vi
+    .spyOn(connection, 'setConfigOption')
+    .mockImplementationOnce(async (...args) => {
+      await resume.promise
+      return change(...args)
+    })
+  const setting = window.request('sessions.setConfigOption', {
+    sessionId,
+    optionId: 'mode',
+    value: 'plan',
+  })
+  try {
+    await vi.waitFor(() => expect(changing).toHaveBeenCalled(), PATIENT)
+    await window.request('sessions.show', { sessionIds: [] })
+    await duringRevocation(async () => {
+      resume.resolve()
+      await setting
+    })
+  } finally {
+    resume.resolve()
+    await setting
+  }
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+  expect(record.permissionPolicy).toBeUndefined()
+  expect(record.routineAllowSubsessions).toBeUndefined()
+  expect(modeOf(window, sessionId)).toBe('plan')
+})
 
 it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) => {
   const { host, sessionId, duringRevocation } = await runWithAnotherProject()
@@ -685,7 +723,7 @@ it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) =
   expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
 })
 
-it('refuses opens and sends once deletion has started withdrawing decisions', async () => {
+it('refuses opens, sends and mode changes when deletion starts withdrawing decisions', async () => {
   const started = await start({})
   const { host, window } = started
   const routineId = await createRoutine(window)
@@ -702,13 +740,18 @@ it('refuses opens and sends once deletion has started withdrawing decisions', as
     sends = await Promise.allSettled([
       window.request('sessions.prompt', message),
       window.request('sessions.queue', message),
+      window.request('sessions.setConfigOption', {
+        sessionId: id,
+        optionId: 'mode',
+        value: 'plan',
+      }),
     ])
     await withdraw(id)
   })
   await deleteElsewhere(started, routineId)
   expect(result).toMatchObject({ code: 'not_found' })
   const refused = { status: 'rejected', reason: { code: 'not_found' } }
-  expect(sends).toMatchObject([refused, refused])
+  expect(sends).toMatchObject([refused, refused, refused])
   expect(host.host.sessions.has(sessionId)).toBe(false)
 })
 
