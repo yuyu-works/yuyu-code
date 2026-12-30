@@ -120339,6 +120339,16 @@
           }
         }
       }
+    },
+    "Agents listed here have their own setting and don’t follow the switch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列在这里的智能体单独设过，不跟着上面的开关。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
