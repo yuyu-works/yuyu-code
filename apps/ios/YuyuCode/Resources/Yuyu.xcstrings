@@ -23277,6 +23277,23 @@
           }
         }
       }
+    },
+    "Update Yuyu Code on %@ to publish a workflow file directly, or place it in a folder as workflow.yaml.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Yuyu Code on %@ to publish a workflow file directly, or place it in a folder as workflow.yaml."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新 %@ 上的鱼鱼 Code 以直接发布单个工作流文件，或将它重命名为 workflow.yaml 放进文件夹再发布。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
