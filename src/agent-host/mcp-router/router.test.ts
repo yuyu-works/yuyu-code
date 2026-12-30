@@ -2154,8 +2154,9 @@ describe('startFailed, started and listed router callbacks', () => {
       const pending = router.tools(srv, caller)
       pending.catch(() => undefined)
       await entered
+      let stopping: Promise<void> | undefined
       if (action === 'stop') {
-        await router.reconnect('s1', srv.id)
+        stopping = router.reconnect('s1', srv.id)
       } else if (action === 'settings') {
         list[0] = { ...srv, spec: { type: 'stdio', command: '/other', args: [], env: [] } }
         router.serversChanged(new Set([srv.id]))
@@ -2163,9 +2164,10 @@ describe('startFailed, started and listed router callbacks', () => {
         list[0] = { ...srv, on: false }
         router.serversChanged(new Set([srv.id]))
       } else {
-        void router.close()
+        stopping = router.close()
       }
       gateResolve()
+      if (stopping) await stopping
       await expect(pending).rejects.toThrow()
       expect(aborts).toEqual([])
     }
