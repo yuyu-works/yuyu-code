@@ -2,6 +2,8 @@
 // Upstream string tables in entry/src/main/ets/theme/*Strings.ets are replaced whole on sync,
 // so copy that belongs to Yuyu Code lives here, picked by the same language rule.
 
+import { usageLimitsDurationName } from '../state/UsageLimitsFormat';
+
 function isZh(language: string): boolean {
   return language.toLowerCase().startsWith('zh');
 }
@@ -153,9 +155,11 @@ export function rateLimitWindowNameText(language: string, window: string, fallba
       return zh ? '每周' : 'Weekly';
     case 'monthly':
       return zh ? '每月' : 'Monthly';
+    case 'annual':
+      return zh ? '每年' : 'Annual';
     case 'quota':
       return zh ? '用量' : 'Usage';
     default:
-      return fallbackLabel;
+      return usageLimitsDurationName(window, fallbackLabel, zh ? 'zh-CN' : 'en') ?? fallbackLabel;
   }
 }

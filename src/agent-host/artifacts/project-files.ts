@@ -456,6 +456,8 @@ interface PlannedPicture {
   baseTarget: string
   target: string
   replace: boolean
+  /** yuyu: Real parent directory when an identical regular file is already on disk. */
+  reuseParent?: string
   nextTry: number
 }
 
@@ -1136,13 +1138,22 @@ export class ArtifactProjectFiles {
     throw new HostError('conflict', `No free image folder for ${file} in the project`)
   }
 
-  /** Old links recorded neither bytes nor a version. Only the preceding export can
-   * vouch for an automatic update. A manual save can also be of the current head. */
-  private async legacyStamp(
+  /**
+   * Old links recorded neither bytes nor a version. Only the preceding export can vouch for an
+   * automatic update. A manual save can also be of the current head.
+   * yuyu: Also reconstructs picture names and hashes for 0.2.17 links that recorded `imagesDir`
+   * without `pictures`.
+   */
+  private async legacyBaseline(
     found: FoundVersion,
     link: SyncedFile,
     automatic: boolean,
-  ): Promise<FileStamp> {
+  ): Promise<{
+    stamp: FileStamp
+    pictures?: Record<string, string>
+    pictureHashes?: Record<string, string>
+    pictureSizes?: Record<string, number>
+  }> {
     try {
       const version = automatic ? found.version.version - 1 : found.artifact.head
       if (version < 1) throw new Error('No previous version')
@@ -1151,20 +1162,65 @@ export class ArtifactProjectFiles {
       const [entry, ...pictures] = await this.deps.markdown(previous)
       if (!entry || (pictures.length && !link.imagesDir)) throw new Error('Incomplete export')
       let bytes = entry.bytes
+      let legacyPictures: Record<string, string> | undefined
+      let legacyHashes: Record<string, string> | undefined
+      let legacySizes: Record<string, number> | undefined
       if (pictures.length) {
         const targets = new Map<string, string>()
+        const collectLegacy = !link.pictures && !!link.imagesDir
+        if (collectLegacy) {
+          legacyPictures = {}
+          legacyHashes = {}
+          legacySizes = {}
+        }
         for (const picture of pictures) {
-          targets.set(
-            picture.path,
-            link.pictures?.[picture.path] ?? mappedPicturePath(link.imagesDir!, picture.path),
-          )
+          const target =
+            link.pictures?.[picture.path] ?? mappedPicturePath(link.imagesDir!, picture.path)
+          targets.set(picture.path, target)
+          if (legacyPictures && legacyHashes && legacySizes) {
+            legacyPictures[picture.path] = target
+            legacyHashes[picture.path] = contentHash(picture.bytes)
+            legacySizes[picture.path] = picture.bytes.byteLength
+          }
         }
         bytes = Buffer.from(rewriteMarkdownImages(Buffer.from(bytes).toString('utf8'), targets))
       }
-      return { mtime: 0, size: bytes.length, hash: contentHash(bytes) }
+      return {
+        stamp: { mtime: 0, size: bytes.length, hash: contentHash(bytes) },
+        ...(legacyPictures && { pictures: legacyPictures }),
+        ...(legacyHashes && { pictureHashes: legacyHashes }),
+        ...(legacySizes && { pictureSizes: legacySizes }),
+      }
     } catch {
       throw new ExternalChangeConflictError(link.path, 'unverified')
     }
+  }
+
+  /** yuyu: Returns the real parent directory when an existing regular file matches `expected`. */
+  private async matchingDiskPictureParent(
+    project: string,
+    relative: string,
+    expected: Uint8Array,
+  ): Promise<string | null> {
+    let before: FileStamp | null
+    try {
+      before = await this.deps.stamp(project, relative)
+    } catch (error) {
+      if (
+        isNotFound(error) ||
+        isDirectoryError(error) ||
+        (error instanceof HostError && error.code === 'invalid_params')
+      ) {
+        return null
+      }
+      throw error
+    }
+    if (!before || before.size !== expected.byteLength) return null
+    const meta = await this.deps.exportStamp(project, relative, 0).catch(() => null)
+    if (!meta?.parent || meta.size !== expected.byteLength) return null
+    const bytes = await this.deps.bytes(project, relative).catch(() => null)
+    if (!bytes || bytes.byteLength !== expected.byteLength) return null
+    return Buffer.compare(bytes, expected) === 0 ? meta.parent : null
   }
 
   private async verifyMarkdownTarget(
@@ -1287,6 +1343,27 @@ export class ArtifactProjectFiles {
       }
     }
     for (const item of colliding) {
+      const key = item.baseTarget.toLowerCase()
+      // yuyu: Reuse an identical regular file already at this document's own image target.
+      if (!usedTargetsLower.has(key)) {
+        const reuseParent = await this.matchingDiskPictureParent(
+          project,
+          projectRelative(folder, item.baseTarget),
+          item.picture.bytes,
+        )
+        if (reuseParent !== null) {
+          usedTargetsLower.add(key)
+          planned[item.index] = {
+            picture: item.picture,
+            baseTarget: item.baseTarget,
+            target: item.baseTarget,
+            replace: false,
+            reuseParent,
+            nextTry: 2,
+          }
+          continue
+        }
+      }
       const free = await this.findFreePictureTarget(
         project,
         folder,
@@ -1354,6 +1431,8 @@ export class ArtifactProjectFiles {
     const folder = parentFolderOf(file)
     const { synced, confirmed } = options
     const automatic = !!options.shouldWrite
+    let effectiveSynced = synced
+    let legacyPictureSizes: Record<string, number> | undefined
     let expectedStamp = synced?.stamp
     if (confirmed !== undefined || (replace && !synced)) {
       // Pin even a legacy explicit replacement to the bytes present when the request arrives.
@@ -1367,10 +1446,24 @@ export class ArtifactProjectFiles {
       expectedStamp = current ?? undefined
       replace = current !== null
     } else if (synced && !expectedStamp?.hash) {
-      expectedStamp = await this.legacyStamp(found, synced, automatic)
+      const legacy = await this.legacyBaseline(found, synced, automatic)
+      expectedStamp = legacy.stamp
+      effectiveSynced = {
+        ...synced,
+        stamp: expectedStamp,
+        ...(legacy.pictures && { pictures: legacy.pictures }),
+        ...(legacy.pictureHashes && { pictureHashes: legacy.pictureHashes }),
+      }
+      legacyPictureSizes = legacy.pictureSizes
       // A temporarily offline file must still match this export on the next notification.
       if (options.shouldWrite?.()) {
-        await this.keep(found.artifact.id, file, { ...synced, stamp: expectedStamp })
+        await this.keep(found.artifact.id, file, {
+          stamp: expectedStamp,
+          imagesDir: effectiveSynced.imagesDir,
+          pictures: effectiveSynced.pictures,
+          pictureHashes: effectiveSynced.pictureHashes,
+          pictureParents: effectiveSynced.pictureParents,
+        })
       }
     }
     if (options.shouldWrite && !options.shouldWrite()) return undefined
@@ -1386,10 +1479,10 @@ export class ArtifactProjectFiles {
       const stamp = await this.writeMarkdownFile(project, file, entry.bytes, replace, expectedStamp)
       return {
         stamp,
-        imagesDir: synced?.imagesDir,
-        pictures: synced?.pictures,
-        pictureHashes: synced?.pictureHashes,
-        pictureParents: synced?.pictureParents,
+        imagesDir: effectiveSynced?.imagesDir,
+        pictures: effectiveSynced?.pictures,
+        pictureHashes: effectiveSynced?.pictureHashes,
+        pictureParents: effectiveSynced?.pictureParents,
       }
     }
     const { imagesDir, release } = await this.allocateImagesDir(
@@ -1398,11 +1491,11 @@ export class ArtifactProjectFiles {
       file,
       pictures,
       replace && !synced,
-      synced?.imagesDir,
+      effectiveSynced?.imagesDir,
     )
     try {
       if (options.shouldWrite && !options.shouldWrite()) return undefined
-      const owned = synced?.pictures ?? {}
+      const owned = effectiveSynced?.pictures ?? {}
       const usedTargetsLower = new Set<string>()
       const planned = await this.planPictures(
         project,
@@ -1419,39 +1512,78 @@ export class ArtifactProjectFiles {
       const writtenPictures: WrittenPicture[] = []
       const targets = new Map<string, string>()
       try {
-        const pictureHashes = { ...synced?.pictureHashes }
-        const pictureParents = { ...synced?.pictureParents }
+        const pictureHashes = { ...effectiveSynced?.pictureHashes }
+        const pictureParents = { ...effectiveSynced?.pictureParents }
         for (const item of planned) {
+          const hash = contentHash(item.picture.bytes)
+          // yuyu: Reuse an identical regular file without rewriting or tracking for rollback.
+          if (item.reuseParent !== undefined) {
+            targets.set(item.picture.path, item.target)
+            pictureHashes[item.picture.path] = hash
+            pictureParents[item.picture.path] = item.reuseParent
+            continue
+          }
           let target = item.target
           let nextTry = item.nextTry
           let beforeBytes: Uint8Array | null = null
           let expected: FileStamp | undefined
           const previousHash = pictureHashes[item.picture.path]
+          const previousSize = legacyPictureSizes?.[item.picture.path]
           // yuyu: An exported picture can itself have been edited or replaced since the last sync.
-          const parent = pictureParents[item.picture.path]
-          if (item.replace && previousHash && parent) {
+          const recordedParent = pictureParents[item.picture.path]
+          let occupied = false
+          let reusedUnchanged = false
+          let adoptedParent: string | undefined
+          if (item.replace && (previousHash || recordedParent)) {
             const relative = projectRelative(folder, target)
+            let before: FileStamp | null = null
             try {
-              const before = await this.deps.stamp(project, relative)
-              if (before) {
-                // Unreadable or oversized pictures keep their names. Create a new file instead.
-                const bytes = await this.deps.bytes(project, relative).catch(() => null)
-                if (
-                  bytes &&
-                  bytes.byteLength === before.size &&
-                  contentHash(bytes) === previousHash
-                ) {
-                  beforeBytes = bytes
-                  expected = { ...before, hash: previousHash, parent }
+              before = await this.deps.stamp(project, relative)
+              if (before) occupied = true
+            } catch (error) {
+              if (
+                isDirectoryError(error) ||
+                (error instanceof HostError && error.code === 'invalid_params')
+              ) {
+                occupied = true
+              } else if (!isNotFound(error)) {
+                throw error
+              }
+            }
+            if (before) {
+              // yuyu: Verify regular file and real parent, backfilling legacy links without one.
+              const meta = await this.deps.exportStamp(project, relative, 0).catch(() => null)
+              const parentOk =
+                meta?.parent !== undefined &&
+                (recordedParent === undefined || meta.parent === recordedParent)
+              if (parentOk && meta?.parent) {
+                const wantSameSize = before.size === item.picture.bytes.byteLength
+                const prevSameSize = previousSize === undefined || before.size === previousSize
+                if (wantSameSize || (previousHash && prevSameSize)) {
+                  // Unreadable or oversized pictures keep their names. Create a new file instead.
+                  const bytes = await this.deps.bytes(project, relative).catch(() => null)
+                  if (bytes && bytes.byteLength === before.size) {
+                    if (wantSameSize && Buffer.compare(bytes, item.picture.bytes) === 0) {
+                      reusedUnchanged = true
+                      adoptedParent = meta.parent
+                    } else if (previousHash && contentHash(bytes) === previousHash) {
+                      beforeBytes = bytes
+                      expected = { ...before, hash: previousHash, parent: meta.parent }
+                    }
+                  }
                 }
               }
-            } catch (error) {
-              if (!isNotFound(error) && !isDirectoryError(error)) throw error
             }
           }
-          const hash = contentHash(item.picture.bytes)
-          // A missing target may be in a different directory behind the same link.
-          let chooseName = item.replace && !expected
+          if (reusedUnchanged && adoptedParent) {
+            targets.set(item.picture.path, target)
+            pictureHashes[item.picture.path] = hash
+            pictureParents[item.picture.path] = adoptedParent
+            continue
+          }
+          // A missing target may be in a different directory behind the same link once its parent
+          // was recorded; a legacy link without a recorded parent may write back to its own name.
+          let chooseName = item.replace && !expected && (occupied || recordedParent !== undefined)
           for (;;) {
             if (options.shouldWrite && !options.shouldWrite()) {
               await this.rollbackPictures(project, writtenPictures)

@@ -10,7 +10,7 @@ extension PlanLimit {
     case "30d": return String(localized: "This month")
     case "1y": return String(localized: "This year")
     case "1d": return String(localized: "Today")
-    default: return widgetBriefLabel
+    default: return localizedLengthWindowName ?? widgetBriefLabel
     }
   }
 

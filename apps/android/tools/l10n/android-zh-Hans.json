@@ -3181,5 +3181,9 @@
   "Downloaded installers kept until installed": "正在下载或待安装的更新包，安装前保留",
   "Kept (storage)": "保留",
   "Cleared. Files used in the last hour or by a draft were kept.": "已清除。最近 1 小时内使用过或草稿引用的文件已保留。",
-  "Open on your computer to use this.": "在电脑上打开才能操作。"
+  "Open on your computer to use this.": "在电脑上打开才能操作。",
+  "Daily (plan window)": "每日",
+  "%@-minute": "%@ 分钟",
+  "%@-hour": "%@ 小时",
+  "%@-day": "%@ 天"
 }
