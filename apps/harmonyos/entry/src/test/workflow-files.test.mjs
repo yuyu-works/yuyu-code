@@ -251,3 +251,16 @@ test('older or unversioned computers hide broken-file removal while keeping the 
   assert.deepEqual(reads, []);
   assert.deepEqual(writes, []);
 });
+
+
+test('a broken workflow whose file is already gone does not offer removal', () => {
+  for (const problems of [
+    [{ at: '', code: 'workflowFile.fileGone', message: 'File gone' }],
+    [{ at: 'line 1', message: 'Missing name' }, { at: '', code: 'workflowFile.fileGone', message: 'File gone' }],
+  ]) {
+    const { page, button } = library({ ...broken(), problems });
+    assert.match(String(textOn(page)), /plan\.yaml/s);
+    assert.ok(button('Show reason'));
+    assert.equal(button('Remove'), undefined);
+  }
+});
