@@ -76,6 +76,16 @@ struct YuyuCodeApp: App {
             .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
             .progressViewStyle(.dots)
             .onAppear { themeStore.syncWindowScenes() }
+        } else if UserDefaults.standard.string(forKey: "KettuGallery") == "board" {
+          BoardGallery()
+            .modifier(LanguageStage())
+            .environment(app)
+            .environment(themeStore)
+            .preferredColorScheme(themeStore.effectiveColorScheme(for: appearance))
+            .progressViewStyle(.dots)
+            .tint(Palette.control)
+            .modifier(RootTextStyle())
+            .onAppear { themeStore.syncWindowScenes() }
         } else if UserDefaults.standard.string(forKey: "KettuGallery") == "share" {
           ShareGallery()
             .modifier(LanguageStage())
