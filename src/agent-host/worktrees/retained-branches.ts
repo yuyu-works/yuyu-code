@@ -43,6 +43,30 @@ export async function retainedBranches(
   return { all: [...remote, ...other], task: [...task, ...remote] }
 }
 
+/** Exact lists can exceed the Windows command line limit. Older Git needs options on argv. */
+export async function countOutside(
+  exec: Exec,
+  cwd: string,
+  head: string | null,
+  known: readonly string[],
+  exact: boolean,
+  noReplace = false,
+): Promise<number> {
+  if (head === null) return 0
+  const args = noReplace ? ['--no-replace-objects'] : []
+  args.push('rev-list', '--count')
+  let stdin: string | undefined
+  if (exact) {
+    args.push('--stdin')
+    stdin = [head, ...known.map((ref) => '^' + ref)].join('\n') + '\n'
+  } else {
+    args.push(head, '--not', '--remotes', ...known)
+  }
+  const count = await exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS, stdin })
+  if (!ok(count) || !/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
+  return Number(count.stdout.trim())
+}
+
 /** Internal to the removal inspection, including each repository in a task folder. */
 export const laneKey = Symbol('laneKey')
 export interface LaneRemoval {
@@ -74,7 +98,7 @@ function rawPaths(result: ExecResult): Set<string> | null {
   return paths
 }
 
-/** All changed paths must agree with one current descendant of the fork. */
+/** Prefer retained history. Otherwise require every changed path on one descendant of the fork. */
 export async function laneMerged(
   exec: Exec,
   cwd: string,
@@ -85,6 +109,37 @@ export async function laneMerged(
   if (!targets.length) return false
   const run = (...args: string[]) =>
     exec('git', ['--no-replace-objects', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS })
+  const wanted = new Set(targets)
+  const patterns = targets.filter((ref) => !ref.startsWith('refs/remotes/'))
+  if (patterns.length !== targets.length) patterns.push('refs/remotes/')
+  const containing = async (commit: string): Promise<Map<string, string>> => {
+    const kept = await run(
+      'for-each-ref',
+      '--contains=' + commit,
+      '--format=%(refname)%00%(objectname)%00%(symref)%00',
+      ...patterns,
+    )
+    // Abort the inspection on read errors: a zero unpushed count alone can allow removal.
+    if (!ok(kept)) throw gitError('git for-each-ref', kept)
+    const refs = new Map<string, string>()
+    if (kept.stdout === '') return refs
+    const malformed = () => gitError('git for-each-ref', { ...kept, message: 'Invalid ref list' })
+    if (!kept.stdout.endsWith('\0\n')) throw malformed()
+    for (const line of kept.stdout.slice(0, -1).split('\n')) {
+      const fields = line.split('\0')
+      const [ref, oid, symref, end] = fields
+      if (!ref || !wanted.has(ref)) continue
+      if (line.includes('\uFFFD') || fields.length !== 4 || end !== '') throw malformed()
+      if (!oid || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw malformed()
+      if (!symref) refs.set(ref, oid)
+    }
+    return refs
+  }
+  const history = await containing(head)
+  if (targets.some((ref) => ref.startsWith('refs/heads/') && history.has(ref))) return true
+  // A remote tracking ref may be stale. Keep a recovery ref just as for a content match.
+  if (targets.some((ref) => history.has(ref))) return 'content'
+
   const diff = async (from: string, to: string) =>
     rawPaths(
       await run(
@@ -103,33 +158,15 @@ export async function laneMerged(
     )
   const changed = await diff(base, head)
   if (!changed?.size) return false
-  const kept = await run(
-    'for-each-ref',
-    '--contains=' + base,
-    '--format=%(refname)%00%(objectname)%00%(symref)%00',
-    ...targets,
-  )
-  if (!ok(kept) || kept.stdout.includes('\uFFFD') || !kept.stdout.endsWith('\0\n')) return false
-  const candidates = new Map<string, string>()
-  for (const line of kept.stdout.slice(0, -1).split('\n')) {
-    const fields = line.split('\0')
-    const [ref, oid, symref, end] = fields
-    if (!ref || fields.length !== 4 || end !== '') return false
-    if (!oid || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) return false
-    if (!symref && oid !== base) candidates.set(ref, oid)
-  }
+  const candidates = await containing(base)
   const seen = new Set<string>()
   for (const ref of targets) {
     const oid = candidates.get(ref)
-    if (!oid || seen.has(oid)) continue
+    if (!oid || oid === base || seen.has(oid)) continue
     seen.add(oid)
     const different = await diff(head, oid)
     if (!different) return false
     if ([...changed].some((path) => different.has(path))) continue
-    // Only actual local ancestry can replace a recovery ref. Tracking refs can be stale.
-    if (ref.startsWith('refs/heads/')) {
-      if (head === oid || ok(await run('merge-base', '--is-ancestor', head, oid))) return true
-    }
     return 'content'
   }
   return false

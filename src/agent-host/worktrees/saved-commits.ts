@@ -80,7 +80,7 @@ export class SavedCommits {
         oid,
         '--not',
         '--remotes',
-        ...known,
+        ...known.filter((ref) => !ref.startsWith('refs/remotes/')),
       ]),
     )
     return text
@@ -98,7 +98,7 @@ export class SavedCommits {
     oid: string,
     known: readonly string[],
   ): Promise<WorktreeUnsavedCommits | null> {
-    const kept = ['--branches', ...known]
+    const kept = ['--branches', ...known.filter((ref) => !ref.startsWith('refs/remotes/'))]
     const text = out(
       'git rev-list',
       await this.git(repo, ['rev-list', '--count', oid, '--not', '--remotes', ...kept]),

@@ -77,7 +77,14 @@ import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delive
 import { cleanSubmodules, findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
-import { laneMerged, laneOf, laneKey, parallelTargets, retainedBranches } from './retained-branches'
+import {
+  countOutside,
+  laneMerged,
+  laneOf,
+  laneKey,
+  parallelTargets,
+  retainedBranches,
+} from './retained-branches'
 import { gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
@@ -2087,10 +2094,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     known: readonly string[],
     exact: boolean,
   ): Promise<WorktreeUnsavedCommits | null> {
-    const refs = exact ? known : ['--remotes', ...known]
-    const count = await git(repoPath, ['rev-list', '--count', oid, '--not', ...refs])
-    if (!ok(count)) throw gitError('git rev-list', count)
-    const commits = Number(count.stdout.trim())
+    const commits = await countOutside(exec, repoPath, oid, known, exact)
     if (commits === 0) return null
     // Work moved to another branch may have been merged somewhere else than the recorded base.
     const usual = await Promise.all(
@@ -2288,13 +2292,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ])
       if (!uncertainDelivery) targets.push(delivered.oid)
     }
-    let unpushed = 0
-    if (head !== null) {
-      const refs = retained?.[head === baseOid ? 'all' : 'task'] ?? ['--remotes', ...targets]
-      const count = await run(['rev-list', '--count', head, '--not', ...refs])
-      if (!ok(count) || !/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
-      unpushed = Number(count.stdout.trim())
-    }
+    const refs = retained?.[head === baseOid ? 'all' : 'task'] ?? targets
+    const unpushed = await countOutside(exec, repoPath, head, refs, !!retained, !!into)
     const checkout = own?.head ?? null
     // The branch's own commits are counted with the branch.
     const known = head === null ? targets : [...targets, head]
