@@ -707,3 +707,59 @@ test('an app that is stopped at any time goes on from there', async () => {
     }
   }
 });
+
+for (const conflict of [false, true]) {
+  test('a lost receipt survives a rate limit on ' + (conflict ? 'conflict lookup' : 'resend'), async () => {
+    const { world, phone } = await newPhone();
+    world.answer = async (request, who) => {
+      if (!isAsking(request)) return null;
+      await world.route(request, who);
+      return NO_NETWORK();
+    };
+    assert.equal(await obstacleOf(phone.ask(MODEL)), 'unreached');
+    const [{ requestId, deviceId }] = world.requests;
+    let looks = 0;
+    let posts = 0;
+    const limited = { status: 429, body: '', headers: { 'Retry-After': '90' } };
+    world.answer = async request => {
+      if (isLooking(request)) return ++looks === 1 ? reply(404, { error: 'not_found' }) : limited;
+      if (!isAsking(request)) return null;
+      posts++;
+      return conflict ? reply(409, { error: 'team_conflict' }) : limited;
+    };
+    await phone.sync.refresh();
+    assert.deepEqual([posts, looks], [1, conflict ? 2 : 1]);
+    assert.equal(phone.asking?.requestId, requestId);
+    assert.equal((await phone.saved()).keys.request?.device.id, deviceId);
+    await phone.restart();
+    phone.now += 89_999;
+    await phone.sync.refresh();
+    assert.deepEqual([posts, looks], [1, conflict ? 2 : 1]);
+    world.answer = null;
+    phone.now += 1;
+    await phone.sync.refresh();
+    assert.equal(phone.asking.requestId, requestId);
+    assert.equal(phone.asking.expiresAt, Date.parse(world.requests[0].expiresAt));
+    await phone.ask(MODEL);
+    assert.deepEqual(world.requests.map(row => [row.requestId, row.deviceId]), [[requestId, deviceId]]);
+  });
+}
+
+test('a conflict on the first POST followed by a busy lookup is not a refusal', async () => {
+  const { world, phone } = await newPhone();
+  world.answer = async (request, who) => {
+    if (isAsking(request)) {
+      await world.route(request, who);
+      return reply(409, { error: 'team_conflict' });
+    }
+    if (isLooking(request)) return reply(429, { error: 'rate_limited', retryAfter: 90 });
+    return null;
+  };
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  await phone.restart();
+  world.answer = null;
+  phone.now += 90_000;
+  await phone.sync.refresh();
+  assert.equal(phone.asking.requestId, world.requests[0].requestId);
+  assert.equal(world.requests.length, 1);
+});

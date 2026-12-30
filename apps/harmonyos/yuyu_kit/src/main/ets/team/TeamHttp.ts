@@ -327,6 +327,10 @@ function readRefusal(response: AccountResponse): TeamRequestError {
     return new TeamRequestError('signed-out', code, {}, response.status);
   }
   const answer = JSON.parse(response.body) as TeamJson;
+  if (response.status === 429) {
+    const retry = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+    if (retry) answer.retry = retry;
+  }
   const isPassing = response.status === 429 || response.status >= 500;
   return new TeamRequestError(isPassing ? 'offline' : 'refused', code, answer, response.status);
 }

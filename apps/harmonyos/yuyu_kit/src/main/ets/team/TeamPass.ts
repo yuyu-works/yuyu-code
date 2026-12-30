@@ -428,6 +428,7 @@ export class TeamPass {
 
   private asker(): TeamAsker {
     return new TeamAsker({
+      now: this.options.now,
       api: this.api, accountId: this.place.accountId, work: this.work, keep: this.options.keep,
       meet: (accountId: string, name: string): void => this.meet(accountId, name),
       isRestoring: (): Promise<boolean> => this.isServerRestoring(),

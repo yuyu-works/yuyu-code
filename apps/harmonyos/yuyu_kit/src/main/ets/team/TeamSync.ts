@@ -1024,6 +1024,7 @@ export class TeamSync {
 
   private asker(entry: Entry, api: TeamApi): TeamAsker {
     return new TeamAsker({
+      now: this.now(),
       api, accountId: this.place.accountId, work: entry.work, keep: (): Promise<boolean> => this.keep(entry),
       meet: (accountId: string, name: string): void => {
         const { content } = entry.work;

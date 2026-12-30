@@ -15,6 +15,7 @@ import type { TeamApplicant } from '../crypto/TeamIdentity';
 import { generateTeamDevice } from '../crypto/TeamSuite';
 import type { TeamDeviceKeys } from '../crypto/TeamSuite';
 import { generateComputerLiveUuid } from '../remote-desktop/ComputerLive';
+import { retryLeaveAt } from './TeamLeave';
 import { teamHex } from './TeamContent';
 import { asTeamRequestError, TeamRequestError } from './TeamHttp';
 import type { TeamApi, TeamChallengeRow, TeamRequestState } from './TeamHttp';
@@ -81,6 +82,7 @@ export interface TeamAsking {
 }
 
 export interface TeamAskerOptions {
+  now: number;
   api: TeamApi;
   accountId: string;
   work: TeamWork;
@@ -196,6 +198,7 @@ export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | nu
 
 /** Moves this device's request in one team forward. */
 export class TeamAsker {
+  private readonly now: number;
   private readonly api: TeamApi;
   private readonly accountId: string;
   private readonly work: TeamWork;
@@ -204,6 +207,7 @@ export class TeamAsker {
   private readonly isRestoring: () => Promise<boolean>;
 
   constructor(options: TeamAskerOptions) {
+    this.now = options.now;
     this.api = options.api;
     this.accountId = options.accountId;
     this.work = options.work;
@@ -278,21 +282,41 @@ export class TeamAsker {
   }
 
   /** Sends the request that is kept. One that came through before may be sent again. */
-  async send(): Promise<void> {
+  async send(resending: boolean = false): Promise<void> {
     const { request } = this;
     if (request === null) {
       return;
     }
     const { model } = request;
+    let checking = false;
     try {
-      const expiresAt = await this.sendIt(request);
+      let expiresAt = await this.sendIt(request);
+      if (expiresAt === null) {
+        // A conflict can mean the original receipt was lost. The lookup is
+        // independent of the POST and cannot establish a refusal by failing.
+        checking = true;
+        const state = await this.readApplication(request);
+        if (state === null) throw new TeamRequestError('offline', 'network');
+        expiresAt = state.row.expiresAt;
+      }
       if (this.request === request) {
         request.expiresAt = expiresAt;
         this.note();
       }
     } catch (error) {
       const failure = asTeamRequestError(error);
-      if (!failure.isRefusal) {
+      if (failure.status === 429 && (resending || checking)) {
+        // The first POST may already have reached the server. Persist only its
+        // wait alongside the existing application, including across restarts.
+        const at = retryLeaveAt(failure, this.now);
+        if (this.request === request && Number.isFinite(at) && at > this.now) {
+          this.work.saved.marks.requestRetry = { id: request.id, at };
+          this.work.hasNewMarks = true;
+          await this.keep();
+        }
+        throw new TeamObstacle('too-often');
+      }
+      if (checking || !failure.isRefusal) {
         // The server may well have it.
         throw teamObstacleOf(failure);
       }
@@ -313,19 +337,14 @@ export class TeamAsker {
     }
   }
 
-  /** Until when the server keeps it. */
-  private async sendIt(request: TeamOwnRequest): Promise<number> {
+  /** Until when the server keeps it, or null when the receipt needs a lookup. */
+  private async sendIt(request: TeamOwnRequest): Promise<number | null> {
     const { teamId } = this.work;
     try {
       return await this.api.sendRequest(teamId, request.body, request.signature, request.model);
     } catch (error) {
       const { code, status } = asTeamRequestError(error);
-      if (code === 'team_conflict') {
-        // It came through, and only the answer got lost.
-        const state = await this.readApplication(request);
-        if (state === null) throw new TeamRequestError('offline', 'network');
-        return state.row.expiresAt;
-      }
+      if (code === 'team_conflict') return null;
       if (status !== 400 || request.model.length === 0) {
         throw error;
       }
@@ -468,8 +487,18 @@ export class TeamAsker {
     return false;
   }
 
+  private waiting(request: TeamOwnRequest): boolean {
+    const { requestRetry } = this.work.saved.marks;
+    if (requestRetry?.id !== request.id) return false;
+    if (requestRetry.at > this.now) return true;
+    this.work.saved.marks.requestRetry = undefined;
+    this.work.hasNewMarks = true;
+    return false;
+  }
+
   /** A missing detail row cannot prove expiry, even once a restore has finished. */
   private async readApplication(request: TeamOwnRequest, retryMissing: boolean = false): Promise<TeamRequestState | null> {
+    if (this.waiting(request)) return null;
     try {
       return await this.api.request(this.work.teamId, request.id);
     } catch (error) {
@@ -520,7 +549,7 @@ export class TeamAsker {
 
   private async sendAgain(): Promise<void> {
     try {
-      await this.send();
+      await this.send(true);
     } catch (error) {
       if (this.request !== null) {
         throw new TeamRequestError('offline', 'network');
@@ -660,7 +689,7 @@ export class TeamAsker {
   async poll(): Promise<boolean | null> {
     const { request } = this;
     const { asking, records, teamId } = this.work;
-    if (request === null || asking.awaitsWord) {
+    if (request === null || asking.awaitsWord || this.waiting(request)) {
       return null;
     }
     const record = records.get('');
@@ -848,6 +877,7 @@ export class TeamAsker {
     const { keys, marks } = this.work.saved;
     const request = keys.request as TeamOwnRequest;
     marks.end = end;
+    marks.requestRetry = undefined;
     marks.dropped.push({ requestId: request.id, deviceId: request.device.id, isOpen });
     keys.request = null;
     this.work.asking = emptyTeamAskingNow();

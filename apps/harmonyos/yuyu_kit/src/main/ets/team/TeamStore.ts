@@ -82,6 +82,8 @@ export interface TeamRequestEnd {
 
 /** What outlives the keys of a request. */
 export interface TeamMarks {
+  /** Only the outstanding application is subject to this server deadline. */
+  requestRetry?: { id: string; at: number };
   /** From now on this device is let in by digits that the user compares, and by no code. */
   needsDigits: boolean;
   /** Present only when this invitation's decline is the sole reason to require digits. */
@@ -218,12 +220,15 @@ function readMarks(text: string): TeamMarks {
   if (typeof file['format'] === 'number' && file['format'] > FORMAT) {
     throw new TeamStoreError('newer');
   }
-  const { needsDigits, digitsForInvite, end, dropped, alarms } = file as unknown as TeamMarks;
+  const { needsDigits, digitsForInvite, end, dropped, alarms, requestRetry } = file as unknown as TeamMarks;
   if (typeof needsDigits !== 'boolean' || !Array.isArray(dropped) || !Array.isArray(alarms)) {
     throw new Error('no marks');
   }
   const marks: TeamMarks = { needsDigits, end, dropped, alarms };
   if (needsDigits && isTeamUuid(digitsForInvite)) marks.digitsForInvite = digitsForInvite;
+  if (requestRetry && isTeamUuid(requestRetry.id) && Number.isFinite(requestRetry.at)) {
+    marks.requestRetry = { id: requestRetry.id, at: requestRetry.at };
+  }
   return marks;
 }
 
@@ -352,7 +357,8 @@ export class TeamStore {
   async writeMarks(teamId: string, marks: TeamMarks): Promise<void> {
     const { needsDigits, digitsForInvite, end, alarms } = marks;
     const dropped = marks.dropped.slice(-MOST_DROPPED);
-    const text = JSON.stringify({ format: FORMAT, needsDigits, digitsForInvite, end, dropped, alarms });
+    const text = JSON.stringify({ format: FORMAT, needsDigits, digitsForInvite, end, dropped, alarms,
+      requestRetry: marks.requestRetry });
     await this.files.write(this.path(teamId, MARKS), utf8Encode(text));
   }
 
