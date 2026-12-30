@@ -7,6 +7,7 @@ import { PERSONAL_AGENT_V1_DISABLED_MESSAGE } from '@shared/remote/protocol'
 import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
+import { stripExternalChannelLinks } from './external-links'
 import { resolveBotGrantDisplayNames, sameBotGrantPermissions } from './grants'
 import type { AgentStatus } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
@@ -3276,32 +3277,33 @@ export class BotTools {
         throw new Refusal('threadId must be at most 200 characters without control characters.')
       }
     }
-    if (typeof o.body !== 'string' || !o.body.trim()) {
+    const strippedBody = typeof o.body === 'string' ? stripExternalChannelLinks(o.body).trim() : ''
+    if (!strippedBody) {
       throw new Refusal(
         `body must be a non-empty string (1-${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters).`,
       )
     }
-    const body = o.body.trim()
-    if (body.length > BOT_CHANNEL_SEND_MAX_BODY_CHARS) {
+    if (strippedBody.length > BOT_CHANNEL_SEND_MAX_BODY_CHARS) {
       throw new Refusal(`body must be at most ${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters.`)
     }
+    const body = o.body.trim()
     let title: string | undefined
     if (o.title !== undefined) {
       if (typeof o.title !== 'string') throw new Refusal('title must be a string.')
-      const trimmed = o.title.trim()
-      if (trimmed.length > BOT_CHANNEL_SEND_MAX_TITLE_CHARS) {
+      const strippedTitle = stripExternalChannelLinks(o.title).trim()
+      if (strippedTitle.length > BOT_CHANNEL_SEND_MAX_TITLE_CHARS) {
         throw new Refusal(`title must be at most ${BOT_CHANNEL_SEND_MAX_TITLE_CHARS} characters.`)
       }
-      if (trimmed) title = trimmed
+      if (strippedTitle) title = o.title.trim()
     }
     let meta: string | undefined
     if (o.meta !== undefined) {
       if (typeof o.meta !== 'string') throw new Refusal('meta must be a string.')
-      const trimmed = o.meta.trim()
-      if (trimmed.length > BOT_CHANNEL_SEND_MAX_META_CHARS) {
+      const strippedMeta = stripExternalChannelLinks(o.meta).trim()
+      if (strippedMeta.length > BOT_CHANNEL_SEND_MAX_META_CHARS) {
         throw new Refusal(`meta must be at most ${BOT_CHANNEL_SEND_MAX_META_CHARS} characters.`)
       }
-      if (trimmed) meta = trimmed
+      if (strippedMeta) meta = o.meta.trim()
     }
     if (o.recordInChannelChat !== undefined && typeof o.recordInChannelChat !== 'boolean') {
       throw new Refusal('recordInChannelChat must be a boolean.')

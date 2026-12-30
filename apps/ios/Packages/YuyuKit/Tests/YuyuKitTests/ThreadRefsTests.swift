@@ -50,8 +50,20 @@ private func source(
       #expect(ThreadRefs.parse(link: "\(scheme)://request/\(hostId)/\(requestId)") == remoteRequest)
       #expect(ThreadRefs.isBare(label: "\(scheme)://session/\(sessionId)", of: localSession))
     }
-    #expect(remoteRequest.link == "kettu://request/\(hostId)/\(requestId)")
+    // yuyu: generated reference links use YuyuBrand.urlScheme instead of upstream's kettu://.
+    #expect(remoteRequest.link == "\(YuyuBrand.urlScheme)://request/\(hostId)/\(requestId)")
     #expect(ThreadRefs.parse(link: remoteRequest.link) == remoteRequest)
+  }
+
+  @Test func stillParsesLegacyKettuLinks() {
+    let localSession = ThreadRefTarget(kind: .session, id: sessionId)
+    let remoteSession = ThreadRefTarget(kind: .session, id: sessionId, hostId: hostId)
+    let localRequest = ThreadRefTarget(kind: .request, id: requestId)
+    let remoteRequest = ThreadRefTarget(kind: .request, id: requestId, hostId: hostId)
+    #expect(ThreadRefs.parse(link: "kettu://session/\(sessionId)") == localSession)
+    #expect(ThreadRefs.parse(link: "kettu://session/\(hostId)/\(sessionId)") == remoteSession)
+    #expect(ThreadRefs.parse(link: "kettu://request/\(requestId)") == localRequest)
+    #expect(ThreadRefs.parse(link: "kettu://request/\(hostId)/\(requestId)") == remoteRequest)
   }
 
   @Test(arguments: [

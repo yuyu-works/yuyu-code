@@ -1329,7 +1329,7 @@ export class SessionTools {
       hostLabel: remoteHost.name,
       limits: withLimits ? catalog.limits : undefined,
       note: old
-        ? `"${remoteHost.name}" runs an older Kettu that does not share plan limits; update it there.`
+        ? `"${remoteHost.name}" runs an older ${PRODUCT_NAME} that does not share plan limits; update it there.`
         : refused,
       ends: this.mayReadLimits(caller),
     })
@@ -3768,7 +3768,7 @@ export class SessionTools {
       ? (outcome.branch
           ? ` Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree (branch: ${outcome.branch}).`
           : ' Note: worktree: false was overridden because this project does not let Bots work on its current branch, so write-capable work isolates in a git worktree.') +
-        ` The user can allow it on "${outcome.targetHostName}" with the switch "Let Bots work on the current branch" in Project settings > Worktree settings (off by default; a computer that is offline or runs an older Kettu counts as off).` +
+        ` The user can allow it on "${outcome.targetHostName}" with the switch "Let Bots work on the current branch" in Project settings > Worktree settings (off by default; a computer that is offline or runs an older ${PRODUCT_NAME} counts as off).` +
         ' Otherwise, to run directly in the project folder, use a read-only grant, an authorized extra folder, or a regular user session.'
       : ''
     const baseMessage = botWorkStarted(outcome, dispatchTitle, targetPlace, params.report)
