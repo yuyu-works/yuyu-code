@@ -400,12 +400,26 @@ struct FilePreview: View {
         self.version = version
         self.editable = editable
         self.fileSize = size
-        let diffTask = await rerender(text: text, size: size, resetChanges: true)
-        guard !Task.isCancelled else { return }
+        let diffTask = await rerender(
+          text: text,
+          size: size,
+          resetChanges: true,
+          canRunPendingExternalReload: { !editing },
+          runPendingExternalReload: { token in
+            await reloadPendingExternalUpdate(path: path, token: token)
+          }
+        )
+        guard !Task.isCancelled else {
+          diffTask?.cancel()
+          return
+        }
         // A file left with unsaved edits opens in the editor again, which shows them.
-        let unsaved = host.unsavedFileDraft(projectPath, path: path, current: text) != nil
-        if target.editOnOpen || unsaved, !openedInitialEdit, editable,
-          !isOffline, size <= FileWriteLimits.limit(for: path)
+        let currentText = self.text ?? text
+        let currentEditable = self.editable
+        let currentSize = self.fileSize
+        let unsaved = host.unsavedFileDraft(projectPath, path: path, current: currentText) != nil
+        if target.editOnOpen || unsaved, !openedInitialEdit, currentEditable,
+          !isOffline, currentSize <= FileWriteLimits.limit(for: path)
         {
           openedInitialEdit = true
           editing = true
@@ -651,7 +665,13 @@ struct FilePreview: View {
   }
 
   @discardableResult
-  private func rerender(text: String, size: Int, resetChanges: Bool = false) async -> Task<Void, Never>? {
+  private func rerender(
+    text: String,
+    size: Int,
+    resetChanges: Bool = false,
+    canRunPendingExternalReload: (@MainActor () -> Bool)? = nil,
+    runPendingExternalReload: (@MainActor (FilePreviewRenderCoordinator.Token) async -> Task<Void, Never>?)? = nil
+  ) async -> Task<Void, Never>? {
     let path = target.path
     let isNew = change?.isNew == true
     let loadChanges = makeChangesLoader(path: path, text: text, isNew: isNew)
@@ -671,8 +691,33 @@ struct FilePreview: View {
       loadChanges: loadChanges,
       applyChanges: { body, changes in
         state = .code(body.code, changes, size: size)
-      }
+      },
+      canRunPendingExternalReload: canRunPendingExternalReload,
+      runPendingExternalReload: runPendingExternalReload
     )
+  }
+
+  private func reloadPendingExternalUpdate(
+    path: String,
+    token: FilePreviewRenderCoordinator.Token
+  ) async -> Task<Void, Never>? {
+    guard
+      case .text(_, let latestSize, let latest, let latestVersion, let latestEditable) =
+        try? await host.client.readFile(projectPath, path: path),
+      !Task.isCancelled,
+      !editing,
+      renderCoordinator.isCurrent(token),
+      latestVersion != version
+    else {
+      return nil
+    }
+    MediaLoading.invalidateProject(hostId: host.id, projectPath: projectPath)
+    mediaGeneration &+= 1
+    self.text = latest
+    self.version = latestVersion
+    self.editable = latestEditable
+    self.fileSize = latestSize
+    return await rerender(text: latest, size: latestSize)
   }
 
   private func startRerender(text: String, size: Int) {
@@ -704,14 +749,34 @@ struct FilePreview: View {
     let watch = GitWatch(client: host.client, projectPath: projectPath, watcher: "file-preview")
     defer { Task { try? await watch.stop() } }
     for await update in host.updates() {
-      guard !editing, case .code = state else { continue }
+      guard !editing else { continue }
+      switch state {
+      case .loading, .code:
+        break
+      case .quickLook, .downloadable, .failed:
+        continue
+      }
       guard (try? await watch.status(after: update)) != nil else { continue }
       guard !Task.isCancelled else { return }
+      guard !editing else { continue }
+      let canReloadNow: Bool
+      switch state {
+      case .code:
+        canReloadNow = true
+      case .loading:
+        canReloadNow = false
+      case .quickLook, .downloadable, .failed:
+        continue
+      }
+      guard renderCoordinator.recordExternalChange(for: target.path, canReloadNow: canReloadNow) else {
+        continue
+      }
       MediaLoading.invalidateProject(hostId: host.id, projectPath: projectPath)
       mediaGeneration &+= 1
       if case .text(_, let size, let latest, let latestVersion, let latestEditable) =
         try? await host.client.readFile(projectPath, path: target.path),
         !Task.isCancelled,
+        !editing,
         latestVersion != version
       {
         self.text = latest

@@ -779,6 +779,156 @@ struct LargeFileDiffTests {
     #expect(result?.patch == boundedPatch)
   }
 
+  @MainActor @Test func previewCoordinatorCoalescesExternalChangesDuringInitialLoad() async {
+    let coordinator = FilePreviewRenderCoordinator()
+    let sink = PreviewRenderSink()
+    let readGate = DeferredGate<String>()
+    let followUpCounter = CounterBox()
+    let diffInputs = StringListBox()
+
+    let loadTask = Task { @MainActor in
+      coordinator.reset(path: "src/App.swift")
+      let initialText = await readGate.wait()
+      let diffTask = await coordinator.render(
+        path: "src/App.swift",
+        text: initialText,
+        resetChanges: true,
+        renderBody: { "body:\(initialText)" },
+        applyBody: { body, keepExistingChanges in
+          sink.bodyWrites += 1
+          sink.body = body
+          if !keepExistingChanges { sink.changes = nil }
+        },
+        loadChanges: { body in
+          await diffInputs.append(body)
+          return "changes:\(body)"
+        },
+        applyChanges: { body, changes in
+          sink.body = body
+          sink.changes = changes
+        },
+        canRunPendingExternalReload: { true },
+        runPendingExternalReload: { token in
+          await followUpCounter.increment()
+          guard coordinator.isCurrent(token) else { return nil }
+          return await coordinator.render(
+            path: "src/App.swift",
+            text: "v2",
+            resetChanges: false,
+            renderBody: { "body:v2" },
+            applyBody: { body, keepExistingChanges in
+              sink.bodyWrites += 1
+              sink.body = body
+              if !keepExistingChanges { sink.changes = nil }
+            },
+            loadChanges: { body in
+              await diffInputs.append(body)
+              return "changes:\(body)"
+            },
+            applyChanges: { body, changes in
+              sink.body = body
+              sink.changes = changes
+            }
+          )
+        }
+      )
+      await diffTask?.value
+    }
+
+    // Three external updates arrive while the initial read of v1 is still in flight.
+    await readGate.waitUntilEntered()
+    #expect(coordinator.recordExternalChange(for: "src/App.swift", canReloadNow: false) == false)
+    #expect(coordinator.recordExternalChange(for: "src/App.swift", canReloadNow: false) == false)
+    #expect(coordinator.recordExternalChange(for: "src/App.swift", canReloadNow: false) == false)
+
+    await readGate.complete("v1")
+    await loadTask.value
+
+    #expect(await followUpCounter.count == 1)
+    #expect(sink.body == "body:v2")
+    #expect(sink.changes == "changes:body:v2")
+    #expect(await diffInputs.items == ["body:v2"])
+
+    // When the follow-up read sees an unchanged version, it skips re-rendering and loads v1's diff.
+    let sameSink = PreviewRenderSink()
+    let sameFollowUpCounter = CounterBox()
+    let sameDiffInputs = StringListBox()
+    coordinator.reset(path: "src/Same.swift")
+    #expect(coordinator.recordExternalChange(for: "src/Same.swift", canReloadNow: false) == false)
+    let sameDiffTask = await coordinator.render(
+      path: "src/Same.swift",
+      text: "v1",
+      resetChanges: true,
+      renderBody: { "body:v1" },
+      applyBody: { body, keepExistingChanges in
+        sameSink.bodyWrites += 1
+        sameSink.body = body
+        if !keepExistingChanges { sameSink.changes = nil }
+      },
+      loadChanges: { body in
+        await sameDiffInputs.append(body)
+        return "changes:\(body)"
+      },
+      applyChanges: { body, changes in
+        sameSink.body = body
+        sameSink.changes = changes
+      },
+      canRunPendingExternalReload: { true },
+      runPendingExternalReload: { _ in
+        await sameFollowUpCounter.increment()
+        return nil
+      }
+    )
+    await sameDiffTask?.value
+    #expect(await sameFollowUpCounter.count == 1)
+    #expect(sameSink.bodyWrites == 1)
+    #expect(sameSink.body == "body:v1")
+    #expect(sameSink.changes == "changes:body:v1")
+    #expect(await sameDiffInputs.items == ["body:v1"])
+
+    // Retrying the same path preserves a pending reload; switching to another path clears it.
+    let retryFollowUpCounter = CounterBox()
+    coordinator.reset(path: "src/Retry.swift")
+    #expect(coordinator.recordExternalChange(for: "src/Retry.swift", canReloadNow: false) == false)
+    coordinator.reset(path: "src/Retry.swift")
+    let retryDiffTask = await coordinator.render(
+      path: "src/Retry.swift",
+      text: "v1",
+      resetChanges: true,
+      renderBody: { "body:v1" },
+      applyBody: { _, _ in },
+      loadChanges: { _ in "changes:v1" },
+      applyChanges: { _, _ in },
+      canRunPendingExternalReload: { true },
+      runPendingExternalReload: { _ in
+        await retryFollowUpCounter.increment()
+        return nil
+      }
+    )
+    await retryDiffTask?.value
+    #expect(await retryFollowUpCounter.count == 1)
+
+    let otherFollowUpCounter = CounterBox()
+    #expect(coordinator.recordExternalChange(for: "src/Retry.swift", canReloadNow: false) == false)
+    coordinator.reset(path: "src/Other.swift")
+    let otherDiffTask = await coordinator.render(
+      path: "src/Other.swift",
+      text: "other",
+      resetChanges: true,
+      renderBody: { "body:other" },
+      applyBody: { _, _ in },
+      loadChanges: { _ in "changes:other" },
+      applyChanges: { _, _ in },
+      canRunPendingExternalReload: { true },
+      runPendingExternalReload: { _ in
+        await otherFollowUpCounter.increment()
+        return nil
+      }
+    )
+    await otherDiffTask?.value
+    #expect(await otherFollowUpCounter.count == 0)
+  }
+
   private static func makeGitStatus(projectPath: String, repoRoot: String?) throws -> GitStatus {
     var dict: JSONObject = [
       "projectPath": .string(projectPath),
@@ -830,6 +980,11 @@ private actor DeferredGate<Value: Sendable> {
 private actor CounterBox {
   private(set) var count = 0
   func increment() { count += 1 }
+}
+
+private actor StringListBox {
+  private(set) var items: [String] = []
+  func append(_ value: String) { items.append(value) }
 }
 
 @MainActor

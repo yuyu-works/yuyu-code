@@ -514,6 +514,7 @@ public final class FilePreviewRenderCoordinator {
   private var activeRenderTask: Task<Void, Never>?
   private var activeDiffTask: Task<Void, Never>?
   private var appliedDiffText: String?
+  private var pendingExternalReloadPath: String?
 
   public init() {}
 
@@ -527,13 +528,20 @@ public final class FilePreviewRenderCoordinator {
     activeRenderTask = nil
     activeDiffTask?.cancel()
     activeDiffTask = nil
+    pendingExternalReloadPath = nil
   }
 
   /// Resets state for opening or reloading a target path, clearing cached diff-text ownership.
+  /// Preserves a queued external reload for the same path (such as retrying after a failed load)
+  /// and clears it when switching paths.
   public func reset(path: String?) {
+    let keepPending = path != nil && path == pendingExternalReloadPath
     cancel()
     activePath = path
     appliedDiffText = nil
+    if keepPending {
+      pendingExternalReloadPath = path
+    }
   }
 
   /// Begins a new render generation for `path`, cancelling any previous render or diff task.
@@ -544,11 +552,35 @@ public final class FilePreviewRenderCoordinator {
     activeRenderTask = nil
     activeDiffTask?.cancel()
     activeDiffTask = nil
+    if pendingExternalReloadPath != path {
+      pendingExternalReloadPath = nil
+    }
     return Token(generation: generation, path: path)
   }
 
   public func isCurrent(_ token: Token) -> Bool {
     token.generation == generation && activePath == token.path
+  }
+
+  /// Records a matching external update for `path`. Returns `true` when the preview can reload
+  /// immediately; otherwise coalesces a single follow-up reload for `path` to run once the active
+  /// load publishes its body.
+  public func recordExternalChange(for path: String, canReloadNow: Bool) -> Bool {
+    if canReloadNow {
+      if pendingExternalReloadPath == path {
+        pendingExternalReloadPath = nil
+      }
+      return true
+    }
+    pendingExternalReloadPath = path
+    return false
+  }
+
+  /// Consumes and clears any queued external reload for `path`.
+  public func consumePendingExternalReload(for path: String) -> Bool {
+    guard pendingExternalReloadPath == path else { return false }
+    pendingExternalReloadPath = nil
+    return true
   }
 
   /// Returns `true` when existing inline diff markers still belong to `text` and can be kept
@@ -561,8 +593,9 @@ public final class FilePreviewRenderCoordinator {
   }
 
   /// Runs a two-phase render: `renderBody` computes the body once off the main actor and
-  /// `applyBody` publishes it immediately, then `loadChanges` runs asynchronously in a cancellable
-  /// task and calls `applyChanges` only if the token is still current.
+  /// `applyBody` publishes it immediately, then drains any queued external reload before launching
+  /// `loadChanges` asynchronously in a cancellable task and calling `applyChanges` only if the
+  /// token is still current.
   @discardableResult
   public func render<Body: Sendable, Changes: Sendable>(
     path: String,
@@ -571,7 +604,9 @@ public final class FilePreviewRenderCoordinator {
     renderBody: @escaping @Sendable () async -> Body,
     applyBody: @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
     loadChanges: (@Sendable (Body) async -> Changes)?,
-    applyChanges: @escaping @MainActor (Body, Changes) -> Void
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void,
+    canRunPendingExternalReload: (@MainActor () -> Bool)? = nil,
+    runPendingExternalReload: (@MainActor (Token) async -> Task<Void, Never>?)? = nil
   ) async -> Task<Void, Never>? {
     let token = begin(path: path)
     if resetChanges {
@@ -583,7 +618,9 @@ public final class FilePreviewRenderCoordinator {
       renderBody: renderBody,
       applyBody: applyBody,
       loadChanges: loadChanges,
-      applyChanges: applyChanges
+      applyChanges: applyChanges,
+      canRunPendingExternalReload: canRunPendingExternalReload,
+      runPendingExternalReload: runPendingExternalReload
     )
   }
 
@@ -635,7 +672,9 @@ public final class FilePreviewRenderCoordinator {
     renderBody: @escaping @Sendable () async -> Body,
     applyBody: @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
     loadChanges: (@Sendable (Body) async -> Changes)?,
-    applyChanges: @escaping @MainActor (Body, Changes) -> Void
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void,
+    canRunPendingExternalReload: (@MainActor () -> Bool)? = nil,
+    runPendingExternalReload: (@MainActor (Token) async -> Task<Void, Never>?)? = nil
   ) async -> Task<Void, Never>? {
     let bodyTask = Task.detached(priority: .userInitiated) {
       await renderBody()
@@ -650,6 +689,20 @@ public final class FilePreviewRenderCoordinator {
     let keepExistingChanges = shouldKeepInlineDiff(for: text)
     applyBody(body, keepExistingChanges)
     guard !Task.isCancelled, isCurrent(token) else { return nil }
+
+    if let runPendingExternalReload,
+      canRunPendingExternalReload?() ?? true,
+      consumePendingExternalReload(for: token.path)
+    {
+      let followUpDiffTask = await runPendingExternalReload(token)
+      guard !Task.isCancelled else {
+        followUpDiffTask?.cancel()
+        return nil
+      }
+      if !isCurrent(token) {
+        return followUpDiffTask
+      }
+    }
 
     guard let loadChanges else {
       appliedDiffText = text
