@@ -52,6 +52,7 @@ import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../team
 import { forgetUnread, noteUnread } from '../unread-files'
 import { ServerCleanup } from './cleanup'
 import { InstanceDiscovery } from './discovery'
+import { orAborted, within } from './wait'
 import { RelayPolicy } from './relay-policy'
 import { newSessionSeed, sessionPublicKey } from './session-proof'
 import {
@@ -202,27 +203,6 @@ export interface InstanceManagerOptions {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-/** Resolves with `work`, or once `ms` have passed. The work itself goes on. */
-async function within(ms: number, work: Promise<unknown>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms)
-  })
-  await Promise.race([work, late]).finally(() => clearTimeout(timer))
-}
-
-/** Rejects with the signal's reason once it aborts. The work itself goes on. */
-async function orAborted<T>(work: Promise<T>, signal: AbortSignal | null | undefined): Promise<T> {
-  if (!signal) return work
-  signal.throwIfAborted()
-  let stop: (() => void) | undefined
-  const aborted = new Promise<never>((_, reject) => {
-    stop = () => reject(signal.reason as Error)
-    signal.addEventListener('abort', stop, { once: true })
-  })
-  return Promise.race([work, aborted]).finally(() => signal.removeEventListener('abort', stop!))
 }
 
 function emptySession(
@@ -620,12 +600,16 @@ export class InstanceManager {
     }
   }
 
+  private canReadPolicy(active: SavedInstanceRecord): boolean {
+    // Only the server's own expiry can be ignored for this public request.
+    const policy = active.policy ? { ...active.policy, expiresAt: undefined } : null
+    return !this.policyFor({ ...active, policy }).blockedReason
+  }
+
   private refreshRelayPolicy(id: string) {
     const active = this.activeInstance()
     if (this.stopped || !active || active.id !== id || !this.holdsSignIn(id)) return
-    // Only the server's own expiry can be ignored for this public request.
-    const policy = active.policy ? { ...active.policy, expiresAt: undefined } : null
-    if (this.policyFor({ ...active, policy }).blockedReason) return
+    if (!this.canReadPolicy(active)) return
     return this.relays.refresh(
       active,
       this.monotonic(),
@@ -1522,7 +1506,8 @@ export class InstanceManager {
       })
       return 'upgrade-required'
     }
-    if (policy.blockedReason !== null) {
+    const expired = policy.blockedReason === 'policy-expired' && this.canReadPolicy(instance)
+    if (policy.blockedReason !== null && !expired) {
       this.setSessionFailure(instanceId, 'policy-blocked')
       return 'policy-blocked'
     }
@@ -1553,6 +1538,13 @@ export class InstanceManager {
     })
     this.emit()
 
+    // A deliberate sign-in can refresh a saved server even after its last session ended.
+    // Reuse this same trusted discovery for renewal negotiation.
+    const checked = expired ? await this.askServer(instance, pending.cancel.signal) : null
+    if (!this.isWanted(pending)) return null
+    if (checked && 'failure' in checked)
+      return this.failSignIn(pending, { failure: 'policy-blocked' })
+
     const pkce = newPkce()
     const state = newState()
     let loopback: Loopback
@@ -1574,7 +1566,7 @@ export class InstanceManager {
     pending.loopback = loopback
 
     const [server, canKeep] = await Promise.all([
-      this.askServer(instance, pending.cancel.signal),
+      checked ?? this.askServer(instance, pending.cancel.signal),
       this.store.canSave(),
     ])
     if (!this.isWanted(pending)) return null

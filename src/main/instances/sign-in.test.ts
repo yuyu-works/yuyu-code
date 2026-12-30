@@ -148,6 +148,32 @@ afterEach(async () => {
 })
 
 describe('signing in to a company server', () => {
+  it('checks an expired server policy on explicit sign-in even after the session is gone', async () => {
+    await writeInstanceRegistry(userDataPath, {
+      version: 1,
+      activeInstanceId: id,
+      instances: [{
+        ...server.saved,
+        lastPolicyVersion: 1,
+        policy: { policyVersion: 1, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      }],
+    })
+    await start()
+    app.wake()
+    await app.flush()
+    expect(server.to(INFO_PATH)).toHaveLength(0)
+    answerInfo(() => reply(503, {}))
+    expect((await app.signIn(id)).notStarted).toBe('policy-blocked')
+    expect(opened).toHaveLength(0)
+    answerInfo(() => reply(200, {
+      ...server.saved, schemaVersion: 1, instanceId: id, policy: { policyVersion: 2 },
+    }))
+    expect((await app.signIn(id)).notStarted).toBeNull()
+    expect(opened).toHaveLength(1)
+    expect(server.to(INFO_PATH)).toHaveLength(2)
+    expect(session().state).toBe('signing-in')
+  })
+
   it('notifies relay guards only while signed in and on sign-out', async () => {
     const changed = vi.fn()
     await start(changed)
