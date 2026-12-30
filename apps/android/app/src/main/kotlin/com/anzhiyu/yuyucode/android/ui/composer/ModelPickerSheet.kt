@@ -190,7 +190,7 @@ import com.anzhiyu.yuyucode.kit.model.planTier
 import com.anzhiyu.yuyucode.kit.model.rawModelId
 import com.anzhiyu.yuyucode.kit.model.resolveModelOrigins
 import com.anzhiyu.yuyucode.kit.model.switches
-import com.anzhiyu.yuyucode.kit.model.tightest
+import com.anzhiyu.yuyucode.kit.model.leadTightest
 import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
@@ -1623,7 +1623,7 @@ fun ModelPickerSheet(
                                     val isCurrent = item.id == agentId
                                     val itemOfficialDisabled = hostState.isOfficialDisabled(item.id)
                                     val itemHasBoundProviders = hostState.boundProviders(item.id).isNotEmpty()
-                                    val tightest = if (itemOfficialDisabled) null else item.limits.tightest(nowMs)
+                                    val tightest = if (itemOfficialDisabled) null else item.limits.leadTightest(nowMs)
                                     val warnTag: Pair<String, Boolean>? = when {
                                         itemOfficialDisabled && !itemHasBoundProviders ->
                                             YuyuStrings.t("No sources") to false

@@ -819,7 +819,7 @@ struct AgentPanel: View {
   }
 
   private func limit(_ item: AgentStatus) -> CardWindow? {
-    host.planLimits(of: item).tightest(now: Date.now.timeIntervalSince1970 * 1000)
+    host.planLimits(of: item).leadTightest(now: Date.now.timeIntervalSince1970 * 1000)
   }
 
   private func open(_ page: HostPage) {

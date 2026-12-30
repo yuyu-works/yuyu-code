@@ -4,10 +4,10 @@ import { UsageFormat } from '../../components/UsageFormat';
 import { usageDayTotals, usageFigures, usageKind, usageValue } from '../../components/UsageStats';
 import { showUsageReading, usageNeverCounted } from '../../state/UsageFeed';
 import type { UsageLimitsPhase } from '../../state/UsageLimitsFeed';
-import { planFailure, usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLength,
-  usageLimitsTightest, usageLimitsWindows } from '../../state/UsageLimitsModel';
-import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCards, UsageLimitsFullest,
-  UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
+import { planFailure, usageLimitsBalanceOnly, usageLimitsFullest, usageLimitsHeading, usageLimitsLeadWindows,
+  usageLimitsLength, usageLimitsPickTightest, usageLimitsWindows } from '../../state/UsageLimitsModel';
+import type { UsageExternalCard, UsageLimitsAgent, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsCards,
+  UsageLimitsFullest, UsageLimitsHost, UsageLimitsPlace, UsageLimitsWindow } from '../../state/UsageLimitsModel';
 import { UsageCalendar } from '../../state/UsageCalendar';
 import type { DayRange, UsageHost, UsageMetric, UsagePage, UsageRange, UsageState } from '../../state/UsageTypes';
 
@@ -245,10 +245,12 @@ export function orderedQuota(cards: UsageLimitsCard[], sort: QuotaSort, ids: Map
   saved: string, now: number): UsageLimitsCard[] {
   const order = saved.split('\n');
   const entries = cards.map((card: UsageLimitsCard): RankedAccount => {
-    const tight = usageLimitsTightest(card.limits, now);
+    const lead = usageLimitsLeadWindows(card.limits, now);
+    const tight = usageLimitsPickTightest(lead);
     const position = order.indexOf(ids.get(card.key) ?? '-');
     let reset = Infinity;
-    for (const limit of card.limits) {
+    const resetLimits = lead.length > 0 ? lead.map((item: UsageLimitsCardWindow): UsageLimitsWindow => item.limit) : card.limits;
+    for (const limit of resetLimits) {
       if (limit.resetsAt && limit.resetsAt > now) reset = Math.min(limit.resetsAt, reset);
     }
     return { card, name: usageLimitsHeading(card, cards), reached: tight?.reached ?? false,
