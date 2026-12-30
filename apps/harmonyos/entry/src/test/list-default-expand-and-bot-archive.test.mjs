@@ -67,6 +67,7 @@ function observeGroupRows(source) {
     onDataReloaded() {
       rowReloadCount += 1;
     },
+    onDataAdd() {},
   });
 }
 

@@ -942,8 +942,16 @@ test('host hits locate the message in its chat without treating the message inde
     chat.onAbout('b', 'same');
     assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
     page.popRoute();
+    chat.onArchivedChats('a', 'same');
+    assert.equal(page.topRoute().kind, 'bot_chat');
+    chat.onArchivedChats('b', 'other');
+    assert.equal(page.topRoute().kind, 'bot_chat');
+    chat.onArchivedChats('b', 'same');
+    assert.deepEqual(page.topRoute().parity, { kind: 'botChats', hostId: 'b', botId: 'same', chatTab: 'archived' });
+    page.popRoute();
     chat.onBack();
     chat.onAbout('b', 'same');
+    chat.onArchivedChats('b', 'same');
     assert.equal(page.topRoute(), search);
     textOn(page);
   }
@@ -952,6 +960,7 @@ test('host hits locate the message in its chat without treating the message inde
   old.build = () => old.CompactShellSlot();
   textOn(old);
   assert.equal(chat.onAbout, undefined);
+  assert.equal(chat.onArchivedChats, undefined);
 });
 
 test('dispatch, paused calls, a settings row and an installed prompt are consumed once', () => {

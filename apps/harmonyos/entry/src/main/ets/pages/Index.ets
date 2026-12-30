@@ -4925,6 +4925,11 @@ struct Index {
             this.pushShell({ kind: 'botAbout', hostId, botId });
           }
         } : undefined,
+        onArchivedChats: IOS_PARITY_UI ? (hostId: string, botId: string): void => {
+          if (this.topRoute()?.id === route.id && hostId === route.hostId && botId === route.botId) {
+            this.pushShell({ kind: 'botChats', hostId, botId, chatTab: 'archived' });
+          }
+        } : undefined,
         draftQuote: (IOS_PARITY_UI ? this.shownBotChat(route)?.draftQuote : route.draftQuote) ?? '',
         onQuoteApplied: IOS_PARITY_UI ? (chat: string, quote: string): void => {
           const top = this.shownBotChat(route);

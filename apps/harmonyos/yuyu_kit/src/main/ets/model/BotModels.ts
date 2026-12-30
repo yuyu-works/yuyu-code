@@ -2,6 +2,7 @@
 // (YuyuKit/BotTypes.swift and YuyuKit/BotDispatchHelpers.swift).
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
+import type { BotChatPage } from './BotChatPages';
 import type { BotLimits } from './BotLimits';
 import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
@@ -512,6 +513,7 @@ export interface BotView {
   mainSessionId?: string;
   defaultChatId?: string;
   chats?: BotChat[];
+  chatPage?: BotChatPage;
   chatLevel?: BotGrantLevel;
   notify?: BotNotify;
   collab?: BotCollab;
@@ -1409,7 +1411,7 @@ export function botTotalWaitingCount(bot: BotView): number {
 }
 
 /** A shallow copy of `bot`, field by field since ArkTS has no object spread. */
-function copyOfBot(bot: BotView): BotView {
+export function copyOfBot(bot: BotView): BotView {
   return {
     showWorkInProjects: bot.showWorkInProjects,
     id: bot.id,
@@ -1435,6 +1437,7 @@ function copyOfBot(bot: BotView): BotView {
     mainSessionId: bot.mainSessionId,
     defaultChatId: bot.defaultChatId,
     chats: bot.chats,
+    chatPage: bot.chatPage,
     chatLevel: bot.chatLevel,
     notify: bot.notify,
     collab: bot.collab,
@@ -1475,6 +1478,7 @@ export function withBotUnread(bot: BotView, unread: boolean): BotView {
 export function withBotChatsOf(bot: BotView, source: BotView): BotView {
   const copy = copyOfBot(bot);
   copy.chats = source.chats;
+  copy.chatPage = source.chatPage;
   copy.mainSessionId = source.mainSessionId;
   copy.defaultChatId = source.defaultChatId;
   return copy;

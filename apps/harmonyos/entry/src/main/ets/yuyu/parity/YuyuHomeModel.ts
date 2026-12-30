@@ -1,5 +1,5 @@
 import {
-  canPinSessionSummary, allBotChats, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
+  canPinSessionSummary, allBotChats, openChatCount, hasOpenTurn, isBotDefaultChat, isBotChatDefaultCandidate, resumeCommandOf, buildHomeGroups, buildHomeProjectsSnapshot, homeHostFoldKey, homeNodeTitle,
   homeNodeParentId, homeNodeUnseen, homeProjectFoldKey, homeTreeProjectMeta, isSubSessionWaiting, orderBotsWithPersonalFirst, orderHomeBots,
   activeProjectOwnerByPath, orderProjectTreeNodes, projectGroupPath, resolveHomeTreeOpenStates, WorkflowPairs, WorkflowSources,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
@@ -261,7 +261,7 @@ function botBlock(host: HostSummary, reading: HomeReading | undefined, bot: BotV
   const ordered = lines.slice(0, 1).concat(lines.slice(1).sort((a: HomeLine, b: HomeLine): number =>
     byActivity(a, b) || b.updatedAt - a.updatedAt));
   return summarize({ key: 'bot:' + host.id + '/' + bot.id, kind: 'bot', host, reading, bot,
-    lines: ordered, total: ordered.length, unplaced, waiting: 0, running: 0, open: true, drilldown: false });
+    lines: ordered, total: openChatCount(bot), unplaced, waiting: 0, running: 0, open: true, drilldown: false });
 }
 
 function section(key: string, kind: HomeSectionKind, blocks: HomeBlock[], hidden: number = 0,

@@ -618,7 +618,7 @@ for (const [name, file, overlay] of [
       } else {
         const { BotChatSwitcherSheet } = load('components/BotAVComponents.ets', {
           Scrim, prioritizeBotChats, scaledFont: size => size,
-          allBotChats: () => [], defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
+          allBotChats: () => [], archivedChatCount: () => 0, defaultBotChat: () => undefined, botV2Strings: () => ({ botChatsTitle: '' }),
         });
         all(open(BotChatSwitcherSheet, { bot: {}, palette: {}, store: { isHostConnected: () => true } }), 'Stack');
       }

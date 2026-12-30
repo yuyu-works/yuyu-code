@@ -12,7 +12,9 @@ import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
 import {
   allBotChats,
+  archivedChatCount,
   botChannelTitle,
+  botTotalChatCount,
   botChatCeiling,
   botMemoryScope,
   buildPinMenuModel,
@@ -23,6 +25,7 @@ import {
   isMemoryLayerDegraded,
   isMemoryLayerExternal,
   modelNameOnly,
+  openChatCount,
   resolveMemoryLayerStatus,
   waitingOnBackgroundText,
 } from '@yuyu/kit';
@@ -379,8 +382,7 @@ export struct BotPage {
   }
 
   private archivedChatsCount(bot: BotView | undefined): number {
-    if (!bot) return 0;
-    return allBotChats(bot).filter((c: BotChat): boolean => c.archived).length;
+    return bot ? archivedChatCount(bot) : 0;
   }
 
   private chatTimestamp(chat: BotChat): number {
@@ -844,7 +846,7 @@ export struct BotPage {
 
   private chatCount(): number {
     const bot = this.liveBot();
-    return bot ? allBotChats(bot).length : 0;
+    return bot ? botTotalChatCount(bot) : 0;
   }
 
   @Builder
@@ -1408,7 +1410,7 @@ export struct BotPage {
             // Chats Section Header: "Chats N · One shared memory" + "New"
             ListItem() {
               Row({ space: 8 }) {
-                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.activeChats(this.liveBot()).length} · ${botV2Strings(this.lang()).oneSharedMemory}`)
+                Text(`${botV2Strings(this.lang()).yourChatsSection} ${this.liveBot() ? openChatCount(this.liveBot()!) : 0} · ${botV2Strings(this.lang()).oneSharedMemory}`)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink3)
