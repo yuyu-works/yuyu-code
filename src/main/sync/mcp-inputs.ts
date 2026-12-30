@@ -158,6 +158,9 @@ export function revisit(
   const here = local.exported.secrets[id]
   if (here && computeSyncChecksum(here) === record.checksum && !entry.pendingUpload) return false
   const clears = clearsFor(local, id)
+  // An explicit empty intersection is a settled choice too. Re-reading
+  // the rejected version would ask about the same two disjoint sets again.
+  if (entry.mcpNames?.length === 0 && !entry.reread) return false
   // Old target lists only describe secrets, even if the same record also held
   // ordinary environment variables. A redacted record cannot prove completeness.
   const names = entry.mcpNames ?? Object.keys(inputs(record.value) ?? {})
