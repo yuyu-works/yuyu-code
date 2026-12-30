@@ -180,7 +180,7 @@ export struct RequestSheet {
     return JSON.stringify([this.store.requestSheetVisit, accountScopeKey(), accountSession.sessionGeneration,
       this.store.workflowOwner(), securityLock.lockCount, this.store.hostPairingKey(item.hostId),
       this.store.hostConnectionGeneration(item.hostId), home ? this.store.hostPairingKey(home) : '',
-      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item), item.request ? undefined : request]);
+      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item, request)]);
   }
 
   // A swipe back to the same request starts a new visit. Unrelated inbox updates do not.
@@ -804,20 +804,34 @@ export struct RequestSheet {
           lang: this.lang,
           textSizeIndex: this.textSizeIndex,
           isDark: this.isDark,
-          onSaveState: (entryId: string, state: GenUiStateMap): Promise<void> =>
+          onSaveState: (entryId: string, state: GenUiStateMap): Promise<boolean> =>
             this.store.genUiSaveState(item.sessionId!, entryId, state),
-          onSubmitAction: (
+          onSubmitAction: async (
             entryId: string,
             action: string,
             state: GenUiStateMap,
             label?: string,
             summary?: string,
-          ): Promise<void> => this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-            sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
-              this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary))),
-          onDismiss: (entryId: string): Promise<void> =>
-            this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-              sendAnswer(entryId, check, (): Promise<AnswerOutcome> => this.store.genUiDismiss(item.sessionId!, entryId))),
+          ): Promise<boolean> => {
+            let sent = false;
+            await this.answerOnCard(item, async (check: AnswerCheck): Promise<AnswerOutcome> => {
+              const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+                this.store.genUiSubmit(item.sessionId!, entryId, action, state, label, summary));
+              sent = evaluateAnswerOutcome(outcome, this.lang).leaveRequest;
+              return outcome;
+            });
+            return sent;
+          },
+          onDismiss: async (entryId: string): Promise<boolean> => {
+            let sent = false;
+            await this.answerOnCard(item, async (check: AnswerCheck): Promise<AnswerOutcome> => {
+              const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
+                this.store.genUiDismiss(item.sessionId!, entryId));
+              sent = evaluateAnswerOutcome(outcome, this.lang).leaveRequest;
+              return outcome;
+            });
+            return sent;
+          },
           onPromote: (entryId: string): Promise<string | undefined> =>
             this.store.genUiPromote(item.sessionId!, entryId),
         });
