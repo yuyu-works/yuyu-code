@@ -1121,6 +1121,12 @@ export interface PromptCacheDrop {
   extraCostUsd?: number;
 }
 
+export interface SessionError {
+  message: string;
+  detail?: string;
+  canStartOver?: boolean;
+}
+
 export interface SessionThread {
   sessionId: string;
   title?: string;
@@ -1166,6 +1172,7 @@ export interface SessionThread {
   plan?: PlanStep[];
   older?: number;
   error?: string;
+  sessionError?: SessionError;
   provider?: SessionProviderView | null;
   pendingProvider?: PendingSessionProvider | null;
   computer?: SessionComputerUseState | null;

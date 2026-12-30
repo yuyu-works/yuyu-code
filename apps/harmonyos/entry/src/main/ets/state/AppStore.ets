@@ -13495,9 +13495,14 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * Retries a failed turn, optionally handing over to another agent atomically on the host.
    * Keeps queued user messages paused until the user explicitly taps Resume.
    */
-  async retrySessionTurn(id: string, switchAgent?: RetrySwitchAgentParams, failure?: RetryTarget): Promise<boolean> {
+  async retrySessionTurn(
+    id: string,
+    switchAgent?: RetrySwitchAgentParams,
+    failure?: RetryTarget,
+    startOver?: boolean,
+  ): Promise<boolean> {
     if (!this.isLive(id)) return false;
-    if (this.isRetryBlockedForLegacyPausedQueue(id)) return false;
+    if (startOver !== true && this.isRetryBlockedForLegacyPausedQueue(id)) return false;
     this.clearIssue(id);
     const target = this.target(id);
     if (target === undefined) return false;
@@ -13505,24 +13510,33 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const status = this.activeSessionId === id ? this.activeThread.status ?? summary?.status : summary?.status;
     const startup = status === 'failed' || status === 'auth_required';
     const limited = summary?.lastTurn?.reason === 'limit' && (status === 'ready' || status === 'closed');
-    if ((limited || failure !== undefined) && summary?.supportsTargetedRetry === true && this.activeSessionId === id) {
-      const thread = this.activeThread;
-      const actions = resolveNoticeCardActionsMap({
-        entries: thread.entries, hasOlder: thread.older !== undefined, status, origin: thread.origin,
-        online: true, summary, activeAgentId: thread.agentId,
-      });
-      const current = actions[Object.keys(actions)[0]]?.failure;
-      // With no card on either side, the host can continue a limit-stopped background turn.
-      if (current?.noticeId !== failure?.noticeId || current?.turnId !== failure?.turnId) {
+    if (startOver !== true) {
+      if ((limited || failure !== undefined) && summary?.supportsTargetedRetry === true && this.activeSessionId === id) {
+        const thread = this.activeThread;
+        const actions = resolveNoticeCardActionsMap({
+          entries: thread.entries, hasOlder: thread.older !== undefined, status, origin: thread.origin,
+          online: true, summary, activeAgentId: thread.agentId,
+        });
+        const current = actions[Object.keys(actions)[0]]?.failure;
+        // With no card on either side, the host can continue a limit-stopped background turn.
+        if (current?.noticeId !== failure?.noticeId || current?.turnId !== failure?.turnId) {
+          this.requestResync(id);
+          return false;
+        }
+      } else if (failure === undefined && !startup && (summary === undefined || summary.supportsTargetedRetry === true)) {
         this.requestResync(id);
         return false;
       }
-    } else if (failure === undefined && !startup && (summary === undefined || summary.supportsTargetedRetry === true)) {
-      this.requestResync(id);
-      return false;
     }
     try {
-      const update = await target.client.call(target.client.wire.retrySession(target.id, switchAgent, failure));
+      const update = await target.client.call(
+        target.client.wire.retrySession(
+          target.id,
+          startOver === true ? undefined : switchAgent,
+          startOver === true ? undefined : failure,
+          startOver,
+        ),
+      );
       if (update.result === 'skipped') {
         this.requestResync(id);
         return false;

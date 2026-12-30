@@ -14,7 +14,7 @@ import {
 import type { NoticeCardActions, NoticePresentation, NoticePrimaryAction, ThreadEntry } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
-import { scaledFont } from '../theme/Typography';
+import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import {
   noticeCopiedText,
   noticeCopyDetailsText,
@@ -24,9 +24,12 @@ import {
   noticeRetryWithBackupText,
   noticeSwitchAgentText,
   noticeViewUsageText,
+  sessionContinueNewConversationText,
+  sessionErrorDetailsText,
 } from '../yuyu/YuyuSessionRecoveryText';
 import { localizeTurnFailedTitle } from '../yuyu/YuyuServerCopy';
 import { MarkdownText } from './MarkdownText';
+import { TurnDots } from './TurnDots';
 import { YuyuIcon } from './YuyuIcon';
 
 @Component
@@ -34,6 +37,9 @@ export struct NoticeCard {
   @Prop entry: ThreadEntry;
   @Prop actions: NoticeCardActions | undefined = undefined;
   @Prop actionBusy: boolean = false;
+  @Prop @Watch('onDetailTextChanged') detailText: string = '';
+  @Prop showStartOver: boolean = false;
+  @Prop startOverBusy: boolean = false;
   @Prop canSwitchAgent: boolean = false;
   @Prop backupName: string = '';
   @Prop palette: ThemePalette;
@@ -43,13 +49,19 @@ export struct NoticeCard {
   onOpenLocalLink?: (rawTarget: string) => void;
   onOpenArtifactLink?: (rawUrl: string) => void;
   onRetry: () => void = () => {};
+  onStartOver: () => void = () => {};
   onResume: () => void = () => {};
   onSwitchAgent: () => void = () => {};
   onRetryWithBackup: () => void = () => {};
   onViewUsage: () => void = () => {};
 
+  @State private detailExpanded: boolean = false;
   @State private copied: boolean = false;
   private copiedTimer: number = -1;
+
+  private onDetailTextChanged(): void {
+    this.detailExpanded = false;
+  }
 
   aboutToDisappear(): void {
     clearTimeout(this.copiedTimer);
@@ -175,13 +187,50 @@ export struct NoticeCard {
           }
         }
 
-        if (hasAnyNoticeAction(this.actions)) {
+        if (this.detailText.trim().length > 0) {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 4 }) {
+              Text(sessionErrorDetailsText(this.lang, this.detailExpanded))
+                .fontSize(scaledFont(12.5, this.textSizeIndex))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.palette.ink2);
+              YuyuIcon({
+                icon: this.detailExpanded ? 'chevron-up' : 'chevron-down',
+                iconSize: 13,
+                tint: this.palette.ink2,
+              });
+            }
+          }
+          .backgroundColor(Color.Transparent)
+          .padding({ top: 4, bottom: 2 })
+          .onClick((): void => { this.detailExpanded = !this.detailExpanded; });
+
+          if (this.detailExpanded) {
+            Text(this.detailText.trim())
+              .fontFamily(MONO_FONT_FAMILY)
+              .fontSize(scaledFont(12, this.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .lineHeight(scaledFont(17, this.textSizeIndex))
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%')
+              .padding(10)
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(8);
+          }
+        }
+
+        if (hasAnyNoticeAction(this.actions) || this.showStartOver) {
           Flex({ wrap: FlexWrap.Wrap }) {
             if (this.primaryAction() === 'retry') {
               Button({ type: ButtonType.Normal }) {
                 Row({ space: 5 }) {
-                  YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.ink });
-                  Text(this.actionBusy ? noticeRetryingText(this.lang) : noticeRetryText(this.lang))
+                  if (this.actionBusy && !this.startOverBusy) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12 });
+                  } else {
+                    YuyuIcon({ icon: 'refresh', iconSize: 13, tint: this.palette.ink });
+                  }
+                  Text(this.actionBusy && !this.startOverBusy ? noticeRetryingText(this.lang) : noticeRetryText(this.lang))
                     .fontSize(scaledFont(12.5, this.textSizeIndex))
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink);
@@ -193,8 +242,8 @@ export struct NoticeCard {
               .backgroundColor(this.palette.card)
               .border({ width: 0.5, color: this.palette.line })
               .borderRadius(9)
-              .enabled(!this.actionBusy)
-              .opacity(this.actionBusy ? 0.55 : 1)
+              .enabled(!this.actionBusy && !this.startOverBusy)
+              .opacity(this.actionBusy || this.startOverBusy ? 0.55 : 1)
               .onClick((): void => this.onRetry());
             } else if (this.primaryAction() === 'resume') {
               Button({ type: ButtonType.Normal }) {
@@ -215,6 +264,29 @@ export struct NoticeCard {
               .enabled(!this.actionBusy)
               .opacity(this.actionBusy ? 0.55 : 1)
               .onClick((): void => this.onResume());
+            }
+
+            if (this.showStartOver) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  if (this.startOverBusy) {
+                    TurnDots({ phase: 'chase', color: this.palette.ink, dotGridSize: 12 });
+                  }
+                  Text(sessionContinueNewConversationText(this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(9)
+              .enabled(!this.actionBusy && !this.startOverBusy)
+              .opacity(this.actionBusy || this.startOverBusy ? 0.55 : 1)
+              .onClick((): void => this.onStartOver());
             }
 
             if (this.allowAgentSwitch() && this.canSwitchAgent) {

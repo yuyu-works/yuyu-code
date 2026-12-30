@@ -1636,6 +1636,16 @@ function brandTable(source) {
       'Access level unknown. Check on that computer.',
       '档位未知，请到那台电脑上看',
     ],
+    [
+      '%@ could not continue this session.',
+      '%@ could not continue this session.',
+      '%@ 无法继续此会话。',
+    ],
+    [
+      'Continue in a new conversation',
+      'Continue in a new conversation',
+      '用新对话继续',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
