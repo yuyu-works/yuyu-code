@@ -269,6 +269,20 @@ export class ExecutableApprovalGate {
     return approved
   }
 
+  /** An interrupted application still has its staged payload. Keep the same card retryable. */
+  async reopen(ids: readonly string[]): Promise<void> {
+    let changed = false
+    for (const id of ids) {
+      const entry = this.entries.get(id)
+      if (entry?.status !== 'approved') continue
+      entry.status = 'pending'
+      entry.decidedAt = null
+      entry.updatedAt = this.now()
+      changed = true
+    }
+    if (changed) await this.save()
+  }
+
   /** 批量拒绝指定审批 ID，返回本次更新为拒绝状态的记录。 */
   async reject(ids: readonly string[]): Promise<PendingExecutableApproval[]> {
     await this.load()

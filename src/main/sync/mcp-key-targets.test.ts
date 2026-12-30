@@ -750,6 +750,48 @@ describe('the values of a server that is not here yet', () => {
     return { ...on, ...approving(on, gateway, 'dev-b') }
   }
 
+  it.each(['backup', 'apply', 'partial', 'exit'])(
+    'can retry a command approval after an interruption (%s)',
+    async (when) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['first']))
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['next']))
+      await settle(a.sync, sync)
+      const [card] = await sync.listPendingApprovals()
+      const ids = [card!.id]
+      if (when === 'exit') {
+        const file = join(b.device.dir, 'sync', 'acc', 'approvals.json')
+        const gate = JSON.parse(await readFile(file, 'utf8'))
+        gate.entries[0].status = 'approved'
+        gate.entries[0].decidedAt = Date.now()
+        await writeFile(file, JSON.stringify(gate))
+      } else {
+        if (when === 'backup') {
+          const store = (sync as unknown as { backupStore: { readIndex(): Promise<unknown> } })
+            .backupStore
+          vi.spyOn(store, 'readIndex').mockRejectedValueOnce(Error('busy'))
+        } else {
+          const write = b.adapter.applyRemoteChanges.bind(b.adapter)
+          vi.spyOn(b.adapter, 'applyRemoteChanges').mockImplementationOnce(async (batch) => {
+            if (when === 'partial') await write(batch)
+            throw Error('busy')
+          })
+        }
+        await expect(sync.approveExecutables(ids)).rejects.toThrow()
+        expect((await sync.listPendingApprovals()).map((item) => item.id)).toEqual(ids)
+      }
+      const again = await restart(b, gateway)
+      expect((await again.sync.listPendingApprovals()).map((item) => item.id)).toEqual(ids)
+      expect(await again.sync.approveExecutables(ids)).toHaveLength(1)
+      await settle(again.sync, a.sync)
+      expect(argsOf(again)).toEqual(['next'])
+      expect(await again.sync.listPendingApprovals()).toEqual([])
+    },
+  )
+
   it('does not turn a synced server removal into a local input clear', async () => {
     const { a } = await computers()
     put(a, at(ONE))

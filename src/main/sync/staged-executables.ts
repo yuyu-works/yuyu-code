@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ConfigSyncDomain, PendingExecutableApproval } from '@shared/config-sync'
 import { SyncGaps } from './availability'
-import { approvalIdFor, executableCandidateChecksum, inspectExecutableCandidate } from './gate'
+import {
+  type ExecutableApprovalGate,
+  approvalIdFor,
+  executableCandidateChecksum,
+  inspectExecutableCandidate,
+} from './gate'
 import type { PersistedSyncState, SyncApplyBatch } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems, PortableMcpItem } from './provider'
@@ -57,6 +62,34 @@ export function matches(state: PersistedSyncState, item: PendingExecutableApprov
   } catch {
     return false
   }
+}
+
+// approvals.json may be ahead of the state that retires the staged command.
+// Only reopen the same version, never an older download or a rejected command.
+export async function recover(
+  state: PersistedSyncState,
+  gate: ExecutableApprovalGate,
+): Promise<void> {
+  const ids: string[] = []
+  for (const item of gate.listAll()) {
+    if (item.domain !== 'mcp' || item.status !== 'approved') continue
+    const choice = state.conflicts.find(
+      (c) => !c.resolved && c.domain === item.domain && c.itemId === item.itemId,
+    )?.pendingChoice
+    if (matches(state, choice ? { ...item, id: choice.id } : item)) ids.push(item.id)
+  }
+  await gate.reopen(ids)
+}
+
+export function selectedIds(
+  state: PersistedSyncState,
+  cards: PendingExecutableApproval[],
+  ids: readonly string[],
+): string[] {
+  const selected = new Set(ids)
+  return cards
+    .filter((item) => selected.has(item.id) && matches(state, item))
+    .map((item) => approvalIdFor(item.domain, item.itemId))
 }
 
 export function reject(state: PersistedSyncState, id: string): void {

@@ -1401,6 +1401,7 @@ export class ConfigSyncManager {
         }
       }
     }
+    await staging.recover(this.state, this.gate)
     let loadedMasterKey: Uint8Array | null = null
     if (this.keyInitialized && (needsHydrate || needsScrubSave)) {
       loadedMasterKey =
@@ -1993,14 +1994,6 @@ export class ConfigSyncManager {
     })
   }
 
-  private selectedApprovalIds(ids: readonly string[]): string[] {
-    // The gate remembers decisions by item. An old prompt must never decide a newer choice.
-    const selected = new Set(ids)
-    return this.pendingApprovals()
-      .filter((item) => selected.has(item.id) && staging.matches(this.state, item))
-      .map((item) => approvalIdFor(item.domain, item.itemId))
-  }
-
   /** 列出全部待本机确认的可执行同步资产。 */
   async listPendingApprovals(): Promise<PendingExecutableApproval[]> {
     if (await this.whyUnread()) return []
@@ -2012,50 +2005,56 @@ export class ConfigSyncManager {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
-      // Settle each conflict separately. A failed copy must leave the remaining items pending.
-      const settled: PendingExecutableApproval[] = []
-      const pulls: string[] = []
-      for (const id of this.selectedApprovalIds(ids)) {
-        const item = this.gate.get(id)
-        if (!item) continue
-        const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
-        if (!conflict) {
-          pulls.push(id)
-        } else if (conflict.pendingChoice) {
-          const { strategy } = conflict.pendingChoice
-          await this.conflictResolution(conflict.id, strategy, undefined, undefined, settled)()
+      try {
+        // Settle each conflict separately. A failed copy must leave the remaining items pending.
+        const settled: PendingExecutableApproval[] = []
+        const pulls: string[] = []
+        for (const id of staging.selectedIds(this.state, this.pendingApprovals(), ids)) {
+          const item = this.gate.get(id)
+          if (!item) continue
+          const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
+          if (!conflict) {
+            pulls.push(id)
+          } else if (conflict.pendingChoice) {
+            const { strategy } = conflict.pendingChoice
+            await this.conflictResolution(conflict.id, strategy, undefined, undefined, settled)()
+          }
         }
+        if (pulls.length === 0) return settled
+        const rawBefore = await this.options.adapter.readLocalInput()
+        const before = exportPortableWorkspace(rawBefore, this.providerOptions)
+        const round = { state: this.state, now: this.now(), conflicts: [] }
+        const { applied, batch } = staging.prepareApprovals(
+          this.state,
+          pulls,
+          before,
+          (entry, current) => this.keepConcurrentChange(round, entry, current),
+        )
+        if (batch.upserts.length > 0) {
+          await this.backupStore.createBackup({
+            reason: 'pre-approval-apply',
+            domains: [...new Set(batch.upserts.map((u) => u.domain))].filter(
+              (d) => d !== 'secrets',
+            ),
+            optionalDomains: { ...this.optionalDomains },
+            itemCount: batch.upserts.length,
+            hasReplacements: batch.upserts.some((item) => replacesItem(before, item)),
+            state: this.backupStateOf(before, localOriginals(rawBefore)),
+            now: this.now(),
+          })
+          settled.push(...(await this.gate.approve(applied.map((item) => item.approvalId))))
+          const applyResult = await this.applyLocally(batch)
+
+          staging.recordApprovals(this.state, applied, before, this.options.deviceId, this.now())
+          this.recordApplyOutcomes(batch.upserts, applyResult)
+        }
+        await this.saveState()
+
+        return settled
+      } catch (error) {
+        await staging.recover(this.state, this.gate)
+        throw error
       }
-      if (pulls.length === 0) return settled
-      const rawBefore = await this.options.adapter.readLocalInput()
-      const before = exportPortableWorkspace(rawBefore, this.providerOptions)
-      const round = { state: this.state, now: this.now(), conflicts: [] }
-      const { applied, batch } = staging.prepareApprovals(
-        this.state,
-        pulls,
-        before,
-        (entry, current) => this.keepConcurrentChange(round, entry, current),
-      )
-      const approved = await this.gate.approve(applied.map((item) => item.approvalId))
-
-      if (batch.upserts.length > 0) {
-        await this.backupStore.createBackup({
-          reason: 'pre-approval-apply',
-          domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
-          optionalDomains: { ...this.optionalDomains },
-          itemCount: batch.upserts.length,
-          hasReplacements: batch.upserts.some((item) => replacesItem(before, item)),
-          state: this.backupStateOf(before, localOriginals(rawBefore)),
-          now: this.now(),
-        })
-        const applyResult = await this.applyLocally(batch)
-
-        staging.recordApprovals(this.state, applied, before, this.options.deviceId, this.now())
-        this.recordApplyOutcomes(batch.upserts, applyResult)
-      }
-      await this.saveState()
-
-      return [...settled, ...approved]
     })
   }
 
@@ -2064,7 +2063,9 @@ export class ConfigSyncManager {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
-      const rejected = await this.gate.reject(this.selectedApprovalIds(ids))
+      const rejected = await this.gate.reject(
+        staging.selectedIds(this.state, this.pendingApprovals(), ids),
+      )
       for (const item of rejected) {
         const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
         if (conflict) delete conflict.pendingChoice
@@ -2269,14 +2270,13 @@ export class ConfigSyncManager {
             await this.saveState()
             return this.publicConflictCopy(conflict)
           }
-        }
-        approvals.push(...(await this.gate.approve([approvalId])))
+        } else approvals.push(...(await this.gate.approve([approvalId])))
       }
       if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
         // Do not recreate an original that disappeared while its copy waited for approval.
         throw new Error('This item cannot be kept twice')
       }
-      if (strategy === 'remote' || strategy === 'both') {
+      if (!approvedMcp && (strategy === 'remote' || strategy === 'both')) {
         const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
           reconsiderRejected: true,
         })
@@ -2523,6 +2523,7 @@ export class ConfigSyncManager {
       if (pair && local) this.matchKeys({ ...this.state, items }, local, batch)
       const source = asked === 'remote' ? remoteDeviceId : this.options.deviceId
       const names = await this.namesForCopies(local, batch.upserts)
+      if (approvedMcp && approvals) approvals.push(...(await this.gate.approve([approvalId])))
       const applyResult =
         batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
