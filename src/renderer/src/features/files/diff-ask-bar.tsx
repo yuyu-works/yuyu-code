@@ -26,7 +26,12 @@ import { GitBar } from '@renderer/features/git/parts/bar'
 import { GitButton } from '@renderer/features/git/parts/button'
 import { host, sessionHost } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce, sendOnceKey, useSendInFlight } from '@renderer/lib/send-once'
-import { setDiffAskDraft, usePreviewChatStore } from '@renderer/stores/preview-chat'
+import {
+  markDiffAskSent,
+  setDiffAskDraft,
+  setDiffAskError,
+  usePreviewChatStore,
+} from '@renderer/stores/preview-chat'
 import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
 import { useNoteSendAvailability } from './file-note-send'
 import { nameOf } from './paths'
@@ -57,10 +62,11 @@ export function DiffAskBar({
   const { t } = useTranslation('files')
   const draft = usePreviewChatStore((s) => s.diffAskDraftByKey[draftKey] ?? '')
   const revision = usePreviewChatStore((s) => s.diffAskRevisionByKey[draftKey])
+  const storedError = usePreviewChatStore((s) => s.diffAskErrorByKey[draftKey] ?? null)
+  const sentReceipt = usePreviewChatStore((s) => s.diffAskSentByKey[draftKey] ?? null)
   const loaded = useThreadsStore((s) => (sessionId ? Boolean(s.replicas[sessionId]?.state) : false))
   const availability = useNoteSendAvailability(sessionId)
   const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const prevHeightRef = useRef(0)
 
@@ -100,6 +106,33 @@ export function DiffAskBar({
       ? sendOnceKey('diff-ask', sessionHost(sessionId), sessionId, [text, revision])
       : null
   }, [draft, revision, sessionId, target, trimmed.length])
+  const error = storedError && storedError.key === activeKey ? storedError.message : null
+  const lastActiveKeyRef = useRef<{ draftKey: string; key: string | null }>({
+    draftKey,
+    key: activeKey,
+  })
+  const sentSeqRef = useRef({ key: draftKey, seq: sentReceipt?.seq ?? 0 })
+
+  useEffect(() => {
+    if (lastActiveKeyRef.current.draftKey !== draftKey) {
+      lastActiveKeyRef.current = { draftKey, key: activeKey }
+    } else if (activeKey !== null) {
+      lastActiveKeyRef.current.key = activeKey
+    }
+  }, [activeKey, draftKey])
+
+  useEffect(() => {
+    const seq = sentReceipt?.seq ?? 0
+    if (sentSeqRef.current.key !== draftKey) {
+      sentSeqRef.current = { key: draftKey, seq }
+      return
+    }
+    if (seq !== sentSeqRef.current.seq) {
+      sentSeqRef.current = { key: draftKey, seq }
+      if (sentReceipt && sentReceipt.key === lastActiveKeyRef.current.key) onSent()
+    }
+  }, [draftKey, onSent, sentReceipt])
+
   const inFlight = useSendInFlight(activeKey)
   const busy = sending || inFlight
   const canSend = availability.canSend && sessionId !== null && trimmed.length > 0 && !busy
@@ -111,16 +144,17 @@ export function DiffAskBar({
     if (!canSend || !sessionId) return
     const text = formatDiffAskMessage(target, draft)
     if (!text) return
+    const requestKey = sendOnceKey('diff-ask', sessionHost(sessionId), sessionId, [text, revision])
     const unchanged = () =>
       usePreviewChatStore.getState().diffAskRevisionByKey[draftKey] === revision
     const clearSentDraft = () => {
       if (!unchanged()) return false
-      setError(null)
+      setDiffAskError(draftKey, null)
       setDiffAskDraft(draftKey, '')
       return true
     }
     setSending(true)
-    setError(null)
+    setDiffAskError(draftKey, null)
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
     let placeholder: ReturnType<typeof showSending> | null = null
@@ -142,16 +176,18 @@ export function DiffAskBar({
         } else if (maximized) {
           toast(t('diff.askSent'))
         }
-        if (clearSentDraft() && textareaRef.current) onSent()
+        if (clearSentDraft()) markDiffAskSent(draftKey, requestKey)
       })
       .catch((reason: unknown) => {
         placeholder?.cancel(true)
-        if (unchanged()) setError(sendErrorMessage(reason))
+        if (unchanged()) {
+          setDiffAskError(draftKey, { key: requestKey, message: sendErrorMessage(reason) })
+        }
       })
       .finally(() => {
         setSending(false)
       })
-  }, [availability, canSend, draft, draftKey, maximized, onSent, revision, sessionId, t, target])
+  }, [availability, canSend, draft, draftKey, maximized, revision, sessionId, t, target])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     const action = diffAskKeyAction({
@@ -208,7 +244,6 @@ export function DiffAskBar({
             aria-label={t('diff.askInputLabel')}
             onChange={(event) => {
               setDiffAskDraft(draftKey, event.target.value)
-              if (error) setError(null)
             }}
             onKeyDown={onKeyDown}
             className="kg-diff-ask__input"
