@@ -11,6 +11,6 @@ export function minTouchRegion(
   const pad = Math.max(0, (floor - minHeight) / 2);
   return [
     { x: 0, y: 0, width: '100%', height: '100%' },
-    { x: 0, y: -pad, width: '100%', height: floor },
+    { x: 0, y: pad > 0 ? -pad : 0, width: '100%', height: floor },
   ];
 }

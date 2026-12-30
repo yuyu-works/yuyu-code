@@ -152,7 +152,8 @@ test('Review cleanup: SearchMarketplace SpaceSegmentBar preserves 36/32 height a
   const sm = readEts('pages/SearchMarketplace.ets');
   const start = sm.indexOf('private SpaceSegmentBar()');
   assert.ok(start >= 0);
-  const block = sm.slice(start, start + 2600);
+  const end = sm.indexOf('// MARK: - Discover Space', start);
+  const block = sm.slice(start, end > start ? end : start + 4000);
   assert.match(block, /\.height\(this\.segPillHeightVp\)/);
   assert.match(block, /\.constraintSize\(\{\s*minHeight:\s*32\s*\}\)/);
   assert.match(block, /\.responseRegion\(minTouchRegion\(32\)\)/);
@@ -185,7 +186,7 @@ test('Review cleanup: BotChat switcher groups a11y and RequestDock/RequestSheet/
     for (const icon of icons) {
       assert.match(
         src,
-        new RegExp(`'${icon}'[^;]*\.accessibilityLevel\('no-hide-descendants'\)`),
+        new RegExp(`'${icon}'[^;]*\\.accessibilityLevel\\('no-hide-descendants'\\)`),
         `${rel} icon '${icon}' should hide descendants from screen reader`,
       );
     }

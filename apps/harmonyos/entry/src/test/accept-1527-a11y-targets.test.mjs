@@ -877,7 +877,7 @@ test('RoutinePage, GlobalSearchPage, PairingSheet, and BotChatPage expand hit ta
   assert.ok(ps.includes(".responseRegion({ x: -7, y: -7, width: 48, height: 48 })\n        .accessibilityRole(AccessibilityRoleType.BUTTON)\n        .accessibilityText(this.strings.nsClose)"), 'PairingSheet close button should have 48x48 hit target and close label');
 
   const bcp = readEts('pages/BotChatPage.ets');
-  assert.ok(bcp.includes(".responseRegion({ x: -8, y: -12, width: 48, height: 48 })\n              .accessibilityText(botV2Strings(this.lang()).allChats)"), 'BotChatPage chat switcher chevron should have 48x48 hit target and label');
+  assert.ok(bcp.includes(".responseRegion({ x: -8, y: -12, width: 48, height: 48 })\n              .accessibilityGroup(true)\n              .accessibilityText(botV2Strings(this.lang()).allChats)"), 'BotChatPage chat switcher chevron should have 48x48 hit target and label');
 });
 
 test('Marketplace sheets and Bot memory/space/tasks views label close buttons and grow search inputs', () => {
@@ -983,7 +983,7 @@ test('McpServerPage, ModelProvidersPage, HostMemoryPage, and HostPluginsSettings
 test('WelcomeView and SharePageView chrome buttons have 48x48 hit regions and button roles', () => {
   const wv = readEts('pages/WelcomeView.ets');
   assert.ok(wv.includes(".responseRegion({ x: -5, y: -5, width: 48, height: 48 })\n    .accessibilityRole(AccessibilityRoleType.BUTTON)\n    .accessibilityText(this.st().onbBack)"), 'WelcomeView BackButton should have 48x48 hit region and button role');
-  assert.ok(wv.includes(".responseRegion({ x: 0, y: -5, width: '100%', height: 48 })\n    .accessibilityRole(AccessibilityRoleType.BUTTON)\n    .bindMenu(this.LanguageMenu)"), 'WelcomeView LanguagePill should have 48vp hit height and button role');
+  assert.ok(wv.includes(".responseRegion(minTouchRegion(38))\n    .accessibilityRole(AccessibilityRoleType.BUTTON)\n    .bindMenu(this.LanguageMenu)"), 'WelcomeView LanguagePill should have 48vp hit height and button role');
 
   const sp = readEts('yuyu/share/SharePageView.ets');
   assert.ok(sp.includes(".responseRegion({ x: -2, y: -2, width: 48, height: 48 })\n      .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.zh ? '关闭' : 'Close')"), 'SharePageView close button should have 48x48 hit region');
@@ -992,7 +992,7 @@ test('WelcomeView and SharePageView chrome buttons have 48x48 hit regions and bu
 test('Parity BotChats tabs, Home/Project nested rows, and Routines delete dialog have >=48 hit areas', () => {
   const bc = readEts('yuyu/parity/YuyuBotChatsPage.ets');
   assert.ok(!bc.includes(".layoutWeight(1).constraintSize({ minHeight: 32 })"), 'YuyuBotChatsPage segment tabs should have >=36 height and 48vp hit region');
-  assert.ok(bc.includes(".responseRegion({ x: 0, y: -6, width: '100%', height: 48 })"), 'YuyuBotChatsPage segment tabs should have 48vp hit height');
+  assert.ok(bc.includes(".responseRegion(minTouchRegion(36))"), 'YuyuBotChatsPage segment tabs should have 48vp hit height');
 
   const hp = readEts('yuyu/parity/YuyuHomePage.ets');
   assert.ok(!hp.includes("}.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')"), 'YuyuHomePage nested child row should be >=48 tall');
