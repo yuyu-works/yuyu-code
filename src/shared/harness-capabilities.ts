@@ -431,6 +431,13 @@ function refineWithRuntime(
   entry: HarnessCapabilityEntry,
   runtime: RuntimeCapabilitiesSnapshot,
 ): HarnessCapabilityEntry {
+  if (harness === 'profer') {
+    if (id === 'mcp') return runtime.mcpHttp === true ? SUPPORTED : UPSTREAM_UNAVAILABLE
+    if (id === 'additionalDirectories')
+      return runtime.additionalDirectories === true ? SUPPORTED : UPSTREAM_UNAVAILABLE
+    if (id === 'imageInput')
+      return runtime.prompt?.image === true ? SUPPORTED : UPSTREAM_UNAVAILABLE
+  }
   const observed =
     (runtime.prompt !== null && runtime.prompt !== undefined) ||
     (runtime.mcpHttp !== null && runtime.mcpHttp !== undefined)

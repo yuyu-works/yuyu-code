@@ -4417,6 +4417,14 @@ export class AgentHost {
               if (how === 'own' && !aside) this.mcpProblems.ownRun(sessionId, server)
             },
             skipped: (server, why) => !aside && this.mcpProblems.skip(sessionId, server, why),
+            rejected: (server, reason) => {
+              this.diagnostics.log(
+                'warn',
+                `Profer skipped MCP ${JSON.stringify(server.name)}: ${reason}`,
+              )
+              if (!aside)
+                this.mcpProblems.failed(sessionId, server, t(`notice.mcp.profer.${reason}`))
+            },
             ...own,
             holds: (server) => this.mcpProblems.holdsBack(sessionId, server),
             copies: (server, names) => !aside && this.mcpProblems.copy(sessionId, server, names),
@@ -4495,14 +4503,16 @@ export class AgentHost {
         toolsChanged: (sessionId) => {
           void this.artifactService.notifySessionToolsChanged(sessionId)
         },
-        guide: (agentId, suggests, plan = true, record, sessionId, version) => {
+        guide: (agentId, suggests, plan = true, record, sessionId, version, hasOwnServer) => {
           const listing =
             record?.provider && harnessOf(agentId) === 'claude-code'
               ? 'core'
               : record && this.sendsEveryTool(record) // yuyu
                 ? 'lean'
                 : this.agents.toolListing(agentId, version)
-          if (harnessOf(agentId) === 'profer') return tCatalog('yuyu:agent.proferCapabilities')
+          if (harnessOf(agentId) === 'profer' && !hasOwnServer) {
+            return tCatalog('yuyu:agent.proferCapabilities')
+          }
           if (harnessOf(agentId) === 'openclaw') return t('agent.openclawCapabilities')
           return this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
@@ -9220,7 +9230,7 @@ export class AgentHost {
   private marketChanged(servers: HostSettings['marketplace']['mcp'], keys: MarketKeys): void {
     // Routed servers compare by where they go, without a session's token.
     const oauth = { access: (server: MarketServer) => this.marketConnections.access(server) }
-    const router = { origin: '', token: '', allow: () => undefined }
+    const router = { origin: 'http://127.0.0.1', token: '', allow: () => undefined }
     const options = {
       platform: this.options.platform,
       oauth,

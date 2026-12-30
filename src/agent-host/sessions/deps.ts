@@ -380,6 +380,7 @@ export interface SessionMcp {
     record?: SessionRecord,
     sessionId?: string,
     version?: string | null,
+    hasOwnServer?: boolean,
   ): string
   /** Whether every built-in tool is off for the session, so nothing may point the agent to one. */
   builtinsOff?(sessionId: string): boolean
