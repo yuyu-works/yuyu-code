@@ -17,6 +17,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -44,7 +45,7 @@ internal suspend fun applyChatChange(
         }
         if (action == ChatChange.Archive || action == ChatChange.Delete) {
             val only = bot.allChats.singleOrNull { !it.archived }
-            if (only?.id == chat.id && chat.sessionId == null) continue
+            if (bot.openChatCount <= 1 && only?.id == chat.id && chat.sessionId == null) continue
         }
         val result = when (action) {
             ChatChange.Archive -> host.archiveBotChat(id, chat.id).onSuccess { updated ->

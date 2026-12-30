@@ -30,6 +30,8 @@ import com.anzhiyu.yuyucode.android.app.*
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.bots.BotChatPagesFooterCard
+import com.anzhiyu.yuyucode.android.ui.bots.rememberBotChatPagesLoader
 import com.anzhiyu.yuyucode.android.ui.bots.BotPageScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkRecordScreen
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
@@ -184,8 +186,10 @@ private fun BotLists(
     }
     val active = remember(chats) { chats.filterNot { it.archived } }
     val archived = remember(chats) { chats.filter { it.archived } }
+    val openTotal = maxOf(bot.openChatCount, active.size)
+    val archivedTotal = maxOf(bot.archivedChatCount, archived.size)
     val main = bot.defaultChat?.id
-    val protectedId = active.singleOrNull()?.takeIf { it.sessionId == null }?.id
+    val protectedId = active.singleOrNull()?.takeIf { openTotal == 1 && it.sessionId == null }?.id
     var tab by rememberSaveable { mutableStateOf(if (dispatched) ChatTab.Dispatched else ChatTab.Chats) }
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
@@ -200,7 +204,17 @@ private fun BotLists(
     var rename by remember { mutableStateOf<BotChat?>(null) }
     var deleting by remember { mutableStateOf(listOf<BotChat>()) }
     val current = if (tab == ChatTab.Archived) archived else active
-    val showSearch = tab.showsSearch(current.size)
+    val currentTotal = if (tab == ChatTab.Archived) archivedTotal else openTotal
+    val showSearch = tab.showsSearch(currentTotal)
+    val pagesLoader = rememberBotChatPagesLoader(
+        host = host,
+        hostState = state,
+        bot = bot,
+        archived = tab == ChatTab.Archived,
+        enabled = tab != ChatTab.Dispatched && !busy,
+        online = online,
+    )
+    val morePages = tab != ChatTab.Dispatched && bot.chatCursor(archived = tab == ChatTab.Archived) != null
     val shown = remember(current, byId, nodes, query, bot, language) {
         val needle = query.trim()
         current.filter { chat ->
@@ -305,7 +319,7 @@ private fun BotLists(
             }
         }
         if (batch == null) {
-            ChatTabs(tab, active.size, work.size, archived.size) { next ->
+            ChatTabs(tab, openTotal, work.size, archivedTotal) { next ->
                 if (next != tab) {
                     select(false)
                     tab = next
@@ -333,7 +347,7 @@ private fun BotLists(
                 CardSearch(
                     query,
                     if (workTab) YuyuStrings.tf("Search ^[%lld session](inflect: true)", work.size)
-                    else YuyuStrings.tf("Search ^[%lld chat](inflect: true)", current.size),
+                    else YuyuStrings.tf("Search ^[%lld chat](inflect: true)", currentTotal),
                 ) { query = it }
             }
             if (workTab) {
@@ -396,6 +410,15 @@ private fun BotLists(
                             }
                         },
                     )
+                }
+                if (morePages) {
+                    cardInsetItem("bot_chat_pages_footer") {
+                        BotChatPagesFooterCard(
+                            listedCount = current.size,
+                            totalCount = currentTotal,
+                            state = pagesLoader,
+                        )
+                    }
                 }
             }
         }
