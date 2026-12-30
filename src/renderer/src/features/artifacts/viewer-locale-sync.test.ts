@@ -2,6 +2,7 @@ import { createInstance } from 'i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
 import { applyLanguage, currentLocale } from '@renderer/lib/i18n'
+import { commentsPrompt, selectionPrompt } from './anchors'
 
 const createUniverMock = vi.fn()
 const loadLocalesMock = vi.fn()
@@ -108,6 +109,36 @@ describe('artifact viewer iframe locale sync and Univer localization', () => {
   afterEach(() => {
     applyLanguage(initialLocale)
     vi.unstubAllGlobals()
+  })
+
+  it('marks page data with the app name in both languages for comments and selections', async () => {
+    const artifact = { id: 'art_1', title: 'Launch', version: 2 }
+    const anchor = {
+      version: 2,
+      path: 'index.html',
+      page: null,
+      offset: 10,
+      tag: 'button',
+      text: 'Save',
+      missing: false,
+    }
+    for (const language of ['en', 'zh-CN'] as const) {
+      await applyLanguage(language)
+      const prompts = [
+        commentsPrompt(artifact, []),
+        selectionPrompt('Make it bigger', {
+          artifactId: artifact.id,
+          title: artifact.title,
+          anchor,
+        }),
+      ]
+      for (const prompt of prompts) {
+        const marks = prompt.match(/^yuyu-data-[0-9a-f]{16}$/gm)
+        expect(marks).toHaveLength(2)
+        expect(marks?.[0]).toBe(marks?.[1])
+        expect(prompt).not.toMatch(/kettu/i)
+      }
+    }
   })
 
   it('forwards host language changes through FrameLink to open document/slides/sheet viewers and unsubscribes on dispose', async () => {

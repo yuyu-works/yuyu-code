@@ -1400,7 +1400,8 @@ export function buildArtifactCommentsPrompt(
   threads: ArtifactCommentThreadFull[],
   boundaryHex: string,
 ): string {
-  const mark = `kettu-data-${boundaryHex}`;
+  // yuyu: Use the app name for the page data marker shown in messages.
+  const mark = `yuyu-data-${boundaryHex}`;
   const itemLines: string[] = [];
   const placeLines: string[] = [`artifact: "${commentSnippet(title)}"`];
 
