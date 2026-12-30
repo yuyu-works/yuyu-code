@@ -667,13 +667,25 @@ export class JsonFile<T> {
     return this.persistedGeneration
   }
 
-  /** `flush`, resolving to whether the last write reached the disk. */
-  flushWritten(): Promise<boolean> {
-    if (this.timer) {
+  /**
+   * Cancels any scheduled debounce or retry timer without dropping dirty data (`this.pending`),
+   * so an upcoming `save()` or `flush()` can coalesce additional changes into one disk write.
+   */
+  deferPendingSave(): void {
+    if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
       this.timerDueAt = 0
     }
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  }
+
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    this.deferPendingSave()
     return this.writePending()
   }
 }
@@ -718,6 +730,8 @@ export interface ProjectRecord {
  * or removed both; a record that does not read keeps the session read-only as `branch`.
  */
 export interface WorktreeRecord {
+  /** A later worktree can reuse both the same path and branch. */
+  localFilesId?: string
   path: string
   /** Working directory inside a task folder matching projectPath; omitted when equal to `path`. */
   cwd?: string
@@ -2133,6 +2147,7 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
       branch: value.branch,
       base: value.base,
       baseOid: value.baseOid,
+      ...(isString(value.localFilesId) ? { localFilesId: value.localFilesId } : {}),
       ...(repositories ? { repositories } : {}),
       ...agentCopiesOf(value.agentCopies),
       ...(value.removed === undefined ? {} : { removed: value.removed }),

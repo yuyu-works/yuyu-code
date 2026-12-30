@@ -324,7 +324,7 @@ extension AgentStatus {
       return host.hasUsableBoundProvider(for: item.id) ? nil : ("No sources", false)
     }
     if host.requiresOfficialSignIn(item) { return ("Sign in", false) }
-    guard let window = host.planLimits(of: item).tightest(now: Date.now.timeIntervalSince1970 * 1000) else {
+    guard let window = host.planLimits(of: item).leadTightest(now: Date.now.timeIntervalSince1970 * 1000) else {
       return nil
     }
     if window.reached || window.percent >= 100 { return ("\(window.limit.label) used up", true) }

@@ -17984,6 +17984,80 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     )
 
+    it('patches dismissed and restored handoffs across all Bots on the same host and omits handoffIds when empty', async () => {
+      const botsMod = await import('./bots')
+      botsMod.followBotHosts((id) => id === HOST_B)
+      const store = botsMod.useBotsStore.getState()
+      const todayNoon = Date.UTC(2026, 11, 22, 12, 0, 0)
+      const ho: import('@shared/bots').BotHandoffView = {
+        id: 'ho-remote-fail',
+        fromBotId: SHARED_BOT_ID,
+        toBotId: PEER_BOT_ID,
+        fromSessionId: 'main-a',
+        title: 'Build release',
+        chain: [SHARED_BOT_ID, PEER_BOT_ID],
+        status: 'failed',
+        createdAt: todayNoon - 60_000,
+        endedAt: todayNoon - 30_000,
+      }
+      const botA = makeBot({ id: SHARED_BOT_ID, name: 'Assistant', handoffs: [ho] })
+      const botB = makeBot({ id: PEER_BOT_ID, name: 'Ops', handoffs: [ho] })
+      const req = makeRequest({
+        id: 'req-fail-b',
+        botId: SHARED_BOT_ID,
+        status: 'failed',
+        endedAt: todayNoon - 20_000,
+      })
+      store.receiveBotList({ bots: [botA, botB], requests: [req], channels: [] }, HOST_B)
+      const keyA = mockBotKey(HOST_B, SHARED_BOT_ID)
+      const keyB = mockBotKey(HOST_B, PEER_BOT_ID)
+
+      // Request-only call must NOT send handoffIds (older-host compatibility).
+      hostAtMock.mockResolvedValueOnce({ requests: [{ ...req, archivedAt: todayNoon }] })
+      await store.archiveRequests(keyA, [req.id])
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.archiveRequests', {
+        requestIds: [req.id],
+      })
+
+      // Handoff-only call updates both Bots on HOST_B immediately.
+      hostAtMock.mockResolvedValueOnce({
+        requests: [],
+        handoffs: [{ ...ho, fromBotId: keyA, toBotId: keyB, dismissedAt: todayNoon }],
+      })
+      const archived = await store.archiveRequests(keyA, [], [ho.id])
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.archiveRequests', {
+        handoffIds: [ho.id],
+      })
+      expect(archived.handoffs?.[0]).toMatchObject({ id: ho.id, dismissedAt: todayNoon })
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyA]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBe(todayNoon)
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyB]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBe(todayNoon)
+
+      // Undo restores both Bots on HOST_B immediately.
+      hostAtMock.mockResolvedValueOnce({
+        requests: [{ ...req, archivedAt: null }],
+        handoffs: [{ ...ho, fromBotId: keyA, toBotId: keyB }],
+      })
+      await store.unarchiveRequests(keyA, [req.id], [ho.id])
+      expect(hostAtMock).toHaveBeenLastCalledWith(HOST_B, 'bots.unarchiveRequests', {
+        requestIds: [req.id],
+        handoffIds: [ho.id],
+      })
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyA]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBeUndefined()
+      expect(
+        (botsMod.useBotsStore.getState().byId[keyB]?.handoffs?.[0] as { dismissedAt?: number })
+          ?.dismissedAt,
+      ).toBeUndefined()
+    })
+
     it('preserves remote Bot ownership and targetHostId across all 5 work-request actions when local shares the synced botId', async () => {
       const botsMod = await import('./bots')
       botsMod.followBotHosts((id) => id === HOST_A || id === HOST_B)
@@ -21203,6 +21277,118 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
         commands: [],
         loaded: false,
+        loading: false,
+      })
+    })
+
+    it('keeps model A commands without duplicate RPCs on rapid A -> B -> A switches', async () => {
+      const { botCommandsKey, loadBotCommands, useBotCommandsStore } =
+        await import('@renderer/stores/bot-commands')
+
+      const commandsA = [{ name: 'alpha', description: 'Model A command' }]
+      const commandsB = [{ name: 'beta', description: 'Model B command' }]
+
+      for (const order of ['B-then-A', 'A-then-B'] as const) {
+        const botId = `bot-seq-${order}`
+        const key = botCommandsKey(null, botId, 'claude-code')
+        useBotCommandsStore.setState({ byKey: {} })
+        hostAtMock.mockReset()
+
+        const deferredA = Promise.withResolvers<{ commands: typeof commandsA }>()
+        const deferredB = Promise.withResolvers<{ commands: typeof commandsB }>()
+        hostAtMock.mockImplementation((_hostId, method, params) => {
+          if (method !== 'bots.listCommands') return Promise.resolve({})
+          const model = (params as { model?: string }).model
+          if (model === 'model-a') return deferredA.promise
+          if (model === 'model-b') return deferredB.promise
+          return Promise.resolve({ commands: [] })
+        })
+
+        const pA1 = loadBotCommands(null, botId, 'claude-code', 'model-a')
+        const pB = loadBotCommands(null, botId, 'claude-code', 'model-b')
+        const pA2 = loadBotCommands(null, botId, 'claude-code', 'model-a')
+
+        // Deduplicates the in-flight model-a RPC instead of sending a second request.
+        expect(pA2).toBe(pA1)
+        expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+        if (order === 'B-then-A') {
+          deferredB.resolve({ commands: commandsB })
+          await pB
+          expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(true)
+          deferredA.resolve({ commands: commandsA })
+          await pA2
+        } else {
+          deferredA.resolve({ commands: commandsA })
+          await pA2
+          deferredB.resolve({ commands: commandsB })
+          await pB
+        }
+
+        expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+          commands: commandsA,
+          loaded: true,
+          loading: false,
+        })
+      }
+    })
+
+    it('drops late loadBotPreparedCommands replies after a host epoch reset', async () => {
+      const {
+        botCommandsKey,
+        forgetHostBotCommands,
+        loadBotCommands,
+        loadBotPreparedCommands,
+        useBotCommandsStore,
+      } = await import('@renderer/stores/bot-commands')
+      const { forgetHostCommandRefs } = await import('@renderer/stores/command-refs')
+
+      const REMOTE_HOST = 'c'.repeat(32)
+      const BOT_ID = `kettu-host:${REMOTE_HOST}:bot-epoch`
+      const HASH = 'a'.repeat(64)
+      const key = botCommandsKey(REMOTE_HOST, BOT_ID, 'claude-code')
+      const staleCommands = [{ name: 'stale', description: 'Before reconnect' }]
+      const freshCommands = [{ name: 'fresh', description: 'After reconnect' }]
+
+      useBotCommandsStore.setState({ byKey: {} })
+      forgetHostCommandRefs(REMOTE_HOST)
+      forgetHostBotCommands(REMOTE_HOST)
+      hostAtMock.mockReset()
+
+      const stalePrepared = Promise.withResolvers<{
+        commands: typeof staleCommands
+        hash: string
+      }>()
+      const freshList = Promise.withResolvers<{ commands: typeof freshCommands }>()
+      hostAtMock.mockImplementation((_hostId, method) => {
+        if (method === 'sessions.preparedCommands') return stalePrepared.promise
+        if (method === 'bots.listCommands') return freshList.promise
+        return Promise.resolve({})
+      })
+
+      const preparedRead = loadBotPreparedCommands(
+        REMOTE_HOST,
+        BOT_ID,
+        'claude-code',
+        'prep-old',
+        HASH,
+      )
+
+      // Host disconnects/reconnects (hostEpoch increments and requestSeq clears).
+      forgetHostBotCommands(REMOTE_HOST)
+      // A fresh read starts with seq=1 again, matching the stale call's seq.
+      const freshRead = loadBotCommands(REMOTE_HOST, BOT_ID, 'claude-code', 'model-new')
+
+      stalePrepared.resolve({ commands: staleCommands, hash: HASH })
+      expect(await preparedRead).toBe(false)
+      expect(useBotCommandsStore.getState().byKey[key]?.commands).toEqual([])
+      expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(true)
+
+      freshList.resolve({ commands: freshCommands })
+      await freshRead
+      expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+        commands: freshCommands,
+        loaded: true,
         loading: false,
       })
     })
@@ -25858,17 +26044,22 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
-      it('uses only a scoped stop for an acknowledged ID without a capability flag', async () => {
-        const { fleet, request } = await setupBatch('downloadOnly')
+      it('warns without sending a stop when an older host omits remoteCancelByRequest', async () => {
+        const { fleet, request } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+          hostInfos: {
+            pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined },
+          },
         })
         request.mockResolvedValueOnce(transfer('B', 'stage'))
         await fleet.startFleetUpdateAll()
+        toastMock.mockClear()
         await fleet.cancelFleetBatch()
-        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
-          requestId: 'stage',
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+        expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+          tone: 'warning',
         })
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
       })
 
       it('keeps a replacement package ready when the host rejects a stale stop', async () => {
@@ -25913,25 +26104,26 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
       })
 
-      it('never falls back to an unscoped stop when the host lacks the new method', async () => {
+      it('warns without sending a delayed stop when the host omits remoteCancelByRequest', async () => {
         const { fleet, request, changed } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+          hostInfos: {
+            pc: { ...info, remoteDownloadOnly: undefined, remoteCancelByRequest: undefined },
+          },
         })
         const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
-        request
-          .mockReturnValueOnce(pending.promise)
-          .mockRejectedValueOnce(new Error('Unknown method'))
+        request.mockReturnValueOnce(pending.promise)
         const start = fleet.startFleetUpdateAll()
         changed(transfer('B', 'own'))
+        toastMock.mockClear()
         await fleet.cancelFleetBatch()
         pending.resolve(transfer('B', 'own'))
         await start
-        expect(request.mock.calls).toEqual([
-          ['pc', 'updates.download', undefined],
-          ['pc', 'updates.cancelRequest', { requestId: 'own' }],
-        ])
-        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('Unknown method')
+        expect(request.mock.calls).toEqual([['pc', 'updates.download', undefined]])
+        expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+          tone: 'warning',
+        })
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
       })
 
       it('waits for the matching download reply before acting on an early ready event', async () => {
@@ -38330,6 +38522,86 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(counts.waitingHostCount).toBe(1)
       expect(counts.failedCount).toBe(1)
       expect(counts.doneToday).toBe(1) // Only today's result; 3-day-old result excluded!
+    })
+
+    it('excludes dismissed failed and expired handoffs from personal sidebar counts and only-job preview', async () => {
+      const personalMod = await import('@renderer/features/bots/personal-agent')
+      const todayNoon = new Date(2026, 11, 22, 12, 0, 0).getTime()
+      const dismissedFailed = {
+        id: 'ho-dismissed-fail',
+        fromBotId: 'bot-me',
+        toBotId: 'bot-ops',
+        fromSessionId: 'main-me',
+        title: 'Deploy hotfix',
+        chain: ['bot-me', 'bot-ops'],
+        status: 'failed' as const,
+        createdAt: todayNoon - 120_000,
+        endedAt: todayNoon - 60_000,
+        dismissedAt: todayNoon - 10_000,
+      }
+      const dismissedExpired = {
+        ...dismissedFailed,
+        id: 'ho-dismissed-expired',
+        title: 'Expired check',
+      }
+      const expiredReq: import('@shared/bots').BotRequest = {
+        id: 'req-expired-ho',
+        botId: 'bot-ops',
+        title: 'Expired check',
+        prompt: 'Check',
+        source: { kind: 'handoff', handoffId: 'ho-dismissed-expired' },
+        targetHostId: null,
+        targetHostName: 'This computer',
+        targetPlatform: 'darwin',
+        projectPath: '/work/app',
+        projectName: 'app',
+        agentId: 'claude-code',
+        model: null,
+        scope: { level: 'read', web: false },
+        worktree: false,
+        branch: null,
+        sessionId: null,
+        status: 'expired',
+        summary: null,
+        error: null,
+        dedupKey: null,
+        createdAt: todayNoon - 120_000,
+        updatedAt: todayNoon - 60_000,
+        startedAt: null,
+        endedAt: todayNoon - 60_000,
+        archivedAt: null,
+      }
+      const counts = personalMod.computePersonalSidebarCounts(
+        {
+          id: 'bot-me',
+          needsYouCount: 0,
+          handoffs: [dismissedFailed, dismissedExpired] as never,
+        },
+        [],
+        false,
+        { now: todayNoon, requestsById: { [expiredReq.id]: expiredReq } },
+      )
+      expect(counts.failedCount).toBe(0)
+      expect(counts.only).toBeNull()
+
+      // Undismissed failed handoff still counts; dismissing it drops failedCount to 0.
+      const stillFailed = {
+        ...dismissedFailed,
+        id: 'ho-active-fail',
+        dismissedAt: undefined,
+      }
+      const withOne = personalMod.computePersonalSidebarCounts(
+        {
+          id: 'bot-me',
+          needsYouCount: 0,
+          handoffs: [dismissedFailed, stillFailed] as never,
+        },
+        [],
+        false,
+        { now: todayNoon },
+      )
+      expect(withOne.failedCount).toBe(1)
+      expect(withOne.only?.title).toBe('Deploy hotfix')
     })
 
     it('evaluates formulas and formats currency/dates in proxied sheet previews without leaking raw formulas', async () => {

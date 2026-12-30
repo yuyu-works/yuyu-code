@@ -19,7 +19,7 @@ import type {
 } from './db'
 import type { StoredCost, UsageRow } from './model'
 import type { LogRemoval, OwnTurn, ScanRequest, UsageReply, UsageRequest } from './protocol'
-import type { ScanOutcome } from './service'
+import type { RemoveLogsOutcome, ScanOutcome } from './service'
 
 /** What the store needs of a worker, so tests can run the service in their own thread. */
 export interface UsageWorker {
@@ -422,7 +422,7 @@ export class UsageStore {
     })
   }
 
-  removeLogs(agentId: AgentId, removal: LogRemoval = {}): Promise<boolean> {
+  removeLogs(agentId: AgentId, removal: LogRemoval = {}): Promise<RemoveLogsOutcome> {
     return this.request({ op: 'removeLogs', agentId, removal })
   }
 

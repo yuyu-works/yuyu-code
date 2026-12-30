@@ -160,7 +160,11 @@ test('host attention parser reads session notices and gates old hosts cleanly', 
 
   assert.equal(mod.hostSupportsAttentionEvents('0.1.107', false), false);
   assert.equal(mod.hostSupportsAttentionEvents('v0.0.10', false), false);
-  assert.equal(mod.hostSupportsAttentionEvents('0.2.17', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.13', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.14', false), true);
+  assert.equal(mod.hostSupportsAttentionEvents('v0.2.14+build', false), true);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.14-beta.1', false), false);
+  assert.equal(mod.hostSupportsAttentionEvents('0.2.17', false), true);
   assert.equal(mod.hostSupportsAttentionEvents('0.2.18', false), true);
   assert.equal(mod.hostSupportsAttentionEvents('v0.2.18+build', false), true);
   assert.equal(mod.hostSupportsAttentionEvents('0.2.18-beta.1', false), false);

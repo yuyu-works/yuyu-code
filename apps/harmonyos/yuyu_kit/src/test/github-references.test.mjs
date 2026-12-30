@@ -695,6 +695,48 @@ test('Git watches keep an open card and leave the reference list alone on a host
   assert.deepEqual(lists, [[issue(2)]]);
 });
 
+test('a network probe followed by a host rename keeps GitHub status and watches intact until a real welcome', async t => {
+  const { store, host, directory, sync } = referenceApp();
+  t.after(() => directory.dispose());
+  const liveLink = store.connections.get(host.id);
+  liveLink.connectionGeneration = 1;
+  liveLink.welcomeGeneration = 1;
+  store.connected(host, false, 'phone');
+
+  const watchLists = [];
+  store.requestHost = async (_, method, params) => {
+    if (method === 'git.watchReferences') {
+      watchLists.push(params.urls);
+      return null;
+    }
+    return found(2);
+  };
+  await store.watchPanelGit('h1', '/work');
+  store.receiveUpdate('h1', { gitStatus: { projectPath: '/work', github: repo } });
+  sync('/work');
+  const render = visibleGitNumber(t, directory);
+  assert.match(await render(), /Keep <b>literal<\/b> open/);
+  directory.github.flush();
+  await drain();
+  assert.deepEqual(watchLists, [[issue(2)]]);
+
+  // Network switch path probe increments connectionGeneration without a new welcome.
+  liveLink.connectionGeneration = 2;
+  store.connected({ ...host, name: 'Renamed After Probe' }, true, 'phone');
+  sync('/work');
+  assert.deepEqual(store.gitStatusFor('h1', '/work')?.github, repo);
+  assert.match(await render(), /Keep <b>literal<\/b> open/);
+  directory.github.flush();
+  await drain();
+  assert.deepEqual(watchLists, [[issue(2)]]);
+
+  // A genuine new welcome handshake advances welcomeGeneration and resets Git watches for re-sync.
+  liveLink.connectionGeneration = 3;
+  liveLink.welcomeGeneration = 2;
+  store.connected({ ...host, name: 'Reconnected' }, true, 'phone');
+  assert.equal(store.gitStatusFor('h1', '/work')?.github, undefined);
+});
+
 test('a PR sheet can retry a failed read immediately after reopening', async () => {
   const external = [];
   const { GitHubReferenceSheet } = surfaces(external);

@@ -48,13 +48,14 @@ final class FleetUpdateModel {
           currentVersion: host.admin.details?.version ?? host.info.version ?? "—",
           isConnected: host.state.isConnected,
           supportsUpdates: host.admin.details?.updates,
+          supportsDownloadOnly: host.admin.supportsRemoteDownloadOnly,
           tracker: host.admin.updateTracker,
           runningSessions: running,
           localError: localErrors[host.id],
           inBatch: batch.contains(host.id),
           batchSkipped: batch.skippedHostIds.contains(host.id))
       }
-    return FleetUpdateCoordinator.summarize(inputs, checkingAll: checkingAll, now: now)
+    return FleetUpdateCoordinator.summarize(inputs, checkingAll: checkingAll, strategy: strategy, now: now)
   }
 
   /// Checks every online computer for updates in parallel.
@@ -108,14 +109,27 @@ final class FleetUpdateModel {
 
   private func runUpdateOne(host: HostModel, batchGeneration: UInt64?) async {
     if let batchGeneration, !batch.contains(host.id, generation: batchGeneration) { return }
+    let action = FleetUpdateCoordinator.triggerAction(
+      for: host.admin.updates,
+      supportsDownloadOnly: host.admin.supportsRemoteDownloadOnly,
+      strategy: strategy,
+      joinBatch: batchGeneration != nil)
+    if action == .skip {
+      if batchGeneration != nil { batch.remove(hostId: host.id) }
+      return
+    }
     localErrors[host.id] = nil
 
     do {
-      if case .ready = host.admin.updates?.state {
-        if strategy == .downloadOnly && batchGeneration != nil { return }
+      switch action {
+      case .restart:
         try await host.admin.restartToUpdate()
-      } else {
+      case .downloadOnly:
+        try await host.admin.downloadUpdateOnly()
+      case .download:
         try await host.admin.downloadUpdate()
+      case .skip:
+        return
       }
       if let batchGeneration, !batch.contains(host.id, generation: batchGeneration) { return }
       if let latest = host.admin.updates {
@@ -189,6 +203,11 @@ final class FleetUpdateModel {
         guard let self, self.batch.contains(host.id, generation: next.generation) else { return }
         await self.confirm(host: host, requestId: next.requestId, action: next.action)
       }
+      return
+    }
+
+    if strategy == .downloadOnly {
+      if case .ready = status.state { batch.remove(hostId: host.id) }
       return
     }
 

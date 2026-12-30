@@ -381,6 +381,9 @@ private struct FleetHostRow: View {
     case .manualDaemon: return Text("Run kettu update there")
     case nil: break
     }
+    if item.downloadOnlyUnsupported {
+      return Text("Doesn't support download only", tableName: "Yuyu")
+    }
     switch item.phase {
     case .updated: return Text("Now on \(item.currentVersion)")
     case .upToDate: return Text("Up to date · \(item.currentVersion)")
@@ -400,11 +403,15 @@ private struct FleetHostRow: View {
   @ViewBuilder private var end: some View {
     switch item.phase {
     case .available:
-      Button("Update") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      if !item.downloadOnlyUnsupported {
+        Button("Update") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      }
     case .ready:
       Button("Restart") { Task { await fleet.restartNow(host: host) } }.buttonStyle(.primary(.small))
     case .failed:
-      Button("Retry") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      if !item.downloadOnlyUnsupported {
+        Button("Retry") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      }
     case .downloading(let percent):
       HStack(spacing: 6) {
         DotMatrix(phase: .chase, size: 13, tint: Palette.ink3)

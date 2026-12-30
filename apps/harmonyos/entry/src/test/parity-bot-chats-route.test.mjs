@@ -40,7 +40,12 @@ test('project work uses the worker and the Bot owner independently, even for ide
   });
   page.workHostId = 'b';
   page.workPath = '/code';
-  store.archivedSessions = [summary('a', 'old'), summary('b', 'old', { projectPath: '/added' })];
+  store.archivedSessions = [
+    summary('a', 'old', { origin: 'bot_work', bot: { botId: 'bot', homeHostId: 'a' } }),
+    summary('b', 'user-old', { projectPath: '/added' }),
+    summary('b', 'other-host-bot-old', { projectPath: '/added', origin: 'bot_work', bot: { botId: 'bot', homeHostId: 'b' } }),
+    summary('b', 'bot-a-old', { projectPath: '/added', origin: 'bot_work', bot: { botId: 'bot', homeHostId: 'a' } }),
+  ];
   assert.equal(render().input.workArchivedCount, 1);
   assert.equal(render().input.hostName, 'Computer b');
   const view = () => botChatsView(render().input, 'chats', '', 100, 'en');
@@ -51,7 +56,11 @@ test('project work uses the worker and the Bot owner independently, even for ide
   render().onOpenWorkArchive('b', 'bot', '/code');
   render().onOpenChat('b', 'bot', 'second');
   render().onOpenChat('a', 'bot', 'second');
-  assert.deepEqual(calls, [['session', 'b', 'b/a'], ['archived', 'b', '/code'], ['chat', 'a', 'bot', 'second']]);
+  assert.deepEqual(calls, [
+    ['session', 'b', 'b/a'],
+    ['archived', 'b', '/code', { hostId: 'a', botId: 'bot' }],
+    ['chat', 'a', 'bot', 'second'],
+  ]);
   store.hosts = [host('a'), { ...host('b'), signal: 'offline' }];
   assert.equal(view().state, 'offline');
   scope.server = 'two';

@@ -16,12 +16,16 @@ import {
   archivedQueryWords,
   filterArchivedSessions,
   groupArchivedByDate,
+  matchesArchivedBot,
 } from '@yuyu/kit';
 import type {
   ArchivedAgentFacet,
+  ArchivedBotFilter,
   ArchivedDateGroup,
   ArchivedProjectFacet,
   ArchivedProjectFilter,
+  BotHomeHostSnapshot,
+  BotSessionRef,
   HighlightSpan,
   SessionSummary,
 } from '@yuyu/kit';
@@ -62,6 +66,7 @@ export struct ArchivedSessionsPage {
   @ObjectLink store: AppStore;
   @Prop initialHostId: string | null = null;
   @Prop initialProjectPath: string | null = null;
+  @Prop initialBot: ArchivedBotFilter | null = null;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -71,6 +76,7 @@ export struct ArchivedSessionsPage {
 
   @State query: string = '';
   @State projectFilter: ArchivedProjectFilter = archivedFilterAll();
+  @State botFilter: ArchivedBotFilter | null = null;
   @State agentFilter: string | undefined = undefined;
   @State selecting: boolean = false;
   @State selectedIds: string[] = [];
@@ -81,6 +87,9 @@ export struct ArchivedSessionsPage {
       this.projectFilter = this.initialProjectPath.length > 0
         ? archivedFilterProject(this.initialProjectPath)
         : archivedFilterNoProject();
+    }
+    if (this.initialBot !== null) {
+      this.botFilter = this.initialBot;
     }
   }
 
@@ -119,6 +128,15 @@ export struct ArchivedSessionsPage {
     return activeProjectOwnerByPath(this.store.projectsForHost(this.initialHostId));
   }
 
+  private resolveBotOwner(): ((sessionHostId: string, botRef: BotSessionRef | undefined) => string) | undefined {
+    if (this.botFilter === null) return undefined;
+    let snapshots: BotHomeHostSnapshot[] | undefined = undefined;
+    return (sessionHostId: string, botRef: BotSessionRef | undefined): string => {
+      if (botRef?.homeHostId && !snapshots) snapshots = this.store.botHomeHostSnapshots();
+      return this.store.resolveBotHomeHost(sessionHostId, botRef, snapshots);
+    };
+  }
+
   private filtered(projectOnly: boolean = false): SessionSummary[] {
     return filterArchivedSessions(
       this.scopedAll(),
@@ -128,6 +146,8 @@ export struct ArchivedSessionsPage {
       (p: string): string => this.resolveProjectName(p),
       (a: string): string => this.resolveAgentName(a),
       this.projectOwners(),
+      this.botFilter,
+      this.resolveBotOwner(),
     );
   }
 
@@ -135,9 +155,24 @@ export struct ArchivedSessionsPage {
     return groupArchivedByDate(this.filtered(), Date.now());
   }
 
+  private projectFacetSessions(): SessionSummary[] {
+    if (this.botFilter === null) return this.scopedAll();
+    return filterArchivedSessions(
+      this.scopedAll(),
+      archivedFilterAll(),
+      undefined,
+      '',
+      (p: string): string => this.resolveProjectName(p),
+      (a: string): string => this.resolveAgentName(a),
+      this.projectOwners(),
+      this.botFilter,
+      this.resolveBotOwner(),
+    );
+  }
+
   private projectFacets(): ArchivedProjectFacet[] {
     return archivedProjectFacets(
-      this.scopedAll(),
+      this.projectFacetSessions(),
       (p: string): string => this.resolveProjectName(p),
       projectStrings(this.lang()).noProject,
       this.projectOwners(),
@@ -160,12 +195,14 @@ export struct ArchivedSessionsPage {
   }
 
   private hasActiveFilters(): boolean {
-    return this.query.trim().length > 0 || this.projectFilter.kind !== 'all' || this.agentFilter !== undefined;
+    return this.query.trim().length > 0 || this.projectFilter.kind !== 'all' ||
+      this.botFilter !== null || this.agentFilter !== undefined;
   }
 
   private clearFilters(): void {
     this.query = '';
     this.projectFilter = archivedFilterAll();
+    this.botFilter = null;
     this.agentFilter = undefined;
   }
 
@@ -226,6 +263,16 @@ export struct ArchivedSessionsPage {
     if (this.projectFilter.kind === 'all') return ps.projectFilter;
     if (this.projectFilter.kind === 'no_project') return ps.noProject;
     return this.resolveProjectName(this.projectFilter.path ?? '');
+  }
+
+  private activeBotChipLabel(): string {
+    if (this.botFilter === null) return '';
+    const live = this.store.botById(this.botFilter.hostId, this.botFilter.botId);
+    if (live !== undefined && live.name.length > 0) return live.name;
+    const owner = this.resolveBotOwner();
+    const match = this.scopedAll().find((s: SessionSummary): boolean =>
+      matchesArchivedBot(s, this.botFilter!, owner) && (s.bot?.botName?.length ?? 0) > 0);
+    return match?.bot?.botName ?? this.botFilter.botId;
   }
 
   private activeAgentChipLabel(): string {
@@ -313,7 +360,7 @@ export struct ArchivedSessionsPage {
   private ProjectFilterMenu() {
     Menu() {
       MenuItem({
-        content: projectStrings(this.lang()).allProjectsCount.replace('{n}', String(this.scopedAll().length)),
+        content: projectStrings(this.lang()).allProjectsCount.replace('{n}', String(this.projectFacetSessions().length)),
         labelInfo: this.projectFilter.kind === 'all' ? '✓' : '',
       })
         .onClick((): void => { this.projectFilter = archivedFilterAll(); });
@@ -461,7 +508,10 @@ export struct ArchivedSessionsPage {
             palette: this.palette, strings: this.strings, topInset: this.topInset, isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex, selecting: this.selecting,
             visible: this.filtered().length, selected: this.selectedSessionObjects().length,
-            scope: this.projectFilter.kind === 'all' ? '' : this.activeProjectChipLabel(),
+            scope: [
+              this.projectFilter.kind === 'all' ? '' : this.activeProjectChipLabel(),
+              this.botFilter === null ? '' : this.activeBotChipLabel(),
+            ].filter((part: string): boolean => part.length > 0).join(' · '),
             filtered: this.hasActiveFilters(),
             hostName: this.initialHostId === null ? projectStrings(this.lang()).allComputers :
               this.store.hostById(this.initialHostId)?.name ?? this.initialHostId,
@@ -606,6 +656,22 @@ export struct ArchivedSessionsPage {
                   .borderRadius(999)
                   .backgroundColor(this.projectFilter.kind !== 'all' ? this.palette.controlTint : this.palette.subtle)
                   .bindMenu(this.ProjectFilterMenu);
+                }
+
+                if (this.botFilter !== null) {
+                  Row({ space: 6 }) {
+                    YuyuIcon({ icon: 'bot', iconSize: 13, tint: this.palette.control });
+                    Text(this.activeBotChipLabel())
+                      .fontSize(scaledFont(13, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette.control)
+                      .maxLines(1);
+                    YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+                  }
+                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9 })
+                  .borderRadius(999).backgroundColor(this.palette.controlTint)
+                  .accessibilityRole(AccessibilityRoleType.BUTTON)
+                  .onClick((): void => { this.botFilter = null; });
                 }
 
                 if (this.agentFacets().length > 1 || (IOS_PARITY_UI && this.agentFilter !== undefined)) {

@@ -230,6 +230,8 @@ export type LinkedWorktreeResolution =
 
 /** Optional project context for recreating a multi-repo task-folder worktree. */
 export interface RecreateWorktreeOptions {
+  /** Only after a new checkout, never for an existing or reattached directory. */
+  onCreated?: (path: string) => void
   /** Primary folder of the owning project when `projectPath` is a secondary folder or sub-repo. */
   projectRoot?: string
   /** All Git repository roots belonging to the project so non-repo entries exclude unselected repos. */
@@ -303,6 +305,13 @@ export interface WorktreeGit {
   isGone?(projectPath: string, record: WorktreeRecord): Promise<boolean>
   /** Drops the refs of removed commits whose time is over. */
   sweepSaved?(repoPath: string): Promise<void>
+  sweepLocalFiles?(): Promise<void>
+  restoreLocalFiles?(
+    project: string,
+    previous: WorktreeRecord,
+    next: WorktreeRecord,
+    created: ReadonlySet<string>,
+  ): Promise<void>
   /**
    * Verifies that the worktree folder(s) on disk retain valid linked `.git` metadata. Rejects when
    * nothing tells whether that is still theirs.

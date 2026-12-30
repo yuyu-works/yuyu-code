@@ -1,5 +1,5 @@
 import type {
-  ArtifactSummary, BotSettingsTab, MarketplaceInstalledItem, RecordedSpan, RoutineExample,
+  ArchivedBotFilter, ArtifactSummary, BotSettingsTab, MarketplaceInstalledItem, RecordedSpan, RoutineExample,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { SearchHit } from '../../state/LiveSessions';
 import type { UsageLimitsCard } from '../../state/UsageLimitsModel';
@@ -47,7 +47,7 @@ export class ShellNav {
   openSession: (hostId: string, fullId: string, entryId?: string) => void = () => {};
   openRoutineSession: (hostId: string, fullId: string) => void = () => {};
   openProject: (hostId: string, path: string) => void = () => {};
-  openArchived: (hostId: string, path: string) => void = () => {};
+  openArchived: (hostId: string, path: string, bot?: ArchivedBotFilter) => void = () => {};
   openArtifact: (artifact: ArtifactSummary, sheet?: string) => void = () => {};
   openTask: (hostId: string, taskId: string, actions?: boolean) => void = () => {};
   openMarket: (hostId: string, space: 'installed' | 'discover', item?: MarketplaceInstalledItem,

@@ -384,6 +384,13 @@ suspend fun HostClient.downloadUpdate(): HostUpdateStatus? {
     return runCatching { ModelJson.decodeFromJsonElement<HostUpdateStatus>(raw) }.getOrNull()
 }
 
+/** 仅预下载更新包、下载完成后不自动重启安装（需要主机 `host.info.remoteDownloadOnly == true`）。 */
+suspend fun HostClient.downloadUpdateOnly(): HostUpdateStatus? {
+    val raw = channel.request("updates.downloadOnly") ?: return null
+    if (raw is JsonNull) return null
+    return runCatching { ModelJson.decodeFromJsonElement<HostUpdateStatus>(raw) }.getOrNull()
+}
+
 /** 请求主机重启以安装已就绪的更新；新版主机同步返回最新更新状态，旧版主机返回 `null`。 */
 suspend fun HostClient.restartToUpdate(): HostUpdateStatus? {
     val raw = channel.request("updates.restart") ?: return null

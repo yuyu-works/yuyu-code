@@ -55,6 +55,25 @@ const AGY_EFFORT_OPTION: ConfigOption = {
   ],
 }
 
+it('forgets a cached synthetic mode duplicating the thought levels on load', async () => {
+  const root = await tempFolder('duplicate-mode-')
+  const file = agentOptionsFile(root, () => {})
+  const store = new AgentOptionsStore({ file, changed: () => {} })
+  const mode = { ...AGY_EFFORT_OPTION, id: '__mode', category: 'mode' as const }
+  const config = [mode, AGY_EFFORT_OPTION]
+  store.started('openclaw', config, '/repo')
+  store.chose('openclaw', mode, 'medium', config)
+  expect(store.rememberedForStart('openclaw')).toMatchObject({ __mode: 'medium' })
+  await file.flush()
+  const loaded = new AgentOptionsStore({
+    file: agentOptionsFile(root, () => {}),
+    changed: () => {},
+  })
+  await loaded.load()
+  expect(loaded.get('openclaw')?.config.map((o) => o.id)).toEqual(['thought_level'])
+  expect(loaded.rememberedForStart('openclaw')).not.toHaveProperty('__mode')
+})
+
 describe('AgentOptionsStore degraded Antigravity config guard (#6524)', () => {
   it('preserves cached Antigravity models, pins, recents, and remembered choices when started receives degraded configs', async () => {
     const root = await tempFolder('kettu-agent-options-guard-')

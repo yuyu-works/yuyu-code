@@ -36,7 +36,7 @@ import type {
   QuestionAnswer, QuestionChoice, QuestionPrompt, QuestionResult, QueuedMessage, RelayRegionSample, RelayRoutingMode, ReportContext,
   ReportExtra, ReportRange, RetrySwitchAgentParams, RetryTarget, RichAgentStatus, Routine,
   RoutineChangeDecision, RoutineDraft, RoutineRun, RoutineRunPage, RoutineUpdatePatch, RunningWork,
-  SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionCostAmount, SessionOrigin, SessionOutputs, SessionPromptCache,
+  SessionBrowserTab, SessionCommand, SessionConfig, SessionCost, SessionCostAmount, SessionError, SessionOrigin, SessionOutputs, SessionPromptCache,
   SessionProviderSwitchResult, SessionProviderView, SessionPullRequest,
   SessionRewound, SessionSort, SessionSortGroup, SessionStatus, SessionSummary, SessionTaskRef, SessionThread,
   SessionTokenTotals, SessionUsage, SessionViewer, SessionWorktree, SettingsChangeDecision, SharingStatus, SideChatAgent,
@@ -53,7 +53,7 @@ import {
   buildAgentInboxAnswerParams, buildAgentInboxArchiveReportsParams, buildAgentInboxIdParams,
   botRoutineTitle, buildAgentInboxLaterParams, buildAgentInboxListParams, buildAgentInboxMarkReadParams, buildMoveQueuedParams, commandOfInput,
   DEFAULT_WORKTREE_BRANCH_TEMPLATE, emptyReplies, encodeProjectIcon, MOVE_QUEUED_METHOD, normalizeBotProjectPath, normalizeFileDiffTooLargeReason, parseAgentInboxChangedEvent, parseAgentInboxCountResult,
-  parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMessages,
+  parseAgentInboxItemResult, parseAgentInboxListResponse, parseSessionAutoArchived, parseExtensionChangeEntry, parseHostMessage, parseMoveQueuedResult, parseNoticeMcpServer, parseNoticeMessages,
   parseDeviceJoin, parseMcpToolRef, parsePendingConfig, parsePermissionRisk, parsePermissionRuleMeta, parseProjectIcon, parseQuestionEnd, hasOtherRequestContent, parseRequestTexts,
   parseSessionBrowserTabs, parseSessionComputerUseState, parseSshBuiltInTool, parseSummarySavedCommits, parseWorktreeHolds,
   parseWorktreeInspection, parseWorktreeKept, parseWorktreeSaved, permissionCommandOf, questionFirstLine, registerDecisionEntry,
@@ -2278,6 +2278,8 @@ function mapEntry(raw: WireObject, sessionId: string, registerSideEffects: boole
       severity: raw.severity === 'warning' || raw.severity === 'error' ? raw.severity : 'info',
     };
     if (raw.dismissed === true) entry.dismissed = true;
+    const mcpServer = parseNoticeMcpServer(raw.mcpServer);
+    if (mcpServer !== undefined) entry.mcpServer = mcpServer;
     return entry;
   }
   if (raw.kind === 'compaction') {
@@ -2924,6 +2926,12 @@ export class LiveSessions {
   }
   approveWorkflow(workflowId: string, hash: string): LiveSessionRequest {
     return this.request('workflows.approve', { workflowId: identifier(workflowId), hash });
+  }
+  keepMyWorkflow(workflowId: string, hash: string): LiveSessionRequest {
+    return this.request('workflows.keepMine', { workflowId: identifier(workflowId), hash: identifier(hash) });
+  }
+  undoWorkflowApprove(workflowId: string, copyId: string): LiveSessionRequest {
+    return this.request('workflows.undoApprove', { workflowId: identifier(workflowId), copyId: identifier(copyId) });
   }
   removeWorkflow(workflowId: string): LiveSessionRequest {
     return this.request('workflows.remove', { workflowId: identifier(workflowId) });
@@ -4315,8 +4323,17 @@ export class LiveSessions {
    * Retries the latest failed turn, optionally switching to another agent atomically on the host.
    * Never resumes paused queued user messages; those remain paused until the user taps Resume.
    */
-  retrySession(sessionId: string, switchAgent?: RetrySwitchAgentParams, failure?: RetryTarget): LiveSessionRequest {
+  retrySession(
+    sessionId: string,
+    switchAgent?: RetrySwitchAgentParams,
+    failure?: RetryTarget,
+    startOver?: boolean,
+  ): LiveSessionRequest {
     const params: WireObject = { sessionId: identifier(sessionId) };
+    if (startOver === true) {
+      params.startOver = true;
+      return this.request('sessions.retry', params);
+    }
     if (failure !== undefined) {
       const clicked: RetryTarget = { noticeId: identifier(failure.noticeId), turnId: identifier(failure.turnId) };
       params.failure = clicked;
@@ -4554,6 +4571,7 @@ export class LiveSessions {
   hostRunningWork(): LiveSessionRequest { return this.request('updates.runningWork', null); }
   updatesCheck(): LiveSessionRequest { return this.request('updates.check', null); }
   updatesDownload(): LiveSessionRequest { return this.request('updates.download', null); }
+  updatesDownloadOnly(): LiveSessionRequest { return this.request('updates.downloadOnly', null); }
   updatesConfirm(requestId: string, action: UpdateConfirmationAction): LiveSessionRequest {
     return this.request('updates.confirm', { requestId: identifier(requestId), action });
   }
@@ -5677,7 +5695,8 @@ export class LiveSessions {
         : {};
     }
     if (request.method === 'updates.status' || request.method === 'updates.check' ||
-      request.method === 'updates.download' || request.method === 'updates.confirm' ||
+      request.method === 'updates.download' || request.method === 'updates.downloadOnly' ||
+      request.method === 'updates.confirm' ||
       request.method === 'updates.restart' || request.method === 'updates.cancel' ||
       request.method === 'updates.dismiss') {
       return result !== null && result !== undefined && typeof result === 'object'
@@ -5911,6 +5930,7 @@ export class LiveSessions {
       return workflowFile !== undefined ? { workflowFile } : {};
     }
     if (request.method === 'workflows.add' || request.method === 'workflows.approve' ||
+      request.method === 'workflows.keepMine' || request.method === 'workflows.undoApprove' ||
       request.method === 'workflows.pin') {
       const workflowEntry = parseWorkflowEntry(result, this.hostId);
       return workflowEntry !== undefined ? { workflowEntry } : {};
@@ -7316,6 +7336,19 @@ function workingSwarmSessions(raw: WireObject | undefined): string[] | undefined
   return sessions;
 }
 
+function parseSessionError(value: unknown): SessionError | undefined {
+  if (typeof value === 'string') {
+    return value.length > 0 ? { message: value } : undefined;
+  }
+  const err = optionalObject(value);
+  if (err === undefined) return undefined;
+  const message = text(err.message);
+  const detail = text(err.detail) || undefined;
+  const canStartOver = err.canStartOver === true ? true : undefined;
+  if (message.length === 0 && detail === undefined && canStartOver === undefined) return undefined;
+  return { message, detail, canStartOver };
+}
+
 function buildMappedThread(
   raw: WireThread,
   sessionId: string,
@@ -7369,6 +7402,7 @@ function buildMappedThread(
     const subagentEffort = text(rawSubagent?.effort).trim() || undefined;
     const rawSubagentSwarm = optionalObject(rawSubagent?.swarmMember);
     const subagentSwarmModel = text(rawSubagentSwarm?.model).trim() || undefined;
+    const sessionError = parseSessionError(raw.session.error);
     return { sessionId, entries, queuedMessages, plan, config, older: raw.older, queuePaused: raw.session.queuePaused === true,
       title: threadTitle, agentId: threadAgentId, projectPath: threadProjectPath,
       sideChat: mapSideChatView(raw.session.sideChat),
@@ -7398,7 +7432,8 @@ function buildMappedThread(
       provider: raw.session.provider === null ? null : parseSessionProviderView(raw.session.provider),
       pendingProvider: raw.session.pendingProvider === null ? null : parsePendingSessionProvider(raw.session.pendingProvider),
       computer: parseSessionComputerUseState(raw.session.computer),
-      error: text(optionalObject(raw.session.error)?.message) || undefined,
+      error: sessionError?.message || undefined,
+      sessionError,
       commands: array(raw.session.commands ?? []).map((value: unknown): SessionCommand => {
         const command = object(value);
         return { name: text(command.name), description: text(command.description),

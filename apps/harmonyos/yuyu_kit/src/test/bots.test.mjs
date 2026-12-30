@@ -25,8 +25,10 @@ import {
   LEGACY_COMPATIBLE_BOT_AVATAR_PRESETS,
   normalizeBotProjectPath,
   resolveBotAvatarPreset,
+  isValidBotHandle,
   sanitizeBotHandleInput,
   slugifyBotHandle,
+  uniqueBotHandle,
   sortBotsHomeOrder,
   standardBotLimits,
   standardPermissionScope,
@@ -257,7 +259,17 @@ test('derivedBotTaskTitle, permission cap info, detach eligibility, handle slugg
   assert.equal(isBotSessionDetachEligible('s1', 'h1', 'h1', undefined, undefined), true);
 
   assert.equal(slugifyBotHandle('Release Bot #1!'), 'release-bot-1');
+  assert.equal(slugifyBotHandle('小助手'), 'bot');
   assert.equal(sanitizeBotHandleInput('@My_Bot!! 2'), 'my_bot2');
+  assert.equal(isValidBotHandle('bot'), true);
+  assert.equal(isValidBotHandle('bot-2'), true);
+  assert.equal(isValidBotHandle(''), false);
+  assert.equal(isValidBotHandle('-bot'), false);
+  assert.equal(isValidBotHandle('_bot'), false);
+  assert.equal(uniqueBotHandle(slugifyBotHandle('小助手'), []), 'bot');
+  assert.equal(uniqueBotHandle(slugifyBotHandle('小助手'), ['bot']), 'bot-2');
+  assert.equal(uniqueBotHandle(slugifyBotHandle('小助手'), ['BOT', 'bot-2']), 'bot-3');
+  assert.equal(uniqueBotHandle('a'.repeat(32), ['a'.repeat(32)]).length, 32);
 
   assert.equal(botManagedProjectsSummary(makeBot(), 'Desk', 'All projects').projectsText, 'All projects');
   assert.equal(

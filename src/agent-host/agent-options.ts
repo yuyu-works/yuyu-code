@@ -60,7 +60,7 @@ import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './cla
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
-import { SYNTHETIC_MODE_ID } from './session-updates'
+import { SYNTHETIC_MODE_ID, withoutDuplicateMode } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
 export {
@@ -427,6 +427,14 @@ function isSyntheticModelInConfig(model: ConfigOption | undefined, modelValue: s
   return matches.length > 0 && matches.every(isKettuManagedModelChoice)
 }
 
+// A missing Gateway catalog says nothing about which models other sessions can start.
+function sharedOptions(agentId: AgentId, config: readonly ConfigOption[]): readonly ConfigOption[] {
+  if (harnessOf(agentId) !== 'openclaw') return config
+  return config.filter(
+    (o) => o.category !== 'model' || (!o.currentModelOnly && !!o.choices?.length),
+  )
+}
+
 /**
  * Strips Kettu-managed synthetic provider models (`kettu_*`, `custom:kettu:*`, `group: "kettu"`,
  * etc.) from incoming session config and per-model option maps before writing to native cache.
@@ -681,12 +689,18 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
     return true
   })
 
+  const config = withoutDuplicateMode(finalConfig)
+  if (config !== finalConfig) {
+    delete nextRemembered[SYNTHETIC_MODE_ID]
+    for (const values of Object.values(nextDefaults ?? {})) delete values[SYNTHETIC_MODE_ID]
+    changed = true
+  }
   if (!changed) return { entry, changed: false }
 
   const provisional = entry.provisional === true || (hadModelOption && droppedModelOption)
   const next: AgentOptions = {
     agentId: entry.agentId,
-    config: finalConfig,
+    config,
     levels: nextLevels,
     ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
     ...(nextSpeeds ? { speeds: nextSpeeds } : {}),
@@ -1106,8 +1120,9 @@ export class AgentOptionsStore {
       if (next) this.put(next)
       return []
     }
+    config = sharedOptions(agentId, config)
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
-    if (stripped.onlySyntheticModels) return []
+    if (stripped.onlySyntheticModels || !stripped.config.length) return []
     config = stripped.config
     modelLevels = stripped.modelLevels
     modelSpeeds = stripped.modelSpeeds
@@ -1204,7 +1219,11 @@ export class AgentOptionsStore {
         withModelLevels(
           {
             agentId,
-            config: [...config],
+            // Retain the catalog without tying new levels to the previous default model.
+            config:
+              harnessOf(agentId) === 'openclaw' && current && !hasModelOption(config)
+                ? [...config, ...current.config.filter((o) => o.category === 'model')]
+                : [...config],
             levels: current?.levels ?? {},
             ...(current?.noLevels ? { noLevels: current.noLevels } : {}),
             ...(current?.speeds ? { speeds: current.speeds } : {}),
@@ -1265,8 +1284,9 @@ export class AgentOptionsStore {
     modelLevels?: Readonly<Record<string, ConfigOption | null>>,
     modelSpeeds?: Readonly<Record<string, ConfigOption | null>>,
   ): void {
+    config = sharedOptions(agentId, config)
     const stripped = stripSyntheticModelsFromConfig(config, modelLevels, modelSpeeds)
-    if (stripped.onlySyntheticModels) return
+    if (stripped.onlySyntheticModels || !stripped.config.length) return
     config = stripped.config
     modelLevels = stripped.modelLevels
     modelSpeeds = stripped.modelSpeeds
@@ -1785,7 +1805,7 @@ export function withFreshModels(
   const config = own.map((option) => {
     if (option.category !== 'model' || option.type !== 'select' || !option.choices) return option
     const seen = fresh.find((o) => o.id === option.id && o.type === 'select')
-    if (!seen?.choices || seen.choices.length === 0) return option
+    if (!seen?.choices || seen.currentModelOnly || seen.choices.length === 0) return option
     let value = option.value
     let kept: NonNullable<ConfigOption['choices']> = []
     if (!seen.choices.some((c) => c.value === option.value)) {

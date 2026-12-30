@@ -1,10 +1,14 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { GitStatus, MergeBlocker, MergeOptions, PullRequest } from '@shared/git'
+import { PortRequestError } from '@shared/port-rpc'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import GitPane from '@renderer/features/git/pane/git-pane'
+import { DEFAULT_MAXIMIZED_PREFS } from '@renderer/features/git/pane/maximized-prefs'
+import { MaximizedPullRequest } from '@renderer/features/git/pane/maximized-pr'
+import { PrFilesView } from '@renderer/features/git/pane/pr-files-view'
 import { onHost } from '@renderer/lib/host-paths'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
@@ -418,6 +422,189 @@ describe('PR merge deleteBranch gating on older computers', () => {
       expect(mergeRequests[4]!.params.deleteBranch).toBe(true)
     } finally {
       Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+    }
+  })
+})
+
+describe('PR changed files older-host hint', () => {
+  const REMOTE_HOST_ID = 'c'.repeat(32)
+  const REMOTE_APP = onHost(REMOTE_HOST_ID, '/work/pr-files')
+
+  it('shows the older-host hint in all three changed-files views on unknown_method and keeps ordinary errors', async () => {
+    await applyLanguage('en')
+    const originalHosts = window.kettu.hosts
+    let mode: 'unknown_method' | 'internal' = 'unknown_method'
+
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: new Proxy(originalHosts, {
+        get(target, key) {
+          if (key === 'request') {
+            return (_hostId: string, method: string, params?: Record<string, unknown>) => {
+              if (method === 'git.pullRequestFiles') {
+                return Promise.reject(
+                  mode === 'unknown_method'
+                    ? new PortRequestError({
+                        code: 'unknown_method',
+                        message: 'Unknown method: git.pullRequestFiles',
+                      })
+                    : new PortRequestError({
+                        code: 'internal',
+                        message: 'gh api failed',
+                      }),
+                )
+              }
+              if (method === 'git.mergeOptions') {
+                return Promise.resolve<MergeOptions>({
+                  url: String(params?.url ?? ''),
+                  headOid: HEAD,
+                  base: 'main',
+                  methods: ['squash'],
+                  defaultMethod: 'squash',
+                  blocker: null,
+                })
+              }
+              return new Promise(() => {})
+            }
+          }
+          return Reflect.get(target, key)
+        },
+      }),
+      configurable: true,
+    })
+
+    const seedRemote = () => {
+      seedStores()
+      const hostStatus = useHostsStore.getState().status!
+      useHostsStore.setState({
+        status: {
+          ...hostStatus,
+          hosts: [
+            ...(hostStatus.hosts ?? []),
+            {
+              id: REMOTE_HOST_ID,
+              publicKey: 'key-remote',
+              name: 'Studio',
+              platform: 'linux',
+              version: '0.2.17',
+              addresses: [],
+              deviceName: 'Studio',
+              addedAt: 1,
+              lastOnlineAt: 1,
+              removed: false,
+              connection: { state: 'online', peer: true },
+            },
+          ],
+        },
+      })
+    }
+
+    const remoteStatus: GitStatus = {
+      ...status('github'),
+      projectPath: REMOTE_APP,
+      repo: { root: REMOTE_APP, gitDir: `${REMOTE_APP}/.git` },
+    }
+    const olderMsg = i18n.t('common:errors.hostTooOld', { host: 'Studio' })
+    const failedMsg = i18n.t('git:pane.pr.filesLoadFailed')
+    const openOnGitHub = i18n.t('git:pr.openOnGitHub')
+
+    try {
+      // 1. unknown_method -> older-host message in PrFilesView + MaximizedPullRequest left & right
+      mode = 'unknown_method'
+      seedRemote()
+      const prOld = pullRequest('github', {
+        number: 101,
+        url: 'https://github.com/me/app/pull/101',
+      })
+      const filesViewOld = render(
+        <TooltipProvider delay={0}>
+          <PrFilesView
+            status={remoteStatus}
+            panelProjectPath={REMOTE_APP}
+            pr={prOld}
+            onBack={() => {}}
+          />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(filesViewOld.container.textContent).toContain(olderMsg)
+      expect(filesViewOld.container.textContent).not.toContain(failedMsg)
+      expect(filesViewOld.container.textContent).toContain(openOnGitHub)
+      filesViewOld.unmount()
+
+      const maxViewOld = render(
+        <TooltipProvider delay={0}>
+          <MaximizedPullRequest
+            status={remoteStatus}
+            pr={prOld}
+            gh="ready"
+            files={[]}
+            changesError={null}
+            panel="panel-pr-max"
+            panelProjectPath={REMOTE_APP}
+            maximizedPrefs={DEFAULT_MAXIMIZED_PREFS}
+            onHandOff={() => {}}
+          />
+        </TooltipProvider>,
+      )
+      await settle()
+      const oldListCol = maxViewOld.container.querySelector('[data-git-col="pr-list"]')!
+      const oldDetailCol = maxViewOld.container.querySelector('[data-git-col="pr-detail"]')!
+      expect(oldListCol.textContent).toContain(olderMsg)
+      expect(oldListCol.textContent).not.toContain(failedMsg)
+      expect(oldDetailCol.textContent).toContain(olderMsg)
+      expect(oldDetailCol.textContent).not.toContain(failedMsg)
+      expect(oldDetailCol.textContent).toContain(openOnGitHub)
+      maxViewOld.unmount()
+
+      // 2. Ordinary error -> keeps filesLoadFailed in all three places
+      mode = 'internal'
+      seedRemote()
+      const prErr = pullRequest('github', {
+        number: 102,
+        url: 'https://github.com/me/app/pull/102',
+      })
+      const filesViewErr = render(
+        <TooltipProvider delay={0}>
+          <PrFilesView
+            status={remoteStatus}
+            panelProjectPath={REMOTE_APP}
+            pr={prErr}
+            onBack={() => {}}
+          />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(filesViewErr.container.textContent).toContain(failedMsg)
+      expect(filesViewErr.container.textContent).not.toContain(olderMsg)
+      expect(filesViewErr.container.textContent).toContain(openOnGitHub)
+      filesViewErr.unmount()
+
+      const maxViewErr = render(
+        <TooltipProvider delay={0}>
+          <MaximizedPullRequest
+            status={remoteStatus}
+            pr={prErr}
+            gh="ready"
+            files={[]}
+            changesError={null}
+            panel="panel-pr-max"
+            panelProjectPath={REMOTE_APP}
+            maximizedPrefs={DEFAULT_MAXIMIZED_PREFS}
+            onHandOff={() => {}}
+          />
+        </TooltipProvider>,
+      )
+      await settle()
+      const errListCol = maxViewErr.container.querySelector('[data-git-col="pr-list"]')!
+      const errDetailCol = maxViewErr.container.querySelector('[data-git-col="pr-detail"]')!
+      expect(errListCol.textContent).toContain(failedMsg)
+      expect(errListCol.textContent).not.toContain(olderMsg)
+      expect(errDetailCol.textContent).toContain(failedMsg)
+      expect(errDetailCol.textContent).not.toContain(olderMsg)
+      expect(errDetailCol.textContent).toContain(openOnGitHub)
+      maxViewErr.unmount()
+    } finally {
       Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
     }
   })

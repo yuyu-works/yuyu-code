@@ -46,6 +46,7 @@ import {
 import type {
   AdaptiveLayoutMetrics,
   AdaptiveWidthTier,
+  ArchivedBotFilter,
   ArtifactSummary,
   ExternalDeepLink,
   ExternalNavRoute,
@@ -412,6 +413,7 @@ interface NavRoute extends ReportRoute {
   kind: NavRouteKind;
   hostId?: string;
   projectPath?: string | null;
+  archivedBot?: ArchivedBotFilter;
   projectName?: string;
   projectPanelKind?: 'files' | 'changes' | 'artifacts';
   artifact?: ArtifactSummary;
@@ -963,8 +965,10 @@ struct Index {
       case 'overview': return true;
       case 'project':
       case 'noProject':
-      case 'worktreeSettings':
-      case 'archived': return a.projectPath === b.projectPath;
+      case 'worktreeSettings': return a.projectPath === b.projectPath;
+      case 'archived':
+        return a.projectPath === b.projectPath && a.archivedBot?.hostId === b.archivedBot?.hostId &&
+          a.archivedBot?.botId === b.archivedBot?.botId;
       case 'project_panel':
         return a.projectPath === b.projectPath && a.projectPanelKind === b.projectPanelKind && a.sessionId === b.sessionId;
       case 'subSessions': return a.sessionId === b.sessionId;
@@ -1141,7 +1145,7 @@ struct Index {
       nav.openSession(host, fullId);
     };
     nav.openProject = (host, path) => run(() => this.openProject(host, path));
-    nav.openArchived = (host, path) => run(() => this.openArchived(host, path));
+    nav.openArchived = (host, path, bot) => run(() => this.openArchived(host, path, bot));
     nav.openArtifact = (art, sheet) => run(() => this.openArtifactViewer(art, sheet));
     nav.openTask = (host, id, actions) => run(() => this.openTask(host, id, undefined, actions));
     nav.openMarket = (host, space, item, answer) => run(() => {
@@ -1633,12 +1637,13 @@ struct Index {
     });
   }
 
-  private openArchived(hostId: string | null, projectPath: string | null = null): void {
+  private openArchived(hostId: string | null, projectPath: string | null = null, bot?: ArchivedBotFilter): void {
     this.pushRoute({
       id: this.nextRouteId(),
       kind: 'archived',
       hostId: hostId ?? undefined,
       projectPath,
+      archivedBot: bot,
     });
   }
 
@@ -4181,6 +4186,7 @@ struct Index {
         store: this.store,
         initialHostId: route.hostId ?? null,
         initialProjectPath: route.projectPath ?? null,
+        initialBot: route.archivedBot ?? null,
         palette: this.palette(),
         strings: this.strings(),
         isDark: this.isDark(),

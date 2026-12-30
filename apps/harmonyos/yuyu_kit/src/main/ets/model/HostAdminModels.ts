@@ -42,6 +42,7 @@ export interface HostDetails {
   dualRelay?: boolean;
   multiRelay?: boolean;
   relayMeasure?: boolean;
+  remoteDownloadOnly?: boolean;
 }
 
 // ---------------------------------------------------------------------------

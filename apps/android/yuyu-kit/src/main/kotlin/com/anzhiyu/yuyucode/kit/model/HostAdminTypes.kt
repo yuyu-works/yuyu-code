@@ -1494,6 +1494,8 @@ data class HostDetails(
     val updates: Boolean = false,
     /** Whether the host supports the full remote update lifecycle and `updates.confirm` flow. */
     val remoteUpdateFlow: Boolean? = null,
+    /** Only an explicit true permits `updates.downloadOnly`; older hosts omit it and `updates.download` may install. */
+    val remoteDownloadOnly: Boolean? = null,
     val remoteSwitch: Boolean = false,
     val remoteReset: Boolean = false,
     val ownRelay: Boolean? = null,
