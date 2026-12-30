@@ -1135,6 +1135,11 @@ export interface BotHandoffDispatchRef {
 
 export type BotTargetAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';
 
+export interface BotRegistrationStatus {
+  availableLevel: BotGrantLevel | null;
+  archived?: true;
+}
+
 export interface BotTargetAccessOutcome {
   kind: 'allowed' | 'declined' | 'expired' | 'ended';
   permanent?: boolean;
@@ -1142,6 +1147,8 @@ export interface BotTargetAccessOutcome {
   projectPaths?: string[];
   level?: BotGrantLevel;
   promotedProject?: boolean;
+  registrationIncomplete?: boolean;
+  registrationStatus?: BotRegistrationStatus;
 }
 
 export interface BotTargetAccessProjectItem {
@@ -1202,6 +1209,9 @@ export function botTargetAccessReceipt(
   outcome: BotTargetAccessOutcome,
 ): BotTargetAccessReceipt {
   const selected = outcome.level ?? entry.level;
+  if (outcome.kind === 'allowed' && outcome.registrationIncomplete === true) {
+    return { registered: false, migrated: false, level: selected };
+  }
   const permanent = outcome.kind === 'allowed' && outcome.permanent === true;
   const registered = permanent && (outcome.promotedProject === true || entry.registerProjectOnly === true);
   const folder = entry.existingFolderGrantLevel;

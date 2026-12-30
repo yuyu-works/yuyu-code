@@ -118,6 +118,7 @@ import type {
   BotSshAccessOutcome,
   BotSshGrantLevel,
   BotStatus,
+  BotRegistrationStatus,
   BotTargetAccessEntry,
   BotTargetAccessOutcome,
   BotTargetAccessProjectItem,
@@ -2363,6 +2364,24 @@ export function parseBotEventEntry(raw: WireObj): BotEventEntry | undefined {
   };
 }
 
+function parseBotRegistrationStatus(raw: unknown): BotRegistrationStatus | undefined {
+  const obj = asObj(raw);
+  if (obj === undefined) return undefined;
+  const levelRaw = obj.availableLevel;
+  let availableLevel: BotGrantLevel | null;
+  if (levelRaw === null) {
+    availableLevel = null;
+  } else {
+    const parsed = strictOptGrantLevel(levelRaw);
+    if (parsed === undefined) return undefined;
+    availableLevel = parsed;
+  }
+  if (obj.archived !== undefined && typeof obj.archived !== 'boolean') {
+    return undefined;
+  }
+  return obj.archived === true ? { availableLevel, archived: true } : { availableLevel };
+}
+
 export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | undefined {
   const id = str(raw.id);
   if (id.length === 0) return undefined;
@@ -2381,6 +2400,10 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
     if (decision === 'allow_once' || decision === 'allow_permanent') {
       const rawMode = str(rawOutcome.projectMode, 'selected_projects');
       const projectMode: BotHostProjectMode = rawMode === 'all_projects' ? 'all_projects' : 'selected_projects';
+      const registrationIncomplete = rawOutcome.registrationIncomplete === true ? true : undefined;
+      const registrationStatus = registrationIncomplete === true
+        ? parseBotRegistrationStatus(rawOutcome.registrationStatus)
+        : undefined;
       outcome = {
         kind: 'allowed',
         permanent: decision === 'allow_permanent',
@@ -2388,6 +2411,8 @@ export function parseBotTargetAccessEntry(raw: WireObj): BotTargetAccessEntry | 
         projectPaths: strArray(rawOutcome.projectPaths),
         level: strictOptGrantLevel(rawOutcome.level),
         promotedProject: optBool(rawOutcome.promotedProject),
+        registrationIncomplete,
+        registrationStatus,
       };
     } else if (decision === 'decline') {
       outcome = { kind: 'declined' };
