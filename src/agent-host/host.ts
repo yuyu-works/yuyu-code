@@ -535,7 +535,7 @@ import {
   type FolderServer,
 } from './project-settings'
 import { ProjectMcpAnswers } from './project-mcp'
-import { shownOptions } from './host/shown-options'
+import { shownOptions, withStartMode } from './host/shown-options'
 import { HostFolderChange } from './host/folder-change'
 import { TerminalRuns } from './host/terminal-runs'
 import { stopForPairedHost } from './host/tool-stop'
@@ -9248,9 +9248,9 @@ export class AgentHost {
     const options = shownOptions(agentId, kept ?? this.agentOptions.get(agentId))
     if (!options) return null
     const harness = harnessOf(options.agentId)
-    const config = localizeModeChoices(harness, options.config)
     const raw = startModeIn(this.settings, agentId)
     const startMode = raw && isRanked(harness) ? normalizeModeAlias(harness, raw) : raw
+    const config = localizeModeChoices(harness, withStartMode(harness, options.config, startMode))
     return { ...options, config, ...(startMode === undefined ? {} : { startMode }) }
   }
 
