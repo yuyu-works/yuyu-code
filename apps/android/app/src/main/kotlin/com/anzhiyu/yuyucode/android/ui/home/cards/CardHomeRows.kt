@@ -34,6 +34,7 @@ import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.homeProjectFoldKey
+import com.anzhiyu.yuyucode.kit.model.openChatCount
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import java.time.Instant

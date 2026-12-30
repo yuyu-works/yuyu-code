@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.kit.client.BotScreens
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.bool
@@ -12,6 +13,9 @@ import com.anzhiyu.yuyucode.kit.model.BotChatPage
 import com.anzhiyu.yuyucode.kit.model.BotChatsResult
 import com.anzhiyu.yuyucode.kit.model.BotList
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.Project
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.archivedChatCount
 import com.anzhiyu.yuyucode.kit.model.chatCursor
 import com.anzhiyu.yuyucode.kit.model.openChatCount
@@ -23,6 +27,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
@@ -326,6 +331,66 @@ class BotChatPagesLoadTest {
             assertEquals(60, reconnectedBot.openChatCount)
             // Previously loaded non-shown older chats were cleared on reconnect.
             assertNull(reconnectedBot.chat("o2"))
+        } finally {
+            host.botDisappear(screenId)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun `reconnect still writes bots, sessions, and projects when bots show never replies`() = runTest {
+        val bot = paginatedBot(
+            openIds = (1..3).toList(),
+            openTotal = 3,
+            openBefore = null,
+        )
+        val project = Project(path = "/work/app", name = "App")
+        val session = SessionSummary(
+            id = "sess-1",
+            agentId = "claude-code",
+            projectPath = project.path,
+            status = SessionStatus.READY,
+            title = "Work",
+        )
+        var hangShow = false
+        val channel = FixtureChannel()
+            .handle("bots.show") {
+                if (hangShow) CompletableDeferred<Unit>().await()
+                JsonNull
+            }
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(bot))) }
+            .handle("sessions.list") { YuyuJson.encodeToJsonElement(listOf(session)) }
+            .handle("projects.list") { YuyuJson.encodeToJsonElement(listOf(project)) }
+
+        val host = HostModel(
+            knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 7 }),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val screenId = UUID.randomUUID()
+        try {
+            runCurrent()
+            host.botAppear(screenId, BOT_ID, "s-o3")
+            runCurrent()
+
+            val botsListsBefore = channel.recorded.count { it.method == "bots.list" }
+            hangShow = true
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Offline()))
+            host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+
+            // Before the settle limit expires, bots.list is still waiting for bots.show.
+            assertEquals(botsListsBefore, channel.recorded.count { it.method == "bots.list" })
+
+            // Once the settle limit elapses, bots.list proceeds and sessions/projects/bots all land in state.
+            advanceTimeBy(BotScreens.DEFAULT_SETTLE_LIMIT_MS)
+            runCurrent()
+
+            assertEquals(botsListsBefore + 1, channel.recorded.count { it.method == "bots.list" })
+            assertEquals(BOT_ID, host.state.value.bot(BOT_ID)?.id)
+            assertEquals(listOf("sess-1"), host.state.value.sessions.map { it.id })
+            assertEquals(listOf("/work/app"), host.state.value.projects.map { it.path })
         } finally {
             host.botDisappear(screenId)
             host.stop()

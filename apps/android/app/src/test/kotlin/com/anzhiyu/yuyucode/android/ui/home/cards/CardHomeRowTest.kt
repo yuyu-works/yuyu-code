@@ -5,8 +5,8 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.home.HomeBotItem
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
-import com.anzhiyu.yuyucode.android.ui.home.HomeProjectLayout
-import com.anzhiyu.yuyucode.android.ui.home.HomeProjectSort
+import com.anzhiyu.yuyucode.kit.model.HomeProjectLayout
+import com.anzhiyu.yuyucode.kit.model.HomeProjectSort
 import com.anzhiyu.yuyucode.android.ui.home.HomeProjectsSnapshot
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatPage

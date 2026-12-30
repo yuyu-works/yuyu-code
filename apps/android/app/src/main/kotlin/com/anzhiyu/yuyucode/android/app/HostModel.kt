@@ -3145,7 +3145,7 @@ class HostModel(
                 val botsDeferred = if (ListDomain.BOTS in domains) {
                     async {
                         runCatching {
-                            botScreens.flush()
+                            botScreens.settle()
                             botsAskedAt.set(hostCache.botChatsTaken)
                             client.bots()
                         }
@@ -6288,7 +6288,7 @@ class HostModel(
     suspend fun refreshBots(): Result<BotList> = runCatching {
         val resetGen = refreshResetGeneration.get()
         val previousBots = hostCache.bots.toMap()
-        botScreens.flush()
+        botScreens.settle()
         if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot list belongs to an earlier connection")
         val askedAt = hostCache.botChatsTaken
         val list = client.bots()
@@ -6321,7 +6321,7 @@ class HostModel(
     suspend fun refreshBot(botId: String): Result<BotView> = runCatching {
         val resetGen = refreshResetGeneration.get()
         val previousBot = hostCache.bots[botId]
-        botScreens.flush()
+        botScreens.settle()
         if (refreshResetGeneration.get() != resetGen) throw CancellationException("Bot snapshot belongs to an earlier connection")
         val askedAt = hostCache.botChatsTaken
         val fresh = client.bot(botId)

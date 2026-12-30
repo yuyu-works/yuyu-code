@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.client.BotScreens
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.botChats
@@ -9,6 +10,16 @@ import com.anzhiyu.yuyucode.kit.core.double
 import com.anzhiyu.yuyucode.kit.core.int
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -468,5 +479,74 @@ class BotChatPagesTest {
         assertNull(cache.bots["b"]?.chat("o0"))
         assertNotNull(cache.bots["b"]?.chat("o2"))
         assertNotNull(cache.bots["b"]?.chat("a0"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `botScreens settle bounds hung showBot, recovers after 60s timeout, and returns immediately on reply`() = runTest {
+        val sent = mutableListOf<Pair<String?, String?>>()
+        var hangOnCall: Int? = null
+        var hungCancelled = false
+        val channel = FixtureChannel().handle("bots.show") { params ->
+            val callIndex = sent.size + 1
+            sent += params.str("botId") to params.str("chatSessionId")
+            if (callIndex == hangOnCall) {
+                try {
+                    CompletableDeferred<Unit>().await()
+                } finally {
+                    hungCancelled = true
+                }
+            }
+            JsonNull
+        }
+        val botScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val screens = BotScreens(HostClient(channel), botScope)
+        val screenA = UUID.randomUUID()
+        val screenB = UUID.randomUUID()
+        try {
+            screens.reconnected()
+
+            // 1. Normal reply: settle() returns without waiting extra time.
+            val t0 = currentTime
+            screens.appear(screenA, "b1", "s1")
+            screens.settle()
+            assertEquals(t0, currentTime)
+            assertEquals(listOf("b1" to "s1"), sent)
+
+            // 2. Hung showBot: settle() returns at the 3s limit without cancelling the in-flight RPC.
+            hangOnCall = 2
+            val t1 = currentTime
+            screens.appear(screenA, "b2", "s2")
+            screens.settle()
+            assertEquals(t1 + BotScreens.DEFAULT_SETTLE_LIMIT_MS, currentTime)
+            assertFalse(hungCancelled)
+            assertEquals(listOf("b1" to "s1", "b2" to "s2"), sent)
+
+            // After 60s the hung showBot times out and resets synced to Unknown so resumed() retries it.
+            advanceTimeBy(BotScreens.SHOW_TIMEOUT_MS - BotScreens.DEFAULT_SETTLE_LIMIT_MS)
+            runCurrent()
+            assertTrue(hungCancelled)
+            val t2 = currentTime
+            screens.resumed()
+            screens.settle()
+            assertEquals(t2, currentTime)
+            assertEquals(listOf("b1" to "s1", "b2" to "s2", "b2" to "s2"), sent)
+
+            // 3. A queued page switch behind a hung showBot unblocks once the 60s timeout fires.
+            hungCancelled = false
+            hangOnCall = 4
+            val t3 = currentTime
+            screens.appear(screenB, "b3", "s3")
+            screens.appear(screenB, "b4", "s4")
+            screens.settle()
+            assertEquals(t3 + BotScreens.DEFAULT_SETTLE_LIMIT_MS, currentTime)
+            assertEquals(4, sent.size)
+            advanceTimeBy(BotScreens.SHOW_TIMEOUT_MS - BotScreens.DEFAULT_SETTLE_LIMIT_MS)
+            runCurrent()
+            assertTrue(hungCancelled)
+            assertEquals(listOf("b1" to "s1", "b2" to "s2", "b2" to "s2", "b3" to "s3", "b4" to "s4"), sent)
+        } finally {
+            botScope.cancel()
+        }
     }
 }
