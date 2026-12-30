@@ -11797,6 +11797,28 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (target === undefined) return false;
     try {
       await target.client.call(target.client.wire.genUiSaveState(target.id, entryId, state));
+      const pending = this.pendingAsksBySession[sessionId];
+      if (pending !== undefined) {
+        const savedJson = JSON.stringify(state);
+        let changed = false;
+        const nextReqs: OpenRequest[] = pending.requests.map((r: OpenRequest): OpenRequest => {
+          const genUi = r.kind === 'genui' ? r.entry?.genUi : undefined;
+          if (genUi === undefined || genUi.id !== entryId || r.entry === undefined || genUi.stateJson === savedJson) {
+            return r;
+          }
+          changed = true;
+          const nextGenUi = withSessionChanges(genUi, { stateJson: savedJson });
+          const nextEntry: ThreadEntry = withSessionChanges(r.entry, { genUi: nextGenUi });
+          return withSessionChanges(r, { entry: nextEntry });
+        });
+        if (changed) {
+          this.pendingAsksBySession = recordSet(
+            this.pendingAsksBySession,
+            sessionId,
+            withSessionChanges(pending, { requests: nextReqs }),
+          );
+        }
+      }
       return true;
     } catch {
       return false;

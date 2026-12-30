@@ -1602,3 +1602,303 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
   assert.equal(h.saves.length, 1);
   reopened.unmount();
 });
+
+
+test('#2387 round3: stale pendingAsksBySession does not clobber thread state when editing in RequestSheet', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['second-field', 'edit-first']) {
+    const h = terminalSubmitHarness(t);
+    const id = `r3-stale-${mode}`;
+    const threadView = h.mountThread(h.blockingForm(id, '{}'));
+    const sheetView = h.mountSheet(h.blockingForm(id, '{}'));
+
+    all(sheetView.page, 'TextInput')[0].onChange[0]('hello');
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'hello' }, true]], mode);
+
+    // Host entry.update updates store.threads (remounting thread card), while pendingAsksBySession stays '{}'.
+    const updated = h.blockingForm(id, JSON.stringify({ first: 'hello' }));
+    const nextRow = { id: `row-${id}`, revision: 1, entries: [{ id, kind: 'genui', genUi: updated }] };
+    h.store.threads['chat/bot'] = { entries: nextRow.entries };
+    const threadView2 = h.mountThread(updated);
+    threadView.unmount();
+
+    if (mode === 'second-field') {
+      all(sheetView.page, 'TextInput')[1].onChange[0]('world');
+      t.mock.timers.tick(350);
+      await Promise.resolve();
+      assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello', second: 'world' }, mode);
+      assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello', second: 'world' }, mode);
+      assert.deepEqual(h.saves, [
+        ['chat/bot', id, { first: 'hello' }, true],
+        ['chat/bot', id, { first: 'hello', second: 'world' }, true],
+      ], mode);
+    } else {
+      all(sheetView.page, 'TextInput')[0].onChange[0]('hello2');
+      t.mock.timers.tick(350);
+      await Promise.resolve();
+      assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello2' }, mode);
+      assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello2' }, mode);
+      assert.deepEqual(h.saves, [
+        ['chat/bot', id, { first: 'hello' }, true],
+        ['chat/bot', id, { first: 'hello2' }, true],
+      ], mode);
+    }
+
+    sheetView.unmount();
+    threadView2.unmount();
+  }
+});
+
+test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread save keeps saved draft in all views', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = terminalSubmitHarness(t);
+  const id = 'r3-thread-then-sheet-overview';
+
+  const threadView = h.mountThread(h.blockingForm(id, '{}'));
+  all(threadView.page, 'TextInput')[0].onChange[0]('hello');
+  t.mock.timers.tick(350);
+  await Promise.resolve();
+  assert.deepEqual(h.saves, [['chat/bot', id, { first: 'hello' }, true]]);
+
+  // Host echo advances store.threads to {"first":"hello"} while pendingAsksBySession still holds "{}".
+  const threadView2 = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'hello' })));
+  threadView.unmount();
+
+  const sheetView = h.mountSheet(h.blockingForm(id, '{}'));
+  assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello' });
+  assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello' });
+
+  const overviewView = h.mountOverview(h.blockingForm(id, '{}'));
+  assert.deepEqual(JSON.parse(overviewView.card().stateJson), { first: 'hello' });
+  assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello' });
+  assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello' });
+
+  overviewView.unmount();
+  sheetView.unmount();
+  threadView2.unmount();
+
+  // Even after all views unmount (clean record evicted), reopening RequestSheet/OverviewDetailPage reads thread state.
+  const reopenedSheet = h.mountSheet(h.blockingForm(id, '{}'));
+  assert.deepEqual(JSON.parse(reopenedSheet.card().stateJson), { first: 'hello' });
+  reopenedSheet.unmount();
+});
+
+test('#2387 round3: saving in RequestSheet without a loaded thread updates pendingAsksBySession immutably', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const GenUiCard = interactiveCard();
+  const scope = {
+    ...parts,
+    ...requests,
+    ...requestFeedback,
+    botAsksText,
+    pendingErrorMessage,
+    yuyuUiCopy,
+    GenUiCard,
+    ArtifactViewerPage: () => {},
+    showSwitchedTitle: () => {},
+    showAppToast() {},
+    HOST_FOREGROUND_KEY: 'hostForeground',
+  };
+  for (const file of [
+    'theme/OverviewStrings',
+    'theme/ProjectStrings',
+    'theme/BotStrings',
+    'theme/SessionStrings',
+    'components/RequestCopy',
+    'components/ArtifactLinkHosts',
+    'components/ReviewItemTitle',
+    'components/RequestDock',
+    'components/RequestSheet',
+  ]) {
+    Object.assign(scope, load(file + '.ets', scope));
+  }
+
+  const wireCalls = [];
+  const id = 'r3-sheet-only-real-save';
+  const genUi = {
+    id,
+    title: 'Choose',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson: '{}',
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }, { type: 'input', bind: 'second' }],
+  };
+  const item = {
+    id: 'need',
+    kind: 'session',
+    title: 'Design',
+    sessionId: 'chat/bot',
+    hostId: 'chat',
+    hostName: 'Chat',
+    hostOnline: true,
+    projectName: 'Design',
+    folder: '',
+    askedAt: 0,
+    agentIds: [],
+  };
+  const store = Object.assign(openApp(new Map(), requests).store, {
+    textSizeIndex: 2,
+    isHostConnected: () => true,
+    refreshPendingAsks() {},
+    swarmCoordinatorIdFor: () => null,
+    scheduleNotificationSync() {},
+    overviewResolutionScope: host => host,
+    globalNeedItems: () => [item],
+    workflowOwner: () => 'owner',
+    openArtifactLink() {},
+    dropArtifactLink() {},
+    target: sid => ({
+      id: sid.split('/')[1],
+      client: {
+        wire: {
+          genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }),
+        },
+        call: async req => {
+          wireCalls.push(req);
+          return {};
+        },
+      },
+    }),
+  });
+  // Intentionally do NOT populate store.threads['chat/bot'].
+  assert.equal(store.threads['chat/bot'], undefined);
+
+  [item.request] = kit.waitingOpenRequests([{ id, kind: 'genui', genUi }]);
+  store.setPendingAskState('chat/bot', {
+    resolutionScope: 'chat',
+    requests: [item.request],
+    readKey: 'current',
+    answeredHere: false,
+    loading: false,
+  });
+  const pendingStateBefore = store.pendingAsksBySession['chat/bot'];
+  const pendingReqBefore = pendingStateBefore.requests[0];
+  const pendingEntryBefore = pendingReqBefore.entry;
+  const pendingGenUiBefore = pendingEntryBefore.genUi;
+
+  const openSheet = () => {
+    let visible = true;
+    const page = open(scope.RequestSheet, {
+      ...ui,
+      store,
+      pagerCurrent: () => true,
+      getUIContext: () => ({}),
+      onDismiss: () => { visible = false; },
+      onOpenArtifactLink() {},
+      onOpenSession() {},
+      onRevise() {},
+      build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
+    });
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+    textOn(page);
+    return {
+      page,
+      card: () => mountedComponent(page, GenUiCard),
+      unmount: () => {
+        visible = false;
+        textOn(page);
+        page.aboutToDisappear();
+      },
+    };
+  };
+
+  const first = openSheet();
+  all(first.page, 'TextInput')[0].onChange[0]('hello');
+  t.mock.timers.tick(350);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(wireCalls.length, 1);
+  assert.deepEqual(wireCalls[0].state, { first: 'hello' });
+
+  // AppStore.genUiSaveState must replace pendingAsksBySession entry with new objects (no in-place mutation).
+  const pendingStateAfter = store.pendingAsksBySession['chat/bot'];
+  const pendingReqAfter = pendingStateAfter.requests[0];
+  const pendingEntryAfter = pendingReqAfter.entry;
+  const pendingGenUiAfter = pendingEntryAfter.genUi;
+  assert.notEqual(pendingStateAfter, pendingStateBefore);
+  assert.notEqual(pendingReqAfter, pendingReqBefore);
+  assert.notEqual(pendingEntryAfter, pendingEntryBefore);
+  assert.notEqual(pendingGenUiAfter, pendingGenUiBefore);
+  assert.equal(pendingGenUiBefore.stateJson, '{}');
+  assert.deepEqual(JSON.parse(pendingGenUiAfter.stateJson), { first: 'hello' });
+
+  first.unmount();
+
+  // Reopen RequestSheet directly from pendingAsksBySession (thread still absent): saved draft stays visible.
+  item.request = pendingReqAfter;
+  const reopened = openSheet();
+  assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'hello' });
+  reopened.unmount();
+});
+
+test('#2387 round3: terminal status in store.threads stops saves in RequestSheet and OverviewDetailPage', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const status of ['submitted', 'dismissed', 'expired']) {
+    for (const surface of ['sheet', 'overview']) {
+      const h = terminalSubmitHarness(t);
+      const id = `r3-term-${surface}-${status}`;
+      const view = surface === 'sheet'
+        ? h.mountSheet(h.blockingForm(id, '{}'))
+        : h.mountOverview(h.blockingForm(id, '{}'));
+
+      all(view.page, 'TextInput')[0].onChange[0]('alpha');
+
+      // Thread copy transitions to terminal while pendingAsksBySession still says waiting.
+      const settled = { ...h.blockingForm(id, '{}'), status };
+      h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: settled }] };
+
+      assert.equal(view.card().isSettled(), true, `${surface}/${status}`);
+      t.mock.timers.tick(350);
+      await Promise.resolve();
+      view.unmount();
+      assert.equal(h.saves.length, 0, `${surface}/${status}`);
+    }
+  }
+});
+
+test('#2387 round3: OverviewDetailPage locks form and clears owed draft when submit or dismiss returns gone', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const action of ['submit', 'dismiss']) {
+    const h = terminalSubmitHarness(t);
+    const id = `r3-overview-gone-${action}`;
+    h.setNextSaveOk(false);
+    if (action === 'submit') {
+      h.setSubmitImpl(async () => ({ gone: true }));
+    } else {
+      h.setDismissImpl(async () => ({ gone: true }));
+    }
+
+    const first = h.mountOverview(h.blockingForm(id, '{}'));
+    all(first.page, 'TextInput')[0].onChange[0]('alpha');
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha' }, false]], action);
+
+    if (action === 'submit') {
+      await first.card().triggerSubmit('submit');
+      assert.equal(h.submits.length, 1, action);
+    } else {
+      await first.card().triggerDismiss();
+      assert.equal(h.dismisses.length, 1, action);
+    }
+
+    // Form must be locked immediately after gone reply.
+    all(first.page, 'TextInput')[1].onChange[0]('beta');
+    assert.deepEqual(JSON.parse(first.card().stateJson), { first: 'alpha' }, action);
+
+    first.unmount();
+
+    // Reopening must not bring back old draft or retry saving it.
+    h.setNextSaveOk(true);
+    const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+    await Promise.resolve();
+    assert.equal(reopened.card().stateJson, '{}', action);
+    assert.equal(h.saves.length, 1, action);
+    reopened.unmount();
+  }
+});

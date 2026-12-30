@@ -1848,8 +1848,9 @@ export struct OverviewDetailPage {
           await this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
               this.store.genUiSubmit(need.sessionId!, entryId, action, state, label, summary));
-            sent = this.acceptCardAnswer(outcome);
-            return sent;
+            const leave = this.acceptCardAnswer(outcome);
+            sent = leave || outcome?.gone === true;
+            return leave;
           });
           return sent;
         },
@@ -1858,8 +1859,9 @@ export struct OverviewDetailPage {
           await this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const outcome = await sendAnswer(entryId, check, (): Promise<AnswerOutcome> =>
               this.store.genUiDismiss(need.sessionId!, entryId));
-            sent = this.acceptCardAnswer(outcome);
-            return sent;
+            const leave = this.acceptCardAnswer(outcome);
+            sent = leave || outcome?.gone === true;
+            return leave;
           });
           return sent;
         },

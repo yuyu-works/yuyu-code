@@ -23,6 +23,7 @@ import type {
   GenUiStateSession,
   GenUiTabItem,
   GenUiTableColumn,
+  ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { webview } from '@kit.ArkWeb';
@@ -269,21 +270,56 @@ export struct GenUiCard {
     return store.isHostConnected(hostId);
   }
 
+  private latestEntry(fallbackToProp: boolean): GenUiEntry | undefined {
+    const entryId = this.entry?.id ?? '';
+    if (this.sessionId.length > 0 && entryId.length > 0) {
+      const store = this.store;
+      if (store !== undefined) {
+        const thread = store.threads !== undefined ? store.threads[this.sessionId] : undefined;
+        const fromThread = thread?.entries.find((e: ThreadEntry): boolean =>
+          e.kind === 'genui' && e.genUi?.id === entryId)?.genUi;
+        if (fromThread !== undefined) {
+          return fromThread;
+        }
+      }
+      if (this.readLiveEntry !== undefined) {
+        const live = this.readLiveEntry(this.sessionId, entryId);
+        if (live !== undefined) return live;
+        if (!fallbackToProp) return undefined;
+      }
+    }
+    return fallbackToProp ? this.entry : undefined;
+  }
+
+  private settledEntry(): GenUiEntry {
+    return this.latestEntry(true) ?? this.entry;
+  }
+
   private canSaveState(): boolean {
-    return this.online && this.entry !== undefined &&
-      (this.entry.status === 'waiting' || this.entry.status === 'active');
+    const current = this.latestEntry(true);
+    return this.online && current !== undefined &&
+      (current.status === 'waiting' || current.status === 'active');
   }
 
   private syncLiveEntryForSave(): boolean {
     const store = this.store;
     const reader = this.readLiveEntry;
-    if (store === undefined || reader === undefined) return true;
+    if (store === undefined && reader === undefined) return true;
     const entryId = this.entry?.id ?? '';
     if (entryId.length === 0 || this.sessionId.length === 0) return false;
-    const live = reader(this.sessionId, entryId);
+    const live = this.latestEntry(reader === undefined);
     if (live === undefined) return false;
     this.draftSession?.syncRemote(parseGenUiStateJson(live.stateJson), live.status);
-    return live.status === 'waiting' || live.status === 'active';
+    if (live.status !== 'waiting' && live.status !== 'active') return false;
+    if (reader !== undefined) {
+      const bound = reader(this.sessionId, entryId);
+      if (bound === undefined) return false;
+      if (bound.status !== 'waiting' && bound.status !== 'active') {
+        this.draftSession?.syncRemote(parseGenUiStateJson(bound.stateJson), bound.status);
+        return false;
+      }
+    }
+    return true;
   }
 
   private openDraftSession(): void {
@@ -296,13 +332,14 @@ export struct GenUiCard {
       this.stateJson = this.entry?.stateJson ?? '{}';
       return;
     }
+    const current = this.latestEntry(true) ?? this.entry;
     const delayMs = this.entry.mode === 'html'
       ? GENUI_HTML_STATE_SAVE_DEBOUNCE_MS
       : GENUI_STATE_SAVE_DEBOUNCE_MS;
     const session = genUiDraftCoordinator.open({
       key: nextKey,
-      initialState: parseGenUiStateJson(this.entry.stateJson),
-      status: this.entry.status,
+      initialState: parseGenUiStateJson(current.stateJson),
+      status: current.status,
       delayMs,
       online: this.isHostOnlineNow(),
       save: (state: GenUiStateMap): Promise<boolean | void> => this.onSaveState(entryId, state),
@@ -385,7 +422,8 @@ export struct GenUiCard {
     }
     const session = this.draftSession;
     if (session !== undefined) {
-      session.syncRemote(parseGenUiStateJson(this.entry.stateJson), this.entry.status);
+      const current = this.latestEntry(true) ?? this.entry;
+      session.syncRemote(parseGenUiStateJson(current.stateJson), current.status);
       const nextJson = JSON.stringify(session.currentDraft());
       if (nextJson !== this.stateJson) {
         this.stateJson = nextJson;
@@ -603,8 +641,9 @@ export struct GenUiCard {
   }
 
   private isSettled(): boolean {
-    return this.entry.status === 'submitted' || this.entry.status === 'dismissed' ||
-      this.entry.status === 'expired' || this.entry.status === 'error';
+    const status = this.settledEntry().status;
+    return status === 'submitted' || status === 'dismissed' ||
+      status === 'expired' || status === 'error';
   }
 
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
@@ -704,15 +743,16 @@ export struct GenUiCard {
 
   private settledLineText(): string {
     const s = requestStrings(this.lang);
+    const current = this.settledEntry();
     const title = this.displayTitle();
-    if (this.entry.status === 'dismissed') return `${title} · ${s.genUiDismissed}`;
-    if (this.entry.status === 'expired') return `${title} · ${s.genUiExpired}`;
-    if (this.entry.status === 'error') {
-      return this.entry.error !== undefined && this.entry.error.length > 0
-        ? `${title} · ${this.entry.error}`
+    if (current.status === 'dismissed') return `${title} · ${s.genUiDismissed}`;
+    if (current.status === 'expired') return `${title} · ${s.genUiExpired}`;
+    if (current.status === 'error') {
+      return current.error !== undefined && current.error.length > 0
+        ? `${title} · ${current.error}`
         : `${title} · ${s.genUiError}`;
     }
-    const summary = this.entry.submission?.summary ?? this.entry.submission?.label ?? '';
+    const summary = current.submission?.summary ?? current.submission?.label ?? '';
     return summary.length > 0 ? `${title} · ${summary}` : `${title} · ${s.genUiSubmitted}`;
   }
 
@@ -1458,14 +1498,14 @@ export struct GenUiCard {
   build() {
     if (this.isSettled()) {
       RequestDoneLine({
-        icon: this.entry.status === 'submitted'
+        icon: this.settledEntry().status === 'submitted'
           ? 'check-circle'
-          : (this.entry.status === 'error' ? 'alert-circle' : 'x-circle'),
-        tone: this.entry.status === 'submitted'
+          : (this.settledEntry().status === 'error' ? 'alert-circle' : 'x-circle'),
+        tone: this.settledEntry().status === 'submitted'
           ? 'ok'
-          : (this.entry.status === 'error' ? 'danger' : 'muted'),
+          : (this.settledEntry().status === 'error' ? 'danger' : 'muted'),
         text: this.settledLineText(),
-        deviceName: this.entry.device?.name ?? '',
+        deviceName: this.settledEntry().device?.name ?? '',
         palette: this.palette,
         textSizeIndex: this.textSizeIndex,
       });
