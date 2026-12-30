@@ -95,6 +95,10 @@ class CredentialBackupTest {
         val intentKeyStore = "kettu_internal_intent_auth"
         assertTrue(settings.remove(intentKeyStore))
         assertTrue(sets.none { it.takes("sharedpref", "$intentKeyStore.xml") })
+        // Refusal fingerprints belong only to the device that holds the encrypted grants.
+        val relayInvalidations = "yuyu_relay_invalidations_v1"
+        assertTrue(settings.remove(relayInvalidations))
+        assertTrue(sets.none { it.takes("sharedpref", "$relayInvalidations.xml") })
 
         // Company names depend on the instance. Android accepts no wildcard, and including the
         // whole sharedpref directory would transfer private vaults too.

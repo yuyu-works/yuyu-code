@@ -1068,6 +1068,7 @@ class ClientDataLaneRelayTokenAndCleanupTest {
     @Test
     fun `a data lane advances past a waiting official tier without sending credentials to the own relay`() = runBlocking {
         val service = RelayRegionService(accessToken = { null }, exchangeRelayToken = { error("Unexpected exchange") })
+        service.setActive(true)
         val key = NoiseKeyPair.generate()
         val own = OwnRelayEndpoint(url = "https://own.example.com")
         val relay = HostRelay(
