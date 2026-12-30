@@ -52,6 +52,7 @@ import {
 import { markHidden } from '@shared/hidden-text'
 import { markHiddenLines } from '@renderer/features/session/entries/approval-text'
 import { sendStepInput } from '@shared/workflow-step-answer'
+import { SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
 import { toast } from '@renderer/components/ui/toast'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
@@ -73,6 +74,7 @@ import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostWords } from '@renderer/lib/host-words'
+import { hostSupportsSince } from '@renderer/lib/older-host-state'
 import { isOwnAnswer, noteOwnAnswer, pendingAnswer } from '@renderer/lib/own-answers'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -732,7 +734,11 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         stepId: step.id,
         roundId,
         ...(trimmed || hadPendingText ? { text: trimmed } : {}),
-        ...(activeChoice ? { choice: activeChoice } : hadPendingChoice ? { choice: '' } : {}),
+        ...(activeChoice
+          ? { choice: activeChoice }
+          : hadPendingChoice && hostSupportsSince(targetHostId, SINCE_KETTU_0_2_0)
+            ? { choice: '' }
+            : {}),
         ...(outcome ? { outcome } : {}),
         ...(readyAttachments.length > 0 || hadPendingAttachments
           ? { attachments: readyAttachments }
