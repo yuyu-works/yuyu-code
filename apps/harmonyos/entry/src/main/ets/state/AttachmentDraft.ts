@@ -1,3 +1,8 @@
+import {
+  addedAttachmentFingerprint,
+  computeAttachmentContentDigest,
+  rememberAttachmentFingerprint,
+} from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord } from './LiveSessions';
 
 export const ATTACHMENT_COUNT = 20;
@@ -98,9 +103,20 @@ export class AttachmentDraft {
       const data = await prepare();
       if (!this.items.some(item => item.key === tile.key)) return;
       if (data.thumb) this.update(tile.key, { thumb: data.thumb });
+      const digestTask = computeAttachmentContentDigest(data.bytes).catch((): undefined => undefined);
       const record = await this.host.add(tile.name, data);
+      const digest = await digestTask;
       if (!this.items.some(item => item.key === tile.key)) this.host.remove(record.id);
-      else this.update(tile.key, { record });
+      else {
+        if (digest !== undefined) {
+          const mediaType = (record.mimeType && record.mimeType.length > 0)
+            ? record.mimeType
+            : (data.mimeType && data.mimeType.length > 0 ? data.mimeType : record.type);
+          const fingerprint = addedAttachmentFingerprint(record.name, mediaType, digest);
+          if (fingerprint.length > 0) rememberAttachmentFingerprint(record, fingerprint);
+        }
+        this.update(tile.key, { record });
+      }
     }).catch((error: Error): void => {
       if (tile.localUri !== undefined) this.host.releaseLocalUri?.(tile.localUri);
       this.update(tile.key, { error: error.message || 'upload_failed', localUri: undefined });

@@ -1,6 +1,9 @@
 // Pure policy helpers for HarmonyOS system share drafts (#2417).
 // Pure ArkTS-strict TypeScript (no any/unknown, no object spread, no dynamic indexing).
 
+import { encodeHex } from '../crypto/BaseEncoding';
+import { currentCryptoPrimitives } from '../crypto/Primitives';
+import type { AttachmentRecord } from './DomainModels';
 import type { PendingSystemShare } from './SystemShareModels';
 
 export const SHARE_DRAFT_PREFIX: string = 'new-session:';
@@ -66,4 +69,30 @@ export function hasUnconfirmedShareSend(
   if (!shareSends || !hostId || !projectPath) return false;
   return shareSends.some((send: ShareSendTarget): boolean =>
     send.hostId === hostId && send.projectPath === projectPath);
+}
+
+const attachmentFingerprints: WeakMap<AttachmentRecord, string> = new WeakMap<AttachmentRecord, string>();
+
+/** Computes a SHA-256 hex content digest asynchronously off the main thread. */
+export async function computeAttachmentContentDigest(bytes: Uint8Array | undefined): Promise<string | undefined> {
+  if (!(bytes instanceof Uint8Array)) return undefined;
+  try {
+    const digest = await currentCryptoPrimitives().sha256(bytes);
+    return digest.length > 0 ? encodeHex(digest) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function addedAttachmentFingerprint(name: string, mediaType: string, digest: string): string {
+  if (digest.length === 0) return '';
+  return 'content:' + JSON.stringify([name, mediaType, digest]);
+}
+
+export function rememberAttachmentFingerprint(record: AttachmentRecord, fingerprint: string): void {
+  if (fingerprint.length > 0) attachmentFingerprints.set(record, fingerprint);
+}
+
+export function attachmentFingerprintOf(record: AttachmentRecord): string | undefined {
+  return attachmentFingerprints.get(record);
 }

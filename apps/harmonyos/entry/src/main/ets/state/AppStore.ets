@@ -16237,7 +16237,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       if (share && sentDraft) {
         const message = sharedMessage(sentDraft.text, attachments.map((file: AttachmentRecord): string => file.id),
-          sentDraft.sharedFileIds ?? []);
+          sentDraft.sharedFileIds ?? [], sentDraft.attachmentDigests);
         const prior = previous.find((send: SharedSessionSend): boolean => destination(send) && send.message === message);
         requestId = prior?.requestId ?? util.generateRandomUUID();
         this.startingShares.add(shareId);

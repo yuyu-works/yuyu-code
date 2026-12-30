@@ -863,6 +863,101 @@ for (const reopen of [false, true]) {
   });
 }
 
+test('removing an added file, switching computers and re-picking the same file reuses its requestId', async () => {
+  const disk = new Map();
+  const app = computers([photo, { content: 'first' }], disk);
+  await choose(app, 'h1');
+  let page = app.editor();
+  await tick();
+  const payloadBytes = Uint8Array.of(10, 20, 30, 40);
+  await page.shareBox.add({ key: 'extra-1', name: 'spec.pdf' },
+    async () => ({ mimeType: 'application/pdf', bytes: payloadBytes, thumb: null }));
+  const firstExtraId = page.tiles().find(t => t.name === 'spec.pdf').record.id;
+  app.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  const sentParams = app.writes.at(-1)[2];
+  const originalRequest = sentParams.requestId;
+  assert.ok(originalRequest);
+  // Protocol check: no private digest field leaked on AttachmentRecord over the wire.
+  for (const part of sentParams.prompt) {
+    if (part.type === 'ref' && part.ref?.kind === 'attachment') {
+      assert.equal('digest' in part.ref.attachment, false);
+      assert.equal('contentDigest' in part.ref.attachment, false);
+    }
+  }
+
+  // Delete the added file, move to h2, return to h1, and re-pick the identical file.
+  const key = page.draftId();
+  app.store.removeAttachment(key, page.tiles().find(t => t.name === 'spec.pdf').key);
+  page.aboutToDisappear();
+  await tick();
+
+  await choose(app, 'h2');
+  const onOther = app.editor();
+  await tick();
+  onOther.aboutToDisappear();
+  await tick();
+
+  // Reopen after restart as well so stored attachmentDigests and shareSends are exercised from disk.
+  const backApp = computers([photo, { content: 'first' }], disk, 10);
+  await choose(backApp, 'h1');
+  page = backApp.editor();
+  await tick();
+  assert.equal(page.shareUnconfirmed, true);
+  await page.shareBox.add({ key: 'extra-2', name: 'spec.pdf' },
+    async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.from(payloadBytes), thumb: null }));
+  const secondExtraId = page.tiles().find(t => t.name === 'spec.pdf').record.id;
+  assert.notEqual(secondExtraId, firstExtraId);
+  backApp.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  assert.equal(backApp.writes.at(-1)[2].requestId, originalRequest);
+
+  // Different content, different name, or different type must get a fresh requestId.
+  for (const [name, mimeType, bytes] of [
+    ['spec.pdf', 'application/pdf', Uint8Array.of(99, 98, 97)],
+    ['renamed.pdf', 'application/pdf', Uint8Array.from(payloadBytes)],
+    ['spec.pdf', 'text/plain', Uint8Array.from(payloadBytes)],
+  ]) {
+    const existing = page.tiles().find(t => t.name !== 'a.jpg');
+    backApp.store.removeAttachment(key, existing.key);
+    await page.shareBox.add({ key: 'extra-diff-' + name + mimeType, name },
+      async () => ({ mimeType, bytes, thumb: null }));
+    await page.start();
+    assert.notEqual(backApp.writes.at(-1)[2].requestId, originalRequest);
+  }
+});
+
+test('added attachment falls back to upload id when content digest computation fails', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: async () => { throw new Error('crypto unavailable'); },
+  });
+  try {
+    const app = computers([photo, { content: 'first' }], new Map());
+    await choose(app, 'h1');
+    const page = app.editor();
+    await tick();
+    await page.shareBox.add({ key: 'extra-1', name: 'spec.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 2, 3), thumb: null }));
+    app.create = () => { throw new Error('host_restarted'); };
+    await page.start();
+    const firstRequest = app.writes.at(-1)[2].requestId;
+    // Same upload id still reuses requestId.
+    await page.start();
+    assert.equal(app.writes.at(-1)[2].requestId, firstRequest);
+    // Re-uploading without a digest gets a new upload id and falls back to upload id matching.
+    const key = page.draftId();
+    app.store.removeAttachment(key, page.tiles().find(t => t.name === 'spec.pdf').key);
+    await page.shareBox.add({ key: 'extra-2', name: 'spec.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 2, 3), thumb: null }));
+    await page.start();
+    assert.notEqual(app.writes.at(-1)[2].requestId, firstRequest);
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
 test('editing keeps the warning but only matching content can reuse a request', async () => {
   const disk = new Map();
   const first = await atDestination(disk, 'h1');
