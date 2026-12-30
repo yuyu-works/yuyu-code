@@ -459,3 +459,62 @@ test('NewSessionPage keeps loading until agentOptions arrive and shows refresh e
   assert.match(loadedText, /没有可选的模型，用的是它自己设好的那个。/);
   assert.doesNotMatch(loadedText, /刷新模型失败/);
 });
+
+test('ModelMenuCard hides refreshError behind blocking empty-list states, keeps it with models, and skips notice when agentId is empty', () => {
+  const Card = loadModelMenuCard();
+  const errText = modelRefreshFailedText('zh-CN');
+  const baseProps = {
+    options: [],
+    agents: [{ id: 'openclaw', name: 'OpenClaw' }],
+    agentId: 'openclaw',
+    hostName: 'Mac',
+    hostVersion: '0.2.18',
+    refreshError: errText,
+    palette: {},
+    strings: makeStrings('zh-CN'),
+  };
+
+  // No models + refreshError: blocking status wins and hides the red error banner.
+  for (const [label, extra, expectedStatus] of [
+    ['offline', { online: false, loading: false, signedOut: false }, /电脑已离线/],
+    ['signedOut', { online: true, loading: false, signedOut: true }, /登录后，它的模型会列在这里。/],
+    ['loading', { online: true, loading: true, signedOut: false }, /正在加载…/],
+    ['officialDisabled', {
+      online: true, loading: false, signedOut: false,
+      agentId: 'codex', agents: [{ id: 'codex', name: 'Codex' }],
+      officialDisabled: true, onPickProvider: () => {},
+    }, /没有开启任何模型来源/],
+  ]) {
+    const rendered = textOn(open(Card, { ...baseProps, ...extra }));
+    assert.match(rendered, expectedStatus, `${label} should show status copy`);
+    assert.doesNotMatch(rendered, /刷新模型失败/, `${label} must not show refreshError`);
+  }
+
+  // Models available + refreshError: keep showing both the error banner and the model list (online and offline).
+  for (const online of [true, false]) {
+    const rendered = textOn(open(Card, {
+      ...baseProps,
+      options: withModelOptions,
+      online,
+      loading: false,
+      signedOut: false,
+    }));
+    assert.match(rendered, /刷新模型失败/, `online=${online} should keep refreshError`);
+    assert.match(rendered, /GPT-5/, `online=${online} should keep model list`);
+  }
+
+  // Empty agentId (e.g. cleared after host reload failure): never show either no-models sentence.
+  for (const hostVersion of ['0.2.19', '0.2.18']) {
+    const rendered = textOn(open(Card, {
+      ...baseProps,
+      agentId: '',
+      hostVersion,
+      refreshError: '',
+      online: true,
+      loading: false,
+      signedOut: false,
+    }));
+    assert.doesNotMatch(rendered, /没有可选的模型/, `version=${hostVersion}`);
+    assert.doesNotMatch(rendered, /把这台电脑上的鱼鱼 Code 更新一下/, `version=${hostVersion}`);
+  }
+});

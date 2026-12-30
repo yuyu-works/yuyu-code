@@ -522,7 +522,14 @@ export struct ModelMenuCard {
     return this.useGroupedMenu() && this.sections.length === 0;
   }
 
+  private showRefreshError(): boolean {
+    if (this.refreshError.length === 0) return false;
+    if (this.mainEntries().length > 0) return true;
+    return this.online && !this.signedOut && !this.loading && !this.isEmptySourcesState();
+  }
+
   private noModelsNotice(): ModelPickerNoModelsNotice {
+    if (this.agentId.trim().length === 0) return 'none';
     const agent = this.agents.find((item: LiveAgent): boolean => item.id === this.agentId);
     return resolveModelPickerNoModelsNotice({
       hasModels: this.allEntries().length > 0,
@@ -565,7 +572,7 @@ export struct ModelMenuCard {
 
   build() {
     Column() {
-      if (this.refreshError.length > 0) {
+      if (this.showRefreshError()) {
         Text(this.refreshError).fontSize(scaledFont(13, this.textSizeIndex))
           .fontColor(this.palette.danger).padding(8);
       }
