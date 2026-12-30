@@ -28,7 +28,8 @@ Object.assign(parts, load('components/MarkdownText.ets', {
 }));
 const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', parts);
 const { ArtifactCommentsSheet } = load('components/ArtifactSheets.ets', {
-  ...parts, ...load('theme/ArtifactStrings.ets'), scaledFont: size => size,
+  ...parts, ...load('theme/ArtifactStrings.ets'),
+  ...load('theme/BotV2Strings.ets', kit), scaledFont: size => size,
 });
 const tick = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
 function button(page, label, index = 0) {
