@@ -296,6 +296,17 @@ class AutoCompactProtocolTest {
                 baseHost.startModeChoices(entry(id)).map { it.value },
                 id,
             )
+            assertTrue(baseHost.startModeChoices(entry(id), hostVersion = "0.2.17").isEmpty(), "$id@0.2.17")
+            assertEquals(
+                listOf("default", "acceptEdits", "auto", "yolo"),
+                baseHost.startModeChoices(entry(id), hostVersion = "0.2.18").map { it.value },
+                "$id@0.2.18",
+            )
+            assertEquals(
+                listOf("default", "acceptEdits", "auto", "yolo"),
+                baseHost.startModeChoices(entry(id), hostVersion = "0.2.19").map { it.value },
+                "$id@0.2.19",
+            )
         }
         for (id in listOf("claude-code", "codex", "deepseek", "antigravity", "grok", "omp", "codex~work")) {
             assertEquals(
@@ -304,6 +315,10 @@ class AutoCompactProtocolTest {
                 id,
             )
         }
+        assertEquals(
+            listOf("default", "dontAsk", "acceptEdits", "auto", "yolo", "other"),
+            baseHost.startModeChoices(entry("codex"), hostVersion = "0.2.17").map { it.value },
+        )
         assertTrue(baseHost.startModeChoices(entry("pi")).isEmpty())
         assertTrue(piDisabledHost.startModeChoices(entry("pi")).isEmpty())
         assertEquals(
@@ -323,5 +338,23 @@ class AutoCompactProtocolTest {
             ).isEmpty(),
         )
         assertTrue(baseHost.startModeChoices(entry("qoder", emptyList())).isEmpty())
+
+        // Malformed permissionModes values (object, string, number) must not break decoding other host settings,
+        // and Pi must treat them as disabled.
+        for (bad in listOf("{}", ""true"", "1")) {
+            val decoded = ModelJson.decodeFromJsonElement<HostSettings>(
+                YuyuJson.parseToJsonElement(
+                    """{"general":{"sessionTitles":false},"agents":{"pi":{"permissionModes":$bad},"antigravity":{"autoCompactThreshold":80}}}""",
+                ),
+            )
+            assertFalse(decoded.general.sessionTitles, bad)
+            assertEquals(
+                HostSettings.Harness.AutoCompactThreshold.Percent(80),
+                decoded.agents["antigravity"]?.autoCompactThreshold,
+                bad,
+            )
+            assertNull(decoded.agents["pi"]?.permissionModes, bad)
+            assertTrue(decoded.startModeChoices(entry("pi")).isEmpty(), bad)
+        }
     }
 }

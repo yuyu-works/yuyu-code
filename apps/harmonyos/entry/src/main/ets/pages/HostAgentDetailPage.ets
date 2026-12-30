@@ -386,7 +386,7 @@ export struct HostAgentDetailPage {
     const harness = rawHarness !== undefined && rawHarness.length > 0
       ? rawHarness
       : (tilde >= 0 ? this.agentId.substring(0, tilde) : this.agentId);
-    if (!takesStartMode(harness)) return undefined;
+    if (!takesStartMode(harness, this.hostVersion())) return undefined;
     const settings = this.store.hostSettingsByHost[this.hostId];
     if (settings?.startModes === undefined) return undefined;
     if (harness === 'pi' && settings.agents?.pi?.permissionModes !== true) return undefined;
@@ -401,7 +401,7 @@ export struct HostAgentDetailPage {
     if (settings?.startModes === undefined) return [];
     const options = (this.store.agentOptionsByHost[this.hostId] ?? [])
       .find((o: AgentStartOptions): boolean => o.agentId === this.agentId);
-    return startModeChoices(settings, options);
+    return startModeChoices(settings, options, this.hostVersion());
   }
 
   /** Label for a stored start mode outside `modes()`, so it stays visible instead of looking blank or Default. */
@@ -462,9 +462,9 @@ export struct HostAgentDetailPage {
   private hostVersion(): string | undefined {
     const _rev = this.store.hostAdminRevision;
     void _rev;
-    const detailsVersion = (this.store.hostDetailsByHost[this.hostId]?.version ?? '').trim();
+    const detailsVersion = (this.store.hostDetailsByHost?.[this.hostId]?.version ?? '').trim();
     if (detailsVersion.length > 0) return detailsVersion;
-    const summaryVersion = (this.store.hostById(this.hostId)?.version ?? '').trim();
+    const summaryVersion = (this.store.hostById?.(this.hostId)?.version ?? '').trim();
     return summaryVersion.length > 0 ? summaryVersion : undefined;
   }
 

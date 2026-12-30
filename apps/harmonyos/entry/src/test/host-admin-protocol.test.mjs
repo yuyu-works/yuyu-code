@@ -1576,7 +1576,7 @@ test('an agent is turned off, and its new sessions get a mode, in the settings t
 
 test('a mode for new sessions is offered only where the computer takes one', () => {
   assert.deepEqual(
-    ['qoder', 'qoder-cn', 'claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp', 'opencode', 'droid', 'gemini', 'added-by-a-plugin'].map(takesStartMode),
+    ['qoder', 'qoder-cn', 'claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp', 'opencode', 'droid', 'gemini', 'added-by-a-plugin'].map((id) => takesStartMode(id)),
     [true, true, true, true, true, true, true, true, true, false, false, false, false],
   );
   const baseSettings = parseHostSettings({});
@@ -1602,9 +1602,16 @@ test('a mode for new sessions is offered only where the computer takes one', () 
   const opt = (agentId, config = [modeConfig]) => ({ agentId, config });
   for (const id of ['qoder', 'qoder-cn', 'qoder-cn~work']) {
     assert.deepEqual(startModeChoices(baseSettings, opt(id)).map((c) => c.value), ['default', 'acceptEdits', 'auto', 'yolo'], id);
+    assert.deepEqual(startModeChoices(baseSettings, opt(id), '0.2.17'), [], `${id}@0.2.17`);
+    assert.deepEqual(startModeChoices(baseSettings, opt(id), '0.2.18').map((c) => c.value), ['default', 'acceptEdits', 'auto', 'yolo'], `${id}@0.2.18`);
+    assert.deepEqual(startModeChoices(baseSettings, opt(id), '0.2.19').map((c) => c.value), ['default', 'acceptEdits', 'auto', 'yolo'], `${id}@0.2.19`);
   }
   assert.deepEqual(
     startModeChoices(baseSettings, opt('codex')).map((c) => c.value),
+    ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo', 'other'],
+  );
+  assert.deepEqual(
+    startModeChoices(baseSettings, opt('codex'), '0.2.17').map((c) => c.value),
     ['default', 'dontAsk', 'acceptEdits', 'auto', 'yolo', 'other'],
   );
   assert.deepEqual(startModeChoices(baseSettings, opt('pi')), []);
@@ -1621,16 +1628,20 @@ test('a mode for new sessions is offered only where the computer takes one', () 
   const pageParts = {
     ...kit, ...load('theme/HostAdminStrings.ets'), ...load('theme/ProvidersThemesStrings.ets'),
     SUBSCRIPTION_DATES, startModeChoices, takesStartMode, yuyuAgentText, showAppToast() {},
+    securityLock: { snapshot: () => ({ locked: false }), mayChooseFullAccess: async () => true },
+    fullAccessVerifyPrompt: () => '',
     scaledFont: size => size, LengthMetrics: { vp: size => size },
   };
   const { HostAgentDetailPage } = load('pages/HostAgentDetailPage.ets', pageParts);
-  const renderPage = (agentId, harnessId, settings, config = [modeConfig]) => {
+  const sent = [];
+  const renderPage = (agentId, harnessId, settings, config = [modeConfig], version = undefined) => {
     const store = {
       hostRichAgentsByHost: { h1: [parseRichAgentStatus({ id: agentId, name: agentId, harnessId, isDefault: true, state: 'ready' })] },
       hostSettingsByHost: { h1: settings },
       agentOptionsByHost: { h1: [{ agentId, config }] },
-      hostEnvironmentByHost: {}, hostDetailsByHost: {}, hostAdminRevision: 1, textSizeIndex: 2,
-      hostById() {}, hostSignal: () => 'connected', offersCodexDeviceSignInFor: () => false,
+      hostEnvironmentByHost: {}, hostDetailsByHost: version ? { h1: { version } } : {}, hostAdminRevision: 1, textSizeIndex: 2,
+      hostById() {}, hostSignal: () => 'connected', hostConnectionGeneration: () => 1, offersCodexDeviceSignInFor: () => false,
+      async updateHostSettingsPatch(id, patch) { sent.push([id, patch]); },
       async refreshHostAgents() {}, async refreshHostEnvironment() {}, async refreshAgentOptions() {},
       async refreshHostSettings() {}, async fetchHostAutoCompact() {},
     };
@@ -1653,6 +1664,14 @@ test('a mode for new sessions is offered only where the computer takes one', () 
   const customView = renderPage('qoder', 'qoder', parseHostSettings({ startModes: { qoder: 'legacy-mode' } }));
   assert.ok(controls(customView).some((c) => c.label === 'legacy-mode'));
   assert.equal(customView.storedUnlistedStartModeLabel(), 'legacy-mode');
+  // Qoder on a 0.2.17 host hides start-mode choices and refuses setStartMode writes; 0.2.18+ shows them.
+  const qoderOldView = renderPage('qoder', 'qoder', parseHostSettings({}), [modeConfig], '0.2.17');
+  assert.ok(!controls(qoderOldView).some((c) => c.label === 'Default'));
+  qoderOldView.setStartMode('auto');
+  qoderOldView.setStartMode('');
+  assert.deepEqual(sent, []);
+  const qoder018View = renderPage('qoder', 'qoder', parseHostSettings({}), [modeConfig], '0.2.18');
+  assert.ok(controls(qoder018View).some((c) => c.label === 'Auto'));
 });
 
 test('the sheets of the pages for agents bring their own close button, so the system adds none', async () => {

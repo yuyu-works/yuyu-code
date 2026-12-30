@@ -23,7 +23,7 @@ import type {
   RichAgentStatus,
   SessionConfig,
 } from '../../../../../yuyu_kit/src/main/ets/index';
-import { hostMessage, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
+import { hostMessage, isHostVersionKnownOlderThan, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 
 type WireObject = Record<string, unknown>;
@@ -500,17 +500,24 @@ const START_MODE_HARNESSES: string[] = [
   'qoder', 'qoder-cn', 'claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp',
 ];
 
+const QODER_START_MODE_MIN_HOST_VERSION: string = '0.2.18';
 const QODER_START_MODES: string[] = ['default', 'acceptEdits', 'auto', 'yolo'];
 const START_MODE_CHARS: number = 64;
 
-export function takesStartMode(harnessId: string): boolean {
-  return START_MODE_HARNESSES.includes(harnessId);
+export function takesStartMode(harnessId: string, hostVersion?: string): boolean {
+  if (!START_MODE_HARNESSES.includes(harnessId)) return false;
+  if ((harnessId === 'qoder' || harnessId === 'qoder-cn') &&
+    isHostVersionKnownOlderThan(hostVersion, QODER_START_MODE_MIN_HOST_VERSION)) {
+    return false;
+  }
+  return true;
 }
 
 /** Permission modes offered as a new-session default for `options`, matching host `isStartMode` and iOS `startModeChoices`. */
 export function startModeChoices(
   settings: HostSettings | undefined,
   options: ModelChoiceOptionEntry | undefined,
+  hostVersion?: string,
 ): ConfigChoice[] {
   if (settings === undefined || options === undefined) return [];
   const modeOption = options.config.find((c: SessionConfig): boolean =>
@@ -519,12 +526,13 @@ export function startModeChoices(
   const tilde = options.agentId.indexOf('~');
   const harness = tilde >= 0 ? options.agentId.substring(0, tilde) : options.agentId;
   if (harness === 'qoder' || harness === 'qoder-cn') {
+    if (isHostVersionKnownOlderThan(hostVersion, QODER_START_MODE_MIN_HOST_VERSION)) return [];
     return modeOption.choices.filter((choice: ConfigChoice): boolean => QODER_START_MODES.includes(choice.value));
   }
   if (harness === 'pi' && settings.agents?.pi?.permissionModes !== true) {
     return [];
   }
-  if (!takesStartMode(harness)) return [];
+  if (!takesStartMode(harness, hostVersion)) return [];
   return modeOption.choices.filter((choice: ConfigChoice): boolean =>
     choice.value.length > 0 && choice.value.length <= START_MODE_CHARS);
 }

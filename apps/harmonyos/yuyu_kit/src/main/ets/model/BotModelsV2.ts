@@ -11,6 +11,7 @@ import { approvalToolTitle, displayYuyuMcpToolName, displayYuyuServerName } from
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
+import { isHostVersionKnownOlderThan } from '../yuyu/StableVersion';
 import type { BotLimits } from './BotLimits';
 import type { BotDeliverable, BotReassignRef } from './PersonalAgentModels';
 import type {
@@ -764,8 +765,19 @@ function askingModeForScope(harnessId: string, scopeLevel: 'read' | 'edit' | 'co
   }
 }
 
-export function hasRankedPermissionHarness(harnessId: string): boolean {
-  return rankedModesOfHarness(harnessId) !== undefined;
+function harnessModeRulesSince(harnessId: string): string | undefined {
+  if (harnessId === 'droid' || harnessId === 'doubao') return '0.2.19';
+  return undefined;
+}
+
+function usesHarnessModeRules(harnessId: string, hostVersion?: string): boolean {
+  const floor = harnessModeRulesSince(harnessId);
+  if (floor === undefined) return true;
+  return !isHostVersionKnownOlderThan(hostVersion, floor);
+}
+
+export function hasRankedPermissionHarness(harnessId: string, hostVersion?: string): boolean {
+  return usesHarnessModeRules(harnessId, hostVersion) && rankedModesOfHarness(harnessId) !== undefined;
 }
 
 export function botPermissionHarness(agentId: string): string {
@@ -853,6 +865,7 @@ export function isBotPermissionModeAllowed(
   agentId: string,
   mode: string,
   ceiling: BotGrantLevel,
+  hostVersion?: string,
 ): boolean {
   if (ceiling === 'full') return true;
   const harnessId = botPermissionHarness(agentId);
@@ -861,22 +874,22 @@ export function isBotPermissionModeAllowed(
     return isSafeUnrankedMode(mode);
   }
   if (isExactBotFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false;
-  if (hasRankedPermissionHarness(harnessId)) {
+  const unrankedAllowed = ceiling !== 'read' ||
+    mode === 'plan' || mode === 'read-only' || mode === 'ask' || mode === 'default';
+  if (rankedModesOfHarness(harnessId) !== undefined) {
     const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
     const rank = rankedPermissionModeLevel(harnessId, mode);
-    if (rank !== undefined) return rank <= maxRank;
-    return ceiling !== 'read';
+    const rankedAllowed = rank !== undefined ? rank <= maxRank : ceiling !== 'read';
+    return usesHarnessModeRules(harnessId, hostVersion) ? rankedAllowed : (rankedAllowed && unrankedAllowed);
   }
-  if (ceiling === 'read') {
-    return mode === 'plan' || mode === 'read-only' || mode === 'ask' || mode === 'default';
-  }
-  return true;
+  return unrankedAllowed;
 }
 
 export function defaultBotPermissionMode(
   choices: ConfigChoice[],
   level: BotGrantLevel,
   agentId: string = '',
+  hostVersion?: string,
 ): string | undefined {
   const harnessId = botPermissionHarness(agentId);
   if (harnessId === 'kimi') return undefined;
@@ -887,7 +900,8 @@ export function defaultBotPermissionMode(
     choiceSet.add(val);
     if (isExactBotFullAccessMode(val, agentId)) offersFullAccess = true;
   }
-  const ranked = hasRankedPermissionHarness(harnessId);
+  const usesRules = usesHarnessModeRules(harnessId, hostVersion);
+  const ranked = hasRankedPermissionHarness(harnessId, hostVersion);
 
   if (level === 'full') {
     for (let i = 0; i < choices.length; i++) {
@@ -913,7 +927,7 @@ export function defaultBotPermissionMode(
     return mapped !== undefined && choiceSet.has(mapped) ? mapped : undefined;
   }
 
-  const asking = askingModeForScope(harnessId, scopeKey);
+  const asking = usesRules ? askingModeForScope(harnessId, scopeKey) : undefined;
   if (asking !== undefined && choiceSet.has(asking)) return asking;
 
   for (let i = 0; i < choices.length; i++) {
@@ -935,8 +949,8 @@ export function defaultBotPermissionMode(
 export interface BotPermissionModeHelper {
   harness: (agentId: string) => string;
   isFullAccess: (mode: string, agentId?: string) => boolean;
-  isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel) => boolean;
-  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel, agentId?: string) => string | undefined;
+  isAllowed: (agentId: string, mode: string, ceiling: BotGrantLevel, hostVersion?: string) => boolean;
+  defaultMode: (choices: ConfigChoice[], level: BotGrantLevel, agentId?: string, hostVersion?: string) => string | undefined;
 }
 
 export const BotPermissionMode: BotPermissionModeHelper = {

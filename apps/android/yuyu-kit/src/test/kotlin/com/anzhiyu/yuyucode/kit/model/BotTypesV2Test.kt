@@ -1465,6 +1465,7 @@ class BotTypesV2Test {
             val channelMaxLevel = parseLevel(row["channelMaxLevel"]?.jsonPrimitive?.contentOrNull)
             val explicitMode = row["explicitMode"]?.jsonPrimitive?.contentOrNull
             val expected = row.getValue("expected").jsonPrimitive.content
+            val olderHost = row["olderHost"]?.jsonPrimitive?.contentOrNull
 
             val bot = BotView(
                 id = "b1",
@@ -1493,16 +1494,25 @@ class BotTypesV2Test {
                 else -> error("Unknown chatKind: $chatKind")
             }
 
-            val actual = BotPermissionMode.resolveEmptyMode(
-                agentId = agentId,
-                bot = bot,
-                chat = chat,
-                choices = choices,
-                explicitMode = explicitMode,
-                agentStartMode = startMode,
-                fallbackValue = fallbackValue,
+            val checks = listOf(
+                null to expected,
+                "0.2.19" to expected,
+                "0.2.17" to (olderHost ?: expected),
+                "0.2.18" to (olderHost ?: expected),
             )
-            assertEquals(expected, actual, name)
+            for ((version, want) in checks) {
+                val actual = BotPermissionMode.resolveEmptyMode(
+                    agentId = agentId,
+                    bot = bot,
+                    chat = chat,
+                    choices = choices,
+                    explicitMode = explicitMode,
+                    agentStartMode = startMode,
+                    fallbackValue = fallbackValue,
+                    hostVersion = version,
+                )
+                assertEquals(want, actual, "$name (host=${version ?: "null"})")
+            }
         }
     }
 
@@ -1520,5 +1530,30 @@ class BotTypesV2Test {
         assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE))
         assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS))
         assertFalse(BotPermissionMode.isAllowed("droid", "full-access", BotGrantLevel.COMMANDS))
+
+        for (oldVersion in listOf("0.2.17", "0.2.18")) {
+            assertFalse(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, oldVersion))
+        }
+        assertTrue(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, "0.2.19"))
     }
 }

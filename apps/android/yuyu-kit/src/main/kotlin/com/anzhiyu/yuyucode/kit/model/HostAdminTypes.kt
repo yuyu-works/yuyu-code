@@ -240,6 +240,7 @@ data class HostSettings(
         @Serializable(with = NullableAutoCompactThresholdSerializer::class)
         val autoCompactThreshold: AutoCompactThreshold? = null,
         /** Whether Kettu-managed permission modes are enabled for this harness (Pi only; null means off). */
+        @Serializable(with = LenientOptionalBooleanSerializer::class)
         val permissionModes: Boolean? = null,
     ) {
         /** Typed representation of `settings.agents[harnessId].autoCompactThreshold`. */
@@ -416,13 +417,17 @@ data class HostSettings(
     )
 
     /** Match host `startModeView` and `isStartMode`: a session mode is not always a valid default. */
-    fun startModeChoices(entry: AgentOptions): List<ConfigOption.Choice> {
+    fun startModeChoices(entry: AgentOptions, hostVersion: String? = null): List<ConfigOption.Choice> {
         val choices = entry.config
             .firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
             ?.choices
             ?: return emptyList()
         return when (entry.agentId.substringBefore('~')) {
-            "qoder", "qoder-cn" -> choices.filter { it.value in QODER_START_MODES }
+            "qoder", "qoder-cn" -> if (isHostVersionKnownOlderThan(hostVersion, QODER_START_MODE_MIN_HOST_VERSION)) {
+                emptyList()
+            } else {
+                choices.filter { it.value in QODER_START_MODES }
+            }
             "pi" -> if (agents["pi"]?.permissionModes == true) {
                 choices.filter { it.value.length in 1..START_MODE_CHARS }
             } else {
@@ -435,6 +440,7 @@ data class HostSettings(
     }
 
     companion object {
+        private const val QODER_START_MODE_MIN_HOST_VERSION: String = "0.2.18"
         private val QODER_START_MODES: Set<String> = setOf("default", "acceptEdits", "auto", "yolo")
         private const val START_MODE_CHARS: Int = 64
 

@@ -814,6 +814,15 @@ export struct BotChatPage {
     return botChatCeiling(bot, chat);
   }
 
+  private hostVersion(): string | undefined {
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const detailsVersion = (this.store.hostDetailsByHost?.[this.hostId]?.version ?? '').trim();
+    if (detailsVersion.length > 0) return detailsVersion;
+    const summaryVersion = (this.store.hostById?.(this.hostId)?.version ?? '').trim();
+    return summaryVersion.length > 0 ? summaryVersion : undefined;
+  }
+
   /** Display-only permission mode aligned with what the computer will actually start in. */
   private effectiveModeValue(): string {
     const cfg = this.modeConfig();
@@ -828,6 +837,7 @@ export struct BotChatPage {
       this.pickedAgentId.length > 0 && this.pickedMode.length > 0 ? this.pickedMode : undefined,
       this.currentAgentOptions()?.startMode,
       fallback,
+      this.hostVersion(),
     );
   }
 
@@ -856,7 +866,7 @@ export struct BotChatPage {
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
     const ceiling = this.chatCeiling();
     if (ceiling === '' || ceiling === 'full') return false;
-    return !isBotPermissionModeAllowed(this.effectiveAgentId(), choice.value, ceiling);
+    return !isBotPermissionModeAllowed(this.effectiveAgentId(), choice.value, ceiling, this.hostVersion());
   }
 
   private firstModelWords(): ModelWords {
@@ -991,7 +1001,7 @@ export struct BotChatPage {
     const chatId = this.effectiveChatId();
     const ceiling = this.chatCeiling();
     if (this.pickedMode.length > 0 && ceiling !== '' && ceiling !== 'full' &&
-      !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling)) {
+      !isBotPermissionModeAllowed(this.effectiveAgentId(), this.pickedMode, ceiling, this.hostVersion())) {
       // A draft saved when Kimi auto was misclassified must not silently fall back on retry.
       if (!isKimiAuto(this.effectiveAgentId(), this.pickedMode)) {
         this.pickedMode = '';
@@ -2447,6 +2457,7 @@ export struct BotChatPage {
                   isDark: this.isDark,
                   topInset: this.topInset,
                   botChatCeiling: this.chatCeiling(),
+                  botHostVersion: this.hostVersion() ?? '',
                   modeFooterNote: this.modeFooterNote(),
                   modeFooterActionTitle: this.isOutsideGroupCapped()
                     ? botV2Strings(this.lang()).settingsEntriesLink

@@ -1181,6 +1181,7 @@ struct BotTypesV2Tests {
       let channelMaxLevel: String?
       let explicitMode: String?
       let expected: String
+      let olderHost: String?
     }
 
     let iosRoot = URL(fileURLWithPath: #filePath)
@@ -1218,16 +1219,25 @@ struct BotTypesV2Tests {
         chat = BotChat(id: "c1", kind: kind, level: chatLevel, channel: channel)
       }
       let choices = row.choices.map { ConfigOption.Choice(value: $0, name: $0) }
-      let actual = BotPermissionMode.resolveEmptyMode(
-        agentId: row.agentId,
-        bot: bot,
-        chat: chat,
-        choices: choices,
-        explicitMode: row.explicitMode,
-        agentStartMode: row.startMode,
-        fallbackValue: row.fallbackValue
-      )
-      #expect(actual == row.expected, "\(row.name)")
+      let checks: [(String?, String)] = [
+        (nil, row.expected),
+        ("0.2.19", row.expected),
+        ("0.2.17", row.olderHost ?? row.expected),
+        ("0.2.18", row.olderHost ?? row.expected),
+      ]
+      for (version, expected) in checks {
+        let actual = BotPermissionMode.resolveEmptyMode(
+          agentId: row.agentId,
+          bot: bot,
+          chat: chat,
+          choices: choices,
+          explicitMode: row.explicitMode,
+          agentStartMode: row.startMode,
+          fallbackValue: row.fallbackValue,
+          hostVersion: version
+        )
+        #expect(actual == expected, "\(row.name) (host=\(version ?? "nil"))")
+      }
     }
   }
 
@@ -1815,6 +1825,32 @@ struct BotTypesV2Tests {
     #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write))
     #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands))
     #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "full-access", ceiling: .commands))
+
+    // Older hosts (< 0.2.19) intersect ranked and unranked rules for droid and keep doubao/grok accurate.
+    for oldVersion in ["0.2.17", "0.2.18"] {
+      #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: .read, hostVersion: oldVersion))
+      #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "normal", ceiling: .read, hostVersion: oldVersion))
+      #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .read, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .write, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-medium", ceiling: .write, hostVersion: oldVersion))
+      #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "default", ceiling: .read, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "plan", ceiling: .read, hostVersion: oldVersion))
+      #expect(!BotPermissionMode.isAllowed(agentId: "doubao", mode: "auto", ceiling: .read, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "grok", mode: "plan", ceiling: .read, hostVersion: oldVersion))
+    }
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: .read, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "normal", ceiling: .read, hostVersion: "0.2.19"))
+    #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .read, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .write, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-medium", ceiling: .write, hostVersion: "0.2.19"))
+    #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "default", ceiling: .read, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "plan", ceiling: .read, hostVersion: "0.2.19"))
+    #expect(!BotPermissionMode.isAllowed(agentId: "doubao", mode: "auto", ceiling: .read, hostVersion: "0.2.19"))
+    #expect(BotPermissionMode.isAllowed(agentId: "grok", mode: "plan", ceiling: .read, hostVersion: "0.2.19"))
   }
 }
 

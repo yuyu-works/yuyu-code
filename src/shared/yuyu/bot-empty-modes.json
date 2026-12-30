@@ -3370,7 +3370,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-high"
+      "expected": "auto-high",
+      "olderHost": "normal"
     },
     {
       "name": "droid: level=read, no startMode",
@@ -3398,7 +3399,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-medium"
+      "expected": "auto-medium",
+      "olderHost": "normal"
     },
     {
       "name": "droid: level=commands, no startMode",
@@ -3412,7 +3414,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-high"
+      "expected": "auto-high",
+      "olderHost": "normal"
     },
     {
       "name": "droid: level=full, no startMode",
@@ -3426,7 +3429,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-high"
+      "expected": "auto-high",
+      "olderHost": "normal"
     },
     {
       "name": "droid: level=unset, startMode=auto-high",
@@ -3454,7 +3458,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-high"
+      "expected": "auto-high",
+      "olderHost": "normal"
     },
     {
       "name": "droid: level=unset, startMode alias full-access -> auto-high",
@@ -3468,7 +3473,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-high"
+      "expected": "auto-high",
+      "olderHost": "normal"
     },
     {
       "name": "droid: missing auto-high choice -> clamp to auto-medium",
@@ -3482,7 +3488,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-medium"
+      "expected": "auto-medium",
+      "olderHost": "normal"
     },
     {
       "name": "droid: missing auto-high choice + level=full -> clamp to auto-medium",
@@ -3496,7 +3503,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-medium"
+      "expected": "auto-medium",
+      "olderHost": "normal"
     },
     {
       "name": "droid~work: account suffix uses droid table for write",
@@ -3510,7 +3518,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "auto-medium"
+      "expected": "auto-medium",
+      "olderHost": "normal"
     },
     {
       "name": "droid: outside group ceiling=read rejects explicit auto-low",
@@ -3538,7 +3547,8 @@
       "channelDirect": false,
       "channelMaxLevel": "read",
       "explicitMode": "spec",
-      "expected": "spec"
+      "expected": "spec",
+      "olderHost": "normal"
     },
     {
       "name": "droid: outside group ceiling=write rejects explicit auto-high",
@@ -3552,7 +3562,8 @@
       "channelDirect": false,
       "channelMaxLevel": "write",
       "explicitMode": "auto-high",
-      "expected": "auto-medium"
+      "expected": "auto-medium",
+      "olderHost": "normal"
     },
     {
       "name": "droid: outside group ceiling=write allows explicit auto-low",
@@ -3580,7 +3591,8 @@
       "channelDirect": false,
       "channelMaxLevel": "commands",
       "explicitMode": "full-access",
-      "expected": "auto-high"
+      "expected": "auto-high",
+      "olderHost": "normal"
     },
     {
       "name": "droid: outside group ceiling=commands allows explicit auto-high",
@@ -3608,7 +3620,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "default"
+      "expected": "default",
+      "olderHost": "auto"
     },
     {
       "name": "doubao: level=read, no startMode",
@@ -3622,7 +3635,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "plan"
+      "expected": "plan",
+      "olderHost": "default"
     },
     {
       "name": "doubao: level=write, no startMode",
@@ -3650,7 +3664,8 @@
       "channelDirect": null,
       "channelMaxLevel": null,
       "explicitMode": null,
-      "expected": "default"
+      "expected": "default",
+      "olderHost": "auto"
     },
     {
       "name": "doubao: level=full, no startMode",

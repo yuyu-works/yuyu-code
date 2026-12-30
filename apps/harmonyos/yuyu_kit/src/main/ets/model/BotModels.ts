@@ -1316,9 +1316,10 @@ export function resolveBotEmptyPermissionMode(
   explicitMode: string | undefined,
   agentStartMode: string | undefined,
   fallbackValue: string,
+  hostVersion?: string,
 ): string {
   const harnessId = botPermissionHarness(agentId);
-  const ranked = hasRankedPermissionHarness(harnessId);
+  const ranked = hasRankedPermissionHarness(harnessId, hostVersion);
   const outside = chat !== undefined && isBotChatOutsideGroup(chat);
   if (bot === undefined || choices.length === 0 || agentId.trim().length === 0) return '';
   const ceiling = botChatCeiling(bot, chat);
@@ -1334,7 +1335,7 @@ export function resolveBotEmptyPermissionMode(
   const trimmedExplicit = (explicitMode ?? '').trim();
   if (trimmedExplicit.length > 0) {
     const normalized = ranked ? normalizeBotPermissionModeAlias(harnessId, trimmedExplicit) : trimmedExplicit;
-    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling))) {
+    if (choiceSet.has(normalized) && (!outside || isBotPermissionModeAllowed(agentId, normalized, ceiling, hostVersion))) {
       return normalized;
     }
   }
@@ -1363,7 +1364,7 @@ export function resolveBotEmptyPermissionMode(
 
   // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
   const level = effectiveBotChatLevel(bot, chat);
-  const mapped = defaultBotPermissionMode(choices, level, agentId);
+  const mapped = defaultBotPermissionMode(choices, level, agentId, hostVersion);
   if (mapped !== undefined) return mapped;
   // An unknown full-access mode must not be labelled as asking for permission.
   if (level === 'full' && choices.length > 1 && /^(default|ask|read[-_]?only|plan)$/i.test(fallbackValue)) return '';

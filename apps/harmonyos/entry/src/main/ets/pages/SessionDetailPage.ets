@@ -301,6 +301,7 @@ export struct SessionDetailPage {
   @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
+  @Prop botHostVersion: string = '';
   @Prop modeFooterNote: string = '';
   @Prop modeFooterActionTitle: string = '';
   /** Whether the Swarm panel is currently visible for this session. */
@@ -1632,7 +1633,13 @@ export struct SessionDetailPage {
   }
 
   private activeHostVersion(): string | undefined {
-    return this.store.activeHost?.version;
+    const _rev = this.store.hostAdminRevision;
+    void _rev;
+    const hostId = this.resolvedHostId();
+    const detailsVersion = (this.store.hostDetailsByHost?.[hostId]?.version ?? '').trim();
+    if (detailsVersion.length > 0) return detailsVersion;
+    const activeVersion = (this.store.activeHost?.version ?? '').trim();
+    return activeVersion.length > 0 ? activeVersion : undefined;
   }
 
   private isLegacyPausedQueueBlocked(): boolean {
@@ -4275,6 +4282,7 @@ export struct SessionDetailPage {
       ComposerMenuLayer({
         canAttach: this.canAttach(),
         botChatCeiling: this.botChatCeiling,
+        hostVersion: this.botHostVersion.length > 0 ? this.botHostVersion : (this.activeHostVersion() ?? ''),
         modeFooterNote: this.modeFooterNote,
         modeFooterActionTitle: this.modeFooterActionTitle,
         onModeFooterAction: (): void => this.onModeFooterAction(),

@@ -1139,10 +1139,11 @@ struct ComposerArea: View {
         ? (String(localized: "Settings › Triggers"), context.onOpenEntries)
         : (String(localized: "Settings › Access"), context.onOpenProjects)
     }
+    let hostVersion = model.host.admin.details?.version ?? model.host.info.version
     return ModeMenu.items(
       mode, agentId: agentId, running: running,
       isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
+        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: hostVersion) },
       limits: limits
     ) { setOption(mode.id, .string($0)) }
   }
