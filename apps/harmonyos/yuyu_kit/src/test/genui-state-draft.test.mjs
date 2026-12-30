@@ -4,10 +4,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearAllGenUiDrafts,
+  clearGenUiDraftsForHost,
+  clearGenUiDraftsForSession,
   createGenUiStateCoordinator,
   GENUI_HTML_STATE_SAVE_DEBOUNCE_MS,
   GENUI_MAX_TRACKED_CARDS,
   GENUI_STATE_SAVE_DEBOUNCE_MS,
+  genUiDraftKey,
+  sharedGenUiStateCoordinator,
+  stableGenUiStateJson,
 } from '../main/ets/index.ts';
 
 function deferred() {
@@ -802,4 +808,168 @@ test('disposing while the latest save is still in flight does not send a duplica
   await flushMicrotasks();
   assert.deepEqual(saved, [{ first: 'alpha' }]);
   assert.equal(coordinator.hasOwedSave('s1:no-dup-dispose'), false);
+});
+
+test('clearSession, clearHost, and clearAll discard matching owed and pending drafts without touching siblings', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const coordinator = createGenUiStateCoordinator();
+  const saved = [];
+  const inFlightGate = deferred();
+
+  // h1/s1 has a pending 350ms edit; h1/s10 shares prefix without separator; h1/s2 has an owed draft; h2/s1 is another host.
+  const h1s1 = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    save: async (state) => { saved.push(['h1/s1', state]); return true; },
+  });
+  const h1s1InFlight = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'e2'),
+    initialState: {},
+    status: 'waiting',
+    save: async (state) => {
+      saved.push(['h1/s1:e2', state]);
+      await inFlightGate.promise;
+      return false;
+    },
+  });
+  const h1s10 = coordinator.open({
+    key: genUiDraftKey('h1/s10', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    save: async (state) => { saved.push(['h1/s10', state]); return true; },
+  });
+  const h10s1 = coordinator.open({
+    key: genUiDraftKey('h10/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    save: async (state) => { saved.push(['h10/s1', state]); return true; },
+  });
+  const h2s1 = coordinator.open({
+    key: genUiDraftKey('h2/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    save: async (state) => { saved.push(['h2/s1', state]); return true; },
+  });
+  h1s1.attach();
+  h1s1InFlight.attach();
+  h1s10.attach();
+  h10s1.attach();
+  h2s1.attach();
+
+  h1s1.editField('text', 'pending-s1');
+  h1s1InFlight.editField('text', 'inflight-s1');
+  h1s10.editField('text', 'keep-s10');
+  h10s1.editField('text', 'keep-h10');
+  h2s1.editField('text', 'keep-h2');
+
+  // Fire in-flight save on h1/s1:e2, keep h1/s1:e1 still inside debounce window.
+  const inFlightPromise = h1s1InFlight.flushIfScheduled();
+  await flushMicrotasks();
+  assert.deepEqual(saved, [['h1/s1:e2', { text: 'inflight-s1' }]]);
+
+  // clearSession('h1/s1') cancels h1/s1:e1 timer and drops h1/s1:e2 without touching h1/s10, h10/s1, or h2/s1.
+  coordinator.clearSession('h1/s1');
+  t.mock.timers.tick(GENUI_STATE_SAVE_DEBOUNCE_MS * 2);
+  inFlightGate.resolve();
+  await inFlightPromise;
+  await flushMicrotasks();
+  assert.equal(saved.length, 1);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s1', 'e1')), false);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s1', 'e2')), false);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s10', 'e1')), true);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h10/s1', 'e1')), true);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h2/s1', 'e1')), true);
+
+  // Disposing cleared handles does not flush or re-track them.
+  h1s1.dispose(true);
+  h1s1InFlight.dispose(true);
+  await flushMicrotasks();
+  assert.equal(saved.length, 1);
+
+  // clearHost('h1') clears h1/s10 but keeps h10/s1 and h2/s1 intact.
+  coordinator.clearHost('h1');
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s10', 'e1')), false);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h10/s1', 'e1')), true);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h2/s1', 'e1')), true);
+
+  // clearAll() clears every remaining tracked card and allows clean re-open.
+  coordinator.clearAll();
+  assert.equal(coordinator.trackedCount(), 0);
+  const reopened = coordinator.open({
+    key: genUiDraftKey('h2/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  assert.deepEqual(reopened.currentDraft(), {});
+  reopened.dispose(false);
+});
+
+test('shared coordinator cleanup helpers and stableGenUiStateJson stay aligned', () => {
+  clearAllGenUiDrafts();
+  const s1 = sharedGenUiStateCoordinator.open({
+    key: genUiDraftKey('hostA/sess1', 'card1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  const s2 = sharedGenUiStateCoordinator.open({
+    key: genUiDraftKey('hostA/sess2', 'card2'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  const s3 = sharedGenUiStateCoordinator.open({
+    key: genUiDraftKey('hostB/sess1', 'card3'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  s1.attach();
+  s2.attach();
+  s3.attach();
+  s1.editField('a', '1');
+  s2.editField('b', '2');
+  s3.editField('c', '3');
+  s1.dispose(false);
+  s2.dispose(false);
+  s3.dispose(false);
+
+  clearGenUiDraftsForSession('hostA/sess1');
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostA/sess1', 'card1')), false);
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostA/sess2', 'card2')), true);
+
+  clearGenUiDraftsForHost('hostA');
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostA/sess2', 'card2')), false);
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostB/sess1', 'card3')), true);
+
+  clearAllGenUiDrafts();
+  assert.equal(sharedGenUiStateCoordinator.trackedCount(), 0);
+  assert.equal(stableGenUiStateJson({ b: 2, a: 1 }), stableGenUiStateJson({ a: 1, b: 2 }));
+});
+
+test('terminal syncRemote resets unsent local draft even when remote state matches baseline', () => {
+  const coordinator = createGenUiStateCoordinator();
+  const seen = [];
+  const session = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'term-reset'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    onChange: (draft) => { seen.push(draft); },
+  });
+  session.attach();
+  session.editField('note', 'unsent');
+  assert.deepEqual(session.currentDraft(), { note: 'unsent' });
+
+  const updated = session.syncRemote({}, 'dismissed');
+  assert.deepEqual(updated, {});
+  assert.deepEqual(session.currentDraft(), {});
+  assert.deepEqual(seen.at(-1), {});
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s1', 'term-reset')), false);
+  session.dispose(false);
 });

@@ -47,6 +47,9 @@ export interface GenUiStateCoordinator {
   hasPendingOrInFlight(key: string): boolean;
   hasOwedSave(key: string): boolean;
   trackedCount(): number;
+  clearSession(sessionId: string): void;
+  clearHost(hostId: string): void;
+  clearAll(): void;
 }
 
 interface PendingSave {
@@ -92,6 +95,7 @@ interface CardRecord {
   unackedSaves: UnackedSave[];
   inTerminalAction: boolean;
   terminalSettled: boolean;
+  cleared: boolean;
   epoch: number;
   attachedCount: number;
   listeners: Map<number, GenUiDraftListener>;
@@ -122,6 +126,14 @@ function cloneGenUiState(state: GenUiStateMap): GenUiStateMap {
 
 function stableValueJson(value: GenUiStateScalar | undefined): string {
   return value === undefined ? '__undefined__' : JSON.stringify(value);
+}
+
+export function genUiDraftKey(sessionId: string, entryId: string): string {
+  return `${sessionId}\n${entryId}`;
+}
+
+export function stableGenUiStateJson(state: GenUiStateMap): string {
+  return stableStateJson(state);
 }
 
 function stableStateJson(state: GenUiStateMap): string {
@@ -164,6 +176,20 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       clearTimeout(record.timer);
       record.timer = -1;
     }
+  }
+
+  function clearRecord(record: CardRecord): void {
+    record.cleared = true;
+    record.epoch++;
+    clearTimer(record);
+    record.pendingSave = null;
+    record.owedSave = false;
+    record.dirtyKeys.clear();
+    record.unackedSaves.length = 0;
+    record.listeners.clear();
+    record.handles.clear();
+    record.attachedCount = 0;
+    cards.delete(record.key);
   }
 
   function isRecordClean(record: CardRecord): boolean {
@@ -269,7 +295,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     preferred?: SessionHandle,
   ): Promise<void> {
     clearTimer(record);
-    if (record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
+    if (record.cleared || record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
       return Promise.resolve();
     }
     const handle = pickHandle(record, preferred);
@@ -290,7 +316,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       // override that cleared owedSave, respect that cleared state.
       return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve();
     }
-    if (record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
+    if (record.cleared || record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
       return Promise.resolve();
     }
     const stillNeeded = (hadPending && record.pendingSave !== null) ||
@@ -320,6 +346,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
 
     const execute = async (): Promise<void> => {
       if (
+        record.cleared ||
         taskEpoch !== record.epoch ||
         record.inTerminalAction ||
         record.terminalSettled ||
@@ -344,6 +371,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       } finally {
         removeInFlight(record, taskId);
       }
+      if (record.cleared) return;
       if (savedOk) {
         if (record.localGeneration === sendGen && record.pendingSave === null) {
           record.owedSave = false;
@@ -374,6 +402,35 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
 
   function trackedCount(): number {
     return cards.size;
+  }
+
+  function clearSession(sessionId: string): void {
+    if (sessionId.length === 0) return;
+    const prefix = `${sessionId}\n`;
+    const list = Array.from(cards.values());
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].key.startsWith(prefix)) {
+        clearRecord(list[i]);
+      }
+    }
+  }
+
+  function clearHost(hostId: string): void {
+    if (hostId.length === 0) return;
+    const prefix = `${hostId}/`;
+    const list = Array.from(cards.values());
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].key.startsWith(prefix)) {
+        clearRecord(list[i]);
+      }
+    }
+  }
+
+  function clearAll(): void {
+    const list = Array.from(cards.values());
+    for (let i = 0; i < list.length; i++) {
+      clearRecord(list[i]);
+    }
   }
 
   function open(options: GenUiStateSessionOptions): GenUiStateSession {
@@ -416,6 +473,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         unackedSaves: [],
         inTerminalAction: false,
         terminalSettled: terminal,
+        cleared: false,
         epoch: 0,
         attachedCount: 0,
         listeners: new Map<number, GenUiDraftListener>(),
@@ -441,8 +499,21 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.terminalSettled = false;
       }
 
+      if (record.cleared) return null;
       const nextRemoteState = cloneGenUiState(remoteState);
       const remoteJson = stableStateJson(nextRemoteState);
+
+      if (record.terminalSettled) {
+        const prevDraftJson = record.draftJson;
+        record.lastRemoteState = nextRemoteState;
+        record.lastRemoteJson = remoteJson;
+        if (remoteJson === prevDraftJson) return null;
+        record.draftState = cloneGenUiState(nextRemoteState);
+        record.draftJson = remoteJson;
+        notifyListeners(record);
+        return cloneGenUiState(record.draftState);
+      }
+
       if (remoteJson === record.lastRemoteJson) {
         return null;
       }
@@ -451,14 +522,6 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       const prevDraftJson = record.draftJson;
       record.lastRemoteState = nextRemoteState;
       record.lastRemoteJson = remoteJson;
-
-      if (record.terminalSettled) {
-        if (remoteJson === prevDraftJson) return null;
-        record.draftState = cloneGenUiState(nextRemoteState);
-        record.draftJson = remoteJson;
-        notifyListeners(record);
-        return cloneGenUiState(record.draftState);
-      }
 
       // 1. Absorb FIFO echoes of our own earlier local saves without clobbering newer edits.
       const echoIndex = record.unackedSaves.findIndex((item: UnackedSave): boolean => item.json === remoteJson);
@@ -564,7 +627,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       delayMs: number,
       immediate: boolean,
     ): GenUiStateMap | null {
-      if (record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
+      if (record.cleared || record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
         return null;
       }
       const cleanNext = cloneGenUiState(nextState);
@@ -637,7 +700,14 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
 
     function setOnline(nextOnline: boolean): void {
       online = nextOnline;
-      if (nextOnline && attached && record.owedSave && record.timer < 0 && record.inFlightSaves.length === 0) {
+      if (
+        !record.cleared &&
+        nextOnline &&
+        attached &&
+        record.owedSave &&
+        record.timer < 0 &&
+        record.inFlightSaves.length === 0
+      ) {
         void dispatchFlush(record, true, handle);
       }
     }
@@ -696,6 +766,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
           if (needsSync) {
             removeUnackedByGeneration(record, commitGeneration);
             if (
+              !record.cleared &&
               record.localGeneration === commitGeneration &&
               record.pendingSave === null &&
               !record.inTerminalAction &&
@@ -750,7 +821,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function attach(): void {
-      if (attached) return;
+      if (attached || record.cleared) return;
       attached = true;
       if (!cards.has(record.key)) {
         cards.set(record.key, record);
@@ -772,6 +843,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.handles.delete(handleId);
         record.listeners.delete(handleId);
       }
+      if (record.cleared) return;
       if (record.attachedCount === 0) {
         if (flush) {
           void dispatchFlush(record, true, handle);
@@ -808,5 +880,19 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     };
   }
 
-  return { open, hasPendingOrInFlight, hasOwedSave, trackedCount };
+  return { open, hasPendingOrInFlight, hasOwedSave, trackedCount, clearSession, clearHost, clearAll };
+}
+
+export const sharedGenUiStateCoordinator: GenUiStateCoordinator = createGenUiStateCoordinator();
+
+export function clearGenUiDraftsForSession(sessionId: string): void {
+  sharedGenUiStateCoordinator.clearSession(sessionId);
+}
+
+export function clearGenUiDraftsForHost(hostId: string): void {
+  sharedGenUiStateCoordinator.clearHost(hostId);
+}
+
+export function clearAllGenUiDrafts(): void {
+  sharedGenUiStateCoordinator.clearAll();
 }
