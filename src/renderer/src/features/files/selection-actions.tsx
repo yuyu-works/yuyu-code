@@ -15,8 +15,11 @@ import { cn } from '@renderer/lib/utils'
 import {
   deleteKeptSelectionComment,
   readKeptSelectionComment,
+  readKeptSelectionCommentRevision,
   saveKeptSelectionComment,
+  settleKeptSelectionComment,
   shouldShowSelectionActions,
+  subscribeSelectionCommentSettled,
 } from './passage-send'
 
 /** Chromium's `getSelection` on a shadow root, which the DOM types leave out. */
@@ -83,15 +86,50 @@ export default function SelectionActions({
     setInitialDraft(kept?.text ?? '')
   }
   const writingRef = useRef(writing)
+  const selectedRef = useRef(selected)
+  const draftTextRef = useRef(initialDraft)
+  const activeDraftRef = useRef<symbol | null>(null)
   const onSelectRef = useRef(onSelect)
   const passageOfRef = useRef(passageOf)
+  const activeDraftKey = selected && writing ? `${scopeKey}\0${selected.passage.text}` : null
   useLayoutEffect(() => {
     writingRef.current = writing
-  }, [writing])
+    selectedRef.current = selected
+  }, [writing, selected])
+  useLayoutEffect(() => {
+    draftTextRef.current = initialDraft
+  }, [scopeKey, initialDraft])
+  useLayoutEffect(() => {
+    const token = activeDraftKey ? Symbol(activeDraftKey) : null
+    activeDraftRef.current = token
+    return () => {
+      if (activeDraftRef.current === token) activeDraftRef.current = null
+    }
+  }, [activeDraftKey])
   useEffect(() => {
     onSelectRef.current = onSelect
     passageOfRef.current = passageOf
   })
+  useEffect(() => {
+    if (!draftKey) return
+    return subscribeSelectionCommentSettled(draftKey, (settledPassage, settledBody) => {
+      const current = selectedRef.current
+      if (
+        !writingRef.current ||
+        !current ||
+        current.passage.text !== settledPassage ||
+        draftTextRef.current !== settledBody
+      ) {
+        return
+      }
+      window.getSelection()?.removeAllRanges()
+      writingRef.current = false
+      draftTextRef.current = ''
+      setWriting(false)
+      setInitialDraft('')
+      setSelected(null)
+    })
+  }, [draftKey])
 
   useEffect(() => {
     const root = box.current
@@ -177,6 +215,7 @@ export default function SelectionActions({
             initialWriting={writing}
             initialText={initialDraft}
             onDraftChange={(text) => {
+              draftTextRef.current = text
               if (!draftKey) return
               if (text.trim()) {
                 saveKeptSelectionComment(draftKey, {
@@ -189,7 +228,26 @@ export default function SelectionActions({
                 deleteKeptSelectionComment(draftKey)
               }
             }}
-            onComment={onComment}
+            onComment={
+              draftKey
+                ? async (passage, note, receipt) => {
+                    const started = activeDraftRef.current
+                    const sentRevision = readKeptSelectionCommentRevision(draftKey)
+                    const settleIfAway = () => {
+                      if (started !== null && activeDraftRef.current === started) return
+                      settleKeptSelectionComment(draftKey, passage.text, note, sentRevision)
+                    }
+                    await onComment(passage, note, {
+                      ...receipt,
+                      onArrived: () => {
+                        settleIfAway()
+                        receipt.onArrived?.()
+                      },
+                    })
+                    settleIfAway()
+                  }
+                : onComment
+            }
             onAsk={(passage) => {
               window.getSelection()?.removeAllRanges()
               setSelected(null)
@@ -202,6 +260,7 @@ export default function SelectionActions({
             onClose={() => {
               if (draftKey) deleteKeptSelectionComment(draftKey)
               writingRef.current = false
+              draftTextRef.current = ''
               setWriting(false)
               setInitialDraft('')
               setSelected(null)

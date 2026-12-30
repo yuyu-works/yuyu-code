@@ -526,3 +526,286 @@ it('resets SelectionActions comment state when path changes without unmounting',
   expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
   expect(screen.queryByRole('toolbar', { name: /selected/i })).toBeNull()
 })
+
+function createSwitchableBots(
+  request: (method: string, params?: Record<string, unknown>) => Promise<unknown>,
+) {
+  const OTHER_BOT_ID = 'other-bot'
+  const OTHER_SESSION_ID = 'other-bot-main'
+  const { agents } = window.kettu
+  const spy = vi.fn(request)
+  Object.assign(window.kettu, { agents: { request: spy } })
+
+  const baseBot = useBotsStore.getState().byId[BOT_ID]!
+  const baseSession = useSessionsStore.getState().byId['bot-main']!
+  useSessionsStore.setState((state) => ({
+    byId: {
+      ...state.byId,
+      [OTHER_SESSION_ID]: { ...baseSession, id: OTHER_SESSION_ID, title: 'Other Bot main' },
+    },
+  }))
+  useBotsStore.setState((state) => ({
+    byId: {
+      ...state.byId,
+      [OTHER_BOT_ID]: {
+        ...baseBot,
+        id: OTHER_BOT_ID,
+        name: 'Other Bot',
+        handle: 'other',
+        mainSessionId: OTHER_SESSION_ID,
+        chats: [
+          {
+            ...botChats(baseBot)[0]!,
+            id: 'other-main',
+            sessionId: OTHER_SESSION_ID,
+          },
+        ],
+      },
+    },
+    readWorkspaceFile: async (botId: string, filePath: string) => ({
+      path: filePath,
+      content: botId === BOT_ID ? 'Bot A release plan notes.\n' : 'Bot B release plan notes.\n',
+      truncated: false,
+      size: 26,
+      binary: false,
+      workspacePath: `/bots/${botId}`,
+    }),
+  }))
+
+  const box = document.createElement('div')
+  box.dataset.composerSession = 'bot-main'
+  document.body.append(box)
+  composer = new EditorView({ parent: box })
+
+  function SwitchablePreview({ botId }: { botId: string }) {
+    const bot = useBotsStore((state) => state.byId[botId]!)
+    return (
+      <BotSpacePreview
+        bot={bot}
+        entry={
+          { name: 'plan.md', path: 'notes/plan.md', size: 26, updatedAt: 1 } as BotWorkspaceEntry
+        }
+        currentFolder={null}
+        onBack={() => undefined}
+      />
+    )
+  }
+
+  const view = render(
+    <TooltipProvider>
+      <SwitchablePreview botId={BOT_ID} />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+
+  return {
+    spy,
+    OTHER_BOT_ID,
+    OTHER_SESSION_ID,
+    async show(botId: string) {
+      view.rerender(
+        <TooltipProvider>
+          <SwitchablePreview botId={botId} />
+        </TooltipProvider>,
+      )
+      await settle()
+    },
+    restore() {
+      Object.assign(window.kettu, { agents })
+    },
+  }
+}
+
+it('clears Bot A comment draft when an in-flight send succeeds while viewing Bot B', async () => {
+  const pending = Promise.withResolvers<{ itemId: string }>()
+  const harness = createSwitchableBots(async (method) => {
+    if (method === 'sessions.queue') return pending.promise
+    return {}
+  })
+  try {
+    await settle()
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+      target: { value: 'Ship Friday beta' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Comment/ }))
+    await waitFor(() =>
+      expect(harness.spy.mock.calls.filter(([m]) => m === 'sessions.queue')).toHaveLength(1),
+    )
+
+    // Switch to Bot B before Bot A's send finishes, then let Bot A succeed.
+    await harness.show(harness.OTHER_BOT_ID)
+    expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+    await act(async () => {
+      pending.resolve({ itemId: 'q1' })
+      await pending.promise
+    })
+    await settle()
+
+    // Returning to Bot A does not resurrect the already-sent comment.
+    await harness.show(BOT_ID)
+    expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+    const queueCalls = harness.spy.mock.calls.filter(([m]) => m === 'sessions.queue')
+    expect(queueCalls).toHaveLength(1)
+    expect(JSON.stringify(queueCalls[0])).toContain('bot-main')
+    expect(JSON.stringify(queueCalls[0])).not.toContain(harness.OTHER_SESSION_ID)
+  } finally {
+    harness.restore()
+  }
+})
+
+it('keeps Bot A comment draft when an in-flight send fails while viewing Bot B', async () => {
+  const pending = Promise.withResolvers<{ itemId: string }>()
+  const harness = createSwitchableBots(async (method) => {
+    if (method === 'sessions.queue') return pending.promise
+    return {}
+  })
+  try {
+    await settle()
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+      target: { value: 'Retry after failure' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Comment/ }))
+    await waitFor(() =>
+      expect(harness.spy.mock.calls.filter(([m]) => m === 'sessions.queue')).toHaveLength(1),
+    )
+
+    await harness.show(harness.OTHER_BOT_ID)
+    await act(async () => {
+      pending.reject(new Error('Agent busy'))
+      await pending.promise.catch(() => undefined)
+    })
+    await settle()
+
+    await harness.show(BOT_ID)
+    const restored = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+    expect(restored.value).toBe('Retry after failure')
+  } finally {
+    harness.restore()
+  }
+})
+
+it('clears Bot A comment draft when an in-flight send times out and later confirms arrived while viewing Bot B', async () => {
+  const pendingQueue = Promise.withResolvers<{ itemId: string }>()
+  const pendingCheck = Promise.withResolvers<{ sent: boolean }>()
+  const harness = createSwitchableBots(async (method) => {
+    if (method === 'sessions.queue') return pendingQueue.promise
+    if (method === 'sessions.checkSend') return pendingCheck.promise
+    return {}
+  })
+  try {
+    await settle()
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+      target: { value: 'Timed out then arrived' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Comment/ }))
+    await waitFor(() =>
+      expect(harness.spy.mock.calls.filter(([m]) => m === 'sessions.queue')).toHaveLength(1),
+    )
+
+    // Switch to Bot B, time out the request, and confirm arrival via sessions.checkSend.
+    await harness.show(harness.OTHER_BOT_ID)
+    await act(async () => {
+      pendingQueue.reject(Object.assign(new Error('Request timed out'), { code: 'timeout' }))
+      await pendingQueue.promise.catch(() => undefined)
+    })
+    await waitFor(() =>
+      expect(harness.spy.mock.calls.filter(([m]) => m === 'sessions.checkSend')).toHaveLength(1),
+    )
+    await act(async () => {
+      pendingCheck.resolve({ sent: true })
+      await pendingCheck.promise
+    })
+    await settle()
+
+    await harness.show(BOT_ID)
+    expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+  } finally {
+    harness.restore()
+  }
+})
+
+it('closes Bot A comment box when returning unchanged before an in-flight send resolves', async () => {
+  const pending = Promise.withResolvers<{ itemId: string }>()
+  const harness = createSwitchableBots(async (method) => {
+    if (method === 'sessions.queue') return pending.promise
+    return {}
+  })
+  try {
+    await settle()
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+      target: { value: 'In flight unchanged' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Comment/ }))
+    await waitFor(() =>
+      expect(harness.spy.mock.calls.filter(([m]) => m === 'sessions.queue')).toHaveLength(1),
+    )
+
+    await harness.show(harness.OTHER_BOT_ID)
+    await harness.show(BOT_ID)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i }).value).toBe(
+      'In flight unchanged',
+    )
+
+    await act(async () => {
+      pending.resolve({ itemId: 'q1' })
+      await pending.promise
+    })
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull())
+
+    await harness.show(harness.OTHER_BOT_ID)
+    await harness.show(BOT_ID)
+    expect(screen.queryByRole('textbox', { name: /comment/i })).toBeNull()
+  } finally {
+    harness.restore()
+  }
+})
+
+it('keeps edited Bot A comment draft when returning and editing before an in-flight send resolves', async () => {
+  const pending = Promise.withResolvers<{ itemId: string }>()
+  const harness = createSwitchableBots(async (method) => {
+    if (method === 'sessions.queue') return pending.promise
+    return {}
+  })
+  try {
+    await settle()
+    await select('Bot A release plan')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    fireEvent.change(screen.getByRole('textbox', { name: /comment/i }), {
+      target: { value: 'Original in flight' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Comment/ }))
+    await waitFor(() =>
+      expect(harness.spy.mock.calls.filter(([m]) => m === 'sessions.queue')).toHaveLength(1),
+    )
+
+    await harness.show(harness.OTHER_BOT_ID)
+    await harness.show(BOT_ID)
+    const returnedBox = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+    fireEvent.change(returnedBox, { target: { value: 'Edited after returning' } })
+
+    await act(async () => {
+      pending.resolve({ itemId: 'q2' })
+      await pending.promise
+    })
+    await settle()
+
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i }).value).toBe(
+      'Edited after returning',
+    )
+    await harness.show(harness.OTHER_BOT_ID)
+    await harness.show(BOT_ID)
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i }).value).toBe(
+      'Edited after returning',
+    )
+  } finally {
+    harness.restore()
+  }
+})
