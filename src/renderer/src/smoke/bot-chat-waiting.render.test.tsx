@@ -827,7 +827,7 @@ describe('ChatWaitingRow', () => {
     // commits a single coalesced summary with permissionCount: 1.
     const summary0 = makeSummary({
       status: 'running',
-      attention: null,
+      attention: undefined,
       permissionCount: 0,
       updatedAt: 2_100,
       turnStartedAt: 1_500,
@@ -858,7 +858,7 @@ describe('ChatWaitingRow', () => {
 
     const summary0 = makeSummary({
       status: 'running',
-      attention: null,
+      attention: undefined,
       permissionCount: 0,
       updatedAt: 1_000,
       turnStartedAt: 1_500,
