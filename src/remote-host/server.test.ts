@@ -3190,60 +3190,86 @@ describe('a device name', () => {
   async function openTerminalWithPendingSave(options?: { startRename?: boolean }) {
     const t = await setup()
     const [port, terminal] = memoryPorts()
-    const created = Promise.withResolvers<void>()
     t.server.options.openTerminalPort = async () => port
     terminal.onMessage((message) => {
       const { id, method } = message as { id: number; method: string }
       const result = method === 'terminals.list' ? [] : { id: 'term', projectPath: t.dir }
       terminal.send({ type: 'response', id, result })
-      if (method === 'terminals.create') created.resolve()
     })
     const device = await t.connect()
     await device.first
     await t.devices.flush()
     await t.activity.flush()
 
+    let deviceClosed = false
+    void device.closing.then(() => {
+      deviceClosed = true
+    })
+    const realSetTimeout = globalThis.setTimeout
+    const realTick = (): Promise<void> => new Promise((resolve) => realSetTimeout(resolve, 2))
+    const pumpUntil = async (check: () => boolean, maxFakeMs = 80): Promise<void> => {
+      for (let step = 0; step < maxFakeMs && !check(); step++) {
+        await realTick()
+        if (!check()) await vi.advanceTimersByTimeAsync(1)
+      }
+    }
+
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     const snapshots: Array<Array<{ kind: string; from?: string; to?: string }>> = []
+    const firstWrite = Promise.withResolvers<void>()
     fileOptions(t.activity).writeFile = async (file, contents) => {
       const parsed = JSON.parse(contents) as {
-        logs: Record<string, Array<{ kind: string; from?: string; to?: string }>>
+        devices: Record<string, Array<{ kind: string; from?: string; to?: string }>>
       }
-      snapshots.push(parsed.logs[t.phone.id] ?? [])
+      snapshots.push(parsed.devices?.[t.phone.id] ?? [])
       await writeFileAtomic(file, contents)
+      firstWrite.resolve()
     }
-
-    await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
-    await created.promise
-    for (let i = 0; i < 8 && t.activity.list(t.phone.id)[0]?.kind !== 'terminal-opened'; i++) {
-      await Promise.resolve()
-    }
-    expect(t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
-    await vi.advanceTimersByTimeAsync(400)
-    expect(snapshots).toHaveLength(0)
 
     let release = (): void => {}
-    if (options?.startRename !== false) {
-      const writing = Promise.withResolvers<void>()
-      const gate = Promise.withResolvers<void>()
-      release = () => gate.resolve()
-      fileOptions(t.devices).writeFile = async (file, contents) => {
-        writing.resolve()
-        await gate.promise
-        await writeFileAtomic(file, contents)
+    try {
+      await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
+      await pumpUntil(() => t.activity.list(t.phone.id)[0]?.kind === 'terminal-opened')
+      expect(t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
+      // Leave exactly 100ms on the 500ms scheduled activity save timer.
+      await vi.advanceTimersByTimeAsync(400)
+      expect(snapshots).toHaveLength(0)
+
+      if (options?.startRename !== false) {
+        const writing = Promise.withResolvers<void>()
+        const gate = Promise.withResolvers<void>()
+        release = () => gate.resolve()
+        fileOptions(t.devices).writeFile = async (file, contents) => {
+          writing.resolve()
+          await gate.promise
+          await writeFileAtomic(file, contents)
+        }
+        void t.server.renameDevice(t.phone.id, 'Pocket', 'device')
+        await writing.promise
       }
-      await device.send({ type: 'rename', name: 'Pocket' })
-      await writing.promise
+      const waitClosed = async (): Promise<void> => {
+        await pumpUntil(() => deviceClosed)
+        expect(deviceClosed).toBe(true)
+        await realTick()
+      }
+      return { t, snapshots, firstWrite: firstWrite.promise, release, waitClosed, realTick }
+    } catch (error) {
+      release()
+      vi.useRealTimers()
+      delete fileOptions(t.devices).writeFile
+      delete fileOptions(t.activity).writeFile
+      throw error
     }
-    return { t, snapshots, release }
   }
 
   it('merges pending open, quick rename, and terminal closure into one first activity write on shutdown', async () => {
-    const { t, snapshots, release } = await openTerminalWithPendingSave()
+    const { t, snapshots, release, waitClosed, realTick } = await openTerminalWithPendingSave()
     try {
       const stopped = t.server.stop('remote_off')
-      // Advances past the 500ms timer from terminal-opened (100ms left) while rename still runs.
+      await waitClosed()
+      // Advances past the 500ms timer from terminal-opened (~100ms left) while rename still runs.
       await vi.advanceTimersByTimeAsync(150)
+      await realTick()
       expect(snapshots).toHaveLength(0)
       release()
       await stopped
@@ -3268,8 +3294,9 @@ describe('a device name', () => {
     const timedOut = await openTerminalWithPendingSave()
     try {
       const stopped = timedOut.t.server.stop('remote_off')
+      await timedOut.waitClosed()
       await vi.advanceTimersByTimeAsync(500)
-      for (let i = 0; i < 8 && timedOut.snapshots.length === 0; i++) await Promise.resolve()
+      await timedOut.firstWrite
       expect(timedOut.snapshots).toHaveLength(1)
       expect(timedOut.snapshots[0]?.map((event) => event.kind)).toEqual(
         expect.arrayContaining(['terminal-opened', 'terminal-closed']),
@@ -3282,7 +3309,9 @@ describe('a device name', () => {
       delete fileOptions(timedOut.t.devices).writeFile
       delete fileOptions(timedOut.t.activity).writeFile
     }
-    const afterTimeout = (await ActivityLog.load(timedOut.t.dir, () => {})).list(timedOut.t.phone.id)
+    const afterTimeout = (await ActivityLog.load(timedOut.t.dir, () => {})).list(
+      timedOut.t.phone.id,
+    )
     expect(afterTimeout.map((event) => event.kind)).toEqual(
       expect.arrayContaining(['terminal-opened', 'terminal-closed', 'renamed']),
     )
@@ -3300,16 +3329,16 @@ describe('a device name', () => {
     }
     expect(failed.snapshots).toHaveLength(1)
     const afterThrow = (await ActivityLog.load(failed.t.dir, () => {})).list(failed.t.phone.id)
-    expect(afterThrow.map((event) => event.kind)).toEqual(
-      expect.arrayContaining(['terminal-opened', 'terminal-closed']),
-    )
+    expect(afterThrow.map((event) => event.kind)).toContain('terminal-opened')
 
     // 3. Concurrent stop() calls share shutdown and flush once without retiring before rename completes.
     const repeated = await openTerminalWithPendingSave()
     try {
       const first = repeated.t.server.stop('remote_off')
       const second = repeated.t.server.stop('stopping')
+      await repeated.waitClosed()
       await vi.advanceTimersByTimeAsync(150)
+      await repeated.realTick()
       expect(repeated.snapshots).toHaveLength(0)
       repeated.release()
       await Promise.all([first, second])

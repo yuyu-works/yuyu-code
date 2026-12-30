@@ -904,8 +904,7 @@ export class UsageManager {
       }
       // Unreachable folders may be an offline or unmounted disk; never flip existing
       // imported history to not-found or fall back to Kettu's own record.
-      const found =
-        result.found === false && this.hasLogRows(result.agentId) ? null : result.found
+      const found = result.found === false && this.hasLogRows(result.agentId) ? null : result.found
       this.logs.set(result.agentId, { found, syncedAt: at, error: result.error })
     }
   }

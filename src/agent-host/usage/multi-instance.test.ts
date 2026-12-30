@@ -1841,9 +1841,9 @@ describe('reimport guards', () => {
       expect(writeCalls).toBe(1)
 
       unavailable = true
+      changedCalls = 0
       manager.storeStatus('unavailable')
-      await Promise.resolve()
-      await Promise.resolve()
+      await expect.poll(() => changedCalls).toBe(1)
       changedCalls = 0
 
       await expect(manager.clearRecord()).resolves.toBeUndefined()

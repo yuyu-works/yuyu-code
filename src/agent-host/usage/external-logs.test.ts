@@ -770,16 +770,31 @@ describe('Antigravity fallback & custom/third-party paths', () => {
         await first.manager.close()
       }
 
-      // Same-size, same-mtime replacement requires reimport to clear the old cursor first.
-      writeFixedTranscript(realHome, 1, 110, atIso)
-
+      // Import a second session under the canonical path; then update it in-place with the same
+      // size and mtime so only a full account clear during reimport will pick up the change.
+      writeFixedTranscript(realHome, 2, 200, atIso)
       const second = openAntigravityHost({ dbFile, home: realHome, platform: process.platform })
       try {
         await second.store.ready
+        await second.manager.sync()
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 300 })
+
+        writeFixedTranscript(realHome, 1, 110, atIso)
+        writeFixedTranscript(realHome, 2, 220, atIso)
         await second.manager.reimport('antigravity')
-        expect(await second.inputs(atMs)).toEqual({ antigravity: 110 })
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 330 })
       } finally {
         await second.manager.close()
+      }
+
+      const raw = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (raw.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids.some((id) => id.startsWith(aliasHome))).toBe(false)
+      } finally {
+        raw.close()
       }
     },
   )
@@ -791,40 +806,53 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       const dbFile = path.join(home, 'usage.db')
       const atIso = '2026-12-18T11:00:00.000Z'
       const atMs = Date.parse(atIso)
-      const file = writeFixedTranscript(home, 1, 100, atIso)
+      const file1 = writeFixedTranscript(home, 1, 100, atIso)
+      writeFixedTranscript(home, 2, 200, atIso)
 
       const first = openAntigravityHost({ dbFile, home, platform: 'darwin' })
       try {
         await first.store.ready
         await first.manager.sync()
-        expect(await first.inputs(atMs)).toEqual({ antigravity: 100 })
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 300 })
       } finally {
         await first.manager.close()
       }
 
-      const cased = file.replace('.gemini/antigravity-cli/brain', '.Gemini/Antigravity-CLI/Brain')
-      expect(cased).not.toBe(file)
+      const cased = file1.replace('.gemini/antigravity-cli/brain', '.Gemini/Antigravity-CLI/Brain')
+      expect(cased).not.toBe(file1)
       const raw = new DatabaseSync(dbFile)
       try {
-        const updated = raw.prepare('UPDATE cursors SET id = ? WHERE id = ?').run(cased, file)
+        const updated = raw.prepare('UPDATE cursors SET id = ? WHERE id = ?').run(cased, file1)
         expect(updated.changes).toBe(1)
       } finally {
         raw.close()
       }
 
+      // Same-size, same-mtime replacements on both sessions require the account to be cleared.
       writeFixedTranscript(home, 1, 110, atIso)
+      writeFixedTranscript(home, 2, 220, atIso)
 
       const second = openAntigravityHost({ dbFile, home, platform: 'darwin' })
       try {
         await second.store.ready
         await second.manager.reimport('antigravity')
-        expect(await second.inputs(atMs)).toEqual({ antigravity: 110 })
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 330 })
       } finally {
         await second.manager.close()
       }
 
+      const rawAfter = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (rawAfter.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids).not.toContain(cased)
+      } finally {
+        rawAfter.close()
+      }
+
       // A cursor outside the readable directory (even with a matching prefix) must still block clearing.
-      const outside = file.replace(
+      const outside = file1.replace(
         '.gemini/antigravity-cli/brain',
         '.gemini/antigravity-cli/brain-other',
       )
@@ -834,19 +862,20 @@ describe('Antigravity fallback & custom/third-party paths', () => {
           .prepare(
             'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) SELECT ?, agent_id, size, mtime_ns, offset, tail, state, seen_at FROM cursors WHERE id = ?',
           )
-          .run(outside, file)
+          .run(outside, file1)
         expect(inserted.changes).toBe(1)
       } finally {
         rawCheck.close()
       }
 
       writeFixedTranscript(home, 1, 120, atIso)
+      writeFixedTranscript(home, 2, 240, atIso)
 
       const third = openAntigravityHost({ dbFile, home, platform: 'darwin' })
       try {
         await third.store.ready
         await third.manager.reimport('antigravity')
-        expect(await third.inputs(atMs)).toEqual({ antigravity: 110 })
+        expect(await third.inputs(atMs)).toEqual({ antigravity: 330 })
       } finally {
         await third.manager.close()
       }
