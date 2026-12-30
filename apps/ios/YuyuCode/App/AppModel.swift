@@ -215,6 +215,8 @@ final class AppModel {
   let agentInbox = AgentInboxStore()
   /// The requests waiting on every computer, which the request bar shows on each tab root.
   let requests = RequestStore()
+  /// In-memory GenUI form drafts shared across hosts and views.
+  @ObservationIgnored let genUiDrafts = GenUiDraftStore()
   /// Starring Kettu on GitHub, and when to ask.
   let star = StarPrompt()
   /// Requests of the account to join one of these computers, which this iPhone answers too.
@@ -649,6 +651,7 @@ final class AppModel {
     botShareBatch = UUID()
     scheduledBotShareIds.formIntersection(inFlightBotShareIds)
 
+    genUiDrafts.clearAll()
     followAccountTask?.cancel()
     followAccountTask = nil
     interruptPairing()
@@ -1551,6 +1554,7 @@ final class AppModel {
     deviceCache.flush()
     draftStore.flush()
     if !foreground {
+      genUiDrafts.flushAll()
       // Flush host signing keys, ensure dedicated Live Activity key, write the final local Live
       // Activity snapshot, and lock local writes BEFORE informing hosts that the app entered the
       // background so incoming APNs handover updates never race local writes.
@@ -2430,6 +2434,7 @@ final class AppModel {
     host.deleteCache()
     prunePendingShares(forHost: host.id)
     agentInbox.removeHost(host.id)
+    genUiDrafts.removeHost(host.id)
     allHosts.removeAll { $0.id == host.id }
     let removedId = host.id
     let remainingOwnRelays = allHosts.flatMap(\.ownRelayEndpoints)

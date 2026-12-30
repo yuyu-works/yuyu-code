@@ -145,6 +145,7 @@ import {
 import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { withBotStashRestore } from '@renderer/stores/bots'
+import { forgetSessionGenUiDrafts } from '@renderer/stores/genui-drafts'
 import { botStashAccountId } from '@renderer/stores/prompt-stash'
 import {
   draftAttachments,
@@ -1664,6 +1665,7 @@ function cleanupArchivedSession(sessionId: string): void {
 function cleanupDeletedSession(sessionId: string): void {
   noteSessionMentionDeleted(sessionId)
   forgetSession(sessionId)
+  forgetSessionGenUiDrafts(sessionId)
   clearSideChatSession(sessionId)
   clearSideWindow(sessionId)
   clearFileReviewsSession(sessionId)

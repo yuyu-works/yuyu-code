@@ -17,19 +17,19 @@ import {
   type GenUiState,
   type GenUiValue,
 } from '@shared/genui'
-import {
-  createGenUiStateCoordinator,
-  GENUI_STATE_SAVE_DEBOUNCE_MS,
-  type GenUiStateSession,
-} from '@shared/genui-state-saver'
+import { GENUI_STATE_SAVE_DEBOUNCE_MS, type GenUiStateSession } from '@shared/genui-state-saver'
 import type { GenUiEntry as Entry } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { copyText } from '@renderer/lib/copy-text'
 import { observeOverviewAnswer, useOverviewAnswerObserver } from '../entries/answer-observer'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { useFindRevealNonce } from '@renderer/stores/find'
-import { pageIsKept } from '@renderer/stores/kept-page'
+import { genUiStateCoordinator } from '@renderer/stores/genui-drafts'
+import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
+import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { resolveSessionSidePanel } from '@renderer/features/shell/session-side-panel'
 import { openArtifact, openArtifactTab } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -43,18 +43,17 @@ import {
 } from './genui-nodes'
 
 const SAVE_DEBOUNCE_MS = GENUI_STATE_SAVE_DEBOUNCE_MS
-const genUiStateCoordinator = createGenUiStateCoordinator()
 
 export interface GenUiCardCallbacks {
-  onSaveState?: (state: GenUiState) => Promise<void> | void
+  onSaveState?: (state: GenUiState) => Promise<boolean | void> | boolean | void
   onSubmit?: (params: {
     action: string
     label?: string
     summary?: string
     state: GenUiState
     payload?: GenUiState
-  }) => Promise<void> | void
-  onDismiss?: () => Promise<void> | void
+  }) => Promise<boolean | void> | boolean | void
+  onDismiss?: () => Promise<boolean | void> | boolean | void
   onPromote?: (state: GenUiState) => Promise<{ artifactId: string; version: number }> | void
   onOpenArtifact?: (artifactId: string) => void
 }
@@ -73,15 +72,27 @@ export const GenUiEntry = memo(function GenUiEntry({
   const animation = useEntryAnimation(sessionId, entryId)
   const revealNonce = useFindRevealNonce(sessionId, entryId)
   const overviewAnswer = useOverviewAnswerObserver()
+  const kept = useKeptPage(sessionId)
+  const summaryHostId = useSessionsStore((state) => {
+    const summary = state.byId[sessionId]
+    return summary ? hostOfSession(summary) : null
+  })
+  const hostId = sessionHost(sessionId) ?? summaryHostId
+  const localOnline = useConnectionStore(
+    (state) => state.agentHost === 'connected' || state.agentHost === 'resuming',
+  )
+  const otherHost = useOtherHost(hostId)
+  const online = !kept && (hostId === null ? localOnline : isHostOnline(otherHost?.connection))
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({
       onSaveState: (state) => {
-        if (pageIsKept(sessionId)) return
+        // A kept page has not yet synced with its host; report unsaved so the draft stays owed.
+        if (pageIsKept(sessionId)) return false
         return host('genui.saveState', { sessionId, entryId, state })
       },
       onSubmit: ({ action, label, summary, state, payload }) => {
-        if (pageIsKept(sessionId)) return
+        if (pageIsKept(sessionId)) return false
         return observeOverviewAnswer(overviewAnswer, () =>
           host('genui.submit', {
             sessionId,
@@ -95,7 +106,7 @@ export const GenUiEntry = memo(function GenUiEntry({
         )
       },
       onDismiss: () => {
-        if (pageIsKept(sessionId)) return
+        if (pageIsKept(sessionId)) return false
         return observeOverviewAnswer(
           overviewAnswer,
           () => host('genui.dismiss', { sessionId, entryId }),
@@ -127,6 +138,7 @@ export const GenUiEntry = memo(function GenUiEntry({
       key={stateKey}
       stateKey={stateKey}
       entry={entry}
+      online={online}
       callbacks={callbacks}
       className={animation}
       forceOpenNonce={revealNonce}
@@ -141,12 +153,14 @@ export const GenUiEntry = memo(function GenUiEntry({
 export const GenUiCardView = memo(function GenUiCardView({
   entry,
   stateKey,
+  online = true,
   callbacks,
   className,
   forceOpenNonce = 0,
 }: {
   entry: Entry
   stateKey?: string
+  online?: boolean
   callbacks?: GenUiCardCallbacks
   className?: string
   forceOpenNonce?: number
@@ -164,6 +178,7 @@ export const GenUiCardView = memo(function GenUiCardView({
       initialState: entry.state,
       status: entry.status,
       delayMs: SAVE_DEBOUNCE_MS,
+      online,
       save: callbacks?.onSaveState,
     }),
   }))
@@ -174,6 +189,7 @@ export const GenUiCardView = memo(function GenUiCardView({
       initialState: entry.state,
       status: entry.status,
       delayMs: SAVE_DEBOUNCE_MS,
+      online,
       save: callbacks?.onSaveState,
     })
     setSessionState({ key: cardKey, saver: nextSaver })
@@ -207,6 +223,10 @@ export const GenUiCardView = memo(function GenUiCardView({
     saver.setSave(callbacks?.onSaveState)
   }, [callbacks?.onSaveState, saver])
 
+  useEffect(() => {
+    saver.setOnline(online)
+  }, [online, saver])
+
   // Sync local state when the agent updates the card in place via `render_ui(id, patchState)`
   // while absorbing stale echoes of earlier local saves without clobbering newer edits.
   const remoteJson = JSON.stringify(entry.state)
@@ -226,9 +246,16 @@ export const GenUiCardView = memo(function GenUiCardView({
     const onPageHide = () => {
       void saver.flushIfScheduled()
     }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        void saver.flushIfScheduled()
+      }
+    }
     window.addEventListener('pagehide', onPageHide)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       window.removeEventListener('pagehide', onPageHide)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       saver.dispose()
     }
   }, [saver])
@@ -266,8 +293,8 @@ export const GenUiCardView = memo(function GenUiCardView({
     setError(null)
     let succeeded = false
     try {
-      await callbacks.onDismiss()
-      succeeded = true
+      const result = await callbacks.onDismiss()
+      succeeded = result !== false
     } catch (err) {
       setError(errorMessage(err))
     } finally {
@@ -290,8 +317,8 @@ export const GenUiCardView = memo(function GenUiCardView({
       setError(null)
       let succeeded = false
       try {
-        await callbacks.onSubmit(params)
-        succeeded = true
+        const result = await callbacks.onSubmit(params)
+        succeeded = result !== false
       } catch (err) {
         setError(errorMessage(err))
       } finally {
@@ -307,7 +334,7 @@ export const GenUiCardView = memo(function GenUiCardView({
       callbacks?.onOpenArtifact?.(entry.artifactId)
       return
     }
-    if (promoting || !callbacks?.onPromote) return
+    if (promoting || !online || !callbacks?.onPromote) return
     setPromoting(true)
     setError(null)
     flushDrafts()
@@ -320,7 +347,7 @@ export const GenUiCardView = memo(function GenUiCardView({
     } finally {
       setPromoting(false)
     }
-  }, [callbacks, entry.artifactId, flushDrafts, promoting, saver])
+  }, [callbacks, entry.artifactId, flushDrafts, online, promoting, saver])
 
   const handleButton = useCallback(
     async (button: GenUiButtonNode) => {

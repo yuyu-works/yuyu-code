@@ -133,6 +133,7 @@ import {
   refreshLocalArtifacts,
 } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
+import { flushHostGenUiDrafts, markHostGenUiDraftsOffline } from '@renderer/stores/genui-drafts'
 import {
   filesChanged,
   refreshWatchedFiles,
@@ -1303,8 +1304,10 @@ export function bootstrap(): Promise<unknown> {
       remindersHostLost()
       clearHostSessionBrowserTabs(null)
       clearHostPluginProjectAdds(null)
+      markHostGenUiDraftsOffline(null)
       return
     }
+    flushHostGenUiDrafts(null)
     if (!wasDisconnected) {
       showFront()
       return
