@@ -1,0 +1,652 @@
+package com.anzhiyu.yuyucode.kit.model
+
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class GenUiStateDraftStoreTest {
+
+    private data class RecordedSave(
+        val key: GenUiCardKey,
+        val state: GenUiState,
+    )
+
+    @Test
+    fun `late echo for ab does not overwrite abc and serializes follow-up save`() = runTest {
+        val sent = mutableListOf<RecordedSave>()
+        val gates = ArrayDeque<CompletableDeferred<GenUiSaveResult>>()
+        var inFlightNow = 0
+        var maxConcurrent = 0
+
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { key, state ->
+                inFlightNow++
+                if (inFlightNow > maxConcurrent) maxConcurrent = inFlightNow
+                sent.add(RecordedSave(key, state))
+                val gate = CompletableDeferred<GenUiSaveResult>()
+                gates.addLast(gate)
+                try {
+                    gate.await()
+                } finally {
+                    inFlightNow--
+                }
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-1")
+        val snapshots = mutableListOf<GenUiDraftSnapshot>()
+        val session = store.open(key, mapOf("name" to GenUiValue.of("")), GenUiStatus.WAITING)
+        session.attach { snapshots.add(it) }
+
+        session.editField("name", GenUiValue.of("ab"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("ab"), sent[0].state["name"])
+        assertEquals(1, inFlightNow)
+
+        // Keep typing while "ab" is still in flight; follow-up save must wait serially.
+        session.editField("name", GenUiValue.of("abc"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+
+        assertEquals(1, sent.size)
+        assertEquals(1, maxConcurrent)
+        assertEquals(GenUiValue.of("abc"), session.currentDraft()["name"])
+
+        // Late host echo for "ab" arrives before "abc" is saved: must be absorbed.
+        val afterEcho = session.syncRemote(mapOf("name" to GenUiValue.of("ab")), GenUiStatus.WAITING)
+        assertNull(afterEcho)
+        assertEquals(GenUiValue.of("abc"), session.currentDraft()["name"])
+
+        // Complete "ab" save: "abc" must immediately run serially next.
+        gates.removeFirst().complete(GenUiSaveResult.SAVED)
+        runCurrent()
+
+        assertEquals(2, sent.size)
+        assertEquals(GenUiValue.of("abc"), sent[1].state["name"])
+        assertEquals(1, maxConcurrent)
+
+        gates.removeFirst().complete(GenUiSaveResult.SAVED)
+        runCurrent()
+        session.syncRemote(mapOf("name" to GenUiValue.of("abc")), GenUiStatus.WAITING)
+
+        assertEquals(GenUiValue.of("abc"), session.currentDraft()["name"])
+        assertFalse(store.hasPendingOrInFlight(key))
+        assertFalse(store.hasOwedSave(key))
+        assertEquals(GenUiValue.of("abc"), snapshots.last().draftState["name"])
+    }
+
+    @Test
+    fun `reverting A to AB and back to A before echo keeps A and persists revert`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                GenUiSaveResult.SAVED
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-revert")
+        val session = store.open(key, mapOf("name" to GenUiValue.of("A")), GenUiStatus.WAITING)
+        session.attach()
+
+        session.editField("name", GenUiValue.of("AB"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("AB"), sent[0]["name"])
+
+        // Revert back to "A" before "AB" echo arrives.
+        session.editField("name", GenUiValue.of("A"))
+        assertEquals(GenUiValue.of("A"), session.currentDraft()["name"])
+
+        // "AB" echo arrives: must not overwrite local "A".
+        assertNull(session.syncRemote(mapOf("name" to GenUiValue.of("AB")), GenUiStatus.WAITING))
+        assertEquals(GenUiValue.of("A"), session.currentDraft()["name"])
+
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(2, sent.size)
+        assertEquals(GenUiValue.of("A"), sent[1]["name"])
+    }
+
+    @Test
+    fun `merges agent change to another field and accepts agent overwrite of same field after local save`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                GenUiSaveResult.SAVED
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-merge")
+        val session = store.open(
+            key,
+            mapOf("a" to GenUiValue.of("1"), "b" to GenUiValue.of("1")),
+            GenUiStatus.WAITING,
+        )
+        session.attach()
+
+        // Local edits field "a", agent updates field "b" before local save fires: both survive.
+        session.editField("a", GenUiValue.of("local-a"))
+        advanceTimeBy(100L)
+        runCurrent()
+
+        val merged = session.syncRemote(
+            mapOf("a" to GenUiValue.of("1"), "b" to GenUiValue.of("agent-b")),
+            GenUiStatus.WAITING,
+        )
+        assertNotNull(merged)
+        assertEquals(GenUiValue.of("local-a"), session.currentDraft()["a"])
+        assertEquals(GenUiValue.of("agent-b"), session.currentDraft()["b"])
+
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("local-a"), sent[0]["a"])
+        assertEquals(GenUiValue.of("agent-b"), sent[0]["b"])
+
+        // Agent now overwrites the same field "a" after our save succeeded (even before echo arrives): agent wins.
+        val overwritten = session.syncRemote(
+            mapOf("a" to GenUiValue.of("agent-a"), "b" to GenUiValue.of("agent-b")),
+            GenUiStatus.WAITING,
+        )
+        assertNotNull(overwritten)
+        assertEquals(GenUiValue.of("agent-a"), session.currentDraft()["a"])
+        assertEquals(GenUiValue.of("agent-b"), session.currentDraft()["b"])
+        assertFalse(store.hasPendingOrInFlight(key))
+
+        // After echo-confirmed clean state, another agent overwrite also wins cleanly.
+        session.editField("a", GenUiValue.of("local-a2"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        session.syncRemote(
+            mapOf("a" to GenUiValue.of("local-a2"), "b" to GenUiValue.of("agent-b")),
+            GenUiStatus.WAITING,
+        )
+        val overwrittenAgain = session.syncRemote(
+            mapOf("a" to GenUiValue.of("agent-a2"), "b" to GenUiValue.of("agent-b")),
+            GenUiStatus.WAITING,
+        )
+        assertNotNull(overwrittenAgain)
+        assertEquals(GenUiValue.of("agent-a2"), session.currentDraft()["a"])
+    }
+
+    @Test
+    fun `leaving 100ms after typing flushes immediately and remount shows latest draft`() = runTest {
+        val sent = mutableListOf<RecordedSave>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { key, state ->
+                sent.add(RecordedSave(key, state))
+                GenUiSaveResult.SAVED
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-leave")
+        val session = store.open(key, mapOf("note" to GenUiValue.of("")), GenUiStatus.WAITING)
+        session.attach()
+
+        session.editField("note", GenUiValue.of("typed right before leave"))
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(0, sent.size)
+
+        // Leaving screen flushes immediately without waiting for remaining 300ms.
+        session.dispose()
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("typed right before leave"), sent[0].state["note"])
+
+        // Re-opening while remote snapshot is still stale must still display the latest text.
+        val reopened = store.open(key, mapOf("note" to GenUiValue.of("")), GenUiStatus.WAITING)
+        reopened.attach()
+        assertEquals(GenUiValue.of("typed right before leave"), reopened.currentDraft()["note"])
+
+        // App backgrounding (flushAllScheduled) also flushes a pending edit immediately at 100ms.
+        reopened.editField("note", GenUiValue.of("typed before background"))
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(1, sent.size)
+
+        store.flushAllScheduled()
+        runCurrent()
+        assertEquals(2, sent.size)
+        assertEquals(GenUiValue.of("typed before background"), sent[1].state["note"])
+    }
+
+    @Test
+    fun `failed save marks owed and reconnect retries latest draft once while clean cards stay silent`() = runTest {
+        var online = true
+        var nextResult = GenUiSaveResult.RETRYABLE_FAILURE
+        val sent = mutableListOf<RecordedSave>()
+
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { online },
+            saveState = { key, state ->
+                sent.add(RecordedSave(key, state))
+                nextResult
+            },
+        )
+
+        val owedKey = GenUiCardKey("host-1", "sess-1", "card-owed")
+        val cleanKey = GenUiCardKey("host-1", "sess-1", "card-clean")
+
+        val owedSession = store.open(owedKey, mapOf("title" to GenUiValue.of("init")), GenUiStatus.WAITING)
+        owedSession.attach()
+        val cleanSession = store.open(cleanKey, mapOf("title" to GenUiValue.of("untouched")), GenUiStatus.WAITING)
+        cleanSession.attach()
+
+        // First save fails retryably -> draft preserved and marked owed.
+        owedSession.editField("title", GenUiValue.of("v1"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("v1"), owedSession.currentDraft()["title"])
+        assertTrue(store.hasOwedSave(owedKey))
+        assertFalse(store.hasOwedSave(cleanKey))
+
+        // Further edits while offline update the draft without attempting sends.
+        online = false
+        owedSession.editField("title", GenUiValue.of("v2"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("v2"), owedSession.currentDraft()["title"])
+        assertTrue(store.hasOwedSave(owedKey))
+
+        // Reconnect: retries only the owed card once with the latest draft "v2".
+        online = true
+        nextResult = GenUiSaveResult.SAVED
+        store.flushOwedForHost("host-1")
+        runCurrent()
+
+        assertEquals(2, sent.size)
+        assertEquals(owedKey, sent[1].key)
+        assertEquals(GenUiValue.of("v2"), sent[1].state["title"])
+        assertFalse(store.hasOwedSave(owedKey))
+
+        // Subsequent reconnect sends nothing because nothing is owed.
+        store.flushOwedForHost("host-1")
+        runCurrent()
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `not_found rejection stops retries permanently and classifies terminal errors`() = runTest {
+        assertEquals(
+            GenUiSaveResult.TERMINAL_REJECTED,
+            classifyGenUiSaveFailure(HostRpcException("not_found", "gone")),
+        )
+        assertEquals(
+            GenUiSaveResult.TERMINAL_REJECTED,
+            classifyGenUiSaveFailure(HostRpcException("error", "answered", reason = "already_answered")),
+        )
+        assertEquals(
+            GenUiSaveResult.TERMINAL_REJECTED,
+            classifyGenUiSaveFailure(HostRpcException("error", "gone", reason = "session.waiting.genui.gone")),
+        )
+        assertEquals(
+            GenUiSaveResult.TERMINAL_REJECTED,
+            classifyGenUiSaveFailure(HostRpcException("error", "done", reason = "session.waiting.genui.answered")),
+        )
+        assertEquals(
+            GenUiSaveResult.RETRYABLE_FAILURE,
+            classifyGenUiSaveFailure(HostRpcException("timeout", "timed out")),
+        )
+        assertEquals(
+            GenUiSaveResult.RETRYABLE_FAILURE,
+            classifyGenUiSaveFailure(RuntimeException("socket closed")),
+        )
+
+        var saveAttempts = 0
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, _ ->
+                saveAttempts++
+                throw HostRpcException("not_found", "Card not found")
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-gone")
+        val snapshots = mutableListOf<GenUiDraftSnapshot>()
+        val session = store.open(key, mapOf("v" to GenUiValue.of("0")), GenUiStatus.WAITING)
+        session.attach { snapshots.add(it) }
+
+        session.editField("v", GenUiValue.of("1"))
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+
+        assertEquals(1, saveAttempts)
+        assertFalse(store.hasOwedSave(key))
+        assertTrue(session.isSettled())
+        assertTrue(snapshots.last().settled)
+
+        // Reconnect must not retry a permanently rejected card, and further edits are ignored.
+        store.flushOwedForHost("host-1")
+        runCurrent()
+        assertEquals(1, saveAttempts)
+        assertNull(session.editField("v", GenUiValue.of("2")))
+    }
+
+    @Test
+    fun `failed submit keeps editable draft and succeeded submit locks against late waiting echo`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                GenUiSaveResult.SAVED
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-submit")
+        val snapshots = mutableListOf<GenUiDraftSnapshot>()
+        val session = store.open(key, mapOf("answer" to GenUiValue.of("")), GenUiStatus.WAITING)
+        session.attach { snapshots.add(it) }
+
+        // Type and immediately begin submit: pending debounced save must be cancelled.
+        session.editField("answer", GenUiValue.of("draft-1"))
+        session.beginTerminalAction()
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+        runCurrent()
+        assertEquals(0, sent.size)
+
+        // Submit fails: card stays editable and draft is preserved.
+        session.endTerminalAction(succeeded = false)
+        assertFalse(session.isSettled())
+        assertEquals(GenUiValue.of("draft-1"), session.currentDraft()["answer"])
+        assertTrue(store.hasOwedSave(key))
+
+        // User can keep editing after failed submit.
+        val edited = session.editField("answer", GenUiValue.of("draft-2"))
+        assertNotNull(edited)
+        assertEquals(GenUiValue.of("draft-2"), session.currentDraft()["answer"])
+
+        // Submit succeeds: draft cleared/locked immediately.
+        session.beginTerminalAction()
+        session.endTerminalAction(succeeded = true)
+        assertTrue(session.isSettled())
+        assertFalse(store.hasPendingOrInFlight(key))
+        assertFalse(store.hasOwedSave(key))
+        assertTrue(snapshots.last().settled)
+
+        // Late stale WAITING echo arrives after submit succeeded: must NOT reopen card or revert draft.
+        assertNull(session.syncRemote(mapOf("answer" to GenUiValue.of("draft-1")), GenUiStatus.WAITING))
+        assertTrue(session.isSettled())
+        assertEquals(GenUiValue.of("draft-2"), session.currentDraft()["answer"])
+        assertNull(session.editField("answer", GenUiValue.of("should-not-edit")))
+
+        // Host confirms SUBMITTED status with final state.
+        session.syncRemote(mapOf("answer" to GenUiValue.of("draft-2")), GenUiStatus.SUBMITTED)
+        assertTrue(session.isSettled())
+    }
+
+    @Test
+    fun `reset goes through shared draft and persists initial state`() = runTest {
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                GenUiSaveResult.SAVED
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-reset")
+        val initial = mapOf("nodes" to GenUiValue.of(2))
+        val session = store.open(key, mapOf("nodes" to GenUiValue.of(5)), GenUiStatus.WAITING)
+        session.attach()
+
+        val afterReset = session.resetState(initial)
+        assertNotNull(afterReset)
+        assertEquals(GenUiValue.of(2), session.currentDraft()["nodes"])
+
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS)
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of(2), sent[0]["nodes"])
+    }
+
+    @Test
+    fun `html replaceState uses same debounce, echo absorption, merge, leave flush, and reconnect retry`() = runTest {
+        // Canonical JSON must ignore map insertion order and strip forbidden keys.
+        assertEquals(
+            canonicalGenUiStateJson(
+                mapOf(
+                    "b" to GenUiValue.of(2),
+                    "a" to GenUiValue.of("x"),
+                    "__proto__" to GenUiValue.of("bad"),
+                ),
+            ),
+            canonicalGenUiStateJson(
+                mapOf(
+                    "a" to GenUiValue.of("x"),
+                    "b" to GenUiValue.of(2),
+                ),
+            ),
+        )
+
+        var online = true
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { online },
+            saveState = { _, state ->
+                sent.add(state)
+                if (online) GenUiSaveResult.SAVED else GenUiSaveResult.RETRYABLE_FAILURE
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-html")
+        val session = store.open(
+            key,
+            mapOf("tab" to GenUiValue.of("overview"), "filter" to GenUiValue.of("")),
+            GenUiStatus.ACTIVE,
+        )
+        session.attach()
+
+        // Replace whole state like GenUiHtmlSandbox.onSaveState does.
+        session.replaceState(mapOf("tab" to GenUiValue.of("diff"), "filter" to GenUiValue.of("err")))
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(0, sent.size)
+
+        // Agent patches a different field while HTML edit is pending -> merged.
+        session.syncRemote(
+            mapOf(
+                "tab" to GenUiValue.of("overview"),
+                "filter" to GenUiValue.of(""),
+                "banner" to GenUiValue.of("ready"),
+            ),
+            GenUiStatus.ACTIVE,
+        )
+        assertEquals(GenUiValue.of("diff"), session.currentDraft()["tab"])
+        assertEquals(GenUiValue.of("ready"), session.currentDraft()["banner"])
+
+        // Leave before 400ms elapses -> flushes merged HTML state immediately.
+        session.dispose()
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("diff"), sent[0]["tab"])
+        assertEquals(GenUiValue.of("ready"), sent[0]["banner"])
+
+        // Reopen with stale remote state -> still shows flushed HTML draft, then edit offline and reconnect.
+        val reopened = store.open(
+            key,
+            mapOf(
+                "tab" to GenUiValue.of("overview"),
+                "filter" to GenUiValue.of(""),
+                "banner" to GenUiValue.of("ready"),
+            ),
+            GenUiStatus.ACTIVE,
+        )
+        reopened.attach()
+        assertEquals(GenUiValue.of("diff"), reopened.currentDraft()["tab"])
+        online = false
+        reopened.replaceState(mapOf("tab" to GenUiValue.of("logs"), "filter" to GenUiValue.of("warn")))
+        assertTrue(store.hasOwedSave(key))
+
+        online = true
+        store.flushOwedForHost("host-1")
+        runCurrent()
+        assertEquals(2, sent.size)
+        assertEquals(GenUiValue.of("logs"), sent[1]["tab"])
+        assertFalse(store.hasOwedSave(key))
+    }
+
+    @Test
+    fun `evicts non-owed detached cards first and cleans up on session, host, and account changes`() = runTest {
+        assertEquals(64, GENUI_MAX_TRACKED_CARDS)
+
+        var online = false
+        val sent = mutableListOf<RecordedSave>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { online },
+            saveState = { key, state ->
+                sent.add(RecordedSave(key, state))
+                GenUiSaveResult.SAVED
+            },
+            maxTrackedCards = 4,
+        )
+
+        val clean1 = GenUiCardKey("host-a", "sess-1", "clean-1")
+        val owed1 = GenUiCardKey("host-a", "sess-1", "owed-1")
+        val owed2 = GenUiCardKey("host-a", "sess-2", "owed-2")
+        val clean2 = GenUiCardKey("host-b", "sess-1", "clean-2")
+        val card5 = GenUiCardKey("host-b", "sess-2", "card-5")
+
+        val sClean1 = store.open(clean1, mapOf("v" to GenUiValue.of(1)), GenUiStatus.WAITING)
+        sClean1.attach()
+        sClean1.dispose()
+
+        val sOwed1 = store.open(owed1, mapOf("v" to GenUiValue.of(1)), GenUiStatus.WAITING)
+        sOwed1.attach()
+        sOwed1.editField("v", GenUiValue.of(10))
+        sOwed1.dispose()
+
+        val sOwed2 = store.open(owed2, mapOf("v" to GenUiValue.of(2)), GenUiStatus.WAITING)
+        sOwed2.attach()
+        sOwed2.editField("v", GenUiValue.of(20))
+        sOwed2.dispose()
+
+        val sClean2 = store.open(clean2, mapOf("v" to GenUiValue.of(3)), GenUiStatus.WAITING)
+        sClean2.attach()
+        sClean2.dispose()
+
+        assertEquals(4, store.trackedCount())
+
+        // Opening 5th card must evict oldest clean card (clean1), keeping both owed cards.
+        val sCard5 = store.open(card5, mapOf("v" to GenUiValue.of(5)), GenUiStatus.WAITING)
+        sCard5.attach()
+        sCard5.dispose()
+
+        assertEquals(4, store.trackedCount())
+        assertNull(store.currentDraft(clean1))
+        assertNotNull(store.currentDraft(owed1))
+        assertNotNull(store.currentDraft(owed2))
+        assertNotNull(store.currentDraft(card5))
+
+        // Session removal drops only host-a/sess-1.
+        store.removeSession("host-a", "sess-1")
+        assertNull(store.currentDraft(owed1))
+        assertNotNull(store.currentDraft(owed2))
+        assertNotNull(store.currentDraft(clean2))
+
+        // Host removal drops remaining host-a cards, keeping host-b.
+        store.removeHost("host-a")
+        assertNull(store.currentDraft(owed2))
+        assertNotNull(store.currentDraft(clean2))
+        assertNotNull(store.currentDraft(card5))
+
+        // Account switch / sign-out clears everything and cancels pending timers.
+        online = true
+        val sLive = store.open(card5, mapOf("v" to GenUiValue.of(5)), GenUiStatus.WAITING)
+        sLive.attach()
+        sLive.editField("v", GenUiValue.of(99))
+        store.clearAll()
+        advanceTimeBy(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+        runCurrent()
+
+        assertEquals(0, store.trackedCount())
+        assertEquals(0, sent.size)
+
+        // When all detached cards owe a save, opening a new card evicts the oldest owed card, not itself.
+        online = false
+        val owedKeys = (1..5).map { idx -> GenUiCardKey("host-c", "sess-1", "owed-$idx") }
+        owedKeys.take(4).forEach { k ->
+            val s = store.open(k, mapOf("v" to GenUiValue.of(0)), GenUiStatus.WAITING)
+            s.attach()
+            s.editField("v", GenUiValue.of(1))
+            s.dispose()
+        }
+        val newest = store.open(owedKeys[4], mapOf("v" to GenUiValue.of(9)), GenUiStatus.WAITING)
+        newest.attach()
+        assertEquals(4, store.trackedCount())
+        assertNull(store.currentDraft(owedKeys[0]))
+        assertNotNull(store.currentDraft(owedKeys[4]))
+        assertEquals(GenUiValue.of(9), newest.currentDraft()["v"])
+    }
+
+    @Test
+    fun `flushAndAwait flushes pending edit and waits for completion before promote`() = runTest {
+        val gate = CompletableDeferred<GenUiSaveResult>()
+        val sent = mutableListOf<GenUiState>()
+        val store = GenUiStateDraftStore(
+            scope = backgroundScope,
+            isHostOnline = { true },
+            saveState = { _, state ->
+                sent.add(state)
+                gate.await()
+            },
+        )
+
+        val key = GenUiCardKey("host-1", "sess-1", "card-promote")
+        val session = store.open(key, mapOf("tab" to GenUiValue.of("a")), GenUiStatus.ACTIVE)
+        session.attach()
+
+        session.editField("tab", GenUiValue.of("b"))
+        var completed = false
+        val waiter = launch {
+            session.flushAndAwait()
+            completed = true
+        }
+        runCurrent()
+
+        assertEquals(1, sent.size)
+        assertEquals(GenUiValue.of("b"), sent[0]["tab"])
+        assertFalse(completed)
+
+        gate.complete(GenUiSaveResult.SAVED)
+        runCurrent()
+        waiter.join()
+        assertTrue(completed)
+    }
+}

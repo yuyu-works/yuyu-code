@@ -57,7 +57,13 @@ import com.anzhiyu.yuyucode.android.share.readPrepared
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.addAttachment
+import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
+import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
+import com.anzhiyu.yuyucode.kit.model.GenUiState
+import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
+import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.ContentRef
 import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
@@ -402,6 +408,11 @@ internal class ReadAheadNetworkTracker(initial: ThreadReadAhead.Network? = null)
 @Stable
 class AppModel(val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    internal val genUiDrafts = GenUiStateDraftStore(
+        scope = scope,
+        isHostOnline = { hostId -> hostModels[hostId]?.isOnline == true },
+        saveState = { key, state -> saveGenUiDraftState(key, state) },
+    )
     private val prefs = context.getSharedPreferences("kettu_app_prefs", Context.MODE_PRIVATE)
     private val botPrefsStore = BotPreferencesStore(
         object : BotPreferencesBackend {
@@ -1422,7 +1433,10 @@ class AppModel(val context: Context) {
                         }
                         return@collect
                     }
-                    if (transition.notifyAccountChanged) targetScope.clearRoutineDrafts()
+                    if (transition.notifyAccountChanged) {
+                        targetScope.clearRoutineDrafts()
+                        if (activeScope === targetScope) genUiDrafts.clearAll()
+                    }
                     val signedIn = status is AccountStatus.SignedIn
                     val clearBotAvatars = shouldClearBotAvatarsOnAccountChange(
                         previousAccountId = lastSettledAccountId,
@@ -1782,6 +1796,7 @@ class AppModel(val context: Context) {
             nextScope.routineDrafts = previousScope.routineDrafts
         } else {
             previousScope.clearRoutineDrafts()
+            genUiDrafts.clearAll()
         }
         notifications.retainTypedAnswers(emptySet())
         activeScope = nextScope
@@ -1938,6 +1953,7 @@ class AppModel(val context: Context) {
                 subscriptionAlerts?.removeHost(id)
                 pendingBotShareDispatcher.removeHost(id)
                 botReplyCatchUp.forgetHost(id)
+                genUiDrafts.removeHost(id)
             }
             hostModels.remove(id)?.let {
                 it.stopSavingCache()
@@ -3310,12 +3326,26 @@ class AppModel(val context: Context) {
         }
     }
 
+    private suspend fun saveGenUiDraftState(key: GenUiCardKey, state: GenUiState): GenUiSaveResult {
+        val host = hostModels[key.hostId] ?: return GenUiSaveResult.RETRYABLE_FAILURE
+        if (!host.isOnline) return GenUiSaveResult.RETRYABLE_FAILURE
+        return try {
+            host.client.genUiSaveState(sessionId = key.sessionId, entryId = key.entryId, state = state)
+            GenUiSaveResult.SAVED
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            classifyGenUiSaveFailure(e)
+        }
+    }
+
     /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
         activeScope.resetUsage(hostId)
         agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
+        genUiDrafts.removeHost(hostId)
     }
 
     /** Clears pending shares targeting a deleted or migrated Bot. */
@@ -3900,6 +3930,7 @@ class AppModel(val context: Context) {
         pausePairing()
         foregroundState.onActivityLeavingForeground()
         companyServerMonitor.setInFront(false)
+        genUiDrafts.flushAllScheduled()
         updateReadAheadEligibility()
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
@@ -4349,6 +4380,7 @@ class AppModel(val context: Context) {
         requests.removeHost(hostId)
         agentInbox.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
+        genUiDrafts.removeHost(hostId)
         clearLiveUpdateStateForHost(hostId)
         hostModels.remove(hostId)?.let {
             it.stopSavingCache()
@@ -4478,6 +4510,7 @@ class AppModel(val context: Context) {
         scope.launch { regions.setForeground(false) }
         hostModels.values.forEach { it.onEnterBackground() }
         // 退入后台前立即将防抖队列中的最新项目/会话变更刷入磁盘，防止进程被系统回收后复活旧缓存
+        genUiDrafts.flushAllScheduled()
         deviceCache.flush()
         drafts.flush()
         newSessionDrafts.store.flush()

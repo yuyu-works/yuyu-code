@@ -112,7 +112,11 @@ import com.anzhiyu.yuyucode.kit.client.dismissUpdate
 import com.anzhiyu.yuyucode.kit.client.dispatchBot
 import com.anzhiyu.yuyucode.kit.client.downloadUpdate
 import com.anzhiyu.yuyucode.kit.client.exportBot
+import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
+import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
+import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
+import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.client.gitUnwatch as rpcGitUnwatch
 import com.anzhiyu.yuyucode.kit.client.CommentDeliveryStore
 import com.anzhiyu.yuyucode.kit.client.CommentStorageFailure
@@ -1231,6 +1235,30 @@ class HostModel(
     /** The connection the computer's clock was last read, or asked for, in. */
     private val clockEpoch = AtomicLong(-1L)
 
+    private val standaloneGenUiDrafts by lazy {
+        GenUiStateDraftStore(
+            scope = scope,
+            isHostOnline = { isOnline },
+            saveState = { key, state ->
+                if (!isOnline) {
+                    GenUiSaveResult.RETRYABLE_FAILURE
+                } else {
+                    try {
+                        client.genUiSaveState(sessionId = key.sessionId, entryId = key.entryId, state = state)
+                        GenUiSaveResult.SAVED
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        classifyGenUiSaveFailure(e)
+                    }
+                }
+            },
+        )
+    }
+
+    internal val genUiDrafts: GenUiStateDraftStore
+        get() = app?.genUiDrafts ?: standaloneGenUiDrafts
+
     /** Every change to a model provider goes through here, from whichever page. */
     val providerSaves = ProviderSaves(client)
     val terminals = TerminalClient(channel)
@@ -1651,6 +1679,7 @@ class HostModel(
         gone = { sessionId -> app?.onRequestGone(this, sessionId) },
         currentHost = { _state.value },
         agentInbox = { app?.agentInbox },
+        genUiDrafts = { genUiDrafts },
         currentRequest = { sessionId, requestId ->
             // Read the underlying requests even while an optimistic answer hides a card.
             val model = sessionModels[sessionId]
@@ -1795,6 +1824,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
             app?.onHostConnectedForPendingShares(this)
+            genUiDrafts.flushOwedForHost(id)
         }
     }
 
@@ -2167,6 +2197,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
             app?.onHostConnectedForPendingShares(this)
+            genUiDrafts.flushOwedForHost(id)
         } else {
             cancelConflictRetryJob()
             resumedCatchUpJob?.cancel()
@@ -2447,6 +2478,7 @@ class HostModel(
                     drafts?.remove(id)
                     app?.takeIf { it.hostById(id) === this }?.onHostForgotten(id)
                     (fileEditorDraftsOverride ?: app?.fileEditorDrafts)?.removeHost(id)
+                    genUiDrafts.removeHost(id)
                     runCatching { app?.syncWidgetsAndLiveNotifications() }
                 }
             }
@@ -4229,6 +4261,7 @@ class HostModel(
                 }
                 attachmentIds.forEach { client.pictures.removed(it) }
             }
+            genUiDrafts.removeSession(id, sessionId)
             saveDraft(sessionId, SessionDraft())
         }
     }
@@ -4236,6 +4269,7 @@ class HostModel(
     private fun forgetDeletedSessionPictures(sessionIds: Set<String>) {
         if (sessionIds.isEmpty()) return
         deletedSessionIds += sessionIds
+        sessionIds.forEach { genUiDrafts.removeSession(id, it) }
         client.pictures.forget(sessionIds)
         readAhead?.cancelSessions(sessionIds)
         deviceCache?.remove(sessionIds, id)
