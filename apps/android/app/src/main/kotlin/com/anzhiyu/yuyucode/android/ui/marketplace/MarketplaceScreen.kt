@@ -1014,6 +1014,12 @@ fun MarketplaceScreen(
                                             val result = runMarketUpdateAll(
                                                 candidates = initialCandidates,
                                                 expectedSession = routes,
+                                                checkPluginUpdates = { pluginId ->
+                                                    activeHost.client.checkPluginUpdates(pluginId)
+                                                },
+                                                applyPluginUpdate = { pluginId ->
+                                                    activeHost.client.applyPluginUpdate(pluginId)
+                                                },
                                                 latestState = {
                                                     val raw = marketStore.state.value
                                                     val liveRoutes = activeHost.state.value.marketRoutes
@@ -1036,12 +1042,6 @@ fun MarketplaceScreen(
                                                         selectedThemeId = themes.selectedId,
                                                         session = activeSession,
                                                     )
-                                                },
-                                                checkPluginUpdates = { pluginId ->
-                                                    activeHost.client.checkPluginUpdates(pluginId)
-                                                },
-                                                applyPluginUpdate = { pluginId ->
-                                                    activeHost.client.applyPluginUpdate(pluginId)
                                                 },
                                                 reloadPlugins = { activeHost.client.plugins() },
                                                 onPluginsUpdated = { incoming ->
