@@ -545,7 +545,12 @@ function BotChangeCard({
   }
 
   return (
-    <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={card}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <RequestFoldsContext value={folds}>
           <PermissionRequest

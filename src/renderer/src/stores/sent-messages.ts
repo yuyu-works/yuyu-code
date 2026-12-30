@@ -5,11 +5,21 @@ import type { UserContent } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import { sendOnce } from '@renderer/lib/send-once'
+import { sendOnce, sendOnceKey } from '@renderer/lib/send-once'
 import { showSending, suppressSuggestion } from './threads'
 
 export function fileMessageError(reason: unknown): string {
   return mayHaveArrived(reason) ? i18n.t('errors.sendUnsure') : errorMessage(reason)
+}
+
+/** Key for checking whether the matching `sendMessage` request is already in flight. */
+export function sentMessageKey(
+  place: 'preview-chat' | 'file-note',
+  sessionId: string,
+  content: UserContent[],
+  revision?: string | number,
+): string {
+  return sendOnceKey(place, sessionHost(sessionId), sessionId, [content, revision])
 }
 
 /** File drafts stay in their editor until this call succeeds or its own late receipt arrives. */

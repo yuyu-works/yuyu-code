@@ -68,7 +68,7 @@ describe('messages over a connection that loses answers', () => {
     threads.keepWatched([SESSION])
     await threads.focusSession(SESSION)
     return {
-      send(content = text('go on'), optimistic = true) {
+      send(content = text('go on'), optimistic = true, revision?: string | number) {
         const reply = Promise.withResolvers<{ itemId: string | null }>()
         const arrived = vi.fn()
         hostMock.mockReturnValueOnce(reply.promise)
@@ -77,6 +77,7 @@ describe('messages over a connection that loses answers', () => {
           sessionId: SESSION,
           content,
           optimistic,
+          revision,
           onArrived: arrived,
         })
         const [method, { requestId }] = hostMock.mock.lastCall!
@@ -259,8 +260,8 @@ describe('messages over a connection that loses answers', () => {
 
     it('does not let two requests share one echo', async () => {
       const session = await open()
-      const a = session.send()
-      const b = session.send()
+      const a = session.send(text('go on'), true, 1)
+      const b = session.send(text('go on'), true, 2)
       session.patch(2, [{ op: 'entry.add', entry: sentEntry('real', 'go on', NOW) }])
       expect(a.requestId).not.toBe(b.requestId)
       await a.answer()
@@ -270,8 +271,8 @@ describe('messages over a connection that loses answers', () => {
 
     it('checks only the unanswered request after an identical send succeeded', async () => {
       const session = await open()
-      const first = session.send()
-      const second = session.send()
+      const first = session.send(text('go on'), true, 1)
+      const second = session.send(text('go on'), true, 2)
       await first.answer('q1')
       hostAtMock.mockImplementation(async (_host, _method, { requestId }) => ({
         sent: requestId === first.requestId,
@@ -413,9 +414,9 @@ describe('messages over a connection that loses answers', () => {
 
     it('retires only the answered request on a snapshot without a matching entry', async () => {
       const session = await open()
-      const first = session.send()
+      const first = session.send(text('go on'), true, 1)
       const row = session.ids()?.at(-1)
-      const second = session.send()
+      const second = session.send(text('go on'), true, 2)
       await second.answer()
       await session.reconnect(snapshot(2, [before, sentEntry('other', 'rewritten', NOW)]))
       expect(session.ids()).toEqual(['u1', 'other', row])
@@ -424,9 +425,9 @@ describe('messages over a connection that loses answers', () => {
 
     it('matches the answered request first when identical sends finish in reverse order', async () => {
       const session = await open()
-      const first = session.send()
+      const first = session.send(text('go on'), true, 1)
       const row = session.ids()?.at(-1)
-      const second = session.send()
+      const second = session.send(text('go on'), true, 2)
       await second.answer()
       session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW - 5_000) }])
       expect(session.ids()).toEqual(['u1', 'ours', row])
@@ -436,9 +437,9 @@ describe('messages over a connection that loses answers', () => {
 
     it('removes just the row for a queued reply', async () => {
       const session = await open()
-      const first = session.send()
+      const first = session.send(text('go on'), true, 1)
       const row = session.ids()?.at(-1)
-      const second = session.send()
+      const second = session.send(text('go on'), true, 2)
       await second.answer('q2')
       expect(session.ids()).toEqual(['u1', row])
       await first.fail()
@@ -446,9 +447,9 @@ describe('messages over a connection that loses answers', () => {
 
     it('uses a patch preceding both replies for only one accepted row', async () => {
       const session = await open()
-      const first = session.send()
+      const first = session.send(text('go on'), true, 1)
       const row = session.ids()?.at(-1)
-      const second = session.send()
+      const second = session.send(text('go on'), true, 2)
       session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW) }])
       expect(session.ids()).toEqual(['u1', 'ours', expect.stringMatching(/^sending-/)])
       await second.answer()

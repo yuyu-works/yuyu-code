@@ -762,19 +762,18 @@ export class RemoteServer {
     return 'closing'
   }
 
+  /** A resumed session would reuse the agent port and its old pairing identity. */
+  refreshDevicePorts(id: string): void {
+    for (const peer of [...this.connections, ...this.sessions]) {
+      if (peer.device?.id === id) void peer.close('unavailable')
+    }
+  }
+
   /** Tells a device why and ends all it has open here: sessions, standbys and data lanes. */
   private closeDevice(id: string, reason: ClosingReason): Promise<void>[] {
-    return [
-      ...[...this.connections]
-        .filter((connection) => connection.device?.id === id)
-        .map((connection) => connection.close(reason)),
-      ...[...this.sessions]
-        .filter((session) => session.device.id === id)
-        .map((session) => session.close(reason)),
-      ...[...this.dataLanes]
-        .filter((lane) => lane.device.id === id)
-        .map((lane) => lane.close(reason)),
-    ]
+    return [...this.connections, ...this.sessions, ...this.dataLanes]
+      .filter((peer) => peer.device?.id === id)
+      .map((peer) => peer.close(reason))
   }
 
   /**

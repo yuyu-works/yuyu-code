@@ -434,6 +434,7 @@ export class TwoWayPairing {
       await client.remove(id, false)
       return this.finish(x, 'offline')
     }
+    server.refreshDevicePorts(device.id)
     server.options.changed()
     this.finish(x, 'added')
   }
@@ -496,8 +497,11 @@ export class TwoWayPairing {
     // If disabled, reconcile the missing host the next time serving starts.
     if (!server) return
     const device = server.options.devices.list().find((d) => d.twoWayHostId === id)
-    if (device)
-      void server.options.devices.unlinkHost(device, id).then(() => server.options.changed())
+    if (!device) return
+    void server.options.devices.unlinkHost(device, id).then((removed) => {
+      if (removed) server.refreshDevicePorts(device.id)
+      server.options.changed()
+    })
   }
 
   /** Only acknowledge a forget after the linked device is durably gone. */

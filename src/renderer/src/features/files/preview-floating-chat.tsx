@@ -40,6 +40,7 @@ import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
+import { useSendInFlight } from '@renderer/lib/send-once'
 import { agentName } from '@renderer/stores/agents'
 import {
   clearPreviewChatContexts,
@@ -52,7 +53,7 @@ import {
   usePreviewChatStore,
   type PreviewChatContext,
 } from '@renderer/stores/preview-chat'
-import { fileMessageError, sendMessage } from '@renderer/stores/sent-messages'
+import { fileMessageError, sendMessage, sentMessageKey } from '@renderer/stores/sent-messages'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -242,7 +243,16 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }, [mode, feedItems.length, lastAgentLength, running])
 
   const hasContent = draft.trim().length > 0 || contexts.length > 0
-  const canSubmit = availability.canSend && hasContent && !sending
+  const activeKey = useMemo(() => {
+    if (!hasContent) return null
+    const text = buildPreviewChatMessage(contexts, draft)
+    return text
+      ? sentMessageKey('preview-chat', sessionId, [{ type: 'text', text }], revision)
+      : null
+  }, [contexts, draft, hasContent, revision, sessionId])
+  const inFlight = useSendInFlight(activeKey)
+  const busy = sending || inFlight
+  const canSubmit = availability.canSend && hasContent && !busy
 
   const submit = useCallback(() => {
     if (!canSubmit) return
@@ -355,7 +365,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }
 
   const hideShortcut = formatShortcut('Mod+.')
-  const showStop = running && !hasContent && !sending
+  const showStop = running && !hasContent && !busy
 
   if (mode === 'hidden') {
     return (
@@ -434,12 +444,12 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       type="button"
       className="kfc-send"
       aria-label={t('files:floatingChat.send')}
-      aria-busy={sending || undefined}
+      aria-busy={busy || undefined}
       disabled={!canSubmit}
       data-preview-chat-send=""
       onClick={submit}
     >
-      {sending ? <WaitDots className="text-current" /> : <PaneIcon icon={SentIcon} size={14} />}
+      {busy ? <WaitDots className="text-current" /> : <PaneIcon icon={SentIcon} size={14} />}
     </button>
   )
 
@@ -487,7 +497,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
               ref={textareaRef}
               rows={1}
               value={draft}
-              disabled={!availability.canSend || sending}
+              disabled={!availability.canSend || busy}
               placeholder={
                 availability.canSend && availability.mode === 'queue'
                   ? t('files:floatingChat.placeholderQueue')
@@ -642,7 +652,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
             ref={textareaRef}
             rows={1}
             value={draft}
-            disabled={!availability.canSend || sending}
+            disabled={!availability.canSend || busy}
             placeholder={
               availability.canSend && availability.mode === 'queue'
                 ? t('files:floatingChat.placeholderQueue')

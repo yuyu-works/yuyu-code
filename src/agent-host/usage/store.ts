@@ -16,7 +16,7 @@ import type {
   UsageDbStatus,
 } from './db'
 import type { StoredCost, UsageRow } from './model'
-import type { OwnTurn, ScanRequest, UsageReply, UsageRequest } from './protocol'
+import type { LogRemoval, OwnTurn, ScanRequest, UsageReply, UsageRequest } from './protocol'
 import type { ScanOutcome } from './service'
 
 /** What the store needs of a worker, so tests can run the service in their own thread. */
@@ -252,12 +252,8 @@ export class UsageStore {
     })
   }
 
-  removeLogs(agentId: AgentId, includeAdded?: boolean): Promise<boolean> {
-    return this.request({
-      op: 'removeLogs',
-      agentId,
-      ...(includeAdded !== undefined ? { includeAdded } : {}),
-    })
+  removeLogs(agentId: AgentId, removal: LogRemoval = {}): Promise<boolean> {
+    return this.request({ op: 'removeLogs', agentId, removal })
   }
 
   clearRecord(): Promise<void> {

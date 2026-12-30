@@ -14,8 +14,13 @@ import {
   batchOptionsOf,
   entryToInboxItem,
   isEntryWaiting,
+  isHostRequestsBucketFresh,
+  isReplicaFresh,
   pickFresherRequestEntry,
   reconcileWaitingEntries,
+  shouldIncludeReplicaOnlyEntry,
+  shouldIncludeReplicaOnlyWaiting,
+  waitingEntriesOfState,
 } from './inbox-model'
 import { messagePreview } from './message-preview'
 import { frontStep, overviewRows, runningJobs, taskSteps } from './model'
@@ -1260,10 +1265,20 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
     // Host returned pending_rollout after reconnect while stale replica still says canary_running.
     const hostAhead = pickFresherRequestEntry(ssh('pending_rollout'), ssh('canary_running'))
     expect(hostAhead).toMatchObject({ id: 'ssh-1', phase: 'pending_rollout' })
-    const reconciledHostAhead = reconcileWaitingEntries([decision, ssh('pending_rollout')], {
-      order: ['dec-1', 'ssh-1'],
-      byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
-    } as never)
+    const loadedBucket = (entries: ThreadEntry[], version = 0) => ({
+      entries,
+      loaded: true,
+      error: null,
+      version,
+    })
+    const reconciledHostAhead = reconcileWaitingEntries(
+      loadedBucket([decision, ssh('pending_rollout')]),
+      {
+        order: ['dec-1', 'ssh-1'],
+        byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
+      } as never,
+      false,
+    )
     expect(reconciledHostAhead.map((e) => e.id)).toEqual(['dec-1', 'ssh-1'])
 
     // Opposite arrival order: stale host bucket still says pending_exec or pending_rollout while
@@ -1282,10 +1297,134 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
       id: 'ssh-1',
       phase: 'settled',
     })
-    const reconciledReplicaAhead = reconcileWaitingEntries([decision, ssh('pending_exec')], {
-      order: ['dec-1', 'ssh-1'],
-      byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
-    } as never)
+    const reconciledReplicaAhead = reconcileWaitingEntries(
+      loadedBucket([decision, ssh('pending_exec')]),
+      {
+        order: ['dec-1', 'ssh-1'],
+        byId: { 'dec-1': decision, 'ssh-1': ssh('canary_running') },
+      } as never,
+      true,
+    )
     expect(reconciledReplicaAhead.map((e) => e.id)).toEqual(['dec-1'])
+  })
+
+  it('skips non-fresh replica-only entries only when host requests loaded cleanly', () => {
+    const kept = {
+      kind: 'decision',
+      id: 'dec-keep',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    const staleOnly = {
+      kind: 'decision',
+      id: 'dec-old',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    const state = {
+      order: ['dec-old', 'dec-keep'],
+      byId: { 'dec-old': staleOnly, 'dec-keep': kept },
+    } as never
+
+    expect(isReplicaFresh(null)).toBe(false)
+    expect(isReplicaFresh({ status: 'ready' })).toBe(true)
+    expect(isReplicaFresh({ status: 'ready', stale: true })).toBe(false)
+    expect(isReplicaFresh({ status: 'ready', kept: true })).toBe(false)
+    expect(isReplicaFresh({ status: 'error' })).toBe(false)
+    expect(isReplicaFresh({ status: 'loading' })).toBe(false)
+
+    const freshBucket = { entries: [kept], loaded: true, error: null, version: 1 }
+    const failedBucket = { entries: [], loaded: true, error: 'timeout', version: 1 }
+    const legacyBucket = { entries: [], loaded: true, error: 'unknown_method', version: 1 }
+    const unloadedBucket = { entries: [], loaded: false, error: null, version: 1 }
+    const olderVersionBucket = { entries: [kept], loaded: true, error: null, version: 0 }
+
+    expect(isHostRequestsBucketFresh(freshBucket, 1)).toBe(true)
+    expect(isHostRequestsBucketFresh(failedBucket, 1)).toBe(false)
+    expect(isHostRequestsBucketFresh(legacyBucket, 1)).toBe(false)
+    expect(isHostRequestsBucketFresh(unloadedBucket, 1)).toBe(false)
+    expect(isHostRequestsBucketFresh(olderVersionBucket, 1)).toBe(false)
+    expect(isHostRequestsBucketFresh(null, 0)).toBe(false)
+
+    expect(shouldIncludeReplicaOnlyWaiting(freshBucket, false, 1)).toBe(false)
+    expect(shouldIncludeReplicaOnlyWaiting(freshBucket, true, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyWaiting(failedBucket, false, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyWaiting(legacyBucket, false, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyWaiting(unloadedBucket, false, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyWaiting(olderVersionBucket, false, 1)).toBe(true)
+
+    for (const replica of [
+      { status: 'ready' as const, stale: true as const },
+      { status: 'error' as const },
+      { status: 'loading' as const },
+      { status: 'ready' as const, kept: true as const },
+    ]) {
+      expect(
+        reconcileWaitingEntries(freshBucket, state, isReplicaFresh(replica), 1).map((e) => e.id),
+      ).toEqual(['dec-keep'])
+      expect(
+        reconcileWaitingEntries(failedBucket, state, isReplicaFresh(replica), 1).map((e) => e.id),
+      ).toEqual(['dec-old', 'dec-keep'])
+      expect(
+        reconcileWaitingEntries(legacyBucket, state, isReplicaFresh(replica), 1).map((e) => e.id),
+      ).toEqual(['dec-old', 'dec-keep'])
+      expect(
+        reconcileWaitingEntries(null, state, isReplicaFresh(replica), 1).map((e) => e.id),
+      ).toEqual(['dec-old', 'dec-keep'])
+    }
+
+    expect(reconcileWaitingEntries(freshBucket, state, true, 1).map((e) => e.id)).toEqual([
+      'dec-keep',
+      'dec-old',
+    ])
+  })
+
+  it('caches waiting entries per ThreadState so repeated reconciliations do not rescan order', () => {
+    const waiting = {
+      kind: 'decision',
+      id: 'dec-1',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    let orderReads = 0
+    const state = {
+      get order() {
+        orderReads++
+        return ['dec-1']
+      },
+      byId: { 'dec-1': waiting },
+    } as never
+
+    const first = waitingEntriesOfState(state)
+    const second = waitingEntriesOfState(state)
+    expect(second).toBe(first)
+    expect(reconcileWaitingEntries(null, state, true, 0).map((e) => e.id)).toEqual(['dec-1'])
+    expect(reconcileWaitingEntries(null, state, true, 0).map((e) => e.id)).toEqual(['dec-1'])
+    expect(orderReads).toBe(1)
+  })
+
+  it('excludes unverified pre-reconnect waiting entries while allowing live cards and RPC fallbacks', () => {
+    const w1 = { kind: 'decision', id: 'w1', status: 'waiting' } as unknown as ThreadEntry
+    const w2 = { kind: 'decision', id: 'w2', status: 'waiting' } as unknown as ThreadEntry
+    const w3 = { kind: 'decision', id: 'w3', status: 'waiting' } as unknown as ThreadEntry
+    const state = {
+      order: ['w1', 'w2', 'w3'],
+      byId: { w1, w2, w3 },
+    } as never
+    const freshBucket = { entries: [w2], loaded: true, error: null, version: 1 }
+    const failedBucket = { entries: [], loaded: true, error: 'timeout', version: 1 }
+    const unverified = new Set(['w1'])
+
+    expect(shouldIncludeReplicaOnlyEntry(freshBucket, true, 'w1', unverified, 1)).toBe(false)
+    expect(shouldIncludeReplicaOnlyEntry(freshBucket, true, 'w3', unverified, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyEntry(failedBucket, true, 'w1', unverified, 1)).toBe(true)
+    expect(shouldIncludeReplicaOnlyEntry(freshBucket, true, 'w1', undefined, 1)).toBe(true)
+
+    expect(
+      reconcileWaitingEntries(freshBucket, state, true, 1, unverified).map((e) => e.id),
+    ).toEqual(['w2', 'w3'])
+    expect(
+      reconcileWaitingEntries(failedBucket, state, true, 1, unverified).map((e) => e.id),
+    ).toEqual(['w1', 'w2', 'w3'])
+    expect(
+      reconcileWaitingEntries(freshBucket, state, true, 1, undefined).map((e) => e.id),
+    ).toEqual(['w2', 'w1', 'w3'])
   })
 })

@@ -3,8 +3,8 @@
 // 当 `.db` 缺失或尚未就绪时安全回退读取 `brain/<id>/.system_generated/logs/transcript.jsonl`。
 // 仅提取 token 数、模型、时间、会话 ID 与工作区路径，不读取对话正文。
 
-import { existsSync, readdirSync, realpathSync, type Dirent } from 'node:fs'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { constants, existsSync, readdirSync, realpathSync, type Dirent } from 'node:fs'
+import { access, readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import type { AgentId, TokenTotals } from '@shared/thread'
@@ -1577,6 +1577,29 @@ export const antigravityReader: LogReader = {
       p.join(base, DEFAULT_AGY_APP_DATA_DIR, 'conversations'),
       p.join(base, IDE_AGY_APP_DATA_DIR, 'conversations'),
     ]
+  },
+
+  async readableDirectories({ env, home, platform, extraPaths }) {
+    const readable = new Map<AgentId, string[]>()
+    const blocked = new Set<AgentId>()
+    const p = pathModule(platform)
+    for (const { agentId, root } of await productRoots(env, home, platform, extraPaths)) {
+      for (const name of ['conversations', 'brain']) {
+        const dir = p.join(root, name)
+        try {
+          if (!(await stat(dir)).isDirectory()) continue
+          await access(dir, constants.R_OK | constants.X_OK)
+          const dirs = readable.get(agentId) ?? []
+          dirs.push(dir)
+          readable.set(agentId, dirs)
+        } catch (error) {
+          // Most accounts use only one layout. A denied directory may hold other history.
+          if (!isMissing(error)) blocked.add(agentId)
+        }
+      }
+    }
+    for (const id of blocked) if (readable.has(id)) readable.set(id, [])
+    return readable
   },
 
   async scan(context) {
