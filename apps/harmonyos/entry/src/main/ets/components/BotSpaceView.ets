@@ -67,7 +67,7 @@ export struct BotSpaceView {
   private cleanGen: number = 0;
 
   private targetKey(): string {
-    return `${this.hostId}\u0000${this.bot.id}`;
+    return `${this.hostId}\u0000${this.bot.hostId}\u0000${this.bot.id}`;
   }
 
   private isSameTarget(hostId: string, botId: string): boolean {
@@ -110,6 +110,8 @@ export struct BotSpaceView {
     this.loadError = '';
     this.uploading = false;
     this.cleaning = false;
+    this.searchQuery = '';
+    this.activeFilter = 'all';
     this.closePreview();
     if (!this.closed && (this.bot.hostId.length === 0 || this.bot.hostId === this.hostId)) {
       void this.reloadSpace();

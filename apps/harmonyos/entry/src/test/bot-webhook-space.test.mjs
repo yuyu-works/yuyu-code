@@ -638,3 +638,151 @@ test('#2433: BotSpaceView guards uploadFile against Bot switch, unmount, double-
     assert.equal(listTargets.length, listsBeforeLate, 'late Bot A cleanTemp/upload must not reload Bot B');
   }
 });
+
+test('#2433: BotSpaceView cross-host switch loads once for both same and different bot.id and resets search/filter', async () => {
+  const { BotSpaceView } = load('components/BotSpaceView.ets', {
+    ...kit,
+    ...botV2StringsModule,
+    hostFilesCopy,
+    friendlyErrorWords,
+    fileIo: { OpenMode: { READ_ONLY: 0 } },
+    pickAttachments: async () => [],
+    attachmentName: (uri) => uri.split('/').pop(),
+    readBytes: async () => new Uint8Array(0),
+    formatBotCount: (_n, _o, m) => m,
+    isBotFileNewToday: () => false,
+    copyPlainText: () => {},
+    MONO_FONT_FAMILY: 'monospace',
+    BOTTOM_INSET_KEY: 'bottom_inset',
+    scaledFont: (n) => n,
+  });
+
+  const runCrossHostSwitch = async ({ firstBot, nextBot, hostFirst }) => {
+    const listCalls = [];
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      isHostConnected: () => true,
+      hostById: (id) => ({ id, name: id }),
+      botSpaceList: async (hostId, botId) => {
+        listCalls.push({ hostId, botId });
+        return kit.emptyBotSpaceList(`~/${hostId}/${botId}`);
+      },
+      showToast: () => {},
+    };
+
+    const view = open(BotSpaceView, {
+      store,
+      hostId: firstBot.hostId,
+      bot: firstBot,
+      palette,
+      lang: 'en',
+    });
+    textOn(view);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(listCalls, [{ hostId: firstBot.hostId, botId: firstBot.id }]);
+
+    view.searchQuery = 'roadmap';
+    view.activeFilter = 'notes';
+
+    // In-place refresh of the same Bot (same hostId, bot.hostId, bot.id) must not reset search/filter or reload.
+    view.bot = { ...firstBot, name: `${firstBot.name} (refreshed)` };
+    textOn(view);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(view.searchQuery, 'roadmap', 'in-place refresh must keep searchQuery');
+    assert.equal(view.activeFilter, 'notes', 'in-place refresh must keep activeFilter');
+    assert.equal(listCalls.length, 1, 'in-place refresh must not trigger a reload');
+
+    listCalls.length = 0;
+
+    if (hostFirst) {
+      view.hostId = nextBot.hostId;
+      textOn(view);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(listCalls, [], 'intermediate state (hostId updated first) must not load');
+
+      view.bot = nextBot;
+      textOn(view);
+      await new Promise((r) => setImmediate(r));
+    } else {
+      view.bot = nextBot;
+      textOn(view);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(listCalls, [], 'intermediate state (bot updated first) must not load');
+
+      view.hostId = nextBot.hostId;
+      textOn(view);
+      await new Promise((r) => setImmediate(r));
+    }
+
+    assert.deepEqual(
+      listCalls,
+      [{ hostId: nextBot.hostId, botId: nextBot.id }],
+      `must load new host list exactly once (sameId=${firstBot.id === nextBot.id}, hostFirst=${hostFirst})`,
+    );
+    assert.equal(view.searchQuery, '', 'switching Bot must clear searchQuery');
+    assert.equal(view.activeFilter, 'all', 'switching Bot must reset activeFilter to all');
+  };
+
+  // Same bot.id across hosts (e.g. migrated Bot or shared backup): both prop update orders.
+  await runCrossHostSwitch({
+    firstBot: { id: 'b1', hostId: 'h1', name: 'Moved Bot' },
+    nextBot: { id: 'b1', hostId: 'h2', name: 'Moved Bot' },
+    hostFirst: true,
+  });
+  await runCrossHostSwitch({
+    firstBot: { id: 'b1', hostId: 'h1', name: 'Moved Bot' },
+    nextBot: { id: 'b1', hostId: 'h2', name: 'Moved Bot' },
+    hostFirst: false,
+  });
+
+  // Different bot.id across hosts: both prop update orders.
+  await runCrossHostSwitch({
+    firstBot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+    nextBot: { id: 'b2', hostId: 'h2', name: 'Bot B' },
+    hostFirst: true,
+  });
+  await runCrossHostSwitch({
+    firstBot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+    nextBot: { id: 'b2', hostId: 'h2', name: 'Bot B' },
+    hostFirst: false,
+  });
+
+  // Same host switching to another Bot also resets searchQuery and activeFilter.
+  {
+    const listCalls = [];
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      isHostConnected: () => true,
+      hostById: (id) => ({ id, name: id }),
+      botSpaceList: async (hostId, botId) => {
+        listCalls.push({ hostId, botId });
+        return kit.emptyBotSpaceList(`~/${hostId}/${botId}`);
+      },
+      showToast: () => {},
+    };
+    const view = open(BotSpaceView, {
+      store,
+      hostId: 'h1',
+      bot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+      palette,
+      lang: 'en',
+    });
+    textOn(view);
+    await new Promise((r) => setImmediate(r));
+
+    view.searchQuery = 'invoice';
+    view.activeFilter = 'temp';
+
+    view.bot = { id: 'b2', hostId: 'h1', name: 'Bot B' };
+    textOn(view);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(view.searchQuery, '');
+    assert.equal(view.activeFilter, 'all');
+    assert.deepEqual(listCalls, [
+      { hostId: 'h1', botId: 'b1' },
+      { hostId: 'h1', botId: 'b2' },
+    ]);
+  }
+});
