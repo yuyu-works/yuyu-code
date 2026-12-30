@@ -21198,6 +21198,115 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         loading: false,
       })
     })
+
+    it('keeps model A commands without duplicate RPCs on rapid A -> B -> A switches', async () => {
+      const { botCommandsKey, loadBotCommands, useBotCommandsStore } =
+        await import('@renderer/stores/bot-commands')
+
+      const commandsA = [{ name: 'alpha', description: 'Model A command' }]
+      const commandsB = [{ name: 'beta', description: 'Model B command' }]
+
+      for (const order of ['B-then-A', 'A-then-B'] as const) {
+        const botId = `bot-seq-${order}`
+        const key = botCommandsKey(null, botId, 'claude-code')
+        useBotCommandsStore.setState({ byKey: {} })
+        hostAtMock.mockReset()
+
+        const deferredA = Promise.withResolvers<{ commands: typeof commandsA }>()
+        const deferredB = Promise.withResolvers<{ commands: typeof commandsB }>()
+        hostAtMock.mockImplementation((_hostId, method, params) => {
+          if (method !== 'bots.listCommands') return Promise.resolve({})
+          const model = (params as { model?: string }).model
+          if (model === 'model-a') return deferredA.promise
+          if (model === 'model-b') return deferredB.promise
+          return Promise.resolve({ commands: [] })
+        })
+
+        const pA1 = loadBotCommands(null, botId, 'claude-code', 'model-a')
+        const pB = loadBotCommands(null, botId, 'claude-code', 'model-b')
+        const pA2 = loadBotCommands(null, botId, 'claude-code', 'model-a')
+
+        // Deduplicates the in-flight model-a RPC instead of sending a second request.
+        expect(pA2).toBe(pA1)
+        expect(hostAtMock).toHaveBeenCalledTimes(2)
+
+        if (order === 'B-then-A') {
+          deferredB.resolve({ commands: commandsB })
+          await pB
+          expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(true)
+          deferredA.resolve({ commands: commandsA })
+          await pA2
+        } else {
+          deferredA.resolve({ commands: commandsA })
+          await pA2
+          deferredB.resolve({ commands: commandsB })
+          await pB
+        }
+
+        expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+          commands: commandsA,
+          loaded: true,
+          loading: false,
+        })
+      }
+    })
+
+    it('drops late loadBotPreparedCommands replies after a host epoch reset', async () => {
+      const {
+        botCommandsKey,
+        forgetHostBotCommands,
+        loadBotCommands,
+        loadBotPreparedCommands,
+        useBotCommandsStore,
+      } = await import('@renderer/stores/bot-commands')
+      const { forgetHostCommandRefs } = await import('@renderer/stores/command-refs')
+
+      const REMOTE_HOST = 'c'.repeat(32)
+      const BOT_ID = `kettu-host:${REMOTE_HOST}:bot-epoch`
+      const HASH = 'a'.repeat(64)
+      const key = botCommandsKey(REMOTE_HOST, BOT_ID, 'claude-code')
+      const staleCommands = [{ name: 'stale', description: 'Before reconnect' }]
+      const freshCommands = [{ name: 'fresh', description: 'After reconnect' }]
+
+      useBotCommandsStore.setState({ byKey: {} })
+      forgetHostCommandRefs(REMOTE_HOST)
+      forgetHostBotCommands(REMOTE_HOST)
+      hostAtMock.mockReset()
+
+      const stalePrepared = Promise.withResolvers<{ commands: typeof staleCommands; hash: string }>()
+      const freshList = Promise.withResolvers<{ commands: typeof freshCommands }>()
+      hostAtMock.mockImplementation((_hostId, method) => {
+        if (method === 'sessions.preparedCommands') return stalePrepared.promise
+        if (method === 'bots.listCommands') return freshList.promise
+        return Promise.resolve({})
+      })
+
+      const preparedRead = loadBotPreparedCommands(
+        REMOTE_HOST,
+        BOT_ID,
+        'claude-code',
+        'prep-old',
+        HASH,
+      )
+
+      // Host disconnects/reconnects (hostEpoch increments and requestSeq clears).
+      forgetHostBotCommands(REMOTE_HOST)
+      // A fresh read starts with seq=1 again, matching the stale call's seq.
+      const freshRead = loadBotCommands(REMOTE_HOST, BOT_ID, 'claude-code', 'model-new')
+
+      stalePrepared.resolve({ commands: staleCommands, hash: HASH })
+      expect(await preparedRead).toBe(false)
+      expect(useBotCommandsStore.getState().byKey[key]?.commands).toEqual([])
+      expect(useBotCommandsStore.getState().byKey[key]?.loading).toBe(true)
+
+      freshList.resolve({ commands: freshCommands })
+      await freshRead
+      expect(useBotCommandsStore.getState().byKey[key]).toEqual({
+        commands: freshCommands,
+        loaded: true,
+        loading: false,
+      })
+    })
   })
 
   describe('Bot blank-chat prepared warm-up lifecycle (#7744)', () => {
