@@ -923,4 +923,75 @@ private func draftTestTaskSummary(_ id: String, archivedAt: Double? = nil) throw
     #expect(store.currentDraft(for: archivedTaskKey) == nil)
     #expect(store.currentDraft(for: archivedUserKey) == ["v": .string("user-archived")])
   }
+
+  @Test func clearsTaskStepDraftsUnderHostIdWhenLocalTaskDeleteSettles() throws {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+
+    var cache = HostCache()
+    cache.load(
+      sessions: [try draftTestSummary("user-keep")],
+      projects: [], agents: [], agentOptions: []
+    )
+    cache.load(tasks: [
+      try draftTestTaskSummary("t-local"),
+      try draftTestTaskSummary("t-hold"),
+      try draftTestTaskSummary("t-keep"),
+    ])
+    cache.add(sessions: [
+      try draftTestSummary("step-local", task: "t-local"),
+      try draftTestSummary("step-hold", task: "t-hold"),
+      try draftTestSummary("step-keep", task: "t-keep"),
+    ])
+
+    func seedDraft(hostId: String, sessionId: String) -> GenUiDraftKey {
+      let key = GenUiDraftKey(hostId: hostId, sessionId: sessionId, entryId: "card-1")
+      let session = store.open(
+        key: key,
+        initialState: ["v": .string("")],
+        status: .waiting,
+        online: false,
+        save: { _ in }
+      )
+      session.attach()
+      session.editField("v", value: .string(sessionId))
+      session.dispose()
+      return key
+    }
+
+    let stepLocalH1 = seedDraft(hostId: "h1", sessionId: "step-local")
+    let stepLocalH2 = seedDraft(hostId: "h2", sessionId: "step-local")
+    let stepHoldH1 = seedDraft(hostId: "h1", sessionId: "step-hold")
+    let stepKeepH1 = seedDraft(hostId: "h1", sessionId: "step-keep")
+    let userKeepH1 = seedDraft(hostId: "h1", sessionId: "user-keep")
+
+    // Rejected delete restores the task and leaves all drafts intact.
+    _ = cache.deleteTaskNow("t-local", at: 100)
+    let clearedOnFail = store.settleDeleteTask(
+      "t-local", at: 100, deleted: false, in: &cache, hostId: "h1")
+    #expect(clearedOnFail.isEmpty)
+    #expect(cache.tasks["t-local"] != nil)
+    #expect(cache.summaries["step-local"] != nil)
+    #expect(store.currentDraft(for: stepLocalH1) == ["v": .string("step-local")])
+
+    // Confirmed delete clears only step-local under host h1 (distinct from taskId "t-local"),
+    // leaving other hosts, other tasks, and other sessions intact.
+    _ = cache.deleteTaskNow("t-local", at: 200)
+    let clearedOnConfirm = store.settleDeleteTask(
+      "t-local", at: 200, deleted: true, in: &cache, hostId: "h1")
+    #expect(clearedOnConfirm == ["step-local"])
+    #expect(store.currentDraft(for: stepLocalH1) == nil)
+    #expect(store.currentDraft(for: stepLocalH2) == ["v": .string("step-local")])
+    #expect(store.currentDraft(for: stepKeepH1) == ["v": .string("step-keep")])
+    #expect(store.currentDraft(for: userKeepH1) == ["v": .string("user-keep")])
+
+    // Confirmed delete while dust animation is still holding also clears its step draft under h1.
+    _ = cache.holdDeleteTask("t-hold", at: 300)
+    let clearedWhileHolding = store.settleDeleteTask(
+      "t-hold", at: 300, deleted: true, in: &cache, hostId: "h1")
+    #expect(clearedWhileHolding == ["step-hold"])
+    #expect(store.currentDraft(for: stepHoldH1) == nil)
+    #expect(store.currentDraft(for: stepKeepH1) == ["v": .string("step-keep")])
+    #expect(store.currentDraft(for: userKeepH1) == ["v": .string("user-keep")])
+  }
 }

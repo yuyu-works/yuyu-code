@@ -1646,10 +1646,10 @@ final class HostModel: Identifiable {
     cache.deleteTaskNow(id, at: token)
   }
 
-  func settleDeleteTask(_ id: String, at token: Double, deleted: Bool) {
-    let deletedStepIds = cache.deleteTaskSettled(id, at: token, deleted: deleted)
+  func settleDeleteTask(_ taskId: String, at token: Double, deleted: Bool) {
+    let deletedStepIds = genUiDrafts.settleDeleteTask(
+      taskId, at: token, deleted: deleted, in: &cache, hostId: self.id)
     if deleted {
-      genUiDrafts.removeSessions(deletedStepIds, hostId: id)
       client.pictures.forget(sessions: deletedStepIds)
     }
   }

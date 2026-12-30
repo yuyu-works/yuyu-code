@@ -359,6 +359,19 @@ private extension GenUiStatus {
     return deleted
   }
 
+  /// Settles a locally initiated task deletion on `cache` and clears drafts for the deleted
+  /// task-step sessions under `hostId` once the host confirms deletion.
+  @discardableResult
+  public func settleDeleteTask(
+    _ taskId: String, at token: Double, deleted: Bool, in cache: inout HostCache, hostId: String
+  ) -> Set<String> {
+    let deletedStepIds = cache.deleteTaskSettled(taskId, at: token, deleted: deleted)
+    if deleted {
+      removeSessions(deletedStepIds, hostId: hostId)
+    }
+    return deleted ? deletedStepIds : []
+  }
+
   /// Clears all drafts (e.g. when switching server instances).
   public func clearAll() {
     offlineHosts.removeAll()
