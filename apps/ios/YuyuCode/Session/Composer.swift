@@ -731,7 +731,9 @@ struct ComposerArea: View {
       .buttonStyle(ComposerChipStyle(open: modelSheetOpen, inset: 10))
       .drawer(isPresented: $modelSheetOpen) {
         AgentPanel(
-          host: model.host, agentId: agentId, options: options, running: running, activeProvider: activeProvider,
+          host: model.host, agentId: agentId, options: options, running: running,
+          loading: !switchingOtherAgent && (model.session == nil || model.session?.status == .starting),
+          activeProvider: activeProvider,
           baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
           hasTurns: switchingOtherAgent ? false : model.hasTurns, set: setOption,
           pickProvider: { model.selectProvider($0) },

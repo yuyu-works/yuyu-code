@@ -13,7 +13,7 @@ import type { AppStore } from '../state/AppStore';
 import { ATTACHMENT_COUNT, AttachmentDraft, attachmentsReady } from '../state/AttachmentDraft';
 import type { DraftTile } from '../state/AttachmentDraft';
 import type { AttachmentSource } from '../state/AttachmentPicker';
-import type { LiveAgent } from '../state/LiveSessions';
+import type { LiveAgent, LiveAgentStatus } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { YuyuStrings } from '../theme/Strings';
@@ -309,6 +309,11 @@ export struct NewSubSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
+        modelOnline: this.host() !== undefined,
+        modelLoading: false,
+        modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&
+          (this.store.allAgentsByHost[this.hostId()] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.agentId())?.signIn === 'required',
         canAttach: this.canAttach(),
         palette: this.palette, strings: this.strings, textSizeIndex: this.store.textSizeIndex, isDark: this.isDark,
         onPickAttachment: (source: AttachmentSource): void => { void this.pickFiles(source); },

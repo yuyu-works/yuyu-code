@@ -2348,6 +2348,11 @@ export struct NewSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
+        modelOnline: this.host() !== undefined,
+        modelLoading: this.loading || !this.optionsReady,
+        modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&
+          (this.store.allAgentsByHost[this.hostId] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.agentId)?.signIn === 'required',
         commands: this.availableSlashCommands(),
         onPick: (id: string, value: string | boolean): void => { void this.pick(id, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {

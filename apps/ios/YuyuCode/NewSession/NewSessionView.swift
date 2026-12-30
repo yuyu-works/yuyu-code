@@ -1012,6 +1012,7 @@ struct NewSessionView: View {
     .drawer(isPresented: $choosingAgent) {
       AgentPanel(
         host: place, agentId: unavailable ? "" : agent, options: options, agentOrder: place.agentOrder,
+        loading: place.readingLists && !place.known.contains(.agentOptions),
         activeProvider: provider, baseProvider: provider,
         set: { pick($0, $1) },
         pickProvider: { pickProvider($0, agent: agent, host: place) },

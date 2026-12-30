@@ -13,6 +13,8 @@ struct AgentPanel: View {
   var agentOrder: [String] = []
   /// A turn runs, so what only changes between turns is held.
   var running = false
+  /// The session is still opening or agent options have not arrived yet.
+  var loading = false
   var activeProvider: SessionProviderView?
   /// The provider the session itself recorded; `activeProvider` when nil.
   var baseProvider: SessionProviderView?
@@ -174,6 +176,18 @@ struct AgentPanel: View {
     let signedOut = item.map(host.requiresOfficialSignIn) ?? false
     let short = sources.short(all)
     let total = all.reduce(0) { $0 + $1.entries.count }
+    let online = host.state.isConnected
+    let isLoading = id == agentId && loading
+    let noModelsNotice = ModelPickerNoModelsNotice.resolve(
+      hasModels: !all.isEmpty,
+      loading: isLoading,
+      online: online,
+      signedOut: signedOut,
+      officialDisabled: sources.officialDisabled && all.isEmpty,
+      agentId: id,
+      harnessId: item?.harnessId,
+      hostVersion: host.info.version
+    )
     if showsMore {
       more(id, sources: sources, all: all, total: total, short: short)
     } else {
@@ -190,21 +204,42 @@ struct AgentPanel: View {
         ) {
           Button("Agent settings") { open(.agent(id)) }
         }
+      } else if !online, all.isEmpty {
+        notice(id, title: Text("Computer offline"), line: Text(verbatim: host.displayName)) { EmptyView() }
+      } else if isLoading, all.isEmpty {
+        VStack(spacing: 8) {
+          ProgressView()
+          Text("Loading…").font(Typography.facts).foregroundStyle(Palette.ink3)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if all.isEmpty, id != agentId {
-        notice(id, title: Text(verbatim: host.agentName(id)), line: Text("Its models show here once it has run.")) {
+        let line: Text =
+          noModelsNotice == .updateHost
+          ? noModelsText(noModelsNotice)
+          : Text("Its models show here once it has run.")
+        notice(id, title: Text(verbatim: host.agentName(id)), line: line) {
           Button("Use \(host.agentName(id))") {
             choose?(id, picks[id] ?? [:], nil)
             putAway()
           }
           .disabled(running || choose == nil)
         }
-      } else if all.isEmpty, sources.effort == nil, sources.options.switches.isEmpty {
-        notice(id, title: Text(verbatim: host.agentName(id)), line: Text("It picks its own model.")) { EmptyView() }
       } else {
-        card(id, sources: sources, short: short, more: total - short.count)
+        card(id, sources: sources, short: short, more: total - short.count, noModelsNotice: noModelsNotice)
       }
     }
     foot(footWords(id, item: item, signedOut: signedOut, held: heldReason(short)))
+  }
+
+  private func noModelsText(_ notice: ModelPickerNoModelsNotice) -> Text {
+    switch notice {
+    case .updateHost:
+      Text("Update Yuyu Code on this computer to pick a model here.", tableName: "Yuyu")
+    case .agentManaged:
+      Text("No models to pick here. It uses the one set in the agent itself.", tableName: "Yuyu")
+    case .none:
+      Text(verbatim: "")
+    }
   }
 
   private func head(_ id: String, item: AgentStatus?, columns: Bool) -> some View {
@@ -257,29 +292,38 @@ struct AgentPanel: View {
     .accessibilityHidden(true)
   }
 
-  private func card(_ id: String, sources: ModelSources, short: [ModelSources.Entry], more: Int) -> some View {
+  private func card(
+    _ id: String, sources: ModelSources, short: [ModelSources.Entry], more: Int,
+    noModelsNotice: ModelPickerNoModelsNotice = .none
+  ) -> some View {
     GeometryReader { proxy in
       ScrollView {
         VStack(spacing: 0) {
-          ForEach(short) { row($0, of: id, sources: sources) }
-          if more > 0 {
-            Button {
-              withAnimation(.snappy(duration: 0.26)) { showsMore = true }
-            } label: {
-              HStack(spacing: 6) {
-                Text("More models").foregroundStyle(Palette.ink2)
-                Spacer()
-                Text(more, format: .number).monospacedDigit().foregroundStyle(Palette.ink3)
-                Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
-              }
-              .font(Typography.scaled(15, relativeTo: .subheadline))
-              .padding(.horizontal, 13)
-              .frame(minHeight: 41)
-              .contentShape(Rectangle())
+          if short.isEmpty, more == 0, noModelsNotice != .none {
+            notice(id, title: Text(verbatim: host.agentName(id)), line: noModelsText(noModelsNotice)) {
+              EmptyView()
             }
-            .buttonStyle(RowPressStyle())
+          } else {
+            ForEach(short) { row($0, of: id, sources: sources) }
+            if more > 0 {
+              Button {
+                withAnimation(.snappy(duration: 0.26)) { showsMore = true }
+              } label: {
+                HStack(spacing: 6) {
+                  Text("More models").foregroundStyle(Palette.ink2)
+                  Spacer()
+                  Text(more, format: .number).monospacedDigit().foregroundStyle(Palette.ink3)
+                  Image(icon: .chevronRight).font(Typography.icon(13)).foregroundStyle(Palette.ink3)
+                }
+                .font(Typography.scaled(15, relativeTo: .subheadline))
+                .padding(.horizontal, 13)
+                .frame(minHeight: 41)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(RowPressStyle())
+            }
+            Spacer(minLength: 0)
           }
-          Spacer(minLength: 0)
           settings(id, sources: sources)
         }
         .frame(minHeight: proxy.size.height)

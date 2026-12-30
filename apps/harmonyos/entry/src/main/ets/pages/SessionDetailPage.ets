@@ -4120,6 +4120,8 @@ export struct SessionDetailPage {
         agents: this.store.activeSummary !== undefined ? [{
           id: this.store.activeSummary.agentId,
           name: this.store.activeSummary.agentName,
+          harnessId: (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.store.activeSummary?.agentId)?.harnessId,
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
         agentId: this.resolvedAgentId(),
@@ -4132,6 +4134,12 @@ export struct SessionDetailPage {
         hasTurns: this.sessionHasTurns(),
         commands: this.composerCommands(),
         modelRefreshFailed: this.modelRefreshFailed,
+        modelOnline: this.store.isLive(this.sessionId),
+        modelLoading: this.store.activeThread.sessionId !== this.sessionId || this.store.activeThread.status === 'starting',
+        modelSignedOut: this.store.activeThread.status === 'auth_required' ||
+          (!this.sessionOfficialDisabled() && this.sessionBoundProviders().length === 0 &&
+            (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
+              .find((a: LiveAgentStatus): boolean => a.id === this.resolvedAgentId())?.signIn === 'required'),
         showSideChat: this.canOpenBotSideChat(),
         onOpenSideChat: (): void => { if (this.canOpenBotSideChat()) this.openSheet('sideChat'); },
         onHistory: (): void => this.toggleCard('history'),

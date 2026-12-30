@@ -182,6 +182,7 @@ import com.anzhiyu.yuyucode.kit.model.ComposerChipExtractor
 import com.anzhiyu.yuyucode.kit.model.ComposerGitHubChip
 import com.anzhiyu.yuyucode.kit.model.ComposerTrayFoldPolicy
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
@@ -1698,7 +1699,13 @@ fun ComposerTray(
             options = effectiveOptions,
             running = if (switchTargetId != null) false else isRunning,
             isOnline = isOnline,
-            loading = switchTargetId != null && loadingSwitchOptions,
+            loading = if (switchTargetId != null) {
+                loadingSwitchOptions
+            } else {
+                sessionState.loading ||
+                    view == null ||
+                    view.status == SessionStatus.STARTING
+            },
             activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
             activeProvider = activeProvider,
             baseProvider = sessionState.baseProvider,

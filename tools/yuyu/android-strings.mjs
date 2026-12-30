@@ -1636,6 +1636,16 @@ function brandTable(source) {
       'Access level unknown. Check on that computer.',
       '档位未知，请到那台电脑上看',
     ],
+    [
+      'No models to pick here. It uses the one set in the agent itself.',
+      'No models to pick here. It uses the one set in the agent itself.',
+      '没有可选的模型，用的是它自己设好的那个。',
+    ],
+    [
+      'Update Yuyu Code on this computer to pick a model here.',
+      'Update Yuyu Code on this computer to pick a model here.',
+      '把这台电脑上的鱼鱼 Code 更新一下，就能在这里选模型。',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
