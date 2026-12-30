@@ -5,6 +5,7 @@ import {
   encodeRoutineUpdateChanges,
   executeRoutineFullAccessGrant,
   hasRoutineFullAccess,
+  matchesRoutineScopeContext,
   parseRoutine,
   parseRoutineChangeEntry,
   shouldShowRoutineFullAccess,
@@ -16,7 +17,7 @@ import { HostSessions } from '../../../entry/src/main/ets/state/HostSessions.ts'
 import { appStoreFallbackError } from '../../../entry/src/main/ets/state/LanguagePreferenceSync.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
-import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
   buildDuplicateRoutineDraft,
   duplicateRoutineName,
@@ -435,6 +436,7 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
   };
   const parts = {
     ...kit,
+    routinePermissionModeLabel,
     yuyuRoutineText,
     MONO_FONT_FAMILY: 'monospace',
     scaledFont: (s) => s,
@@ -666,4 +668,65 @@ test('NewRoutinePage warns when follow-up disable fails or leaves a duplicated r
       assert.match(toasts[0].message, mode === 'throw' ? /副本可能仍处于开启状态/ : /The copy may still be on/);
     }
   }
+});
+
+test('routinePermissionModeLabel and RoutineChangeCards show every preset name in EN/ZH and encodeRoutineUpdateChanges clears preset only when requested', () => {
+  const scope = { level: 'commands', web: true };
+  assert.equal(routinePermissionModeLabel('ask', 'en'), 'Ask each time');
+  assert.equal(routinePermissionModeLabel('ask', 'zh-CN'), '每次询问');
+  assert.equal(routinePermissionModeLabel('accept-edits', 'en'), 'Accept edits');
+  assert.equal(routinePermissionModeLabel('accept-edits', 'zh-CN'), '接受编辑');
+  assert.equal(routinePermissionModeLabel('auto', 'en'), 'Auto');
+  assert.equal(routinePermissionModeLabel('auto', 'zh-CN'), '自动');
+  assert.equal(routinePermissionModeLabel('full-access', 'en'), 'Full access');
+  assert.equal(routinePermissionModeLabel('full-access', 'zh-CN'), '完全访问');
+  assert.equal(routinePermissionModeLabel('future-preset', 'en'), 'future-preset');
+  assert.equal(routinePermissionModeLabel(undefined, 'en'), undefined);
+  assert.equal(routinePermissionModeLabel('', 'en'), undefined);
+
+  // RoutineChangeCards before/after rows distinguish preset changes instead of repeating scope.
+  const cardParts = {
+    ...kit,
+    MONO_FONT_FAMILY: 'mono',
+    routinePermissionModeLabel,
+    yuyuRoutineText,
+    PendingActionTracker: class { isGroupPending() { return false; } isShowingSpinner() { return false; } dispose() {} async run(_k, fn) { await fn(); } },
+    pendingErrorMessage: () => 'failed',
+    showAppToast: () => {},
+    TurnDots: () => {},
+    securityLock: { confirmRoutineFullAccess: async () => true },
+  };
+  for (const path of ['theme/RequestStrings.ets', 'theme/RoutineStrings.ets', 'components/RequestCardParts.ets', 'components/PermissionTargetBox.ets', 'components/RoutineChangeCards.ets']) {
+    Object.assign(cardParts, load(path, cardParts));
+  }
+  const updateEntry = parseRoutineChangeEntry({
+    kind: 'routine_change', id: 'rc-preset', action: 'update', routineId: 'r1', expiresAt: 0,
+    before: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope, permissionMode: 'ask', timeLimitMinutes: 60, enabled: true },
+    routine: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope, permissionMode: 'auto', timeLimitMinutes: 60, enabled: true },
+  });
+  const cardEn = open(cardParts.RoutineChangeCard, {
+    store: { requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false, agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '', answerRoutineChange: async () => {} },
+    sessionId: 's1', hostId: 'h1', entry: updateEntry, palette: {}, lang: 'en', answersInDock: false,
+  });
+  assert.match(textOn(cardEn), /Ask each time/);
+  assert.match(textOn(cardEn), /Auto/);
+  const cardZh = open(cardParts.RoutineChangeCard, {
+    store: { requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false, agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '', answerRoutineChange: async () => {} },
+    sessionId: 's1', hostId: 'h1', entry: updateEntry, palette: {}, lang: 'zh-CN', answersInDock: false,
+  });
+  assert.match(textOn(cardZh), /每次询问/);
+  assert.match(textOn(cardZh), /自动/);
+
+  const cleared = encodeRoutineUpdateChanges({ scope: { level: 'commands', web: false }, clearPermissionMode: true });
+  assert.deepEqual(cleared, { scope: { level: 'commands', web: false }, permissionMode: null });
+  const unchanged = encodeRoutineUpdateChanges({ scope: { level: 'commands', web: true } });
+  assert.deepEqual(unchanged, { scope: { level: 'commands', web: true } });
+  assert.equal('permissionMode' in unchanged, false);
+
+  const a = parseRoutine({ id: 'r1', name: 'A', prompt: 'P', permissionMode: 'full-access', scope }, 'h1');
+  const b = parseRoutine({ id: 'r1', name: 'A', prompt: 'P', permissionMode: 'auto', scope }, 'h1');
+  const c = parseRoutine({ id: 'r1', name: 'A', prompt: 'P', scope }, 'h1');
+  assert.equal(matchesRoutineScopeContext(a, a), true);
+  assert.equal(matchesRoutineScopeContext(a, b), false);
+  assert.equal(matchesRoutineScopeContext(a, c), false);
 });

@@ -568,6 +568,17 @@ public struct Routine: Codable, Hashable, Sendable, Identifiable {
     botId?.isEmpty == false && scope.level == .commands && botFullAccess == true
   }
 
+  /// The standalone session permission mode preset when this routine has no Bot and a non-empty mode.
+  public var standalonePermissionMode: String? {
+    guard botId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else { return nil }
+    guard let raw = permissionMode?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return nil
+    }
+    return raw
+  }
+
+  public var hasStandaloneFullAccess: Bool { standalonePermissionMode == "full-access" }
+
   public func supportsBotFullAccess(features: Set<String>) -> Bool {
     botId?.isEmpty == false && features.contains(Self.botFullAccessFeature)
   }
@@ -792,7 +803,7 @@ public enum RoutineChange: Hashable, Sendable {
   case options([RoutineOption])
   case schedule(Schedule)
   case trigger(RoutineTrigger)
-  case scope(PermissionScope, botFullAccess: Bool? = nil)
+  case scope(PermissionScope, botFullAccess: Bool? = nil, clearPermissionMode: Bool = false)
   case timeLimitMinutes(Int)
   case enabled(Bool)
 
@@ -806,16 +817,25 @@ public enum RoutineChange: Hashable, Sendable {
       case .options(let options): ["options": try JSONValue(encoding: options)]
       case .trigger(let trigger): ["trigger": try JSONValue(encoding: trigger)]
       case .schedule(let schedule): ["trigger": try JSONValue(encoding: RoutineTrigger(schedule: schedule))]
-      case .scope(let scope, let full):
-        if let full {
-          ["scope": try JSONValue(encoding: scope), "botFullAccess": .bool(full && scope.level == .commands)]
-        } else {
-          ["scope": try JSONValue(encoding: scope)]
-        }
+      case .scope(let scope, let full, let clearPermissionMode):
+        try Self.scopeJson(scope, botFullAccess: full, clearPermissionMode: clearPermissionMode)
       case .timeLimitMinutes(let minutes): ["timeLimitMinutes": .int(minutes)]
       case .enabled(let enabled): ["enabled": .bool(enabled)]
       }
     }
+  }
+
+  private static func scopeJson(
+    _ scope: PermissionScope, botFullAccess: Bool?, clearPermissionMode: Bool
+  ) throws -> JSONObject {
+    var fields: JSONObject = ["scope": try JSONValue(encoding: scope)]
+    if let botFullAccess {
+      fields["botFullAccess"] = .bool(botFullAccess && scope.level == .commands)
+    }
+    if clearPermissionMode {
+      fields["permissionMode"] = .null
+    }
+    return fields
   }
 }
 

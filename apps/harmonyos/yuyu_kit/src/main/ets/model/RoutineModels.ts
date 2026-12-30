@@ -527,6 +527,7 @@ export interface RoutineUpdatePatch {
   schedule?: RoutineSchedule;
   scope?: PermissionScope;
   botFullAccess?: boolean;
+  clearPermissionMode?: boolean;
   timeLimitMinutes?: number;
   enabled?: boolean;
 }

@@ -981,6 +981,13 @@ data class Routine(
     val hasBotFullAccess: Boolean
         get() = !botId.isNullOrBlank() && scope.level == PermissionScope.Level.COMMANDS && botFullAccess == true
 
+    /** Standalone session permission preset when the routine has no Bot and a non-blank mode. */
+    val standalonePermissionMode: String?
+        get() = if (botId.isNullOrBlank()) permissionMode?.trim()?.takeIf { it.isNotEmpty() } else null
+
+    val hasStandaloneFullAccess: Boolean
+        get() = standalonePermissionMode == "full-access"
+
     @Serializable(with = RoutineStateSerializer::class)
     sealed class State {
         data object On : State()
@@ -1419,7 +1426,11 @@ sealed class RoutineChange {
     data class ProjectPath(val path: String?) : RoutineChange()
     data class Options(val options: List<RoutineOption>) : RoutineChange()
     data class ScheduleChange(val schedule: Schedule, val timeZone: String? = null) : RoutineChange()
-    data class Scope(val scope: PermissionScope, val botFullAccess: Boolean? = null) : RoutineChange()
+    data class Scope(
+        val scope: PermissionScope,
+        val botFullAccess: Boolean? = null,
+        val clearPermissionMode: Boolean = false,
+    ) : RoutineChange()
     data class TimeLimitMinutes(val minutes: Int) : RoutineChange()
     data class Enabled(val enabled: Boolean) : RoutineChange()
 
@@ -1435,6 +1446,7 @@ sealed class RoutineChange {
         is Scope -> buildJsonObject {
             put("scope", ModelJson.encodeToJsonElement(scope))
             botFullAccess?.let { put("botFullAccess", it && scope.level == PermissionScope.Level.COMMANDS) }
+            if (clearPermissionMode) put("permissionMode", kotlinx.serialization.json.JsonNull)
         }
         is TimeLimitMinutes -> mapOf("timeLimitMinutes" to JsonPrimitive(minutes))
         is Enabled -> mapOf("enabled" to JsonPrimitive(enabled))

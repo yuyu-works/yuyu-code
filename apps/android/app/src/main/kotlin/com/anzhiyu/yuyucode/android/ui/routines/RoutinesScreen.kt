@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.ui.routines
 import com.anzhiyu.yuyucode.android.app.CountForms
+import com.anzhiyu.yuyucode.android.ui.routines.cards.permissionModeLabel
 import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 import androidx.compose.animation.AnimatedVisibility
 
@@ -2305,6 +2306,13 @@ fun RoutineDetailScreen(
                                         if (grant) confirmingAccess = routine
                                         else autoSave.updateScope(editScope, revokeFullAccess = true)
                                     },
+                                    permissionMode = routine?.standalonePermissionMode,
+                                    onSelectLevel = { level ->
+                                        autoSave.updateScope(
+                                            editScope.copy(level = level),
+                                            clearPermissionMode = routine?.standalonePermissionMode != null,
+                                        )
+                                    },
                                 )
 
                                 HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -3806,6 +3814,8 @@ private fun PermissionScopeSelector(
     botFullAccess: Boolean? = null,
     accessEnabled: Boolean = false,
     onFullAccess: (Boolean) -> Unit = {},
+    permissionMode: String? = null,
+    onSelectLevel: ((PermissionScope.Level) -> Unit)? = null,
 ) {
     val colors = Palette.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3814,15 +3824,38 @@ private fun PermissionScopeSelector(
             style = YuyuType.facts,
             color = colors.ink3,
         )
+        val levelOptions = buildList {
+            add("read" to tr(isZh, "Read", "仅读取"))
+            add("edit" to tr(isZh, "Edit files", "读写文件"))
+            add("commands" to tr(isZh, "Commands", "执行命令"))
+            if (permissionMode != null) {
+                add("preset" to permissionModeLabel(permissionMode))
+            }
+        }
+        val selectedKey = if (permissionMode != null) "preset" else when (scope.level) {
+            PermissionScope.Level.READ -> "read"
+            PermissionScope.Level.EDIT -> "edit"
+            PermissionScope.Level.COMMANDS -> "commands"
+        }
         YuyuSegmentedControl(
-            options = listOf(
-                PermissionScope.Level.READ to tr(isZh, "Read", "仅读取"),
-                PermissionScope.Level.EDIT to tr(isZh, "Edit files", "读写文件"),
-                PermissionScope.Level.COMMANDS to tr(isZh, "Commands", "执行命令"),
-            ),
-            selected = scope.level,
-            onSelect = { onChange(scope.copy(level = it)) },
+            options = levelOptions,
+            selected = selectedKey,
+            onSelect = { picked ->
+                val level = when (picked) {
+                    "read" -> PermissionScope.Level.READ
+                    "edit" -> PermissionScope.Level.EDIT
+                    "commands" -> PermissionScope.Level.COMMANDS
+                    else -> null
+                }
+                if (level != null) {
+                    if (onSelectLevel != null) onSelectLevel(level)
+                    else onChange(scope.copy(level = level))
+                }
+            },
         )
+        if (permissionMode == "full-access") {
+            Text(fullAccessWarning(isZh), style = YuyuType.facts, color = colors.dangerStrong)
+        }
         if (botFullAccess != null && scope.level == PermissionScope.Level.COMMANDS) {
             val fullAccessLabel = YuyuStrings.t("Full access")
             Row(

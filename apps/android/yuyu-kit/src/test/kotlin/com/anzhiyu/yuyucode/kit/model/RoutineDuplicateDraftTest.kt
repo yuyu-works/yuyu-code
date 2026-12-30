@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.kit.model
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -251,5 +252,36 @@ class RoutineDuplicateDraftTest {
         assertNull(plainJson["reportPolicy"])
         assertNull(plainJson["botFullAccess"])
         assertNull(RoutineDraft(name = "Fresh", prompt = "Hi").toJson()["enabled"])
+    }
+
+    @Test
+    fun `standalonePermissionMode ignores Bot routines and RoutineChange Scope clears permissionMode only when requested`() {
+        val standalone = YuyuJson.decodeFromString<Routine>(
+            """
+            {
+              "id": "r-666666666666",
+              "name": "Full",
+              "prompt": "Run",
+              "agentId": "claude-code",
+              "permissionMode": "full-access",
+              "trigger": {"kind": "schedule", "schedule": {"kind": "weekly", "days": [1], "time": "09:00"}},
+              "scope": {"level": "commands", "web": false}
+            }
+            """.trimIndent(),
+        )
+        assertEquals("full-access", standalone.standalonePermissionMode)
+        assertTrue(standalone.hasStandaloneFullAccess)
+        assertNull(standalone.copy(botId = "bot-1").standalonePermissionMode)
+        assertFalse(standalone.copy(botId = "bot-1").hasStandaloneFullAccess)
+        assertNull(standalone.copy(permissionMode = "   ").standalonePermissionMode)
+        assertNull(standalone.copy(permissionMode = null).standalonePermissionMode)
+
+        val cleared = RoutineChange.Scope(standalone.scope, clearPermissionMode = true).toJsonFields()
+        assertEquals(JsonNull, cleared["permissionMode"])
+        assertFalse("botFullAccess" in cleared)
+
+        val untouched = RoutineChange.Scope(standalone.scope).toJsonFields()
+        assertEquals(setOf("scope"), untouched.keys)
+        assertFalse("permissionMode" in untouched)
     }
 }

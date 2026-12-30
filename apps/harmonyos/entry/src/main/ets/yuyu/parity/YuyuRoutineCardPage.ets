@@ -13,7 +13,7 @@ import type { HostWireEvent } from '../../state/LiveSessions';
 import {
   canGrantRoutineAccess, executeRoutineFullAccessGrant, hasRoutineFullAccess, matchesRoutineGrantContext,
   matchesRoutineGrantTarget, matchesRoutineScopeContext, matchesRoutineScopeTarget, shouldShowRoutineFullAccess,
-  supportsRoutineFullAccess,
+  standaloneRoutinePermissionMode, supportsRoutineFullAccess,
 } from '../../state/RoutineProtocol';
 import type { RoutineFullAccessGrantOutcome } from '../../state/RoutineProtocol';
 import { securityLock } from '../../state/SecurityLockStore';
@@ -327,18 +327,20 @@ export struct YuyuRoutineCardPage {
       (): void => { void this.requestFullAccess(confirmedRevision); });
   }
 
-  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean): void {
+  private changeScope(revision: number, scope: PermissionScope, revoke?: boolean, clearPreset?: boolean): void {
     if (this.unsubEvents === null || this.savingScope) return;
     const shown = this.promptBase;
     if (revision !== this.grantRevision || !shown) {
       this.reviewChanges();
       return;
     }
-    void this.saveScope(shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId));
+    void this.saveScope(
+      shown, scope, revoke ? false : undefined, this.store.hostConnectionGeneration(shown.hostId), clearPreset === true,
+    );
   }
 
   private async saveScope(
-    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number,
+    target: Routine, scope: PermissionScope, full: boolean | undefined, generation: number, clearPreset: boolean = false,
   ): Promise<void> {
     if (this.savingScope || !this.hostOnline() || this.unsubEvents === null) return;
     const revision = this.grantRevision;
@@ -386,11 +388,13 @@ export struct YuyuRoutineCardPage {
       }
       const patch: RoutineUpdatePatch = { scope };
       if (full !== undefined && this.supportsFullAccess(target)) patch.botFullAccess = full;
+      if (clearPreset && standaloneRoutinePermissionMode(target) !== undefined) patch.clearPermissionMode = true;
       this.errorText = '';
       const saved = await this.store.updateRoutine(target.hostId, target.id, patch, scopeCurrent);
       if (saved.hostId !== target.hostId || saved.id !== target.id || !matchesRoutineScopeTarget(saved, this.routine()) ||
         saved.scope.level !== scope.level || saved.scope.web !== scope.web ||
-        (patch.botFullAccess === false && saved.botFullAccess === true)) {
+        (patch.botFullAccess === false && saved.botFullAccess === true) ||
+        (patch.clearPermissionMode === true && standaloneRoutinePermissionMode(saved) !== undefined)) {
         this.reviewChanges();
         return;
       }
@@ -566,14 +570,25 @@ export struct YuyuRoutineCardPage {
     if (!this.showLevel || this.savingScope || !this.hostOnline()) return;
     const target = this.sheetTarget;
     this.showLevel = false;
+    if (value === 'preset') {
+      return;
+    }
     if (!target || this.sheetRevision !== this.grantRevision || !matchesRoutineScopeTarget(target, this.routine())) {
       this.reviewChanges();
       return;
     }
     if (value === 'full') {
       if (!hasRoutineFullAccess(target)) void this.requestFullAccess(this.sheetRevision);
-    } else if (target.unknownScope || value !== target.scope.level || hasRoutineFullAccess(target)) {
-      this.changeScope(this.sheetRevision, { level: value, web: target.scope.web }, this.showFullAccess(target));
+    } else {
+      const hasPreset = standaloneRoutinePermissionMode(target) !== undefined;
+      if (target.unknownScope || value !== target.scope.level || hasRoutineFullAccess(target) || hasPreset) {
+        this.changeScope(
+          this.sheetRevision,
+          { level: value, web: target.scope.web },
+          this.showFullAccess(target),
+          hasPreset,
+        );
+      }
     }
   }
 

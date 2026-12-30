@@ -13308,8 +13308,8 @@ export class AgentHost {
         sessions.takeReturned(sessionId, portId),
       'routines.list': () => routines.list(),
       'routines.create': (draft) => routines.create(draft),
-      'routines.update': ({ routineId, changes, shown }) =>
-        routines.update(routineId, changes, undefined, shown),
+      'routines.update': ({ routineId, changes, shown }, { device }) =>
+        routines.update(routineId, changes, undefined, shown, undefined, device),
       'routines.delete': ({ routineId }) => routines.delete(routineId),
       'routines.deliveryTargets': ({ botId }) => this.bots.routineResults.choices(botId),
       'routines.setDelivery': async ({ routineId, to }) =>

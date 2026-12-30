@@ -299,6 +299,16 @@ export function hasRoutineFullAccess(rt: Routine): boolean {
   return (rt.botId ?? '').trim().length > 0 && rt.scope.level === 'commands' && rt.botFullAccess === true;
 }
 
+export function standaloneRoutinePermissionMode(rt: Routine): string | undefined {
+  if ((rt.botId ?? '').trim().length > 0) return undefined;
+  const raw = (rt.permissionMode ?? '').trim();
+  return raw.length > 0 ? raw : undefined;
+}
+
+export function hasStandaloneRoutineFullAccess(rt: Routine): boolean {
+  return standaloneRoutinePermissionMode(rt) === 'full-access';
+}
+
 export function supportsRoutineFullAccess(rt: Routine, features: string[]): boolean {
   return (rt.botId ?? '').trim().length > 0 && features.includes('bot-routine-full-access');
 }
@@ -321,7 +331,8 @@ export function matchesRoutineScopeContext(target: Routine, current: Routine): b
     current.agentId === target.agentId &&
     current.scope.level === target.scope.level &&
     current.scope.web === target.scope.web &&
-    (current.botFullAccess === true) === (target.botFullAccess === true);
+    (current.botFullAccess === true) === (target.botFullAccess === true) &&
+    (current.permissionMode ?? '') === (target.permissionMode ?? '');
 }
 
 export function matchesRoutineScopeTarget(target: Routine, current: Routine | undefined): boolean {
@@ -579,6 +590,9 @@ export function encodeRoutineUpdateChanges(patch: RoutineUpdatePatch): WireObj {
     if (patch.botFullAccess !== undefined) {
       changes.botFullAccess = patch.botFullAccess && patch.scope.level === 'commands';
     }
+  }
+  if (patch.clearPermissionMode === true) {
+    changes.permissionMode = null;
   }
   if (patch.timeLimitMinutes !== undefined) changes.timeLimitMinutes = patch.timeLimitMinutes;
   if (patch.enabled !== undefined) changes.enabled = patch.enabled;
