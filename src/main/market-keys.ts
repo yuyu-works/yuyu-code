@@ -1757,7 +1757,7 @@ export class MarketKeys {
 
   /** Capture each edit before a later reinstall can hide an uninstall. A cold start
    * or partial recovery gives no evidence that a user removed a server. */
-  prune(uninstalled?: readonly MarketServer[]): void {
+  prune(uninstalled: readonly MarketServer[] = []): void {
     const servers = this.options.servers()
     if (!servers) return
     const recovering = this.awaitsServers
@@ -1767,11 +1767,7 @@ export class MarketKeys {
       if (stored.keys.size > 0 && stored.targets.size === 0 && !recovering) {
         this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
       }
-      const removed =
-        uninstalled?.map((s) => s.id) ??
-        (recovering
-          ? []
-          : [...(this.known?.keys() ?? [])].filter((id) => !servers.some((s) => s.id === id)))
+      const removed = uninstalled.map((server) => server.id)
       if (!recovering) this.noteMoves(servers, by)
       const restored = this.withHeld(servers)
       const next = {
@@ -1787,10 +1783,9 @@ export class MarketKeys {
       }
       this.recordClears(next, removed)
       const updated = recovering ? next : pruned(next, servers, this.known)
-      if (!recovering) this.hold(servers)
-      else
-        for (const server of uninstalled ?? [])
-          this.holdServer(server.id, specOf(server), (this.options.now ?? Date.now)())
+      const now = (this.options.now ?? Date.now)()
+      for (const server of uninstalled) this.holdServer(server.id, specOf(server), now)
+      if (!recovering) this.known = new Map(servers.map((server) => [server.id, specOf(server)]))
       if (!sameContents(updated, stored)) await this.commit(updated, false)
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
@@ -1876,19 +1871,6 @@ export class MarketKeys {
     setTimeout(() => {
       if (this.held.get(id) === entry) this.held.delete(id)
     }, UNINSTALL_HOLD_MS).unref?.()
-  }
-
-  /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
-  private hold(servers: readonly MarketServer[]): void {
-    const now = (this.options.now ?? Date.now)()
-    const ids = new Set(servers.map((server) => server.id))
-    for (const [id, spec] of this.known ?? []) {
-      if (!ids.has(id)) this.holdServer(id, spec, now)
-    }
-    for (const [id, held] of this.held) {
-      if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)
-    }
-    this.known = new Map(servers.map((server) => [server.id, specOf(server)]))
   }
 
   /** Resolves once every change asked for so far is written. */

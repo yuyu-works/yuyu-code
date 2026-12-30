@@ -1135,12 +1135,15 @@ export class SettingsStore {
     }
     // A partial list during recovery proves no uninstall. Only count an explicit removal
     // of a server that was here and did not survive the edit.
-    const remove = !this.readOnly && !options.synced && checked.marketplace?.mcpEdit?.remove
-    const uninstalled = remove
-      ? before.marketplace.mcp.filter(
-          ({ id }) => remove.includes(id) && !merged.marketplace.mcp.some((s) => s.id === id),
-        )
-      : undefined
+    const remove = checked.marketplace?.mcpEdit?.remove
+    const replaced = checked.marketplace?.mcp && !this.recovery
+    const uninstalled =
+      !this.readOnly && !options.synced && (remove || replaced)
+        ? before.marketplace.mcp.filter(
+            ({ id }) =>
+              (replaced || remove?.includes(id)) && !merged.marketplace.mcp.some((s) => s.id === id),
+          )
+        : undefined
     const next = this.replace(withDirectPort(merged, randomDirectPort), 'edit', uninstalled)
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next

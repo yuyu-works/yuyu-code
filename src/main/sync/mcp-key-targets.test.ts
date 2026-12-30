@@ -99,8 +99,8 @@ async function computers(domains = ALL) {
   const a = await host(gateway, 'dev-a', undefined, domains)
   const b = await host(gateway, 'dev-b', a, domains)
   for (const on of [a, b]) {
-    on.device.settings.onChange((_, changed) => {
-      if (changed.has('marketplace')) on.keys.prune()
+    on.device.settings.onChange((_, changed, uninstalled) => {
+      if (changed.has('marketplace')) on.keys.prune(uninstalled)
     })
   }
   const settle = async (...syncs: ConfigSyncManager[]) => {
@@ -749,6 +749,16 @@ describe('the values of a server that is not here yet', () => {
     on.adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings, marketKeys: keys })
     return { ...on, ...approving(on, gateway, 'dev-b') }
   }
+
+  it('does not turn a synced server removal into a local input clear', async () => {
+    const { a } = await computers()
+    put(a, at(ONE))
+    await type(a, KEY)
+    a.device.settings.update({ marketplace: { mcp: [] } }, { synced: true })
+    await a.keys.flush()
+    expect(a.keys.values()[ID]?.Authorization).toBe(KEY)
+    expect(a.keys.mcpClears()).toEqual([])
+  })
 
   it('keeps ordinary sync request and write counts stable', async () => {
     const { gateway, a, b, settle, round } = await computers()

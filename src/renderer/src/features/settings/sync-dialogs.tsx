@@ -114,7 +114,7 @@ function GateItemIcon({ kind }: { kind: PendingExecutableApproval['kind'] }) {
   return <Icon icon={GitBranchIcon} size={14} />
 }
 
-/** 3.1 S6 新机可执行资产汇总确认弹窗内容（随打开按列表键重初始化勾选集合）。 */
+/** 3.1 S6 新机可执行资产汇总确认弹窗内容（仅打开时初始化勾选集合）。 */
 function SyncGateDialogBody({
   items,
   onClose,
@@ -267,7 +267,6 @@ function SyncGateDialog({ open, onClose }: { open: boolean; onClose: () => void 
   const items = useConfigSyncStore((s) => s.state?.pendingApprovals)
   const stableItems = items ?? []
   // Keep the open dialog mounted so a replacement version starts unchecked.
-
   return (
     <Dialog protected surface="permission" open={open} onOpenChange={(next) => !next && onClose()}>
       {open && <SyncGateDialogBody items={stableItems} onClose={onClose} />}

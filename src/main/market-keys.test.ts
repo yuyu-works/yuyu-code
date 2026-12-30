@@ -124,7 +124,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  // Loading drops the keys of servers that are gone, which writes the file in the background.
+  // Loading can refresh destinations and sign-ins in the background.
   await Promise.all(loaded.map((keys) => keys.flush()))
   await rm(dir, { recursive: true, force: true })
 })
@@ -249,12 +249,28 @@ describe('the Marketplace key store', () => {
     expect((await load()).mcpClears()).toEqual([])
   })
 
+  it('keeps inputs when a settings refresh omits a server without an uninstall', async () => {
+    const keys = await load()
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
+    servers = []
+    keys.prune()
+    await keys.flush()
+    expect(keys.values()).toEqual({ [github.id]: { Authorization: TOKEN } })
+    expect(keys.mcpClears()).toEqual([])
+    expect(keys.state()).toEqual({})
+    await keys.applySyncSecrets({ mcpValues: { [github.id]: null } })
+    servers = [github]
+    keys.prune()
+    await keys.flush()
+    expect(keys.values()).toEqual({})
+  })
+
   it('drops the keys of a server that is uninstalled', async () => {
     const keys = await load()
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
     await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'n0tes' } })
     servers = [notes]
-    keys.prune()
+    keys.prune([github, linear])
     await keys.flush()
     expect(keys.values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes' } })
     expect(pushed.at(-1)).toEqual({
@@ -398,7 +414,7 @@ describe('OAuth sign-ins in the key store', () => {
     const keys = await load()
     await keys.setOAuth(linear.id, SIGN_IN)
     servers = [github, notes]
-    keys.prune()
+    keys.prune([linear])
     await keys.flush()
     expect(keys.contentsForHost()).toEqual(empty)
     expect(pushed.at(-1)).toEqual(empty)
@@ -410,7 +426,7 @@ describe('OAuth sign-ins in the key store', () => {
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
     await keys.setOAuth(linear.id, SIGN_IN)
     servers = [notes]
-    keys.prune()
+    keys.prune([github, linear])
     await keys.flush()
     expect(keys.contentsForHost()).toEqual(empty)
     expect((await load()).mcpClears()).toEqual(keys.mcpClears())
@@ -503,12 +519,12 @@ describe('OAuth sign-ins in the key store', () => {
     await keys.applySyncSecrets({ mcpValues: inputs })
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
     servers = [...kept, notes]
-    keys.prune()
+    keys.prune([github])
     await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'other' } })
     expect(Object.keys(keys.values())).toHaveLength(200)
 
     servers = [...kept, github]
-    keys.prune()
+    keys.prune([notes])
     await keys.flush()
     expect((await load()).values()).toEqual({ ...inputs, [github.id]: { Authorization: TOKEN } })
   })
@@ -567,7 +583,7 @@ describe('OAuth sign-ins in the key store', () => {
     const keys = await load({ now: () => now })
     await keys.setOAuth(linear.id, SIGN_IN)
     servers = [github, notes]
-    keys.prune()
+    keys.prune([linear])
     await keys.flush()
     const spec = linear.spec as Extract<MarketServer['spec'], { type: 'http' }>
     servers = [
@@ -585,7 +601,7 @@ describe('OAuth sign-ins in the key store', () => {
     await keys.flush()
     await keys.setOAuth(linear.id, SIGN_IN)
     servers = [github, notes]
-    keys.prune()
+    keys.prune([linear])
     await keys.flush()
     now += UNINSTALL_HOLD_MS
     servers = [github, notes, linear]
@@ -680,8 +696,9 @@ describe('what the values of a server were given for', () => {
   })
   const change = async (keys: MarketKeys, server?: MarketServer, device = '') => {
     keys.editedBy(device, () => {
+      const uninstalled = server ? [] : servers
       servers = server ? [server] : []
-      keys.prune()
+      keys.prune(uninstalled)
     })
     await keys.flush()
   }
@@ -771,7 +788,7 @@ describe('what the values of a server were given for', () => {
     const first = await load()
     expect(given(first, server)).toEqual({ NOTES_TOKEN: here, NOTES_DIR: here })
     servers = []
-    first.prune()
+    first.prune([server])
     await first.flush()
     const added = await load()
     await added.install([{ server, secrets }], () => {
@@ -1059,7 +1076,7 @@ describe('what the values of a server were given for', () => {
       await shown()
       expect(held(keys, now)).toEqual([])
       servers = []
-      keys.prune()
+      keys.prune([now])
       await sync(token, other)
       await change(keys, now)
       expect(held(keys, now)).toEqual(['NOTES_TOKEN'])
@@ -1195,7 +1212,7 @@ describe('what the values of a server were given for', () => {
     servers = [at(TWO)]
     keys.prune()
     servers = []
-    keys.prune()
+    keys.prune([at(TWO)])
     servers = [at(TWO)]
     keys.prune()
     await keys.flush()
@@ -1211,7 +1228,7 @@ describe('what the values of a server were given for', () => {
       keys.applySyncSecrets({ mcpValues: { [notes.id]: values } })
     const takeAway = async (meanwhile?: () => Promise<void>) => {
       servers = []
-      keys.prune()
+      keys.prune([own])
       await meanwhile?.()
       servers = [own]
       keys.prune()
@@ -2193,9 +2210,9 @@ describe('removing a Bot manual MCP server and clicking Undo', () => {
     servers = settings.get().marketplace.mcp
     const keys = await load()
     await keys.flush()
-    settings.onChange((current, changed) => {
+    settings.onChange((current, changed, uninstalled) => {
       servers = current.marketplace.mcp
-      if (changed.has('marketplace')) keys.prune()
+      if (changed.has('marketplace')) keys.prune(uninstalled)
     })
 
     const manual: MarketServer = {
@@ -2324,9 +2341,9 @@ describe('app names for MCP servers in settings', () => {
     store.update(put(linear))
     servers = store.get().marketplace.mcp
     const keys = await load()
-    store.onChange((current, changed) => {
+    store.onChange((current, changed, uninstalled) => {
       servers = current.marketplace.mcp
-      if (changed.has('marketplace')) keys.prune()
+      if (changed.has('marketplace')) keys.prune(uninstalled)
     })
     await keys.set({ serverId: item.id, values: { Authorization: TOKEN } })
     store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
@@ -2376,9 +2393,9 @@ describe('app names for MCP servers in settings', () => {
       const store = await syncedServer(item)
       servers = store.get().marketplace.mcp
       const keys = await load()
-      store.onChange((current, changed) => {
+      store.onChange((current, changed, uninstalled) => {
         servers = current.marketplace.mcp
-        if (changed.has('marketplace')) keys.prune()
+        if (changed.has('marketplace')) keys.prune(uninstalled)
       })
       await keys.set({ serverId: item.id, values: { Authorization: TOKEN } })
       store.update({ marketplace: { mcpEdit: { remove: [item.id] } } })
