@@ -3181,5 +3181,10 @@
   "Downloaded installers kept until installed": "正在下载或待安装的更新包，安装前保留",
   "Kept (storage)": "保留",
   "Cleared. Files used in the last hour or by a draft were kept.": "已清除。最近 1 小时内使用过或草稿引用的文件已保留。",
-  "Open on your computer to use this.": "在电脑上打开才能操作。"
+  "Open on your computer to use this.": "在电脑上打开才能操作。",
+  "“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.": "“%@”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。",
+  "Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.": "未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。",
+  "Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.": "未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。",
+  "The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.": "已保存“%1$@”的授权记录（%2$@）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。",
+  "Access level unknown. Check on that computer.": "档位未知，请到那台电脑上看"
 }

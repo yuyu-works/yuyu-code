@@ -1599,6 +1599,31 @@ function brandTable(source) {
       '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
     ],
     ['Removed from sidebar', 'Removed from sidebar', '已从侧边栏移除'],
+    [
+      '“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+      '“%@” is archived. To show it in the sidebar, restore it from Archived projects in Settings.',
+      '“%@”已归档。如需在侧边栏显示，请到设置的“已归档项目”中恢复。',
+    ],
+    [
+      'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
+      'Couldn’t confirm project registration. The Bot can still access %@ (%@). Try adding the project again.',
+      '未能确认项目已添加。Bot 仍可访问“%1$@”（%2$@），请重试添加项目。',
+    ],
+    [
+      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
+      'Couldn’t confirm project registration. The Bot can’t access %@ yet. Try adding the project again.',
+      '未能确认项目已添加。Bot 暂时无法访问“%@”，请重试添加项目。',
+    ],
+    [
+      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
+      'The grant for %@ (%@) was saved. Project registration and current folder access are unconfirmed.',
+      '已保存“%1$@”的授权记录（%2$@）。暂时无法确认项目是否已添加、Bot 能否访问文件夹。',
+    ],
+    [
+      'Access level unknown. Check on that computer.',
+      'Access level unknown. Check on that computer.',
+      '档位未知，请到那台电脑上看',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

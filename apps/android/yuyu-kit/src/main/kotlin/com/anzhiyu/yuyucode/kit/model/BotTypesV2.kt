@@ -1821,6 +1821,13 @@ private object BotTargetAccessDecisionSerializer : KSerializer<BotTargetAccessDe
         BotTargetAccessDecision.fromRaw(decoder.decodeString()) ?: BotTargetAccessDecision.DECLINE
 }
 
+/** Permanent access checked after an incomplete registration, independent of the saved level. */
+@Serializable
+data class BotRegistrationStatus(
+    val availableLevel: BotGrantLevel? = null,
+    val archived: Boolean = false,
+)
+
 /** Resolved outcome of a `bot_target_access` entry. */
 @Serializable(with = BotTargetAccessOutcomeSerializer::class)
 sealed class BotTargetAccessOutcome {
@@ -1831,6 +1838,8 @@ sealed class BotTargetAccessOutcome {
         val level: BotGrantLevel?,
         val promotedProject: Boolean = false,
         val unregisteredProjects: Boolean = false,
+        val registrationIncomplete: Boolean = false,
+        val registrationStatus: BotRegistrationStatus? = null,
     ) : BotTargetAccessOutcome()
 
     data object Declined : BotTargetAccessOutcome()
@@ -1852,6 +1861,21 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                 value.level?.let { put("level", it.rawValue) }
                 if (value.promotedProject) put("promotedProject", true)
                 if (value.unregisteredProjects) put("unregisteredProjects", true)
+                if (value.registrationIncomplete) {
+                    put("registrationIncomplete", true)
+                    value.registrationStatus?.let { status ->
+                        put(
+                            "registrationStatus",
+                            buildJsonObject {
+                                put(
+                                    "availableLevel",
+                                    status.availableLevel?.let { JsonPrimitive(it.rawValue) } ?: JsonNull,
+                                )
+                                if (status.archived) put("archived", true)
+                            },
+                        )
+                    }
+                }
             }
             BotTargetAccessOutcome.Declined -> buildJsonObject { put("decision", "decline") }
             BotTargetAccessOutcome.Expired -> buildJsonObject { put("decision", "expired") }
@@ -1875,6 +1899,12 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                     BotGrantLevel.entries.firstOrNull { it.rawValue == raw }
                 }
                 val unregisteredRaw = obj["unregisteredProjects"] as? JsonPrimitive
+                val registrationIncomplete = strictJsonTrue(obj["registrationIncomplete"])
+                val registrationStatus = if (registrationIncomplete) {
+                    parseBotRegistrationStatus(obj["registrationStatus"])
+                } else {
+                    null
+                }
                 BotTargetAccessOutcome.Allowed(
                     permanent = decision == "allow_permanent",
                     projectMode = mode,
@@ -1882,6 +1912,8 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
                     level = level,
                     promotedProject = obj.bool("promotedProject") == true,
                     unregisteredProjects = unregisteredRaw != null && !unregisteredRaw.isString && unregisteredRaw.content == "true",
+                    registrationIncomplete = registrationIncomplete,
+                    registrationStatus = registrationStatus,
                 )
             }
             "decline" -> BotTargetAccessOutcome.Declined
@@ -1889,6 +1921,33 @@ private object BotTargetAccessOutcomeSerializer : KSerializer<BotTargetAccessOut
             "ended" -> BotTargetAccessOutcome.Ended
             else -> BotTargetAccessOutcome.Ended
         }
+    }
+
+    private fun strictJsonTrue(element: JsonElement?): Boolean {
+        val prim = element as? JsonPrimitive ?: return false
+        return !prim.isString && prim.content == "true"
+    }
+
+    private fun parseBotRegistrationStatus(element: JsonElement?): BotRegistrationStatus? {
+        val obj = element as? JsonObject ?: return null
+        if (!obj.containsKey("availableLevel")) return null
+        val levelEl = obj["availableLevel"]
+        val availableLevel: BotGrantLevel? = when {
+            levelEl is JsonNull -> null
+            levelEl is JsonPrimitive && levelEl.isString -> BotGrantLevel.strictFromRaw(levelEl.content) ?: return null
+            else -> return null
+        }
+        val archived = when (val archivedEl = obj["archived"]) {
+            null -> false
+            is JsonPrimitive -> when {
+                archivedEl.isString -> return null
+                archivedEl.content == "true" -> true
+                archivedEl.content == "false" -> false
+                else -> return null
+            }
+            else -> return null
+        }
+        return BotRegistrationStatus(availableLevel = availableLevel, archived = archived)
     }
 }
 
@@ -1973,6 +2032,9 @@ fun botTargetAccessReceipt(
         return BotTargetAccessReceipt(registered = false, migrated = false, level = null)
     }
     val selected = outcome.level ?: entry.level
+    if (outcome.registrationIncomplete) {
+        return BotTargetAccessReceipt(registered = false, migrated = false, level = selected)
+    }
     val registered = outcome.permanent && (outcome.promotedProject || entry.registerProjectOnly)
     val folder = entry.existingFolderGrantLevel
     val computer = entry.existingComputerGrantLevel
