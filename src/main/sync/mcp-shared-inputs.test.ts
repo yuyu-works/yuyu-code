@@ -68,13 +68,7 @@ async function boot(gateway: FakeSyncGateway, disk: TestDevice, id: string, vers
     const cards = await sync.listPendingApprovals()
     expect(cards).toHaveLength(1)
     const ids = cards.map((c) => c.id)
-    if (accept) await sync.approveExecutables(ids)
-    else await sync.rejectExecutables(ids)
-  }
-  const restart = async (next = version): Promise<Computer> => {
-    await settings.flush()
-    await keys.flush()
-    return boot(gateway, disk, id, next)
+    return accept ? sync.approveExecutables(ids) : sync.rejectExecutables(ids)
   }
   const run = () => {
     const { values, keyTargets } = keys.contentsForHost()
@@ -89,7 +83,8 @@ async function boot(gateway: FakeSyncGateway, disk: TestDevice, id: string, vers
     server,
     sync,
     approve,
-    restart,
+    gateway,
+    keys,
     edit,
     run,
     values: () => keys.values()[ID] ?? {},
@@ -97,6 +92,12 @@ async function boot(gateway: FakeSyncGateway, disk: TestDevice, id: string, vers
   }
 }
 type Computer = Awaited<ReturnType<typeof boot>>
+
+async function restart(on: Computer, next = on.version) {
+  await on.settings.flush()
+  await on.keys.flush()
+  return boot(on.gateway, on.disk, on.id, next)
+}
 
 async function pair(alt: boolean, filled: boolean, aVersion = peer, bVersion = current) {
   const gateway = new FakeSyncGateway()
@@ -134,7 +135,7 @@ it.each(['missing', 'new', 'clear'])(
     }
     await b.sync.sync()
     await b.approve(false)
-    b = await b.restart()
+    b = await restart(b)
     if (!filled) await b.set({ ALT: 'extra' })
     expect(b.values().ALT).toBe('extra')
     gateway.requests.length = 0
@@ -147,6 +148,7 @@ it.each(['missing', 'new', 'clear'])(
         domain: 'secrets' as const,
         itemId: item.itemId,
         schemaVersion: item.schemaVersion,
+        vaultGeneration: gateway.vault('acc').generation,
         masterKey,
         accountId: 'acc',
       }
@@ -160,7 +162,7 @@ it.each(['missing', 'new', 'clear'])(
     }
     gateway.requests.length = 0
     await b.sync.sync()
-    a = await a.restart()
+    a = await restart(a)
     await a.sync.sync()
     await b.sync.sync()
     expect(await b.sync.listConflicts()).toEqual([])
@@ -198,7 +200,7 @@ it.each([true, false])(
     }
     for (let i = 0; i < 3; i++) {
       await a.sync.sync()
-      a = await a.restart()
+      a = await restart(a)
       await a.sync.sync()
       await b.sync.sync()
       expect(await b.sync.listConflicts()).toEqual([])
