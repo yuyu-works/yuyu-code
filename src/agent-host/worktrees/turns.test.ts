@@ -10,7 +10,7 @@ import { createExec, type Exec, type ExecResult } from '../git/exec'
 import type { WorktreeGit } from './api'
 import { createWorktreeGit } from './git'
 import { WorktreeManager } from './manager'
-import { worktreeTurns } from './turns'
+import { activeTurnKey, worktreeTurns } from './turns'
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -430,5 +430,52 @@ describe('worktreeTurns', () => {
 
     await expect(inTurn(['a'], () => inTurn(['b'], async () => {}))).rejects.toThrow()
     expect(await inTurn(['a', 'b'], async () => 'free')).toBe('free')
+  })
+
+  it('closes a nested alias turn with its outer turn so detached work still queues behind later holders', async () => {
+    const key = 'turns-test:shared-common-dir'
+    const inTurn = worktreeTurns(async () => key)
+    const runDetached = gate()
+    const holderEntered = gate()
+    const releaseHolder = gate()
+    const order: string[] = []
+    let detached!: Promise<void>
+    let keyInNested: string | undefined
+    let keyAfterNested: string | undefined
+
+    await inTurn(['repo-a'], async () => {
+      expect(activeTurnKey('repo-a')).toBe(key)
+      await inTurn(['repo-a-alias'], async () => {
+        keyInNested = activeTurnKey('repo-a-alias')
+        expect(activeTurnKey('repo-a')).toBe(key)
+        detached = (async () => {
+          await runDetached.opened
+          await inTurn(['repo-a-alias'], async () => {
+            order.push('detached')
+          })
+        })()
+      })
+      keyAfterNested = activeTurnKey('repo-a-alias')
+    })
+
+    const holder = inTurn(['repo-a'], async () => {
+      order.push('holder starts')
+      holderEntered.open()
+      await releaseHolder.opened
+      order.push('holder ends')
+    })
+
+    await holderEntered.opened
+    runDetached.open()
+    for (let i = 0; i < 6; i++) await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(order).toEqual(['holder starts'])
+
+    releaseHolder.open()
+    await Promise.all([holder, detached])
+    expect(order).toEqual(['holder starts', 'holder ends', 'detached'])
+    expect(keyInNested).toBe(key)
+    expect(keyAfterNested).toBe(key)
+    expect(activeTurnKey('repo-a')).toBeUndefined()
+    expect(activeTurnKey('repo-a-alias')).toBeUndefined()
   })
 })
