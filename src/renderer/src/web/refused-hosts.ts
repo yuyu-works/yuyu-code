@@ -1,16 +1,18 @@
 // `window.kettu.hosts` of the page a computer serves itself, which reaches that computer alone.
 
 import type { YuyuApi } from '@shared/ipc'
-import type { LinkError } from '@shared/remote/link'
+import { PortRequestError } from '@shared/port-rpc'
 
 export function refused(what: string): Promise<never> {
-  const error: LinkError & { localized: true } = {
-    name: 'PortRequestError',
-    code: 'unknown_method',
-    message: `The web client cannot ${what}`,
-    localized: true,
-  }
-  return Promise.reject(error)
+  return Promise.reject(
+    Object.assign(
+      new PortRequestError({
+        code: 'unknown_method',
+        message: `The web client cannot ${what}`,
+      }),
+      { localized: true as const },
+    ),
+  )
 }
 
 const refuse = (): Promise<never> => refused('connect to other hosts')

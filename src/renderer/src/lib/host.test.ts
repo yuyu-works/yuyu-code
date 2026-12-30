@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { HostEvent } from '@shared/agent-host'
-import { PortRequestError } from '@shared/port-rpc'
+import { PortRequestError, toPortRequestError } from '@shared/port-rpc'
 import {
   botRoutineRunSessionPath,
   botRoutineWorkspaces,
@@ -6250,6 +6250,9 @@ describe('errorMessage for unknown_method', () => {
         // Web-only host refusal keeps its own localized message instead of hostTooOldGeneric.
         const webRefusal = await refusedWebHost('connect to other hosts').catch((e: unknown) => e)
         expect(errorMessage(webRefusal)).toBe('The web client cannot connect to other hosts')
+        expect(errorMessage(toPortRequestError(webRefusal))).toBe(
+          'The web client cannot connect to other hosts',
+        )
       } finally {
         await applyLanguage(prev)
       }

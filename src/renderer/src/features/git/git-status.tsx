@@ -103,7 +103,7 @@ export function BranchTrayLink({
     const initDisabled = initializing || !supportsInit
     return (
       <Tooltip>
-        <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+        <TooltipTrigger render={<span className="inline-flex min-w-0" />}>
           <button
             ref={trigger}
             type="button"

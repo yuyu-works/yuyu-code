@@ -106,6 +106,7 @@ import {
   lastLine,
   parseConflictFiles,
   pushTargetOf,
+  useCanScopeGitWrite,
   useHostSupportsGit,
 } from './sync'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -728,7 +729,7 @@ function MergeDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const merge = dialog?.kind === 'merge' ? dialog : null
-  const supportsDeleteBranch = useHostSupportsGit(status.projectPath)
+  const supportsDeleteBranch = useCanScopeGitWrite(status.projectPath)
   const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
   return (
     <AlertDialog

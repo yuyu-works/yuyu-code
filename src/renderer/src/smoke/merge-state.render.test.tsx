@@ -288,9 +288,12 @@ describe('PR merge deleteBranch gating on older computers', () => {
       configurable: true,
     })
 
-    const runScenario = async (projectPath: string, remoteVersion?: string) => {
+    const runScenario = async (
+      projectPath: string,
+      remote?: { version?: string; expectBlocked: boolean },
+    ) => {
       seedStores()
-      if (remoteVersion) {
+      if (remote) {
         const hostStatus = useHostsStore.getState().status!
         useHostsStore.setState({
           status: {
@@ -302,7 +305,7 @@ describe('PR merge deleteBranch gating on older computers', () => {
                 publicKey: 'key-remote',
                 name: 'Studio',
                 platform: 'linux',
-                version: remoteVersion,
+                ...(remote.version !== undefined ? { version: remote.version } : {}),
                 addresses: [],
                 deviceName: 'Studio',
                 addedAt: 1,
@@ -345,8 +348,8 @@ describe('PR merge deleteBranch gating on older computers', () => {
 
         const deleteItem = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')
         expect(deleteItem).not.toBeNull()
-        const isOlder = remoteVersion === '0.2.17'
-        if (isOlder) {
+        const isBlocked = remote?.expectBlocked === true
+        if (isBlocked) {
           const reason = i18n.t('common:errors.hostTooOld', { host: 'Studio' })
           expect(deleteItem!.getAttribute('aria-disabled')).toBe('true')
           expect(deleteItem!.getAttribute('data-multiline')).toBe('')
@@ -369,7 +372,7 @@ describe('PR merge deleteBranch gating on older computers', () => {
           (queryProtectedOverlayLayers('[role="alertdialog"]')[0] as HTMLElement | undefined) ??
           document.querySelector<HTMLElement>('[role="alertdialog"]')
         expect(dialog).not.toBeNull()
-        if (isOlder) {
+        if (isBlocked) {
           expect(dialog!.textContent).not.toContain('delete the remote branch')
         } else {
           expect(dialog!.textContent).toContain('delete the remote branch')
@@ -381,7 +384,7 @@ describe('PR merge deleteBranch gating on older computers', () => {
         expect(confirmBtn).not.toBeUndefined()
         fireEvent.click(confirmBtn!)
         await settle()
-        guard.expectNoCrash(`PR merge ${remoteVersion ?? 'local'}`)
+        guard.expectNoCrash(`PR merge ${remote ? (remote.version ?? 'unknown') : 'local'}`)
         view.unmount()
       } finally {
         guard.restore()
@@ -389,25 +392,30 @@ describe('PR merge deleteBranch gating on older computers', () => {
     }
 
     try {
-      await runScenario(REMOTE_APP, '0.2.17')
+      await runScenario(REMOTE_APP, { version: '0.2.17', expectBlocked: true })
       expect(mergeRequests).toHaveLength(1)
       expect(mergeRequests[0]!.host).toBe(REMOTE_HOST_ID)
       expect(mergeRequests[0]!.params.deleteBranch).toBeUndefined()
 
-      await runScenario(APP)
+      await runScenario(REMOTE_APP, { expectBlocked: true })
       expect(mergeRequests).toHaveLength(2)
-      expect(mergeRequests[1]!.host).toBe('local')
-      expect(mergeRequests[1]!.params.deleteBranch).toBe(true)
+      expect(mergeRequests[1]!.host).toBe(REMOTE_HOST_ID)
+      expect(mergeRequests[1]!.params.deleteBranch).toBeUndefined()
 
-      await runScenario(REMOTE_APP, '0.2.18')
+      await runScenario(REMOTE_APP, { version: '0.0.0', expectBlocked: true })
       expect(mergeRequests).toHaveLength(3)
       expect(mergeRequests[2]!.host).toBe(REMOTE_HOST_ID)
-      expect(mergeRequests[2]!.params.deleteBranch).toBe(true)
+      expect(mergeRequests[2]!.params.deleteBranch).toBeUndefined()
 
-      await runScenario(REMOTE_APP, '0.0.0')
+      await runScenario(APP)
       expect(mergeRequests).toHaveLength(4)
-      expect(mergeRequests[3]!.host).toBe(REMOTE_HOST_ID)
+      expect(mergeRequests[3]!.host).toBe('local')
       expect(mergeRequests[3]!.params.deleteBranch).toBe(true)
+
+      await runScenario(REMOTE_APP, { version: '0.2.18', expectBlocked: false })
+      expect(mergeRequests).toHaveLength(5)
+      expect(mergeRequests[4]!.host).toBe(REMOTE_HOST_ID)
+      expect(mergeRequests[4]!.params.deleteBranch).toBe(true)
     } finally {
       Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
       Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })

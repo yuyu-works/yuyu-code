@@ -39,7 +39,11 @@ import type { PartialFileCommit } from '@shared/diff-change'
 import type { CommitAction } from '@shared/git-commit'
 import type { SwitchBranchOptions } from '@shared/git-switch'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
-import { hostSupportsGit, gitOlderHostReason } from '@renderer/features/git/sync'
+import {
+  canScopeGitWrite,
+  gitOlderHostReason,
+  hostSupportsGit,
+} from '@renderer/features/git/sync'
 import { i18n } from '@renderer/lib/i18n'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -1854,7 +1858,7 @@ export async function mergePullRequest(
   try {
     const { deleteBranch, ...baseRequest } = request
     const payload =
-      deleteBranch && hostSupportsGit(projectPath)
+      deleteBranch && canScopeGitWrite(projectPath)
         ? { projectPath, ...baseRequest, deleteBranch: true }
         : { projectPath, ...baseRequest }
     const pr = await host('git.mergePullRequest', payload)
