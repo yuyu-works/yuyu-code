@@ -793,6 +793,13 @@ export interface SubagentEntryInfo {
   title?: string;
 }
 
+export type NoticeMcpServerWhy = 'held' | 'key' | 'sign-in' | 'failed' | 'other';
+
+export interface NoticeMcpServer {
+  id: string;
+  why: NoticeMcpServerWhy;
+}
+
 export interface ThreadEntry {
   id: string;
   renderId?: string;
@@ -821,6 +828,7 @@ export interface ThreadEntry {
   retryTurnId?: string;
   noticeAfter?: string;
   dismissed?: boolean;
+  mcpServer?: NoticeMcpServer;
   images?: string[];
   imageBlobs?: ImageBlobRef[];
   attachments?: AttachmentRecord[];

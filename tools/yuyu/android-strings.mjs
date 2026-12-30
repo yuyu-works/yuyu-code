@@ -1636,6 +1636,8 @@ function brandTable(source) {
       'Access level unknown. Check on that computer.',
       '档位未知，请到那台电脑上看',
     ],
+    ['Fill in', 'Fill in', '去填写'],
+    ['Open server', 'Open server', '打开服务器'],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

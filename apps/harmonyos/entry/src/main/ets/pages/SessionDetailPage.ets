@@ -3365,6 +3365,7 @@ export struct SessionDetailPage {
                     onSwitchAgentNotice: (failure?: RetryTarget): void => this.openSwitchAgentPicker('notice_card', failure),
                     onRetryNoticeWithBackup: (failure?: RetryTarget): void => { void this.handleRetryWithBackup(undefined, failure); },
                     onViewUsageNotice: (): void => this.onOpenUsage(this.resolvedHostId()),
+                    onOpenMcpServer: this.onOpenMcpServer,
                     onEnsureBlob: (hash: string): void => this.store.ensureSessionBlob(this.sessionId, hash),
                     canEdit: row.entries[0]?.kind === 'user' && this.editableEntryIdSet().has(row.entries[0].id),
                     takeoverAgentName: row.entries[0]?.takeover !== undefined

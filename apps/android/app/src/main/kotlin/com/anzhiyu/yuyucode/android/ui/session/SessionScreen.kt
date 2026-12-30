@@ -1928,6 +1928,7 @@ fun SessionScreen(
                                         onResume = { sessionModel.resumeTurn() },
                                         onOpenUsage = { onNavigate(AppRoute.Usage(host.id)) },
                                         onLinkClick = { url -> handleMarkdownLink(url) },
+                                        onOpenMcpServer = { serverId -> onNavigate(AppRoute.McpServerDetail(host.id, serverId)) },
                                     )
 
                                     is ThreadEntry.ControlNote -> ControlNoteRow(

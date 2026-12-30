@@ -999,6 +999,68 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
     }
   }
 
+  /// An MCP server this notice points to, so the notice card can open that server on this session's computer.
+  public struct McpServer: Codable, Hashable, Sendable {
+    public enum Why: String, Codable, Hashable, Sendable {
+      case held
+      case key
+      case signIn = "sign-in"
+      case failed
+      case other
+
+      public init(rawWhy: String?) {
+        switch rawWhy {
+        case "held": self = .held
+        case "key": self = .key
+        case "sign-in": self = .signIn
+        case "failed": self = .failed
+        default: self = .other
+        }
+      }
+
+      public init(from decoder: any Decoder) throws {
+        let raw = try? decoder.singleValueContainer().decode(String.self)
+        self.init(rawWhy: raw)
+      }
+
+      public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(self == .other ? "failed" : rawValue)
+      }
+    }
+
+    public enum Action: Hashable, Sendable {
+      case reviewChanges
+      case fillIn
+      case signIn
+      case openServer
+    }
+
+    public var id: String
+    public var why: Why
+
+    public var action: Action {
+      switch why {
+      case .held: .reviewChanges
+      case .key: .fillIn
+      case .signIn: .signIn
+      case .failed, .other: .openServer
+      }
+    }
+
+    public init(id: String, why: Why) {
+      self.id = id
+      self.why = why
+    }
+
+    static func decodeLenient(from value: JSONValue?) -> McpServer? {
+      guard let obj = value?.objectValue, let rawId = obj["id"]?.stringValue else { return nil }
+      let trimmed = rawId.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return nil }
+      return McpServer(id: trimmed, why: Why(rawWhy: obj["why"]?.stringValue))
+    }
+  }
+
   public var id: String
   public var severity: Severity
   public var title: String
@@ -1018,6 +1080,69 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var restarted: Bool?
   public var runsOn: JSONValue?
   public var backgroundEnded: Bool?
+  public var mcpServer: McpServer?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, severity, title, description, cause, retryTurnId
+    case titleTemplate, descriptionTemplate, routeTemplate, link, detail
+    case configWarning, restarted, runsOn, backgroundEnded, mcpServer
+  }
+
+  public init(
+    id: String,
+    severity: Severity,
+    title: String,
+    description: String? = nil,
+    cause: String? = nil,
+    retryTurnId: String? = nil,
+    titleTemplate: HostMessage? = nil,
+    descriptionTemplate: HostMessage? = nil,
+    routeTemplate: HostMessage? = nil,
+    link: String? = nil,
+    detail: String? = nil,
+    configWarning: JSONValue? = nil,
+    restarted: Bool? = nil,
+    runsOn: JSONValue? = nil,
+    backgroundEnded: Bool? = nil,
+    mcpServer: McpServer? = nil
+  ) {
+    self.id = id
+    self.severity = severity
+    self.title = title
+    self.description = description
+    self.cause = cause
+    self.retryTurnId = retryTurnId
+    self.titleTemplate = titleTemplate
+    self.descriptionTemplate = descriptionTemplate
+    self.routeTemplate = routeTemplate
+    self.link = link
+    self.detail = detail
+    self.configWarning = configWarning
+    self.restarted = restarted
+    self.runsOn = runsOn
+    self.backgroundEnded = backgroundEnded
+    self.mcpServer = mcpServer
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    severity = try c.decode(Severity.self, forKey: .severity)
+    title = try c.decode(String.self, forKey: .title)
+    description = try c.decodeIfPresent(String.self, forKey: .description)
+    cause = try c.decodeIfPresent(String.self, forKey: .cause)
+    retryTurnId = try c.decodeIfPresent(String.self, forKey: .retryTurnId)
+    titleTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .titleTemplate)
+    descriptionTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .descriptionTemplate)
+    routeTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .routeTemplate)
+    link = try c.decodeIfPresent(String.self, forKey: .link)
+    detail = try c.decodeIfPresent(String.self, forKey: .detail)
+    configWarning = try c.decodeIfPresent(JSONValue.self, forKey: .configWarning)
+    restarted = try c.decodeIfPresent(Bool.self, forKey: .restarted)
+    runsOn = try c.decodeIfPresent(JSONValue.self, forKey: .runsOn)
+    backgroundEnded = try c.decodeIfPresent(Bool.self, forKey: .backgroundEnded)
+    mcpServer = McpServer.decodeLenient(from: try? c.decodeIfPresent(JSONValue.self, forKey: .mcpServer))
+  }
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {

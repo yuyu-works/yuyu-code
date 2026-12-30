@@ -9,15 +9,24 @@ import {
   noticeDescriptionOf,
   noticeTitleOf,
   parseMarkdown,
+  resolveNoticeMcpServerAction,
   resolveNoticePresentation,
 } from '@yuyu/kit';
-import type { NoticeCardActions, NoticePresentation, NoticePrimaryAction, ThreadEntry } from '@yuyu/kit';
+import type {
+  NoticeCardActions,
+  NoticeMcpServerAction,
+  NoticePresentation,
+  NoticePrimaryAction,
+  ThreadEntry,
+} from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import {
   noticeCopiedText,
   noticeCopyDetailsText,
+  noticeMcpServerAccessibilityText,
+  noticeMcpServerActionText,
   noticeResumeText,
   noticeRetryingText,
   noticeRetryText,
@@ -47,6 +56,7 @@ export struct NoticeCard {
   onSwitchAgent: () => void = () => {};
   onRetryWithBackup: () => void = () => {};
   onViewUsage: () => void = () => {};
+  onOpenMcpServer?: (serverId: string) => void;
 
   @State private copied: boolean = false;
   private copiedTimer: number = -1;
@@ -91,6 +101,15 @@ export struct NoticeCard {
 
   private showCopyDetails(): boolean {
     return this.actions?.showCopyDetails === true;
+  }
+
+  private mcpServerAction(): NoticeMcpServerAction | undefined {
+    if (this.onOpenMcpServer === undefined) return undefined;
+    return resolveNoticeMcpServerAction(this.entry);
+  }
+
+  private hasAnyActionButton(): boolean {
+    return hasAnyNoticeAction(this.actions) || this.mcpServerAction() !== undefined;
   }
 
   private displayedTitle(): string {
@@ -175,7 +194,7 @@ export struct NoticeCard {
           }
         }
 
-        if (hasAnyNoticeAction(this.actions)) {
+        if (this.hasAnyActionButton()) {
           Flex({ wrap: FlexWrap.Wrap }) {
             if (this.primaryAction() === 'retry') {
               Button({ type: ButtonType.Normal }) {
@@ -293,6 +312,31 @@ export struct NoticeCard {
               .borderRadius(9)
               .backgroundColor(Color.Transparent)
               .onClick((): void => this.copyDetails());
+            }
+
+            if (this.mcpServerAction() !== undefined) {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 5 }) {
+                  YuyuIcon({ icon: 'mcp', iconSize: 13, tint: this.palette.ink });
+                  Text(noticeMcpServerActionText(this.mcpServerAction()!.kind, this.lang))
+                    .fontSize(scaledFont(12.5, this.textSizeIndex))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.palette.ink);
+                }
+              }
+              .height(32)
+              .padding({ left: 10, right: 10 })
+              .margin({ right: 6, top: 6 })
+              .backgroundColor(this.palette.card)
+              .border({ width: 0.5, color: this.palette.line })
+              .borderRadius(9)
+              .accessibilityText(noticeMcpServerAccessibilityText(this.mcpServerAction()!.kind, this.lang))
+              .onClick((): void => {
+                const action = this.mcpServerAction();
+                if (action !== undefined && this.onOpenMcpServer !== undefined) {
+                  this.onOpenMcpServer(action.serverId);
+                }
+              });
             }
           }
           .width('100%');

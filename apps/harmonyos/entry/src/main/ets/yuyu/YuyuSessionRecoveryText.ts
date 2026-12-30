@@ -2,6 +2,7 @@
 // Upstream string tables in entry/src/main/ets/theme/*Strings.ets are replaced whole on sync,
 // so copy that belongs to Yuyu Code lives here, picked by the same language rule.
 
+import type { NoticeMcpServerActionKind } from '../../../../../yuyu_kit/src/main/ets/model/SessionFailureRecovery';
 import { usageLimitsDurationName } from '../state/UsageLimitsFormat';
 
 function isZh(language: string): boolean {
@@ -72,6 +73,26 @@ export function noticeCopyDetailsText(language: string): string {
 
 export function noticeCopiedText(language: string): string {
   return isZh(language) ? '已复制' : 'Copied';
+}
+
+export function noticeMcpServerActionText(kind: NoticeMcpServerActionKind, language: string): string {
+  const zh = isZh(language);
+  switch (kind) {
+    case 'review-changes':
+      return zh ? '查看改动' : 'Review changes';
+    case 'fill-in':
+      return zh ? '去填写' : 'Fill in';
+    case 'sign-in':
+      return zh ? '去登录' : 'Sign in';
+    case 'open-server':
+      return zh ? '打开服务器' : 'Open server';
+  }
+}
+
+export function noticeMcpServerAccessibilityText(kind: NoticeMcpServerActionKind, language: string): string {
+  const label = noticeMcpServerActionText(kind, language);
+  if (kind === 'open-server') return label;
+  return isZh(language) ? `${label}，打开服务器` : `${label}, open server`;
 }
 
 export function switchAgentSheetTitleText(language: string): string {

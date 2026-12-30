@@ -541,4 +541,65 @@ import Testing
       #expect(calls.last?.params == .null)
     }
   }
+
+  @Test func decodesNoticeMcpServerAndDropsBadValues() throws {
+    let cases: [(String, NoticeEntry.McpServer.Why, NoticeEntry.McpServer.Action)] = [
+      ("held", .held, .reviewChanges),
+      ("key", .key, .fillIn),
+      ("sign-in", .signIn, .signIn),
+      ("failed", .failed, .openServer),
+      ("rate-limited", .other, .openServer),
+    ]
+    for (why, expectedWhy, expectedAction) in cases {
+      let raw: JSONObject = [
+        "kind": "notice", "id": "n-\(why)", "severity": "warning", "title": "MCP notice",
+        "mcpServer": ["id": "io.github.upstash/context7", "why": .string(why)],
+      ]
+      let decoded = ThreadEntry(json: raw)
+      guard case .notice(let entry) = decoded else {
+        Issue.record("Expected .notice for \(why), got \(decoded)")
+        return
+      }
+      #expect(entry.mcpServer == NoticeEntry.McpServer(id: "io.github.upstash/context7", why: expectedWhy))
+      #expect(entry.mcpServer?.action == expectedAction)
+    }
+
+    // Missing or non-string `why` still keeps a valid `id` and falls back to Open server.
+    for extra: JSONObject in [
+      ["mcpServer": ["id": "srv-a"]],
+      ["mcpServer": ["id": "srv-a", "why": 42]],
+      ["mcpServer": ["id": "srv-a", "why": .null]],
+    ] {
+      let raw: JSONObject = ["kind": "notice", "id": "n-fallback", "severity": "warning", "title": "Notice"]
+        .merging(changes: extra)
+      guard case .notice(let entry) = ThreadEntry(json: raw) else {
+        Issue.record("Expected .notice for fallback why")
+        return
+      }
+      #expect(entry.mcpServer == NoticeEntry.McpServer(id: "srv-a", why: .other))
+      #expect(entry.mcpServer?.action == .openServer)
+    }
+
+    // Older hosts (no mcpServer), bad shapes, and empty/non-string ids never fail decoding.
+    let ignored: [JSONObject] = [
+      [:],
+      ["mcpServer": .null],
+      ["mcpServer": "not-an-object"],
+      ["mcpServer": 123],
+      ["mcpServer": []],
+      ["mcpServer": ["why": "held"]],
+      ["mcpServer": ["id": "", "why": "held"]],
+      ["mcpServer": ["id": "   ", "why": "key"]],
+      ["mcpServer": ["id": 123, "why": "sign-in"]],
+    ]
+    for extra in ignored {
+      let raw: JSONObject = ["kind": "notice", "id": "n-none", "severity": "warning", "title": "Notice"]
+        .merging(changes: extra)
+      guard case .notice(let entry) = ThreadEntry(json: raw) else {
+        Issue.record("Notice should still decode cleanly for \(extra)")
+        return
+      }
+      #expect(entry.mcpServer == nil)
+    }
+  }
 }
