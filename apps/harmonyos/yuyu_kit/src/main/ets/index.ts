@@ -233,3 +233,4 @@ export * from './team/TeamWork';
 export * from './model/CardCopy';
 export * from './model/NewBotFormModel';
 export * from './model/GenUiStateDraft';
+export * from './model/ShareDraftPolicy';

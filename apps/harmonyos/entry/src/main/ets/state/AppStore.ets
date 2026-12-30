@@ -4,7 +4,11 @@ import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
 import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
-import { activeWorkflow, canStopWorkflowImmediately, workflowNoteSession } from '@yuyu/kit';
+import {
+  activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
+  workflowNoteSession,
+} from '@yuyu/kit';
+import type { ShareImportSnapshot } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -852,6 +856,7 @@ import {
   stagedShareFileExists,
   pendingShares,
   removePendingShare,
+  savePendingShare,
   shareOwner,
   readOfflineShareClaims,
   readOfflineShares,
@@ -8383,18 +8388,70 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     kinds: SharedItemKind[], open: () => boolean): Promise<void> {
     const key = this.newDraftKey(id);
     const share = this.shareTarget(id, hostId, path);
-    if (!share || this.importingShares.has(id) || this.isAppLocked()) throw new Error('stale');
-    const allowed = this.hostWriteGuard(hostId);
-    const current = (): boolean => open() && allowed() && share.owner === shareOwner() &&
-      this.shareTarget(id, hostId, path) === share;
+    if (!share || !open() || this.importingShares.has(id) || !this.canProcessShares()) throw new Error('stale');
+    const owner = this.hostWriteOwner(hostId, true);
+    const originalAttachmentOwner = this.attachmentOwner(hostId);
+    const snapshot = (): ShareImportSnapshot => ({
+      shareId: id,
+      shareOwner: shareOwner(),
+      hostId,
+      projectPath: path,
+      scope: currentHostStorageScope(),
+      sessionGeneration: accountSession.sessionGeneration,
+      accountStatus: accountSession.state.status,
+      accountId: accountSession.state.reading?.account.id,
+      savedHostAccount: this.savedHosts.get(hostId)?.account,
+      pairingKey: this.hostPairingKey(hostId),
+    });
+    const initial = snapshot();
+    const samePairingAccount = (): boolean =>
+      this.attachmentOwner(hostId) === originalAttachmentOwner &&
+      currentHostStorageScope() === initial.scope &&
+      shareOwner() === initial.shareOwner;
+    const sameClaim = (): boolean => owner() && sameShareImportSnapshot(initial, snapshot()) &&
+      share.owner === initial.shareOwner && this.shareTarget(id, hostId, path) === share;
     const files = share.payload.fileItems;
-    if (!current() || files.length !== uris.length || files.some((item, i): boolean => item.uri !== uris[i] ||
+    if (!sameClaim() || files.length !== uris.length || files.some((item, i): boolean => item.uri !== uris[i] ||
       item.title !== names[i] || item.kind !== kinds[i])) throw new Error('stale');
     this.importingShares.add(id);
+    const uploaded: AttachmentRecord[] = [];
+    let committed = false;
+    let pausedDuringImport = false;
     try {
-      const projects = await this.listProjects(hostId, true);
-      if (!current() || !projects.some((p: LiveProject): boolean =>
-        !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
+      let locks = securityLock.lockCount;
+      const waitUntilUnlocked = async (): Promise<void> => {
+        if (!this.canProcessShares()) {
+          pausedDuringImport = true;
+          await this.waitForShareAccess(sameClaim);
+        }
+        if (!sameClaim() || !this.canProcessShares()) throw new Error('stale');
+      };
+      const verifyProjectUnlocked = async (initialProjects?: LiveProject[]): Promise<void> => {
+        let list = initialProjects;
+        while (true) {
+          await waitUntilUnlocked();
+          if (list !== undefined && !pausedDuringImport && securityLock.lockCount === locks) {
+            if (!list.some((p: LiveProject): boolean =>
+              !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
+            return;
+          }
+          pausedDuringImport = false;
+          locks = securityLock.lockCount;
+          const fresh = await this.listProjects(hostId, true);
+          if (!sameClaim()) throw new Error('stale');
+          if (!this.canProcessShares() || securityLock.lockCount !== locks) {
+            pausedDuringImport = true;
+            list = undefined;
+            continue;
+          }
+          if (!fresh.some((p: LiveProject): boolean =>
+            !p.missing && p.archivedAt === undefined && p.path === path)) throw new Error('project');
+          return;
+        }
+      };
+      const initialProjects = await this.listProjects(hostId, true);
+      if (!sameClaim()) throw new Error('stale');
+      await verifyProjectUnlocked(initialProjects);
       if (!this.drafts.retryRead(key)) throw new Error('storage');
       const draft = this.loadDraft(key);
       const previous = draft.sharedFileIds;
@@ -8412,23 +8469,60 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         for (let i = 0; i < files.length; i++) {
           if (!previous || held.some((a: AttachmentRecord): boolean => a.id === previous[i])) indexes.push(i);
         }
-        const records = await this.uploadSharedFiles(hostId, indexes.map((i: number): string => uris[i]),
-          indexes.map((i: number): string => names[i]), indexes.map((i: number): SharedItemKind => kinds[i]), current);
-        if (!current() || this.loadDraft(key) !== draft) throw new Error('stale');
+        const gate: UploadGate = {
+          current: sameClaim,
+          paused: (): boolean => {
+            if (!this.canProcessShares()) {
+              pausedDuringImport = true;
+              return true;
+            }
+            return false;
+          },
+          watch: (wake: () => void): () => void => {
+            this.shareWaiters.add(wake);
+            return (): void => { this.shareWaiters.delete(wake); };
+          },
+        };
+        if (indexes.length > 0) {
+          if (!this.hostOnline(hostId)) throw new Error('offline');
+          if (!this.canUpload(hostId)) {
+            throw new HostCallError('unsupported', 'This computer does not support file uploads.');
+          }
+          const client = this.clientFor(hostId);
+          for (let i = 0; i < indexes.length; i++) {
+            await waitUntilUnlocked();
+            const idx = indexes[i];
+            const prepared = await prepareSharedFile(uris[idx], kinds[idx] === 'image' ? 'photos' : 'files');
+            await waitUntilUnlocked();
+            const name = (names[idx] ?? '').length > 0 ? names[idx] : attachmentName(uris[idx]);
+            const record = await this.uploadShareAttachment(client, name, prepared, gate, sameClaim, 'share_upload_unconfirmed');
+            uploaded.push(record);
+            if (!sameClaim()) throw new Error('stale');
+          }
+        }
+        // Write nothing while locked. Wait for unlock, then re-verify share, account, pairing, and project before claiming.
+        await verifyProjectUnlocked(initialProjects);
+        if (this.loadDraft(key) !== draft || !sameClaim() || !this.canProcessShares()) throw new Error('stale');
         const ids = uris.map((): string => '');
-        for (let i = 0; i < records.length; i++) ids[indexes[i]] = records[i].id;
+        for (let i = 0; i < uploaded.length; i++) ids[indexes[i]] = uploaded[i].id;
         const next: SessionDraft = { text: previous ? draft.text : text, held: [], sharedFileIds: ids,
-          shareSends: draft.shareSends, attachments: records, attachmentHost: hostId, options };
+          shareSends: draft.shareSends, attachments: uploaded.slice(), attachmentHost: hostId, options };
         this.updateDraft(key, next);
         if (moving) this.attachmentDrafts.delete(key);
-        this.attachmentBox(key, hostId).replaceRecords(records);
+        this.attachmentBox(key, hostId).replaceRecords(uploaded);
+        committed = true;
       } else if (draft.options?.projectPath !== path || (!(draft.options?.automaticAgent && !share.agentId) &&
         (draft.options?.agentId !== share.agentId || draft.options?.accountId !== share.agentAccountId))) {
+        await verifyProjectUnlocked(initialProjects);
+        if (this.loadDraft(key) !== draft || !sameClaim() || !this.canProcessShares()) throw new Error('stale');
         this.setDraftOptions(key, options);
       }
-      if (!current() || !await this.persistDraft(key)) throw new Error('storage');
-      if (!current()) throw new Error('stale');
+      if (!sameClaim() || !this.canProcessShares() || !await this.persistDraft(key)) throw new Error('storage');
+      await waitUntilUnlocked();
     } finally {
+      if (!committed && uploaded.length > 0 && samePairingAccount()) {
+        for (let i = 0; i < uploaded.length; i++) this.discardAttachment(hostId, uploaded[i].id);
+      }
       this.importingShares.delete(id);
     }
   }
@@ -12480,6 +12574,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.tileWatchers.set(id, changed);
     if (beforeReceipt) this.beforeFirstReceipt.set(id, beforeReceipt);
     const box = this.attachmentBox(id, hostId);
+    if (id.startsWith(NEW_SESSION_DRAFT + ':')) box.setContentDigestEnabled(true);
     this.restoreAttachments(id, hostId);
     return box;
   }
@@ -12489,6 +12584,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.tileWatchers.get(id) === changed) {
       this.tileWatchers.delete(id);
       this.beforeFirstReceipt.delete(id);
+      if (id.startsWith(NEW_SESSION_DRAFT + ':')) {
+        this.attachmentDrafts.get(id)?.setContentDigestEnabled(false);
+      }
     }
   }
 
@@ -16365,7 +16463,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       if (share && sentDraft) {
         const message = sharedMessage(sentDraft.text, attachments.map((file: AttachmentRecord): string => file.id),
-          sentDraft.sharedFileIds ?? []);
+          sentDraft.sharedFileIds ?? [], sentDraft.attachmentDigests);
         const prior = previous.find((send: SharedSessionSend): boolean => destination(send) && send.message === message);
         requestId = prior?.requestId ?? util.generateRandomUUID();
         this.startingShares.add(shareId);
@@ -16391,8 +16489,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           const remaining = previous.filter((send: SharedSessionSend): boolean =>
             !destination(send) || send.requestId !== requestId);
           if (remaining.length > 0) {
-            this.changeDraft(key, { shareSends: remaining });
-            await this.persistDraft(key);
+            const retargeted = retargetPendingShareAfterSend(share, remaining);
+            if (retargeted === share || savePendingShare(retargeted)) {
+              this.changeDraft(key, { shareSends: remaining });
+              await this.persistDraft(key);
+            }
           } else if (removePendingShare(shareId, true)) {
             box.releaseTiles(box.take());
             this.discardSharedDraft(shareId);
@@ -18240,6 +18341,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.subscriptionInbox?.forget(id);
       this.releaseHostDrafts(id);
       this.drafts.clearPrefix(id + '/');
+      try { await this.drafts.forgetHostShareSends(id, current); } catch { /* Share draft cleanup cannot fail host removal. */ }
     }
     return removed;
   }
