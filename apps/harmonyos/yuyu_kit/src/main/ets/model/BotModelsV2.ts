@@ -484,6 +484,7 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         case 'workspace-write':
           return 2;
         case 'agent':
+        case 'danger-full-access-ask':
           return 3;
         case 'agent-full-access':
           return 4;
@@ -502,7 +503,64 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'qoder':
+    case 'qoder-cn':
+      switch (mode) {
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'yolo':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'codebuddy':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+        case 'dontAsk':
+          return 1;
+        case 'acceptEdits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+        case 'fullAccess':
+          return 4;
+        default:
+          return undefined;
+      }
     case 'antigravity':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'accept-edits':
+          return 2;
+        case 'auto':
+          return 3;
+        case 'dangerously-skip-permissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'grok':
+      switch (mode) {
+        case 'plan':
+        case 'default':
+          return 1;
+        case 'auto':
+          return 3;
+        case 'bypassPermissions':
+          return 4;
+        default:
+          return undefined;
+      }
+    case 'pi':
       switch (mode) {
         case 'default':
         case 'plan':
@@ -516,14 +574,189 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'omp':
+      switch (mode) {
+        case 'default':
+        case 'plan':
+          return 1;
+        case 'auto':
+          return 3;
+        case 'full-access':
+          return 4;
+        default:
+          return undefined;
+      }
     default:
       return undefined;
   }
 }
 
-function hasRankedPermissionHarness(harnessId: string): boolean {
-  return harnessId === 'claude-code' || harnessId === 'codex' ||
-    harnessId === 'deepseek' || harnessId === 'antigravity';
+export function isRankedPermissionHarness(harnessId: string): boolean {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'codex':
+    case 'deepseek':
+    case 'qoder':
+    case 'qoder-cn':
+    case 'codebuddy':
+    case 'antigravity':
+    case 'grok':
+    case 'pi':
+    case 'omp':
+      return true;
+    default:
+      return false;
+  }
+}
+
+function fullAccessModeIdForHarness(harnessId: string): string | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'codebuddy':
+    case 'grok':
+      return 'bypassPermissions';
+    case 'codex':
+      return 'agent-full-access';
+    case 'deepseek':
+      return 'danger-full-access';
+    case 'qoder':
+    case 'qoder-cn':
+      return 'yolo';
+    case 'antigravity':
+      return 'dangerously-skip-permissions';
+    case 'pi':
+    case 'omp':
+      return 'full-access';
+    default:
+      return undefined;
+  }
+}
+
+function rankedModesForHarness(harnessId: string): string[] {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'codebuddy':
+      return ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'];
+    case 'codex':
+      return ['read-only', 'workspace-write', 'agent', 'agent-full-access'];
+    case 'deepseek':
+      return ['plan', 'read-only', 'workspace-write', 'danger-full-access'];
+    case 'qoder':
+    case 'qoder-cn':
+      return ['default', 'acceptEdits', 'auto', 'yolo'];
+    case 'antigravity':
+      return ['default', 'accept-edits', 'auto', 'plan', 'dangerously-skip-permissions'];
+    case 'grok':
+      return ['default', 'auto', 'plan', 'bypassPermissions'];
+    case 'pi':
+      return ['default', 'accept-edits', 'auto', 'plan', 'full-access'];
+    case 'omp':
+      return ['default', 'auto', 'plan', 'full-access'];
+    default:
+      return [];
+  }
+}
+
+export function widestAllowedRankedBotMode(
+  harnessId: string,
+  ceilingRank: number,
+  allowFullAccess: boolean,
+  choices?: ConfigChoice[],
+): string | undefined {
+  const modes = rankedModesForHarness(harnessId);
+  let picked: string | undefined = undefined;
+  for (let i = 0; i < modes.length; i++) {
+    const mode = modes[i];
+    if (mode === 'plan') continue;
+    const rank = rankedPermissionModeLevel(harnessId, mode);
+    if (rank === undefined || rank > ceilingRank) continue;
+    if (!allowFullAccess && rank === 4) continue;
+    if (choices !== undefined) {
+      let offered = false;
+      for (let j = 0; j < choices.length; j++) {
+        if (choices[j].value === mode) {
+          offered = true;
+          break;
+        }
+      }
+      if (!offered) continue;
+    }
+    picked = mode;
+  }
+  return picked;
+}
+
+export function normalizeBotPermissionModeAlias(harnessId: string, value: string): string {
+  const trimmed = value.trim();
+  if (rankedPermissionModeLevel(harnessId, trimmed) !== undefined) return trimmed;
+  switch (trimmed.toLowerCase()) {
+    case 'ask':
+    case 'default':
+    case 'read-only':
+    case 'read_only':
+    case 'readonly':
+      return widestAllowedRankedBotMode(harnessId, 1, false) ?? trimmed;
+    case 'accept-edits':
+    case 'accept_edits':
+    case 'accept edits':
+    case 'acceptedits':
+    case 'workspace-write':
+    case 'workspace_write':
+      return widestAllowedRankedBotMode(harnessId, 2, false) ?? trimmed;
+    case 'auto':
+    case 'agent':
+      return widestAllowedRankedBotMode(harnessId, 3, false) ?? trimmed;
+    case 'full-access':
+    case 'full_access':
+    case 'full access':
+    case 'fullaccess':
+    case 'bypasspermissions':
+    case 'bypass-permissions':
+    case 'bypass_permissions':
+    case 'always-approve':
+    case 'always_approve':
+    case 'agent-full-access':
+    case 'danger-full-access':
+      return fullAccessModeIdForHarness(harnessId) ?? trimmed;
+    default:
+      return trimmed;
+  }
+}
+
+export function isBotGatedHarness(harnessId: string): boolean {
+  return harnessId === 'claude-code' || harnessId === 'codex' || harnessId === 'pi';
+}
+
+export function botAskingModeForLevel(harnessId: string, level: BotGrantLevel): string | undefined {
+  switch (harnessId) {
+    case 'claude-code':
+    case 'qoder':
+    case 'qoder-cn':
+    case 'codebuddy':
+    case 'antigravity':
+    case 'grok':
+    case 'pi':
+      return 'default';
+    case 'codex':
+    case 'deepseek':
+      return level === 'read' ? 'read-only' : 'workspace-write';
+    case 'omp':
+      return level === 'read' ? 'plan' : 'default';
+    case 'opencode':
+      return level === 'read' ? 'plan' : 'build';
+    case 'zcode':
+      if (level === 'read') return 'plan';
+      if (level === 'write') return 'edit';
+      return 'build';
+    case 'trae':
+      return level === 'read' ? 'plan' : 'default';
+    case 'cline':
+      return level === 'read' ? 'plan' : undefined;
+    case 'fake-agent':
+      return 'ask';
+    default:
+      return undefined;
+  }
 }
 
 export function botPermissionHarness(agentId: string): string {
@@ -536,6 +769,25 @@ export function botPermissionHarness(agentId: string): string {
 export function isKimiAuto(agentId: string, mode: string): boolean {
   if (!agentId) return false;
   return mode.toLowerCase() === 'auto' && botPermissionHarness(agentId) === 'kimi';
+}
+
+/** Exact desktop FULL_ACCESS_MODES check (excludes danger-full-access-ask). */
+export function isExactBotFullAccessMode(mode: string, agentId: string = ''): boolean {
+  if (mode.length === 0) return false;
+  if (isKimiAuto(agentId, mode)) return true;
+  switch (mode) {
+    case 'bypassPermissions':
+    case 'fullAccess':
+    case 'agent-full-access':
+    case 'danger-full-access':
+    case 'dangerously-skip-permissions':
+    case 'yolo':
+    case 'full-access':
+    case 'bypass_permissions':
+      return true;
+    default:
+      return false;
+  }
 }
 
 export function isBotFullAccessMode(mode: string, agentId: string = '', name: string = ''): boolean {
@@ -563,9 +815,15 @@ export function isBotPermissionModeAllowed(
   ceiling: BotGrantLevel,
 ): boolean {
   if (ceiling === 'full') return true;
-  if (isBotFullAccessMode(mode, agentId)) return false;
   const harnessId = botPermissionHarness(agentId);
-  if (hasRankedPermissionHarness(harnessId)) {
+  if (harnessId === 'kimi') {
+    if (isBotFullAccessMode(mode, agentId)) return false;
+    const lower = mode.trim().toLowerCase();
+    return lower === 'default' || lower === 'ask' || lower === 'read-only' ||
+      lower === 'read_only' || lower === 'readonly' || lower === 'plan';
+  }
+  if (isBotFullAccessMode(mode, agentId)) return false;
+  if (isRankedPermissionHarness(harnessId)) {
     const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
     const rank = rankedPermissionModeLevel(harnessId, mode);
     if (rank !== undefined) return rank <= maxRank;

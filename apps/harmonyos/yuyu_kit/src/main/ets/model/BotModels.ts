@@ -3,13 +3,21 @@
 // Field names match the host JSON contract; timestamps are milliseconds since 1970.
 
 import type { BotLimits } from './BotLimits';
-import type { SessionSummary } from './DomainModels';
+import type { ConfigChoice, SessionSummary } from './DomainModels';
 import { hostMessageText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
 import {
+  botAskingModeForLevel,
+  botPermissionHarness,
   isBotChatDefaultCandidate,
   isBotChatOutsideGroup,
+  isBotGatedHarness,
+  isBotPermissionModeAllowed,
+  isExactBotFullAccessMode,
+  isRankedPermissionHarness,
   minBotGrantLevel,
+  normalizeBotPermissionModeAlias,
+  widestAllowedRankedBotMode,
 } from './BotModelsV2';
 import type {
   BotDeliverable,
@@ -1273,6 +1281,146 @@ export function effectiveBotChatLevel(bot: BotView, chat: BotChat | undefined): 
     ((chat !== undefined && isBotChatOutsideGroup(chat)) ? ceiling : bot.chatLevel) ??
     BOT_DEFAULT_CHAT_LEVEL;
   return minBotGrantLevel(raw, ceiling);
+}
+
+export interface BotEmptyPermissionModeInput {
+  agentId: string;
+  bot?: BotView;
+  chat?: BotChat;
+  choices: ConfigChoice[];
+  explicitMode?: string;
+  agentStartMode?: string;
+  fallbackValue?: string;
+}
+
+/**
+ * Whether an unstarted Bot chat inherits the target agent's global startMode:
+ * only personal chats (not channel DMs or outside groups) without a Bot or chat level pin.
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: BotView,
+  chat: BotChat | undefined,
+): boolean {
+  if (chat !== undefined && (chat.kind === 'channel' || isBotChatOutsideGroup(chat))) {
+    return false;
+  }
+  return chat?.level === undefined && bot.chatLevel === undefined;
+}
+
+/**
+ * Display-only permission mode for an unstarted Bot chat, matching desktop
+ * `resolveBotEmptyPermissionMode` and host `createMainSession`.
+ * Returns '' when the mode cannot be determined from the available Bot/choices state.
+ */
+export function resolveBotEmptyPermissionMode(input: BotEmptyPermissionModeInput): string {
+  const agentId = input.agentId.trim();
+  const choices = input.choices;
+  if (agentId.length === 0 || choices.length === 0) return '';
+
+  const harness = botPermissionHarness(agentId);
+  const ranked = isRankedPermissionHarness(harness);
+  const bot = input.bot;
+  const chat = input.chat;
+  const outside = chat !== undefined && isBotChatOutsideGroup(chat);
+  const ceiling: BotGrantLevel = bot !== undefined ? botChatCeiling(bot, chat) : 'full';
+  const fallback = (input.fallbackValue ?? '').trim();
+
+  const hasChoice = (value: string): boolean => {
+    for (let i = 0; i < choices.length; i++) {
+      if (choices[i].value === value) return true;
+    }
+    return false;
+  };
+  const findChoice = (pred: (value: string) => boolean): string => {
+    for (let i = 0; i < choices.length; i++) {
+      if (pred(choices[i].value)) return choices[i].value;
+    }
+    return '';
+  };
+
+  let offersFullAccess = false;
+  for (let i = 0; i < choices.length; i++) {
+    if (isExactBotFullAccessMode(choices[i].value, agentId)) {
+      offersFullAccess = true;
+      break;
+    }
+  }
+
+  // 1. Explicit manual choice in the blank composer (outside groups remain bounded by ceiling).
+  const trimmedExplicit = (input.explicitMode ?? '').trim();
+  if (trimmedExplicit.length > 0) {
+    const normalizedExplicit = ranked
+      ? normalizeBotPermissionModeAlias(harness, trimmedExplicit)
+      : trimmedExplicit;
+    if (hasChoice(normalizedExplicit) &&
+      (!outside || isBotPermissionModeAllowed(agentId, normalizedExplicit, ceiling))) {
+      return normalizedExplicit;
+    }
+  }
+
+  // Without the Bot record we cannot tell its pinned level or channel ceiling.
+  if (bot === undefined) return '';
+
+  // 2. Personal chat with no Bot/chat level pin inherits the agent's startMode.
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = (input.agentStartMode ?? '').trim();
+    if (trimmedStart.length > 0) {
+      const normalizedStart = ranked
+        ? normalizeBotPermissionModeAlias(harness, trimmedStart)
+        : trimmedStart;
+      if (hasChoice(normalizedStart)) {
+        return normalizedStart;
+      }
+      if (ranked && isExactBotFullAccessMode(normalizedStart, agentId) && !offersFullAccess) {
+        const clamped = widestAllowedRankedBotMode(harness, 4, false, choices);
+        if (clamped !== undefined && hasChoice(clamped)) return clamped;
+      }
+    }
+  }
+
+  // 3. Kimi has no ranked start mode: show what the host reported until the user picks one.
+  if (harness === 'kimi') {
+    return fallback.length > 0 && hasChoice(fallback) ? fallback : '';
+  }
+
+  // 4. Fall back to the Bot/chat level, aligned with host configureBotLevel / botChatLevelPlan.
+  const level = effectiveBotChatLevel(bot, chat);
+  if (level === 'full') {
+    const full = findChoice((value: string): boolean => isExactBotFullAccessMode(value, agentId));
+    if (full.length > 0) return full;
+    if (ranked) {
+      const clamped = widestAllowedRankedBotMode(harness, 4, false, choices);
+      if (clamped !== undefined && hasChoice(clamped)) return clamped;
+    }
+  } else if (isBotGatedHarness(harness)) {
+    const asking = botAskingModeForLevel(harness, level);
+    if (asking !== undefined && hasChoice(asking)) return asking;
+  } else if (ranked) {
+    const rank = level === 'read' ? 1 : (level === 'write' ? 2 : 3);
+    const mapped = widestAllowedRankedBotMode(harness, rank, offersFullAccess, choices);
+    if (mapped !== undefined && hasChoice(mapped)) return mapped;
+  } else {
+    const asking = botAskingModeForLevel(harness, level);
+    if (asking !== undefined && hasChoice(asking)) return asking;
+    const fallbackMapped = level === 'commands'
+      ? findChoice((v: string): boolean =>
+          v === 'auto' || v === 'agent' || v === 'workspace-write' || v === 'build')
+      : (level === 'write'
+        ? findChoice((v: string): boolean =>
+            v === 'accept-edits' || v === 'acceptEdits' || v === 'workspace-write' || v === 'edit' || v === 'build')
+        : findChoice((v: string): boolean =>
+            v === 'default' || v === 'read-only' || v === 'ask' || v === 'plan'));
+    if (fallbackMapped.length > 0) return fallbackMapped;
+  }
+
+  if (level === 'full' && choices.length > 1) {
+    const lower = fallback.toLowerCase();
+    if (lower === 'default' || lower === 'ask' || lower === 'read-only' ||
+      lower === 'read_only' || lower === 'readonly' || lower === 'plan') {
+      return '';
+    }
+  }
+  return fallback.length > 0 && hasChoice(fallback) ? fallback : '';
 }
 
 export function botLastWorkTimestamp(bot: BotView): number | undefined {

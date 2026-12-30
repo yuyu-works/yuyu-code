@@ -27,6 +27,7 @@ import {
   isBotPermissionModeAllowed,
   isKimiAuto,
   picksFullAccess,
+  resolveBotEmptyPermissionMode,
   routableBots,
   modelNameOnly,
   sessionFolderOf,
@@ -175,8 +176,6 @@ export struct BotChatPage {
   @State pickedModel: string = '';
   @State pickedEffort: string = '';
   @State pickedMode: string = '';
-  private botDefaultsSeeded: boolean = false;
-  private firstOptionsTouched: boolean = false;
 
   private screenId: string = '';
   /** The chat the page is on, as `chatInView` gives it; empty once the page is gone. */
@@ -234,8 +233,7 @@ export struct BotChatPage {
     this.currentChatId = this.chatId.length > 0 ? this.chatId : 'main';
     this.shownChat = this.chatInView();
     this.syncRouteChat();
-    this.firstOptionsTouched = false;
-    this.seedDefaultsFromBot();
+    this.clearPickedOptions();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
     this.openDockPlace();
@@ -338,8 +336,7 @@ export struct BotChatPage {
     this.activeSessionId = '';
     this.appliedDraftQuote = '';
     this.sessionActionSignal = '';
-    this.firstOptionsTouched = false;
-    this.seedDefaultsFromBot();
+    this.clearPickedOptions();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
     this.openDockPlace();
@@ -368,12 +365,10 @@ export struct BotChatPage {
     const options = this.store.draftOptions(id);
     this.firstDraft = this.store.draftText(id);
     if (options !== undefined && hasDraftOptions(options)) {
-      const savedAgentId = options.agentId ?? '';
-      this.pickedAgentId = savedAgentId.length > 0 ? savedAgentId : this.pickedAgentId;
+      this.pickedAgentId = options.agentId ?? '';
       this.pickedModel = options.model ?? '';
       this.pickedEffort = options.effort ?? '';
       this.pickedMode = options.mode ?? '';
-      this.firstOptionsTouched = true;
     }
     const box = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged, (): void => this.leaveVoice?.());
     this.firstBox = box;
@@ -423,7 +418,10 @@ export struct BotChatPage {
 
   private keepFirstOptions(): void {
     if (this.firstDraftId.length > 0 && this.firstDraftCurrent()) {
-      this.store.setDraftOptions(this.firstDraftId, this.firstOptions());
+      this.store.setDraftOptions(
+        this.firstDraftId,
+        this.hasPickedOptions() ? this.firstOptions() : undefined,
+      );
     }
   }
 
@@ -564,19 +562,6 @@ export struct BotChatPage {
       this.pickedEffort.length > 0 || this.pickedMode.length > 0;
   }
 
-  private seedDefaultsFromBot(): void {
-    this.clearPickedOptions();
-    const bot = this.liveBot();
-    if (bot === undefined) {
-      this.botDefaultsSeeded = false;
-      return;
-    }
-    this.pickedAgentId = bot.agentId;
-    this.pickedModel = bot.model ?? '';
-    this.pickedEffort = bot.effort ?? '';
-    this.botDefaultsSeeded = true;
-  }
-
   onDraftQuoteChanged(): void {
     if (!this.onQuoteApplied || !this.draftQuote || this.closed || this.chatId !== this.effectiveChatId()) return;
     this.appliedDraftQuote = '';
@@ -682,10 +667,6 @@ export struct BotChatPage {
       (this.liveBot() !== undefined && this.chatInView() !== this.shownChat))) {
       this.resetForChatSwitch();
     }
-    if (!this.botDefaultsSeeded && !this.firstOptionsTouched && !this.hasPickedOptions() &&
-      this.liveBot() !== undefined) {
-      this.seedDefaultsFromBot();
-    }
     this.syncDockPlace();
     if (this.terminalOf.length > 0 && (!this.hostConnected() || !this.canOpenTerminal() || this.terminalOf !== this.resolvedFullSessionId())) {
       this.terminalOf = '';
@@ -770,6 +751,24 @@ export struct BotChatPage {
     return this.liveBot()?.agentId ?? '';
   }
 
+  private effectiveModel(): string {
+    if (this.pickedModel.length > 0) return this.pickedModel;
+    const bot = this.liveBot();
+    if (bot !== undefined && this.effectiveAgentId() === bot.agentId) {
+      return bot.model ?? '';
+    }
+    return '';
+  }
+
+  private effectiveEffort(): string {
+    if (this.pickedEffort.length > 0) return this.pickedEffort;
+    const bot = this.liveBot();
+    if (bot !== undefined && this.effectiveAgentId() === bot.agentId) {
+      return bot.effort ?? '';
+    }
+    return '';
+  }
+
   private currentAgentOptions(): AgentStartOptions | undefined {
     const aid = this.effectiveAgentId();
     return (this.store.agentOptionsByHost[this.hostId] ?? [])
@@ -787,7 +786,8 @@ export struct BotChatPage {
   private effortConfig(): SessionConfig | undefined {
     const opt = this.currentAgentOptions();
     if (opt === undefined) return undefined;
-    const activeModel = this.pickedModel.length > 0 ? this.pickedModel : String(this.modelConfig()?.value ?? '');
+    const effective = this.effectiveModel();
+    const activeModel = effective.length > 0 ? effective : String(this.modelConfig()?.value ?? '');
     if (activeModel.length > 0 && opt.noLevels !== undefined && opt.noLevels.includes(activeModel)) {
       return undefined;
     }
@@ -807,28 +807,41 @@ export struct BotChatPage {
     return botChatCeiling(bot, chat);
   }
 
+  /** Display-only permission mode aligned with what the computer will actually start in. */
   private effectiveModeValue(): string {
-    if (this.pickedMode.length > 0) return this.pickedMode;
     const cfg = this.modeConfig();
-    if (cfg !== undefined && typeof cfg.value === 'string') return cfg.value;
-    return '';
+    if (cfg === undefined || cfg.choices.length === 0) return '';
+    return resolveBotEmptyPermissionMode({
+      agentId: this.effectiveAgentId(),
+      bot: this.liveBot(),
+      chat: this.liveChat(),
+      choices: cfg.choices,
+      explicitMode: this.pickedMode,
+      agentStartMode: this.currentAgentOptions()?.startMode,
+      fallbackValue: typeof cfg.value === 'string' ? cfg.value : '',
+    });
   }
 
   private effectiveModeName(): string {
     const cfg = this.modeConfig();
     const val = this.effectiveModeValue();
-    if (cfg !== undefined) {
+    if (cfg !== undefined && val.length > 0) {
       const hit = cfg.choices.find((c: ConfigChoice): boolean => c.value === val);
       if (hit !== undefined) return hit.name;
     }
-    return val.length > 0 ? val : botV2Strings(this.lang()).permissionMode;
+    return '';
   }
 
   /** The name as shown; the icon and full access go by the computer's own. */
   private effectiveModeLabel(): string {
     const val = this.effectiveModeValue();
-    const hit = this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val);
-    return wordedText(hit?.nameMessage, this.effectiveModeName(), this.lang());
+    const hit = val.length > 0
+      ? this.modeConfig()?.choices.find((c: ConfigChoice): boolean => c.value === val)
+      : undefined;
+    if (hit !== undefined) {
+      return wordedText(hit.nameMessage, hit.name, this.lang());
+    }
+    return val.length > 0 ? val : botV2Strings(this.lang()).permissionMode;
   }
 
   private isModeChoiceLocked(choice: ConfigChoice): boolean {
@@ -837,9 +850,8 @@ export struct BotChatPage {
     return !isBotPermissionModeAllowed(this.effectiveAgentId(), choice.value, ceiling);
   }
 
-  private firstModelWords(bot: BotView): ModelWords {
-    const botModel = this.effectiveAgentId() === bot.agentId ? (bot.model ?? '') : '';
-    const activeModel = this.pickedModel.length > 0 ? this.pickedModel : botModel;
+  private firstModelWords(): ModelWords {
+    const activeModel = this.effectiveModel();
     if (activeModel.length > 0 && this.modelConfig() !== undefined) {
       return this.store.modelWordsFor(this.hostId, this.effectiveAgentId(), activeModel);
     }
@@ -980,7 +992,7 @@ export struct BotChatPage {
       return;
     }
     const start: BotChatStart = {
-      agentId: this.effectiveAgentId().length > 0 ? this.effectiveAgentId() : undefined,
+      agentId: this.pickedAgentId.length > 0 ? this.pickedAgentId : undefined,
       model: this.pickedModel.length > 0 ? this.pickedModel : undefined,
       effort: this.pickedEffort.length > 0 && this.effortConfig() !== undefined ? this.pickedEffort : undefined,
       mode: this.pickedMode.length > 0 ? this.pickedMode : undefined,
@@ -1034,7 +1046,7 @@ export struct BotChatPage {
         this.store.setDraft(draftId, written.length > 0 && kept.length > 0 ? `${kept}\n\n${written}` : kept || written);
         if (box !== null) box.putBack(taken);
       }
-      this.store.setDraftOptions(draftId, options);
+      this.store.setDraftOptions(draftId, hasDraftOptions(options) ? options : undefined);
       this.store.flushDraft(draftId);
       const failure = unsure ? '' : this.store.sendFailureWords(hostId, error, this.lang());
       if (this.firstDraftId === draftId) {
@@ -1271,7 +1283,6 @@ export struct BotChatPage {
         this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
     }
     this.pickedMode = choice.value;
-    this.firstOptionsTouched = true;
     this.keepFirstOptions();
   }
 
@@ -1298,13 +1309,13 @@ export struct BotChatPage {
   private firstEffortMenuItems(): ChoiceMenuItem[] {
     const cfg = this.effortConfig();
     if (cfg === undefined) return [];
+    const activeEffort = this.effectiveEffort();
     return cfg.choices.map((choice: ConfigChoice): ChoiceMenuItem => ({
       key: `eff-${choice.value}`,
       label: wordedText(choice.nameMessage, choice.name, this.lang()),
-      selected: this.pickedEffort === choice.value || (this.pickedEffort.length === 0 && cfg.value === choice.value),
+      selected: activeEffort === choice.value || (activeEffort.length === 0 && cfg.value === choice.value),
       action: (): void => {
         this.pickedEffort = choice.value;
-        this.firstOptionsTouched = true;
         this.keepFirstOptions();
       },
     }));
@@ -1336,20 +1347,19 @@ export struct BotChatPage {
     Menu() {
       ForEach(this.store.hostAgentsByHost[this.hostId] ?? [], (agent: LiveAgent) => {
         MenuItem(ModelMenuItem('', modelNameOnly(agent.name),
-          this.effectiveAgentId() === agent.id && this.pickedModel.length === 0, this.palette))
+          this.effectiveAgentId() === agent.id && this.effectiveModel().length === 0, this.palette))
           .onClick((): void => {
             this.pickedAgentId = agent.id;
             this.pickedModel = '';
             this.pickedEffort = '';
             this.pickedMode = '';
-            this.firstOptionsTouched = true;
             this.keepFirstOptions();
           });
 
         ForEach(
           this.store.startModelWords(this.hostId, agent.id),
           (choice: NamedModelChoice) => {
-            MenuItem(ModelMenuItem(agent.name, choice.words, this.effectiveAgentId() === agent.id && this.pickedModel === choice.value, this.palette))
+            MenuItem(ModelMenuItem(agent.name, choice.words, this.effectiveAgentId() === agent.id && this.effectiveModel() === choice.value, this.palette))
               .onClick((): void => {
                 if (agent.id !== this.effectiveAgentId()) {
                   this.pickedMode = '';
@@ -1362,7 +1372,6 @@ export struct BotChatPage {
                 if (agentOpt?.noLevels?.includes(choice.value) === true) {
                   this.pickedEffort = '';
                 }
-                this.firstOptionsTouched = true;
                 this.keepFirstOptions();
               });
           },
@@ -1460,7 +1469,7 @@ export struct BotChatPage {
 
   private currentFirstModelWords(): ModelWords {
     const bot = this.liveBot();
-    return bot !== undefined ? this.firstModelWords(bot) : modelNameOnly('');
+    return bot !== undefined ? this.firstModelWords() : modelNameOnly('');
   }
 
   private currentStarterSuggestions(): BotStarterSuggestion[] {
