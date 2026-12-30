@@ -533,7 +533,16 @@ export function usageLimitsIsExtraUsage(limit: UsageLimitsWindow): boolean {
 
 export function usageLimitsLeadWindows(limits: UsageLimitsWindow[], now: number): UsageLimitsCardWindow[] {
   const groups = usageLimitsGroups(limits.filter(limit => !usageLimitsIsExtraUsage(limit)), now);
-  if (groups.length > 0 && groups[0].windows.length > 0) return groups[0].windows;
+  if (groups.length > 0 && groups[0].windows.length > 0) {
+    const primary = groups[0];
+    if (primary.scope === null) {
+      const wholePlan = primary.windows.filter(
+        (window: UsageLimitsCardWindow): boolean => usageLimitsMatchingScope(window.limit) === null,
+      );
+      if (wholePlan.length > 0) return wholePlan;
+    }
+    return primary.windows;
+  }
   return usageLimitsWindows(limits, now);
 }
 
@@ -737,9 +746,12 @@ export function usageLimitsMatchingScope(limit: UsageLimitsWindow): string | nul
   }
 
   if (named !== null) {
-    const ending = /_(five_hour|seven_day|monthly|annual|\d+_(?:minute|hour|day))$/.exec(id);
-    if (ending !== null && isWholePlanLength(ending[1])) {
-      return named;
+    const ending = /_(five_hour|seven_day|monthly|annual|budget|usage|unlimited|\d+_(?:minute|hour|day))$/.exec(id);
+    if (ending !== null) {
+      const suffix: string = ending[1];
+      if (isWholePlanLength(suffix) || suffix === 'budget' || suffix === 'usage' || suffix === 'unlimited') {
+        return named;
+      }
     }
   }
   return null;

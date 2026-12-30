@@ -256,6 +256,37 @@ import Testing
     #expect(amountOnly.leadTightest(now: now) == amountOnly.tightest(now: now))
   }
 
+  @Test func leadTightestSeparatesSuffixScopedSparkPools() {
+    let wholePlusSpark: [PlanLimit] = [
+      limit("five_hour", "5-hour", usedPercent: 10, resetsIn: 3 * hour),
+      limit("seven_day", "Weekly", usedPercent: 50, resetsIn: 5 * day),
+      limit("gpt_5_3_codex_spark_five_hour", "5-hour · GPT-5.3-Codex-Spark", usedPercent: 100, resetsIn: 2 * hour, state: .reached),
+    ]
+    let wholeLead = wholePlusSpark.leadTightest(now: now)
+    #expect(wholeLead?.limit.window == "seven_day")
+    #expect(wholeLead?.percent == 50)
+    #expect(wholeLead?.reached == false)
+
+    let sparkOnly: [PlanLimit] = [
+      limit("gpt_5_3_codex_spark_five_hour", "5-hour · GPT-5.3-Codex-Spark", usedPercent: 100, resetsIn: 2 * hour, state: .reached),
+      limit("gpt_5_3_codex_spark_seven_day", "Weekly · GPT-5.3-Codex-Spark", usedPercent: 40, resetsIn: 5 * day),
+    ]
+    let sparkLead = sparkOnly.leadTightest(now: now)
+    #expect(sparkLead?.limit.window == "gpt_5_3_codex_spark_five_hour")
+    #expect(sparkLead?.percent == 100)
+    #expect(sparkLead?.reached == true)
+
+    let wholePlusUntimedSpark: [PlanLimit] = [
+      limit("five_hour", "5-hour", usedPercent: 10, resetsIn: 3 * hour),
+      limit("seven_day", "Weekly", usedPercent: 50, resetsIn: 5 * day),
+      limit("gpt_5_3_codex_spark_usage", "Usage · GPT-5.3-Codex-Spark", usedPercent: 100, resetsIn: 2 * hour, state: .reached),
+    ]
+    let untimedLead = wholePlusUntimedSpark.leadTightest(now: now)
+    #expect(untimedLead?.limit.window == "seven_day")
+    #expect(untimedLead?.percent == 50)
+    #expect(untimedLead?.reached == false)
+  }
+
   private func agentStatus(id: String, name: String, email: String, limits: [PlanLimit]) throws -> AgentStatus {
     let encodedLimits = try JSONEncoder().encode(limits)
     let limitObjects = try JSONSerialization.jsonObject(with: encodedLimits)

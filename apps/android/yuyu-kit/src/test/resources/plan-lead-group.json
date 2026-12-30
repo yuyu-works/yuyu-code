@@ -259,6 +259,100 @@
         "percent": 55,
         "reached": false
       }
+    },
+    {
+      "name": "whole plan primary while spark suffix pool is used up",
+      "limits": [
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 10,
+          "resetsAt": 1000010800000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 50,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "gpt_5_3_codex_spark_five_hour",
+          "label": "5-hour · GPT-5.3-Codex-Spark",
+          "usedPercent": 100,
+          "resetsAt": 1000007200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 50,
+        "reached": false
+      }
+    },
+    {
+      "name": "spark suffix pool only without whole plan stays non-empty",
+      "limits": [
+        {
+          "window": "gpt_5_3_codex_spark_five_hour",
+          "label": "5-hour · GPT-5.3-Codex-Spark",
+          "usedPercent": 100,
+          "resetsAt": 1000007200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "gpt_5_3_codex_spark_seven_day",
+          "label": "Weekly · GPT-5.3-Codex-Spark",
+          "usedPercent": 40,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "gpt_5_3_codex_spark_five_hour",
+        "percent": 100,
+        "reached": true
+      }
+    },
+    {
+      "name": "whole plan primary ignores untimed spark usage suffix pool",
+      "limits": [
+        {
+          "window": "five_hour",
+          "label": "5-hour",
+          "usedPercent": 10,
+          "resetsAt": 1000010800000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "seven_day",
+          "label": "Weekly",
+          "usedPercent": 50,
+          "resetsAt": 1000432000000,
+          "state": "ok",
+          "observedAt": 1000000000000
+        },
+        {
+          "window": "gpt_5_3_codex_spark_usage",
+          "label": "Usage · GPT-5.3-Codex-Spark",
+          "usedPercent": 100,
+          "resetsAt": 1000007200000,
+          "state": "reached",
+          "observedAt": 1000000000000
+        }
+      ],
+      "expected": {
+        "window": "seven_day",
+        "percent": 50,
+        "reached": false
+      }
     }
   ]
 }
