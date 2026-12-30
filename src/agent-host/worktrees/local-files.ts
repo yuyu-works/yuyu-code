@@ -48,7 +48,7 @@ async function checked<T>(read: () => Promise<T>): Promise<T> {
 
 export class LocalFiles {
   private readonly store: LocalStore
-  private readonly checks = new WeakMap<object, () => Promise<void>>()
+  private readonly checks = new WeakMap<object, (leftover?: boolean) => Promise<void>>()
 
   constructor(
     private readonly deps: WorktreeGitDeps,
@@ -143,12 +143,19 @@ export class LocalFiles {
   ): Promise<void> {
     await checked(async () => {
       const parts = state.repositories ?? [{ ...state, repo: project, path: folder }]
+      const whole = parts.every((part) => part.exists && !part.unlisted)
+      let retire = whole && record ? () => this.store.retire(project, record) : undefined
+      let verifySaved: (() => Promise<void>) | undefined
       const files: LocalFile[] = []
       const sources = new Map<string, string>()
       let total = 0
       const checks: Array<() => Promise<void>> = []
-      for (const part of parts) {
-        if (!part.exists) continue
+      for (const sourcePart of parts) {
+        if (!sourcePart.exists) continue
+        const base =
+          record?.repositories?.find((item) => item.repo === sourcePart.repo)?.baseOid ??
+          record?.baseOid
+        const part = { ...sourcePart, head: sourcePart.head ?? base ?? null }
         const entries = await this.scan(part)
         for (const { source, file, same } of entries) {
           if (same) continue
@@ -162,26 +169,31 @@ export class LocalFiles {
             sources.set(file.hash, source)
           }
         }
-        const verify = async () => {
-          requireSafe(JSON.stringify(await this.scan(part)) === JSON.stringify(entries))
+        const verify = async (leftover = false) => {
+          const current = leftover ? { ...part, unlisted: true } : part
+          requireSafe(JSON.stringify(await this.scan(current)) === JSON.stringify(entries))
+          await verifySaved?.()
+          verifySaved = undefined
+          await retire?.()
+          retire = undefined
         }
         checks.push(verify)
-        this.checks.set(state.repositories ? part : state, verify)
+        this.checks.set(state.repositories ? sourcePart : state, verify)
       }
       if (files.length && record) {
-        const verify = await this.store.save(project, record, files, sources)
-        await verify()
+        retire = undefined
+        verifySaved = await this.store.save(project, record, files, sources, whole)
         this.deps.log?.('info', 'Kept ' + files.length + ' local files (' + total + ' bytes)')
       }
-      if (parts.length > 1) {
+      if (parts.length > 1 && !review) {
         for (const verify of checks) await verify()
       }
     })
   }
 
-  async recheck(state?: object): Promise<void> {
+  async recheck(state?: object, leftover = false): Promise<void> {
     const check = state && this.checks.get(state)
-    if (check) await checked(check)
+    if (check) await checked(() => check(leftover))
   }
 
   restore(project: string, previous: WorktreeRecord, next: WorktreeRecord): Promise<void> {

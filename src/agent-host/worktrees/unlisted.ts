@@ -90,6 +90,16 @@ export function changedFiles(at: UnlistedFolder, commit: string): Promise<string
   return withIndex(at, commit, changedIn)
 }
 
+async function useMissingRules(git: ReadGit): Promise<void> {
+  const deleted = ['diff-files', '--name-only', '--diff-filter=D', '-z']
+  const rules = await git([...deleted, '--', ':(glob)**/.gitignore'])
+  for (let i = 0; i < rules.length; i += PATHS_PER_COMMAND) {
+    const some = rules.slice(i, i + PATHS_PER_COMMAND)
+    // Git reads the rules of such an entry from the index.
+    await git(['update-index', '--skip-worktree', '--', ...some])
+  }
+}
+
 /**
  * How many files in the folder differ from `commit` or are new, as `git status` counts them.
  * `leftover` is what a removal cut short left: the files it deleted do not count, and the commit's
@@ -104,15 +114,7 @@ export function countUncommitted(
   const isExcept = (name: string): boolean =>
     except.has(at.platform === 'win32' ? name.toLowerCase() : name)
   return withIndex(at, commit, async (git) => {
-    if (leftover) {
-      const deleted = ['diff-files', '--name-only', '--diff-filter=D', '-z']
-      const rules = await git([...deleted, '--', ':(glob)**/.gitignore'])
-      for (let i = 0; i < rules.length; i += PATHS_PER_COMMAND) {
-        const some = rules.slice(i, i + PATHS_PER_COMMAND)
-        // Git reads the rules of such an entry from the index.
-        await git(['update-index', '--skip-worktree', '--', ...some])
-      }
-    }
+    if (leftover) await useMissingRules(git)
     for (const name of (await indexed(git)).submodules) {
       if (isExcept(name)) continue
       const inside = await readdir(path.join(at.folder, name)).catch(emptyWithout)
@@ -166,6 +168,7 @@ function emptyWithout(error: unknown): string[] {
 /** A partial removal can leave ignored files after Git has dropped the worktree entry. */
 export function ignoredInLeftover(at: UnlistedFolder, head: string | null): Promise<string[]> {
   return withIndex(at, head, async (git) => {
+    await useMissingRules(git)
     const lines = await git([
       'status',
       '--porcelain=v1',

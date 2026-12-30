@@ -326,7 +326,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         await dropEntry(repoPath, worktreePath, undefined, state)
         if (await dropEmptiedLink(worktreePath)) return
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
-          await local.recheck(state)
+          await local.recheck(state, true)
           await removeContainerSafely(worktreePath, platform, {
             retryDelaysMs: removeRetryDelaysMs,
           })

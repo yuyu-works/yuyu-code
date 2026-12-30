@@ -1,7 +1,19 @@
 // Only the host reads these files. Neither their names nor their contents belong in Git.
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  unlink,
+} from 'node:fs/promises'
 import path from 'node:path'
 import { SAVED_COMMITS_DAYS } from '@shared/git'
 import type { WorktreeRecord } from '../storage'
@@ -126,7 +138,7 @@ async function contents(file: string, entry: LocalFile): Promise<Buffer> {
 }
 
 /** A damaged or unexpected entry must not be treated as an empty or expired snapshot. */
-async function readIndex(dir: string): Promise<Index> {
+async function readIndex(dir: string, verify = true): Promise<Index> {
   requireSafe((await lstat(dir)).isDirectory())
   const index = path.join(dir, INDEX)
   requireSafe((await lstat(index)).isFile())
@@ -140,7 +152,7 @@ async function readIndex(dir: string): Promise<Index> {
     requireSafe(Number.isInteger(file.mode) && file.mode >= 0 && file.mode <= 0o777)
     total += file.size
     requireSafe(total <= TOTAL_LIMIT)
-    await contents(path.join(dir, file.hash), file)
+    if (verify) await contents(path.join(dir, file.hash), file)
     known.add(file.hash)
   }
   requireSafe((await readdir(dir)).every((name) => known.has(name)))
@@ -168,31 +180,60 @@ export class LocalStore {
     }
   }
 
+  /** A failed cleanup can leave a snapshot behind. When the whole tree is still
+   * present its contents take precedence. Let the old version expire normally. */
+  async retire(project: string, record: WorktreeRecord): Promise<void> {
+    const root = this.root
+    if (!root || !(await info(root))) return
+    requireSafe((await lstat(root)).isDirectory())
+    const dir = path.join(root, key(project, record))
+    await this.using(dir, async () => {
+      if (!(await info(dir))) return
+      requireSafe((await readIndex(dir)).folder === record.path)
+      await rename(dir, path.join(root, randomBytes(32).toString('hex')))
+    })
+  }
+
   async save(
     project: string,
     record: WorktreeRecord,
     files: LocalFile[],
     sources: Map<string, string>,
+    whole: boolean,
   ): Promise<() => Promise<void>> {
     const root = this.root
     requireSafe(root)
+    const relative = path.relative(await realpath(record.path), await realpath(path.dirname(root)))
+    requireSafe(
+      relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative),
+    )
     await privateDir(root)
     const dir = path.join(root, key(project, record))
+    let expected = files
     const check = async () => {
       const saved = await readIndex(dir)
       requireSafe(
-        saved.folder === record.path && JSON.stringify(saved.files) === JSON.stringify(files),
+        saved.folder === record.path && JSON.stringify(saved.files) === JSON.stringify(expected),
       )
     }
     await this.using(dir, async () => {
-      if (await info(dir)) {
-        await check()
-        await write(
-          path.join(dir, INDEX),
-          JSON.stringify({ folder: record.path, saved: this.now(), files }),
-          0o600,
-        )
-        return
+      const existing = (await info(dir)) ? await readIndex(dir) : null
+      if (existing) {
+        requireSafe(existing.folder === record.path)
+        if (!whole) {
+          // Earlier parts of a task may already be gone. Never replace their only copy.
+          const known = new Set(existing.files.map((file) => JSON.stringify(file)))
+          requireSafe(files.every((file) => known.has(JSON.stringify(file))))
+          expected = existing.files
+        }
+        if (JSON.stringify(existing.files) === JSON.stringify(expected)) {
+          await write(
+            path.join(dir, INDEX),
+            JSON.stringify({ ...existing, saved: this.now() }),
+            0o600,
+          )
+          return
+        }
       }
       const staging = path.join(root, '.saving-' + randomBytes(16).toString('hex'))
       await mkdir(staging, { mode: 0o700 })
@@ -200,13 +241,18 @@ export class LocalStore {
         for (const file of files) {
           const dest = path.join(staging, file.hash)
           if (await info(dest)) continue
-          await write(dest, await contents(sources.get(file.hash)!, file), 0o600)
+          if (existing?.files.some((saved) => saved.hash === file.hash)) {
+            await link(path.join(dir, file.hash), dest)
+          } else {
+            await write(dest, await contents(sources.get(file.hash)!, file), 0o600)
+          }
         }
         await write(
           path.join(staging, INDEX),
           JSON.stringify({ folder: record.path, saved: this.now(), files }),
           0o600,
         )
+        if (existing) await rename(dir, path.join(root, randomBytes(32).toString('hex')))
         await rename(staging, dir)
       } finally {
         await rm(staging, { recursive: true, force: true })
@@ -247,8 +293,9 @@ export class LocalStore {
       if (!HEX.test(id)) continue
       const dir = path.join(root, id)
       await this.using(dir, async () => {
-        const saved = await readIndex(dir)
+        const saved = await readIndex(dir, false)
         if (this.now() - saved.saved >= DAYS && (await gone(saved.folder))) {
+          await readIndex(dir)
           await rm(dir, { recursive: true })
         }
       }).catch(() => {})

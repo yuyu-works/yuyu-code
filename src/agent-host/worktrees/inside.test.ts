@@ -1455,6 +1455,23 @@ describe('linked worktrees of a submodule', () => {
     return { work, part, linked, admin, gitDir: partGitDir(work.at) }
   }
 
+  it('keeps a submodule with an ignored local file during AutoFix cleanup', async () => {
+    const { work, part, gitDir } = await prepare()
+    git(work.at, 'commit', '-q', '-m', 'add part')
+    git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    await appendFile(path.join(gitDir, 'info', 'exclude'), '\n.env\n')
+    const file = path.join(part, '.env')
+    await writeFile(file, 'only here')
+    await expect(
+      worktrees.remove(work.project, work.record, {
+        branch: 'discard',
+        expected: await worktrees.inspect(work.project, work.record),
+        checkHiddenWork: true,
+      }),
+    ).rejects.toMatchObject({ found: { reason: 'uncommitted' } })
+    expect(await readFile(file, 'utf8')).toBe('only here')
+  })
+
   it('allows AutoFix cleanup only when the parent and the linked checkout are clean', async () => {
     const { work, gitDir } = await prepare()
     const { project, record, at } = work
@@ -1667,6 +1684,86 @@ describe('local file retention', () => {
       if (reason === 'changed') expect(await readFile(file, 'utf8')).toBe('later')
     },
   )
+
+  it('retains the latest edit on retry without copying an unchanged file again', async () => {
+    let scans = 0
+    const { at, project, record, manager, files, remove } = await setup(
+      ['app'],
+      async (args, cwd) => {
+        if (args.includes('--ignored=matching') && ++scans === 2)
+          await writeFile(path.join(cwd, '.env'), 'later')
+      },
+    )
+    const file = path.join(at, '.env')
+    await writeFile(file, 'first')
+    await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+    await expect(
+      manager.remove(project, record, {
+        expected: await manager.inspect(project, record),
+        branch: 'keep',
+        onlySettled: true,
+        stillWanted: () => false,
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' })
+    const before = await readdir(files)
+    await remove()
+    expect(await readdir(files)).toEqual(before)
+    await manager.recreate(project, record)
+    expect(await readFile(file, 'utf8')).toBe('later')
+  })
+
+  it('uses missing ignore rules from the index after a partial removal', async () => {
+    const { at, project, record, manager } = await setup()
+    await commit(at, '.gitignore', '.inside/\nprivate.txt\n')
+    git(project, 'merge', '--ff-only', record.branch)
+    git(project, 'worktree', 'remove', at)
+    await mkdir(at)
+    await writeFile(path.join(at, 'private.txt'), 'draft')
+    const expected = await manager.inspect(project, record)
+    expect(expected).toMatchObject({ unlisted: true, uncommitted: 0 })
+    await manager.remove(project, record, {
+      expected,
+      branch: 'keep',
+      onlySettled: true,
+      finishLeftover: true,
+    })
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(at, 'private.txt'), 'utf8')).toBe('draft')
+  })
+
+  it('keeps a damaged snapshot even after expiry', async () => {
+    const { manager, files, remove, at, advance } = await setup()
+    await writeFile(path.join(at, '.env'), 'draft')
+    await remove()
+    const [id] = await readdir(files)
+    await writeFile(path.join(files, id!, 'index.json'), '{')
+    advance(31)
+    await manager.sweepSaved([])
+    expect(await readdir(files)).toEqual([id])
+  })
+
+  it('keeps the backup until restoration succeeds in the right checkout', async () => {
+    const { project, record, at, manager, remove, files } = await setup()
+    await writeFile(path.join(at, '.env'), 'draft')
+    await remove()
+    const fresh = await manager.create(project, { text: 'new', base: 'main' })
+    await manager.restoreLocalFiles(
+      project,
+      { ...record, localFilesId: fresh.localFilesId! },
+      fresh,
+    )
+    const dest = path.join(fresh.path, '.env')
+    expect(await isThere(dest)).toBe(false)
+    await mkdir(dest)
+    await expect(manager.restoreLocalFiles(project, record, fresh)).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(await readdir(files)).toHaveLength(1)
+    await rm(dest, { recursive: true })
+    await manager.restoreLocalFiles(project, record, fresh)
+    expect(await readFile(dest, 'utf8')).toBe('draft')
+    expect(await readdir(files)).toEqual([])
+  })
 
   it('restores each repository to the right place in a fresh task', async () => {
     const { manager, project, record, folders, remove, files } = await setup(['api', 'web'])
