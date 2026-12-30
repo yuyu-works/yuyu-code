@@ -282,7 +282,7 @@ internal fun CommunityItem.toDiscoverEntry(
         is DiscoverInstalledMatch.Server -> match.server.version
         is DiscoverInstalledMatch.Skill -> match.version
         is DiscoverInstalledMatch.Plugin -> match.plugin.contents.version
-        is DiscoverInstalledMatch.Workflow -> (match.workflow.origin as? WorkflowOrigin.Community)?.version
+        is DiscoverInstalledMatch.Workflow -> match.workflow.settledCommunityVersion
         is DiscoverInstalledMatch.Theme -> match.theme.marketplace?.version ?: match.theme.theme.version
         null -> null
     }

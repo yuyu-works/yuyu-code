@@ -1013,8 +1013,16 @@ fun MarketplaceScreen(
                                             }
                                             val result = runMarketUpdateAll(
                                                 candidates = initialCandidates,
+                                                expectedSession = routes,
                                                 latestState = {
-                                                    val cur = marketStore.state.value.keptFor(routes)
+                                                    val raw = marketStore.state.value
+                                                    val liveRoutes = activeHost.state.value.marketRoutes
+                                                    val activeSession = when {
+                                                        liveRoutes !== routes -> liveRoutes
+                                                        raw.routes != null && raw.routes !== routes -> raw.routes
+                                                        else -> routes
+                                                    }
+                                                    val cur = raw.keptFor(routes)
                                                     val themes = themeStore.state.value
                                                     MarketUpdateAllSnapshot(
                                                         plugins = cur.installedPlugins,
@@ -1026,6 +1034,7 @@ fun MarketplaceScreen(
                                                         installingKeys = cur.installingKeys,
                                                         installingThemeListingId = themes.installingListingId,
                                                         selectedThemeId = themes.selectedId,
+                                                        session = activeSession,
                                                     )
                                                 },
                                                 checkPluginUpdates = { pluginId ->
@@ -1072,7 +1081,9 @@ fun MarketplaceScreen(
                                             result.summary?.let { summary ->
                                                 app.showToast(formatMarketUpdateAllSummary(summary))
                                             }
-                                            reloadCore(refreshRemote = true)
+                                            if (activeHost.state.value.marketRoutes === routes) {
+                                                reloadCore(refreshRemote = true)
+                                            }
                                         } finally {
                                             marketStore.update { it.copy(updatingAll = false) }
                                         }

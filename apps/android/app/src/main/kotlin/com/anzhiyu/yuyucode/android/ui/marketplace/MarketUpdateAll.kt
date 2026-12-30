@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.model.CommunityIds
 import com.anzhiyu.yuyucode.kit.model.CommunityInstalled
 import com.anzhiyu.yuyucode.kit.model.InstalledTheme
 import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
+import com.anzhiyu.yuyucode.kit.model.MarketBatchDecision
 import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateBatchSummary
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
@@ -28,6 +29,8 @@ internal data class MarketUpdateAllSnapshot(
     val installingKeys: Set<String> = emptySet(),
     val installingThemeListingId: String? = null,
     val selectedThemeId: String? = null,
+    /** Token identifying the active connection/account session (e.g. `MarketRouteCache`). */
+    val session: Any? = null,
 )
 
 /** Full per-item outcomes and toast summary for one batch Marketplace update run. */
@@ -58,6 +61,7 @@ internal fun mergeUpdatedPlugins(
 internal suspend fun runMarketUpdateAll(
     candidates: List<InstalledUpdateCandidate>,
     latestState: () -> MarketUpdateAllSnapshot,
+    expectedSession: Any? = null,
     checkPluginUpdates: suspend (pluginId: String) -> List<InstalledYuyuPlugin>,
     applyPluginUpdate: suspend (pluginId: String) -> InstalledYuyuPlugin,
     reloadPlugins: suspend () -> List<InstalledYuyuPlugin>,
@@ -70,20 +74,33 @@ internal suspend fun runMarketUpdateAll(
 ): MarketUpdateAllResult {
     val outcomes = mutableListOf<MarketUpdateOutcome>()
 
-    for (cand in candidates) {
+    for (index in candidates.indices) {
         val snap = latestState()
-        when (cand) {
+        if (expectedSession != null && snap.session !== expectedSession) {
+            repeat(candidates.size - index) { outcomes += MarketUpdateOutcome.FAILED }
+            break
+        }
+        when (val cand = candidates[index]) {
             is InstalledUpdateCandidate.PluginUpdate -> {
-                val standings = snap.communityInstalled?.standings
-                if (standings == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
+                val current = snap.plugins.firstOrNull { it.id == cand.plugin.id }
+                if (current == null) {
+                    if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
                     continue
                 }
-                val current = snap.plugins.firstOrNull { it.id == cand.plugin.id } ?: continue
                 if (current.held != null) continue
                 val listingId = (current.source as? PluginSource.Yuyu)?.id ?: continue
-                val nextVer = standings[listingId]?.updateFrom(current.contents.version)
-                if (nextVer == null) continue
+                when (MarketUpdateOutcome.batchDecision(
+                    standings = snap.communityInstalled?.standings,
+                    listingId = listingId,
+                    installedVersion = current.contents.version,
+                )) {
+                    MarketBatchDecision.FAIL -> {
+                        outcomes += MarketUpdateOutcome.FAILED
+                        continue
+                    }
+                    MarketBatchDecision.SKIP -> continue
+                    MarketBatchDecision.RUN -> Unit
+                }
                 if (isPluginIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
 
                 val outcome = runCatchingActive {
@@ -124,59 +141,76 @@ internal suspend fun runMarketUpdateAll(
 
             is InstalledUpdateCandidate.SkillUpdate -> {
                 val candListingId = CommunityIds.listingOf(cand.skill.id)
-                if (candListingId != null && cand.info == null && snap.communityInstalled == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
-                    continue
-                }
-                val current = snap.skills.firstOrNull { it.id == cand.skill.id } ?: continue
-                val listingId = CommunityIds.listingOf(current.id)
-                val standings = snap.communityInstalled?.standings
-                if (listingId != null && cand.info == null && standings == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
-                    continue
-                }
-                val hasCommunityUpdate = listingId != null &&
-                    standings?.get(listingId)?.updateFrom(current.version) != null
-                val hasUpstreamUpdate = snap.skillUpdates.firstOrNull { it.id == current.id }?.hasUpdate == true
-                if (!hasCommunityUpdate && !hasUpstreamUpdate) continue
-                if (isSkillIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
-
-                val src = when {
-                    listingId != null -> SkillSource.Yuyu(listingId)
-                    current.source == "catalog" -> SkillSource.Catalog(current.id)
-                    current.source == "github" && current.origin.isNotBlank() -> SkillSource.GitHub(current.origin)
-                    else -> null
-                }
-                val outcome = runCatchingActive {
-                    if (src != null) {
-                        val updatedSkill = addSkill(src)
-                        if (hasCommunityUpdate) {
-                            MarketUpdateOutcome.forSkillUpdate(
-                                beforeVersion = current.version,
-                                afterVersion = updatedSkill.version,
-                            )
-                        } else {
-                            MarketUpdateOutcome.UPDATED
-                        }
-                    } else {
-                        reloadSkill(current.id)
-                        MarketUpdateOutcome.UPDATED
+                if (candListingId != null) {
+                    val current = snap.skills.firstOrNull { it.id == cand.skill.id }
+                    if (current == null) {
+                        if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
+                        continue
                     }
-                }.getOrElse { MarketUpdateOutcome.FAILED }
-                outcomes += outcome
+                    when (MarketUpdateOutcome.batchDecision(
+                        standings = snap.communityInstalled?.standings,
+                        listingId = candListingId,
+                        installedVersion = current.version,
+                    )) {
+                        MarketBatchDecision.FAIL -> {
+                            outcomes += MarketUpdateOutcome.FAILED
+                            continue
+                        }
+                        MarketBatchDecision.SKIP -> continue
+                        MarketBatchDecision.RUN -> Unit
+                    }
+                    if (isSkillIndividuallyBusy(snap.installingKeys, current.id, candListingId)) continue
+
+                    val outcome = runCatchingActive {
+                        val updatedSkill = addSkill(SkillSource.Yuyu(candListingId))
+                        MarketUpdateOutcome.forSkillUpdate(
+                            beforeVersion = current.version,
+                            afterVersion = updatedSkill.version,
+                        )
+                    }.getOrElse { MarketUpdateOutcome.FAILED }
+                    outcomes += outcome
+                } else {
+                    val current = snap.skills.firstOrNull { it.id == cand.skill.id } ?: continue
+                    val hasUpstreamUpdate = snap.skillUpdates.firstOrNull { it.id == current.id }?.hasUpdate == true
+                    if (!hasUpstreamUpdate) continue
+                    if (isSkillIndividuallyBusy(snap.installingKeys, current.id, null)) continue
+
+                    val src = when {
+                        current.source == "catalog" -> SkillSource.Catalog(current.id)
+                        current.source == "github" && current.origin.isNotBlank() -> SkillSource.GitHub(current.origin)
+                        else -> null
+                    }
+                    val outcome = runCatchingActive {
+                        if (src != null) {
+                            addSkill(src)
+                        } else {
+                            reloadSkill(current.id)
+                        }
+                        MarketUpdateOutcome.UPDATED
+                    }.getOrElse { MarketUpdateOutcome.FAILED }
+                    outcomes += outcome
+                }
             }
 
             is InstalledUpdateCandidate.CommunityWorkflowUpdate -> {
-                val standings = snap.communityInstalled?.standings
-                if (standings == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
+                val current = snap.workflows.firstOrNull { it.id == cand.workflow.id }
+                if (current == null) {
+                    if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
                     continue
                 }
-                val current = snap.workflows.firstOrNull { it.id == cand.workflow.id } ?: continue
                 if (current.pending != null) continue
                 val origin = current.origin as? WorkflowOrigin.Community ?: continue
-                if (standings[origin.listingId]?.updateFrom(origin.version) == null) {
-                    continue
+                when (MarketUpdateOutcome.batchDecision(
+                    standings = snap.communityInstalled?.standings,
+                    listingId = origin.listingId,
+                    installedVersion = origin.version,
+                )) {
+                    MarketBatchDecision.FAIL -> {
+                        outcomes += MarketUpdateOutcome.FAILED
+                        continue
+                    }
+                    MarketBatchDecision.SKIP -> continue
+                    MarketBatchDecision.RUN -> Unit
                 }
                 if (isWorkflowIndividuallyBusy(snap.installingKeys, current.id, origin.listingId)) continue
 
@@ -188,15 +222,23 @@ internal suspend fun runMarketUpdateAll(
             }
 
             is InstalledUpdateCandidate.ThemeUpdate -> {
-                val standings = snap.communityInstalled?.standings
-                if (standings == null) {
-                    outcomes += MarketUpdateOutcome.FAILED
+                val current = snap.installedThemes.firstOrNull { it.id == cand.theme.id }
+                if (current == null) {
+                    if (snap.communityInstalled == null) outcomes += MarketUpdateOutcome.FAILED
                     continue
                 }
-                val current = snap.installedThemes.firstOrNull { it.id == cand.theme.id } ?: continue
                 val source = current.marketplace ?: continue
-                if (standings[source.listingId]?.updateFrom(source.version) == null) {
-                    continue
+                when (MarketUpdateOutcome.batchDecision(
+                    standings = snap.communityInstalled?.standings,
+                    listingId = source.listingId,
+                    installedVersion = source.version,
+                )) {
+                    MarketBatchDecision.FAIL -> {
+                        outcomes += MarketUpdateOutcome.FAILED
+                        continue
+                    }
+                    MarketBatchDecision.SKIP -> continue
+                    MarketBatchDecision.RUN -> Unit
                 }
                 if (isThemeIndividuallyBusy(snap.installingKeys, snap.installingThemeListingId, source.listingId)) {
                     continue

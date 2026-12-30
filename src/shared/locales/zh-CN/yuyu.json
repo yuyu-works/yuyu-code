@@ -8,6 +8,7 @@
   "botGrantLevelUnknown": "档位未知，请到那台电脑上看",
   "botGrantCard": {
     "folderChanged": "文件夹有变化，请重新核对路径，再让 Bot 发一张新卡。",
+    "grantsChanged": "Bot 授权已更改，请刷新后重试。",
     "limit": "这个 Bot 的授权已达 {{max}} 条上限，请先移除一条授权再试。"
   },
   "botMoveWaiting": "还没确认是否已搬到「{{host}}」。请在这台电脑的窗口里选「再试一次」或「留在这台」。",

@@ -189,7 +189,7 @@ extension MarketplaceModel {
       guard let kept = keptCommunitySkill(listingId) else { return nil }
       installed = kept.version
     case "workflow":
-      guard case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin else { return nil }
+      guard let version = listingWorkflow(listingId)?.settledCommunityVersion else { return nil }
       installed = version
     case "agent-plugin":
       guard let plugin = kettuPlugins.plugin(ofListing: listingId) else { return nil }
@@ -361,12 +361,7 @@ extension MarketplaceModel {
       communityInstalled = read
       await loadListing(listingId, fresh: true)
       await WorkflowLibrary.of(host).load()
-      let current: String? =
-        if case .community(_, let version, _, _)? = listingWorkflow(listingId)?.origin {
-          version
-        } else {
-          installedVersion
-        }
+      let current = listingWorkflow(listingId)?.settledCommunityVersion ?? installedVersion
       reportStandingUpdate(standing: read.standings[listingId], name: name, installedVersion: current)
     } catch {
       show(String(localized: "Couldn't check \(name) for an update: \(error.localizedDescription)"), ok: false)

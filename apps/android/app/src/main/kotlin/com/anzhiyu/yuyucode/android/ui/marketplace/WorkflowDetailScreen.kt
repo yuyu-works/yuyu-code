@@ -99,6 +99,7 @@ import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.MarketUpdateOutcome
+import com.anzhiyu.yuyucode.kit.model.MarketVersion
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.StepBy
 import com.anzhiyu.yuyucode.kit.model.StepPick
@@ -152,7 +153,13 @@ fun WorkflowDetailScreen(
         loading = true
         if (!preserveError) error = null
         runCatching {
-            file = host.client.workflow(workflowId)
+            val loaded = host.client.workflow(workflowId)
+            file = loaded
+            val baseline = loaded.entry.settledCommunityVersion
+            val remembered = communityUpdateVersion
+            if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
+                communityUpdateVersion = null
+            }
             marketSettings = runCatching { host.client.marketplace() }.getOrNull()
             connections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
         }.onFailure { if (!preserveError || error == null) error = it.message ?: YuyuStrings.t("Could not load workflow") }
@@ -212,8 +219,12 @@ fun WorkflowDetailScreen(
                                                 communityOrigin != null -> {
                                                     val ci = host.client.communityInstalled(refresh = true)
                                                     host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                    val latestFile = runCatching { host.client.workflow(workflowId) }.getOrNull()
+                                                    if (latestFile != null) file = latestFile
+                                                    val baseline = (latestFile?.entry ?: entry).settledCommunityVersion
+                                                        ?: communityOrigin.version
                                                     val nextVer = ci.standings[communityOrigin.listingId]
-                                                        ?.updateFrom(communityOrigin.version)
+                                                        ?.updateFrom(baseline)
                                                     communityUpdateVersion = nextVer
                                                     app.showToast(
                                                         if (nextVer != null) YuyuStrings.tf("Update v%@ available", nextVer)
@@ -267,7 +278,11 @@ fun WorkflowDetailScreen(
                     item { MarketBanner(text = error!!, tone = "danger") }
                 }
 
-                if (communityUpdateVersion != null && communityOrigin != null) {
+                val visibleCommunityUpdate = communityUpdateVersion?.takeIf { target ->
+                    val baseline = entry?.settledCommunityVersion
+                    baseline == null || MarketVersion.compare(target, baseline) > 0
+                }
+                if (visibleCommunityUpdate != null && communityOrigin != null) {
                     item(key = "workflow_community_update") {
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -285,7 +300,7 @@ fun WorkflowDetailScreen(
                                         color = colors.ink,
                                     )
                                     Text(
-                                        text = YuyuStrings.tf("Update v%@ available", communityUpdateVersion!!),
+                                        text = YuyuStrings.tf("Update v%@ available", visibleCommunityUpdate),
                                         style = YuyuType.facts,
                                         color = colors.ink2,
                                     )

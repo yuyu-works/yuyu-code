@@ -1280,14 +1280,41 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     let channel = RecordingChannel(["settings.update": try JSONValue(encoding: off), "settings.get": settings])
     let client = HostClient(channel: channel)
     _ = try await client.changeAccount(.disabled("codex~c", true), from: initial)
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "codex~c"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "codex~c"]], "disabledAgentIds": ["codex~c"],
+    ])
     await #expect(throws: HostRequestError.self) {
       _ = try await client.changeAccount(.disabled("codex~c", false), from: off)
     }
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex"]], "disabledAgentIds": ["codex~c"],
+    ])
     _ = try await client.changeAccount(.remove("codex~c"), from: off)
     #expect(channel.requests.suffix(2).map(\.method) == ["settings.removeAgent", "settings.get"])
     #expect(channel.requests[4].params == ["agentId": "codex~c", "trash": false])
+  }
+
+  @Test func removalCarriesTheConfirmedLoginAndRequiresReviewIfItChanged() async throws {
+    var target = try account("codex~work")
+    let current = try settings.decode(as: HostSettings.self)
+    let channel = RecordingChannel(["settings.get": settings])
+    let client = HostClient(channel: channel)
+    _ = try await client.changeAccount(.remove(target.id), from: current, expectedLoginId: target.sessionLoginID)
+    #expect(channel.requests.first?.params == [
+      "agentId": "codex~work", "trash": false, "expectedLoginId": "login-codex~work",
+    ])
+    target.account?.id = nil
+    let legacy = try #require(target.sessionLoginID)
+    #expect(legacy.hasPrefix("legacy:"))
+    let refused = RecordingChannel(failure: "invalid_params")
+    do {
+      _ = try await HostClient(channel: refused).changeAccount(.remove(target.id), from: current, expectedLoginId: legacy)
+      Issue.record("A changed login was removed")
+    } catch let error as HostRequestError {
+      #expect(error.code == "stale")
+    }
+    #expect(refused.requests.map(\.method) == ["settings.removeAgent"])
+    #expect(refused.requests.first?.params["expectedLoginId"]?.stringValue == legacy)
   }
 
   @Test func disabledAccountsStartWithTheLatestComputerList() async throws {
@@ -1301,7 +1328,13 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     ])
     _ = try await HostClient(channel: channel).changeAccount(.disabled("work", true), from: stale)
     #expect(channel.requests.map(\.method) == ["settings.get", "settings.update"])
-    #expect(channel.requests.last?.params == ["patch": ["disabledAgents": ["codex", "other", "work"]]])
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["work"],
+    ])
+    _ = try await HostClient(channel: channel).changeAccount(.disableGroup(["other", "work"]), from: stale)
+    #expect(channel.requests.last?.params == [
+      "patch": ["disabledAgents": ["codex", "other", "work"]], "disabledAgentIds": ["other", "work"],
+    ])
     let failed = RecordingChannel()
     let write = try? await HostClient(channel: failed).changeAccount(.disabled("work", false), from: stale)
     #expect(write == nil)

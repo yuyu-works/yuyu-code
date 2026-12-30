@@ -756,6 +756,10 @@ public actor RemoteChannel: HostChannel {
     let answer = NotificationAnswerScope.forRequest(method)
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { pending in
+        if (session == nil || holdsRequests) && Self.needsReconfirmation(method, params) {
+          pending.resume(throwing: HostRequestError.staleConfirmation)
+          return
+        }
         calls[id] = Call(
           method: method, params: params, pending: pending, shareGate: ShareRequestGate.forRequest(method),
           notificationAnswer: answer, mark: mark)
@@ -3962,6 +3966,24 @@ public actor RemoteChannel: HostChannel {
     sendJSON(["type": "pace", "ms": .int(foreground ? 0 : backgroundPaceMs)])
   }
 
+  /// Matching the original list cannot tell if access was granted and revoked during a drop.
+  private static func needsReconfirmation(_ method: String, _ params: JSONValue) -> Bool {
+    switch method {
+    case "settings.removeAgent": return true
+    case "settings.update":
+      guard case .array(let targets)? = params["disabledAgentIds"],
+        case .array(let disabled)? = params["patch"]?["disabledAgents"]
+      else { return false }
+      return !Set(targets).isSubset(of: disabled)
+    case "bots.update":
+      guard case .array(let base)? = params["baseGrants"], case .array(let next)? = params["changes"]?["grants"]
+      else { return false }
+      return BotChangeDiff.widensGrants(
+        before: base.map(BotGrant.decodePreservingUnknown), after: next.map(BotGrant.decodePreservingUnknown))
+    default: return false
+    }
+  }
+
   /// The calls of the resumed session to send again: those whose requests the host did not read,
   /// with their uploads, which went with the connection. One given up meanwhile settles instead.
   private func resending(after read: Int) -> [Int] {
@@ -3977,6 +3999,10 @@ public actor RemoteChannel: HostChannel {
       calls[id]?.uploads = []
       if call.cancelled {
         finish(id, .failure(CancellationError()))
+        continue
+      }
+      if Self.needsReconfirmation(call.method, call.params) {
+        finish(id, .failure(HostRequestError.staleConfirmation))
         continue
       }
       again.append(id)

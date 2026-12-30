@@ -53,6 +53,7 @@ import com.anzhiyu.yuyucode.android.ui.home.HomeBotOrder
 import com.anzhiyu.yuyucode.android.share.isTransientShareError
 import com.anzhiyu.yuyucode.android.ui.files.FileEditorDraftStore
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketplaceStateHolder
+import com.anzhiyu.yuyucode.android.ui.newsession.sessionLoginId
 import com.anzhiyu.yuyucode.kit.account.DaemonDelegationMode
 import com.anzhiyu.yuyucode.android.ui.session.sessionBlobCache
 import com.anzhiyu.yuyucode.kit.client.BotScreens
@@ -1666,6 +1667,11 @@ class HostModel(
     val isOnline: Boolean
         get() = _state.value.linkVisual == HostLinkVisual.Online
 
+    // A resumed socket can keep connectionEpoch even when an entire outage fits in one frame.
+    @Volatile private var uninterruptedLink = Any()
+    internal val voiceConnection: Any?
+        get() = if (isOnline) uninterruptedLink else null
+
     /**
      * Whether this host is currently in a failed/offline state that can benefit from official
      * same-account relay discovery auto-heal (explicitly excluding `Online`, `Connecting`, and
@@ -1994,6 +2000,7 @@ class HostModel(
 
     private fun applyConnectionState(st: ConnectionState, shouldRefreshIfOnline: Boolean) {
         if (st !is ConnectionState.Online || shouldRefreshIfOnline) {
+            uninterruptedLink = Any()
             sidebarPinsRead.incrementAndGet()
             localBotPins = false
         }
@@ -5244,11 +5251,26 @@ class HostModel(
                     check(settings.reportsDisabledAgents && id != null)
                     val others = settings.disabledAgents.filterNot { it == id }
                     val next = if (action == AccountAction.Enable) others else others + id
-                    client.updateHostSettings(HostSettingsPatch().disabledAgents(next))
+                    try {
+                        client.updateHostSettings(HostSettingsPatch().disabledAgents(next), disabledAgentIds = listOf(id))
+                    } catch (error: HostRpcException) {
+                        if (error.code != "stale") throw error
+                        refreshIfIdle()
+                        throw AccountConfirmationChanged()
+                    }
                 }
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)
-                    client.removeAgent(requireNotNull(id), trash = false)
+                    val login = target?.sessionLoginId() ?: throw AccountConfirmationChanged()
+                    try {
+                        client.removeAgent(requireNotNull(id), trash = false, expectedLoginId = login)
+                    } catch (error: HostRpcException) {
+                        if (error.code == "stale" || error.code == "invalid_params") {
+                            refreshIfIdle()
+                            throw AccountConfirmationChanged()
+                        }
+                        throw error
+                    }
                     client.hostSettings()
                 }
             }
@@ -6223,6 +6245,8 @@ class HostModel(
             ?.sessionId
             ?.takeIf(String::isNotBlank)
         val updated = client.archiveBotChat(botId, chatId)
+        // Empty chats disappear. Archived chats and the last open blank still own their drafts.
+        if (updated.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
         hostCache.applyBotAnswer(updated)
         if (previousSessionId != null) {
             val updatedChat = updated.allChats.firstOrNull { it.sessionId == previousSessionId }

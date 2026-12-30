@@ -691,8 +691,9 @@ struct WorkflowPage: View {
         if case .community(let listingId, let version, _, _)? = entry.origin {
           let read = try await host.client.communityInstalled(refresh: true)
           await library.load()
+          let current = library.entry(entry.id)?.settledCommunityVersion ?? entry.settledCommunityVersion ?? version
           let standing = read.standings[listingId]
-          if let newer = standing?.update(from: version) {
+          if let newer = standing?.update(from: current) {
             checked = String(localized: "\(entry.shownName) \(newer) is available.")
           } else if case .takenDown? = standing {
             checked = String(localized: "\(entry.shownName) is no longer listed in the Marketplace.")

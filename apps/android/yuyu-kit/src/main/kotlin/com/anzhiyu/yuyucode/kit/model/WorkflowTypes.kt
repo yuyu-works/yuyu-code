@@ -459,6 +459,14 @@ data class WorkflowEntry(
     val usable: Boolean
         get() = workflow != null && problems.isEmpty() &&
             (approval == WorkflowApproval.OFFICIAL || approval == WorkflowApproval.APPROVED)
+
+    /** Newer of the installed community `origin.version` and any staged `pending.version`, or null if non-community. */
+    val settledCommunityVersion: String?
+        get() {
+            val originVersion = (origin as? WorkflowOrigin.Community)?.version ?: return null
+            val staged = pending?.version?.trim()?.takeIf { it.isNotEmpty() } ?: return originVersion
+            return if (MarketVersion.compare(staged, originVersion) > 0) staged else originVersion
+        }
 }
 
 private fun parseOptionalStrictBoolean(el: JsonElement?): Pair<Boolean, Boolean?> = when (el) {

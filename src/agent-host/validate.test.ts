@@ -8005,6 +8005,15 @@ describe('static model provider requests', () => {
     rejects(() => posix['providers.test']({}))
   })
 
+  it('checks and forwards the original grants on bots.update', () => {
+    const edit = (baseGrants: unknown) =>
+      posix['bots.update']({ botId: 'bot-aabbcc112233', changes: { grants: [] }, baseGrants })
+    const base = [{ kind: 'ssh', serverId: 'server', level: 'exec' }]
+    expect(edit(base)).toMatchObject({ baseGrants: base })
+    rejects(() => edit(null))
+    rejects(() => edit([{ ...base[0], level: 'bad' }]))
+  })
+
   it('validates bots.update optional expectedRoleHash (#4639)', () => {
     const upperHash = 'A'.repeat(64)
     expect(

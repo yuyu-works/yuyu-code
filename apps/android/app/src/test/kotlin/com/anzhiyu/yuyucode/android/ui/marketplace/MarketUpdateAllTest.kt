@@ -21,6 +21,8 @@ import com.anzhiyu.yuyucode.kit.model.PluginAvailableUpdate
 import com.anzhiyu.yuyucode.kit.model.PluginContents
 import com.anzhiyu.yuyucode.kit.model.PluginHeldUpdate
 import com.anzhiyu.yuyucode.kit.model.PluginSource
+import com.anzhiyu.yuyucode.kit.model.SkillSource
+import com.anzhiyu.yuyucode.kit.model.SkillUpdateInfo
 import com.anzhiyu.yuyucode.kit.model.ThemeInstallResponse
 import com.anzhiyu.yuyucode.kit.model.ThemeMarketplaceSource
 import com.anzhiyu.yuyucode.kit.model.Workflow
@@ -628,5 +630,204 @@ class MarketUpdateAllTest {
             afterSummary.substringAfter("}").contains("reloadCore(refreshRemote = true)"),
             "reloadCore should run even when result.summary is null",
         )
+    }
+
+    @Test
+    fun stopsAndFailsRemainingItemsWhenSessionChangesEvenIfNewStandingsLoadImmediately() = runTest {
+        val p1 = samplePlugin(id = "p1", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val p2 = samplePlugin(id = "p2", listingId = "eeeeeeeeee", version = "1.0.0")
+        val theme = sampleTheme(id = "theme-1", listingId = "dddddddddd", version = "1.0.0")
+        val freshStandings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "eeeeeeeeee" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "dddddddddd" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        val sessionA = Any()
+        val sessionB = Any()
+        var currentSession: Any = sessionA
+        val checkedIds = mutableListOf<String>()
+
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.PluginUpdate(p1, "1.1.0"),
+                InstalledUpdateCandidate.PluginUpdate(p2, "1.1.0"),
+                InstalledUpdateCandidate.ThemeUpdate(theme, "dddddddddd", "1.1.0"),
+            ),
+            expectedSession = sessionA,
+            latestState = {
+                // Even though fresh valid standings exist for sessionB, session identity changed.
+                MarketUpdateAllSnapshot(
+                    plugins = listOf(p1, p2),
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = freshStandings,
+                    workflows = emptyList(),
+                    installedThemes = listOf(theme),
+                    session = currentSession,
+                )
+            },
+            checkPluginUpdates = { id ->
+                checkedIds += id
+                currentSession = sessionB
+                listOf(p1.copy(revision = "1.1.0", contents = p1.contents.copy(version = "1.1.0")), p2)
+            },
+            applyPluginUpdate = { error("unexpected apply") },
+            reloadPlugins = { emptyList() },
+            addSkill = { error("unexpected skill") },
+            reloadSkill = { error("unexpected reloadSkill") },
+            addCommunityWorkflow = { error("unexpected workflow") },
+            installTheme = { _, _ -> error("theme must not run after account/session switch") },
+        )
+
+        assertEquals(listOf("p1"), checkedIds)
+        assertEquals(
+            listOf(MarketUpdateOutcome.UPDATED, MarketUpdateOutcome.FAILED, MarketUpdateOutcome.FAILED),
+            result.outcomes,
+        )
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 2), result.summary)
+
+        val marketScreen = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceScreen.kt")
+            .readText()
+        assertTrue("expectedSession = routes" in marketScreen)
+    }
+
+    @Test
+    fun failsItemsMissingFromStandingsOrWithUnknownStanding() = runTest {
+        val p1 = samplePlugin(id = "p1", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val wf = sampleWorkflow(id = "wf-1", listingId = "cccccccccc", version = "1.0.0")
+        val theme = sampleTheme(id = "theme-1", listingId = "dddddddddd", version = "1.0.0")
+        var standings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "cccccccccc" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "dddddddddd" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.PluginUpdate(p1, "1.1.0"),
+                InstalledUpdateCandidate.CommunityWorkflowUpdate(wf, "cccccccccc", "1.1.0"),
+                InstalledUpdateCandidate.ThemeUpdate(theme, "dddddddddd", "1.1.0"),
+            ),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = listOf(p1),
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = standings,
+                    workflows = listOf(wf),
+                    installedThemes = listOf(theme),
+                )
+            },
+            checkPluginUpdates = {
+                // Partial standings after p1: workflow missing, theme unknown.
+                standings = CommunityInstalled(
+                    standings = mapOf(
+                        "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                        "dddddddddd" to CommunityStanding.Unknown("offline"),
+                    ),
+                )
+                listOf(p1.copy(revision = "1.1.0", contents = p1.contents.copy(version = "1.1.0")))
+            },
+            applyPluginUpdate = { error("unexpected apply") },
+            reloadPlugins = { emptyList() },
+            addSkill = { error("unexpected") },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { error("missing standing must fail without calling host") },
+            installTheme = { _, _ -> error("unknown standing must fail without calling host") },
+        )
+
+        assertEquals(
+            listOf(MarketUpdateOutcome.UPDATED, MarketUpdateOutcome.FAILED, MarketUpdateOutcome.FAILED),
+            result.outcomes,
+        )
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 2), result.summary)
+    }
+
+    @Test
+    fun communitySkillWithInfoNeverCallsAddSkillWhenStandingsClearWhileGithubSkillStillUpdates() = runTest {
+        val communitySkill = sampleSkill(listingId = "bbbbbbbbbb", version = "1.0.0")
+        val communityInfo = SkillUpdateInfo(
+            id = communitySkill.id,
+            current = "1.0.0",
+            latest = "1.1.0",
+            hasUpdate = true,
+        )
+        val githubSkill = MarketSkill(
+            id = "gh-skill",
+            name = "gh-helper",
+            source = "github",
+            origin = "https://github.com/org/repo",
+            version = null,
+        )
+        val githubInfo = SkillUpdateInfo(
+            id = githubSkill.id,
+            current = "aaa",
+            latest = "bbb",
+            hasUpdate = true,
+        )
+
+        val calledSources = mutableListOf<SkillSource>()
+        val result = runMarketUpdateAll(
+            candidates = listOf(
+                InstalledUpdateCandidate.SkillUpdate(communitySkill, communityInfo, "1.1.0"),
+                InstalledUpdateCandidate.SkillUpdate(githubSkill, githubInfo, "bbb"),
+            ),
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = emptyList(),
+                    skills = listOf(communitySkill, githubSkill),
+                    skillUpdates = listOf(communityInfo, githubInfo),
+                    communityInstalled = null,
+                    workflows = emptyList(),
+                    installedThemes = emptyList(),
+                )
+            },
+            checkPluginUpdates = { error("unexpected") },
+            applyPluginUpdate = { error("unexpected") },
+            reloadPlugins = { emptyList() },
+            addSkill = { src ->
+                calledSources += src
+                githubSkill
+            },
+            reloadSkill = { error("unexpected reloadSkill") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+
+        assertEquals(listOf(SkillSource.GitHub("https://github.com/org/repo")), calledSources)
+        assertEquals(listOf(MarketUpdateOutcome.FAILED, MarketUpdateOutcome.UPDATED), result.outcomes)
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 1), result.summary)
+
+        // Also verify missing entry and Unknown standing fail without calling addSkill even with non-null info.
+        for (badStandings in listOf(
+            CommunityInstalled(standings = emptyMap()),
+            CommunityInstalled(standings = mapOf("bbbbbbbbbb" to CommunityStanding.Unknown("err"))),
+        )) {
+            val res = runMarketUpdateAll(
+                candidates = listOf(InstalledUpdateCandidate.SkillUpdate(communitySkill, communityInfo, "1.1.0")),
+                latestState = {
+                    MarketUpdateAllSnapshot(
+                        plugins = emptyList(),
+                        skills = listOf(communitySkill),
+                        skillUpdates = listOf(communityInfo),
+                        communityInstalled = badStandings,
+                        workflows = emptyList(),
+                        installedThemes = emptyList(),
+                    )
+                },
+                checkPluginUpdates = { error("unexpected") },
+                applyPluginUpdate = { error("unexpected") },
+                reloadPlugins = { emptyList() },
+                addSkill = { error("community skill with invalid standing must not call addSkill") },
+                reloadSkill = { error("unexpected") },
+                addCommunityWorkflow = { error("unexpected") },
+                installTheme = { _, _ -> error("unexpected") },
+            )
+            assertEquals(listOf(MarketUpdateOutcome.FAILED), res.outcomes)
+        }
     }
 }

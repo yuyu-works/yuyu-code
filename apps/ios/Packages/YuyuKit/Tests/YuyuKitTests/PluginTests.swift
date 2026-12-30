@@ -829,6 +829,128 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(modelSrc.contains("MarketPendingUpdates.batchDecision("))
     #expect(modelSrc.contains("case .fail:"))
   }
+
+  @Test func stagedWorkflowVersionSuppressesSameVersionUpdateAndStillOffersNewerAcrossHosts() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func entry(version: String, pendingVersion: String?) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "wf-ship", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+        "problems": [], "approval": "approved", "hash": .string("h-\(version)"),
+        "origin": [
+          "kind": "community", "listingId": "eeeeeeeeee", "version": .string(version), "handle": "pub", "slug": "ship",
+        ],
+        "pins": [:], "enabled": true,
+      ]
+      if let pendingVersion {
+        obj["pending"] = ["hash": .string("h-\(pendingVersion)"), "version": .string(pendingVersion), "at": 200]
+      }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let hostAStaged2 = try entry(version: "1.0.0", pendingVersion: "2.0.0")
+    let hostBOn1 = try entry(version: "1.0.0", pendingVersion: nil)
+    let olderStaged = try entry(version: "2.0.0", pendingVersion: "1.5.0")
+
+    #expect(hostAStaged2.settledCommunityVersion == "2.0.0")
+    #expect(hostBOn1.settledCommunityVersion == "1.0.0")
+    #expect(olderStaged.settledCommunityVersion == "2.0.0")
+
+    let standing2 = CommunityStanding.listed(current: "2.0.0", versions: ["1.0.0", "2.0.0"], unlisted: false)
+    #expect(standing2.update(from: hostAStaged2.settledCommunityVersion) == nil)
+    #expect(standing2.update(from: hostBOn1.settledCommunityVersion) == "2.0.0")
+
+    // Two hosts: Host A already staged 2.0.0, Host B is still on 1.0.0 -> only Host B receives the update.
+    let hosts: [(id: String, workflow: WorkflowEntry)] = [("host-a", hostAStaged2), ("host-b", hostBOn1)]
+    let targets = hosts.filter { standing2.update(from: $0.workflow.settledCommunityVersion) != nil }.map(\.id)
+    #expect(targets == ["host-b"])
+
+    // When 2.1.0 is published later, even the host holding staged 2.0.0 is offered 2.1.0.
+    let standing21 = CommunityStanding.listed(
+      current: "2.1.0", versions: ["1.0.0", "2.0.0", "2.1.0"], unlisted: false)
+    #expect(standing21.update(from: hostAStaged2.settledCommunityVersion) == "2.1.0")
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let communityModel = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunityModel.swift"), encoding: .utf8)
+    #expect(communityModel.contains("listingWorkflow(listingId)?.settledCommunityVersion"))
+    let workflowPage = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/WorkflowPage.swift"), encoding: .utf8)
+    #expect(workflowPage.contains("settledCommunityVersion"))
+    let communityPage = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunity.swift"), encoding: .utf8)
+    #expect(communityPage.contains(#"model.communityUpdate(listing.id, kind: "workflow")"#))
+  }
+
+  @Test func batchDecisionFailsOnMissingOrUnknownStandingAndAccountSwitchStopsBatch() throws {
+    let listed: [String: CommunityStanding] = [
+      "aaaaaaaaaa": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "bbbbbbbbbb": .unknown("lookup failed"),
+      "cccccccccc": .takenDown,
+    ]
+
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: nil, listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: [:], listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "dddddddddd", installedVersion: "1.0.0")
+        == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "bbbbbbbbbb", installedVersion: "1.0.0")
+        == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .run)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.1.0")
+        == .skip)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "cccccccccc", installedVersion: "1.0.0")
+        == .skip)
+
+    // Account revision changes after item 1 even while fresh valid standings exist: stop and fail remaining 2.
+    let selection = MarketPendingUpdates.Selection(
+      pluginIds: ["p1"], workflowIds: ["wf1"], themeIds: ["theme1"])
+    let items = selection.orderedItems
+    let startRevision = 1
+    var currentRevision = 1
+    var outcomes: [MarketUpdateOutcome] = []
+    var executed: [MarketPendingUpdates.BatchItem] = []
+    for (index, item) in items.enumerated() {
+      if currentRevision != startRevision {
+        outcomes.append(contentsOf: repeatElement(.failed, count: items.count - index))
+        break
+      }
+      executed.append(item)
+      outcomes.append(.updated)
+      currentRevision += 1
+    }
+    #expect(executed == [.plugin("p1")])
+    #expect(
+      MarketUpdateOutcome.batchSummary(outcomes)
+        == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 2))
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let fleetSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketFleet.swift"), encoding: .utf8)
+    #expect(fleetSrc.contains("expectedAccountRevision:"))
+    let modelSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketplaceModel.swift"), encoding: .utf8)
+    #expect(modelSrc.contains("if accountRevision != startRevision"))
+    #expect(modelSrc.contains("repeatElement(.failed, count: items.count - index)"))
+  }
 }
 
 @Suite struct PluginThreadShapes {

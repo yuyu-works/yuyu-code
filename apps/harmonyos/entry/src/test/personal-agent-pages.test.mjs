@@ -17,7 +17,7 @@ import * as botHelpers from '../main/ets/state/BotHelpers.ts';
 import * as accessText from '../main/ets/yuyu/YuyuNewBotText.ts';
 import { parseBotRequest, parseBotView } from '../main/ets/state/BotProtocol.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
-import { HostSessions } from '../main/ets/state/HostSessions.ts';
+import { HostCallError, HostSessions } from '../main/ets/state/HostSessions.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { settingsBack } from '../main/ets/state/SettingsTrail.ts';
 import { notificationPermissionOption } from '../main/ets/state/NotificationActions.ts';
@@ -526,6 +526,7 @@ test('a finished job without an artifact opens its chat, also without an assista
 // The switches on the page as it was last drawn, each with what it was given.
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+  HostCallError,
   securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
   ...parts, ...load('components/ChoiceMenu.ets', choiceMenu), friendlyErrorWords, formatBotCount, ...botFeedback,
   HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',

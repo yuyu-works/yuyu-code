@@ -1206,6 +1206,8 @@ export interface AgentStatus {
    * is busy.
    */
   signInWaits?: true
+  /** The account may still belong to the previous login while reading or waiting for a new one. */
+  signInPending?: true
   /**
    * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
    * blocking local-only probes like `session/new` or cached user info from flipping `signIn`
@@ -3324,7 +3326,10 @@ export interface HostContract
     result: void
   }
   'bots.create': { params: BotDraft; result: BotView }
-  'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
+  'bots.update': {
+    params: { botId: string; changes: BotChanges; baseGrants?: BotChanges['grants'] }
+    result: BotView
+  }
   /**
    * Deletes a Bot with its chats, memory, space, entries and work record. The work sessions it ran
    * in projects stay as the user's own unless `keepSessions` is false; work in its space goes too.
