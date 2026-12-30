@@ -72,14 +72,15 @@ public enum ArchivedSessionsModel {
       .map(String.init)
   }
 
-  /// 按项目、Agent 与搜索关键词过滤归档会话，保持原有排序。
+  /// 按项目、Bot、Agent 与搜索关键词过滤归档会话，保持原有排序。
   public static func filter(
     _ sessions: [SessionSummary],
     project: ArchivedProjectFilter,
-    agentId: String?,
-    query: String,
-    projectName: (String) -> String,
-    agentName: (String?) -> String
+    botId: String? = nil,
+    agentId: String? = nil,
+    query: String = "",
+    projectName: (String) -> String = { $0 },
+    agentName: (String?) -> String = { $0 ?? "" }
   ) -> [SessionSummary] {
     let words = queryWords(query)
     return sessions.filter { summary in
@@ -90,6 +91,9 @@ public enum ArchivedSessionsModel {
         if !summary.scratch { return false }
       case .project(let path):
         if summary.scratch || summary.projectPath != path { return false }
+      }
+      if let botId {
+        guard !botId.isEmpty, summary.workBotId == botId else { return false }
       }
       if let agentId, summary.agentId != agentId {
         return false
