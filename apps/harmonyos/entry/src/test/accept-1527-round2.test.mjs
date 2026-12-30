@@ -191,3 +191,12 @@ test('Review cleanup: BotChat switcher groups a11y and RequestDock/RequestSheet/
     }
   }
 });
+
+test('Review cleanup: ModelMenuCard uses localized clear string instead of CJK regex', () => {
+  const mm = readEts('components/ModelMenuCard.ets');
+  assert.doesNotMatch(mm, /\\u4e00-\\u9fff/);
+  assert.match(mm, /\.accessibilityText\(this\.clearLabel\)/);
+  assert.match(mm, /clearLabel:\s*this\.strings\.clear/);
+  const nsc = readEts('components/NewSessionComposer.ets');
+  assert.match(nsc, /clear:\s*this\.strings\.storageClear/);
+});

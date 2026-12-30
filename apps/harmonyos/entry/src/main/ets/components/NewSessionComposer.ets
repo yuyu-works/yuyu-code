@@ -1181,6 +1181,7 @@ export struct ComposerMenuLayer {
       providerAuthError: ps.providersStatusAuthError,
       switchNextTurn: ps.providersSwitchNextTurn,
       switchHandoff: ps.providersSwitchHandoff,
+      clear: this.strings.storageClear,
     };
   }
 

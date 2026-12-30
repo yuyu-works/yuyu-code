@@ -129,6 +129,7 @@ struct VendorMark {
 struct MenuSearchBox {
   @Prop query: string = '';
   @Prop promptText: string = '';
+  @Prop clearLabel: string = '';
   @Prop palette: ThemePalette;
   onQuery: (text: string) => void = () => {};
 
@@ -154,7 +155,7 @@ struct MenuSearchBox {
         .justifyContent(FlexAlign.Center)
         .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
         .accessibilityRole(AccessibilityRoleType.BUTTON)
-        .accessibilityText(/[\u4e00-\u9fff]/.test(this.promptText) ? '清除' : 'Clear')
+        .accessibilityText(this.clearLabel)
         .onClick(() => this.onQuery(''));
       }
     }
@@ -897,7 +898,7 @@ export struct ModelMenuCard {
   private MoreLevel() {
     Column() {
       this.BackRow(this.strings.moreModels, this.moreCountText());
-      MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, palette: this.palette,
+      MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, clearLabel: this.strings.clear, palette: this.palette,
         onQuery: (text: string): void => {
           this.query = text;
         } });
@@ -1002,7 +1003,7 @@ export struct ModelMenuCard {
     Column() {
       this.BackRow(this.strings.switchAgent, '');
       if (this.agents.length > 7) {
-        MenuSearchBox({ query: this.query, promptText: this.strings.switchAgent, palette: this.palette,
+        MenuSearchBox({ query: this.query, promptText: this.strings.switchAgent, clearLabel: this.strings.clear, palette: this.palette,
           onQuery: (text: string): void => {
             this.query = text;
           } });
@@ -1115,4 +1116,5 @@ export interface MenuStrings {
   providerAuthError: string;
   switchNextTurn: string;
   switchHandoff: string;
+  clear: string;
 }
