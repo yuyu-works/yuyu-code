@@ -575,7 +575,7 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
 
     let malformedValues: [JSONValue] = [
       .string("1.3.0"),
-      .number(42),
+      .int(42),
       .object([:]),
       .object(["revision": ""]),
       .object(["revision": 123]),
