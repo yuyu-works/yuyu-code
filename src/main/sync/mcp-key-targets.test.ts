@@ -855,6 +855,86 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it.each(['reject', 'restart', 'upgrade'])(
+    'sends an edited key after rejecting the command (%s)',
+    async (mode) => {
+      const { gateway, a, b, settle } = await computers()
+      let { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['initial']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['remote']))
+      await settle(a.sync, sync)
+      const [card] = await sync.listPendingApprovals()
+      await sync.rejectExecutables([card!.id])
+      if (mode === 'upgrade') await legacy(b)
+      if (mode !== 'reject') {
+        const again = await restart(b, gateway)
+        sync =
+          mode === 'upgrade'
+            ? again.sync
+            : manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
+                enabledDomains: ['secrets'],
+              })
+      }
+      await type(b, OTHER_KEY, 'NOTES_KEY')
+      expect(await sync.pendingLocalChanges()).not.toBeNull()
+      gateway.requests.length = 0
+      await settle(sync, a.sync, sync, a.sync)
+      expect(a.keys.values()[ID]?.NOTES_KEY).toBe(OTHER_KEY)
+      expect(sentBy(a)).toBeNull()
+      expect(sentBy(b)).toEqual(['initial', OTHER_KEY])
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(1)
+      expect(await sync.pendingLocalChanges()).toBeNull()
+      await settle(sync, a.sync)
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(1)
+    },
+  )
+
+  it('keeps a losing command input local without blocking another key', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['initial']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['remote']))
+    put(b, command(['local'], [input('ALT', true)]))
+    await type(b, 'fixture-local', 'ALT')
+    await settle(a.sync)
+    const { conflicts } = await sync.sync()
+    const clash = conflicts.find((c) => c.domain === 'mcp')
+    expect(clash).toBeDefined()
+    await sync.resolveConflict(clash!.id, 'remote')
+    await approve()
+    expect(argsOf(b)).toEqual(['remote'])
+    await type(b, OTHER_KEY, 'NOTES_KEY')
+    expect(await sync.pendingLocalChanges()).not.toBeNull()
+    gateway.requests.length = 0
+    await settle(sync, a.sync, sync, a.sync)
+    expect(a.keys.values()[ID]).toEqual({ NOTES_KEY: OTHER_KEY })
+    expect(b.keys.values()[ID]).toEqual({ NOTES_KEY: OTHER_KEY, ALT: 'fixture-local' })
+    expect(await sync.pendingLocalChanges()).toBeNull()
+    await settle(sync, a.sync)
+    expect(gateway.writes('acc', 'secrets')).toHaveLength(1)
+    const { itemId, schemaVersion, blob } = gateway.item('acc', 'mcp-values')
+    const { masterKey } = (await a.device.keys.loadKey('acc'))!
+    const data = decryptSyncJson<{ keyTargets: KeyTargets }>({
+      domain: 'secrets',
+      itemId,
+      schemaVersion,
+      masterKey,
+      accountId: 'acc',
+      ciphertext: blob,
+    })
+    expect(data.keyTargets).not.toHaveProperty('ALT')
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync, a.sync, sync)
+    expect(b.keys.values()[ID]).toEqual({ NOTES_KEY: KEY, ALT: 'fixture-local' })
+    expect(a.keys.values()[ID]).toEqual({ NOTES_KEY: KEY })
+  })
+
   it('does not turn a synced server removal into a local input clear', async () => {
     const { a } = await computers()
     put(a, at(ONE))

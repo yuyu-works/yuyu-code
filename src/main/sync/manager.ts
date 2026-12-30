@@ -39,7 +39,7 @@ import {
 import type { ProviderEndpoints } from '@shared/providers'
 import type { RoutineSource } from '@shared/routines'
 import { isGivenFor, keyOriginsOf } from '@shared/yuyu/key-origins'
-import { joinedKeyTargets, withoutDigests, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
+import { joinedKeyTargets, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import { providerNameMask } from '@shared/yuyu/provider-secrets'
 import {
   editsIn,
@@ -293,6 +293,7 @@ export interface SyncApplyBatch {
     /** The user chose this version over the one here, whose host key or edits then give way. */
     replaces?: boolean
   }>
+  localMcpInputs?: ReadonlyMap<string, readonly string[]>
   expectedPluginSecrets?: MarketKeyValues
   pluginChoiceCurrent?: PluginVersionCheck
   providerKeyHolds?: Array<{ id: string; waiting: boolean }>
@@ -797,6 +798,7 @@ interface SyncRound {
 
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
+  localMcpInputs: ReadonlyMap<string, readonly string[]>
   mcpClears: readonly McpClear[]
   exported: ExportedSyncItems
   bookmarks: NonNullable<LocalSyncInput['hostsNetwork']>['sshBookmarks']
@@ -2524,6 +2526,7 @@ export class ConfigSyncManager {
         batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
               ...batch,
+              localMcpInputs: local.localMcpInputs,
               upserts: batch.upserts.map((item) =>
                 this.withSource(
                   this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
@@ -3245,12 +3248,7 @@ export class ConfigSyncManager {
       knownPrefs,
       originals: localOriginals(raw),
       mcpClears: raw.secretsVault?.mcpClears ?? [],
-      keyTargets: new Map(
-        Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
-          `mcp-values:${id}`,
-          withoutDigests(targets),
-        ]),
-      ),
+      ...mcpInputs.project(state, exported, raw.secretsVault?.mcpTargets),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
           ({ id, endpoints, models, key, presetOrigins, removedModels, headers }) => [
@@ -4449,6 +4447,7 @@ export class ConfigSyncManager {
     const result = await this.applyLocally({
       ...batch,
       settings: this.withClearedModes(before, incoming),
+      localMcpInputs: first.localMcpInputs,
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]
         return this.withSource(this.withBeside(item, entry), entry?.record.deviceId, names)
@@ -5410,7 +5409,7 @@ export class ConfigSyncManager {
   private reconcileLocal(
     round: SyncRound,
     local: LocalRead,
-    options: { includeUnknown: boolean; relearn?: ReadonlySet<string> },
+    options: { includeUnknown: boolean; relearn?: ReadonlySet<string>; preview?: boolean },
   ): void {
     const { state, now } = round
     const { includeUnknown } = options
@@ -5483,7 +5482,12 @@ export class ConfigSyncManager {
         if (!this.isItemEnabled(domain, itemId, value) || local.gaps.has(domain, itemId)) continue
         seen.add(itemId)
         const prior = state.items[itemKey(domain, itemId)]
-        if (domain === 'secrets' && prior && mcpInputs.revisit(state, local, prior)) continue
+        if (
+          domain === 'secrets' &&
+          prior &&
+          mcpInputs.revisit(state, local, prior, options.preview)
+        )
+          continue
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
       for (const [key, entry] of Object.entries(state.items)) {
@@ -6157,7 +6161,7 @@ export class ConfigSyncManager {
       const local = await this.readLocal(state)
       noteLocalChoices(this.state, local.settings)
       const round = this.newRound(new Uint8Array(), state, true)
-      this.reconcileLocal(round, local, { includeUnknown: true })
+      this.reconcileLocal(round, local, { includeUnknown: true, preview: true })
       const settings = Object.entries(state.settingsGroups)
         .filter(([, { pendingUpload }]) => pendingUpload && this.enabledDomains.has('settings'))
         .map(([id, group]) => [

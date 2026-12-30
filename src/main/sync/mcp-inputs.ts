@@ -1,4 +1,5 @@
 import { specInputs } from '@shared/marketplace'
+import { type KeyTargets, withoutDigests } from '@shared/yuyu/mcp-key-targets'
 import type { McpClear } from '../market-keys'
 import type { PersistedSyncState } from './manager'
 import type { ExportedSyncItems, PortableMcpItem, PortableSecretItem } from './provider'
@@ -23,6 +24,56 @@ function declared(raw: unknown): string[] {
 
 function clearsFor(local: Vault, id: string): string[] {
   return local.mcpClears.filter((c) => prefix + c.serverId === id).map((c) => c.name)
+}
+
+function waiting(state: PersistedSyncState, command: string): boolean {
+  const server = state.items[itemKey('mcp', command)]
+  // Rejection keeps the command gated against a reverse deletion. Only a
+  // staged decision, conflict or unfinished application still holds its inputs.
+  return !!(
+    server?.conflictHold ||
+    server?.pendingApply ||
+    state.stagedExecutables['mcp:' + command]
+  )
+}
+
+// Use one view for comparison, pending-change detection and upload. Keep
+// inputs already shared with a peer even when only its command declares them.
+// Other undeclared names stay in the vault, including across incoming edits.
+export function project(
+  state: PersistedSyncState,
+  exported: ExportedSyncItems,
+  targets: Record<string, KeyTargets> = {},
+) {
+  const localMcpInputs = new Map<string, string[]>()
+  const keyTargets = new Map(
+    Object.entries(targets).map(([id, lists]) => [prefix + id, withoutDigests(lists)]),
+  )
+  for (const [id, item] of Object.entries(exported.secrets)) {
+    if (item.kind !== 'mcp_values') continue
+    const serverId = serverOf(id)
+    const command = exported.mcp[serverId]
+    if (!command || waiting(state, serverId)) continue
+    const entry = state.items[itemKey('secrets', id)]
+    let known = entry?.mcpNames
+    if (!known && entry?.etag && !entry.record.deleted) {
+      const existing = inputs(entry.record.value)
+      // A redacted or edited legacy record cannot establish the last shared names.
+      if (!existing || entry.pendingUpload) continue
+      known = Object.keys(existing)
+    }
+    const names = new Set([...declared(command), ...(known ?? [])])
+    const hidden = Object.keys(item.values).filter((name) => !names.has(name))
+    if (!hidden.length) continue
+    localMcpInputs.set(item.serverId, hidden)
+    const lists = keyTargets.get(id)
+    for (const name of hidden) {
+      delete item.values[name]
+      if (lists) delete lists[name]
+    }
+    if (!Object.keys(item.values).length) delete exported.secrets[id]
+  }
+  return { localMcpInputs, keyTargets }
 }
 
 // A synced item can be redacted on disk. Retain names, never values, for the next comparison.
@@ -61,7 +112,12 @@ export function remember(state: PersistedSyncState, local: Vault) {
 
 // Legacy stores could drop part or all of a snapshot without a user edit. Ask for
 // the same revision again before allowing the local side to replace that snapshot.
-export function revisit(state: PersistedSyncState, local: Vault, entry: Entry): boolean {
+export function revisit(
+  state: PersistedSyncState,
+  local: Vault,
+  entry: Entry,
+  preview = false,
+): boolean {
   const { record } = entry
   const id = record.itemId
   if (!id.startsWith(prefix) || entry.pendingApply || entry.conflictHold || entry.etag === null)
@@ -73,6 +129,16 @@ export function revisit(state: PersistedSyncState, local: Vault, entry: Entry): 
   // Old target lists only describe secrets, even if the same record also held
   // ordinary environment variables. A redacted record cannot prove completeness.
   const names = entry.mcpNames ?? Object.keys(inputs(record.value) ?? {})
+  // A preview cannot fetch an older redacted snapshot. Show a complete edit
+  // as due, still verifying it against the cloud during the actual pull.
+  if (preview && !names.length && here && !entry.reread) {
+    const expected = [
+      ...declared(local.exported.mcp[serverOf(id)]),
+      ...Object.keys(entry.keyTargets ?? {}),
+    ]
+    if (expected.every((name) => Object.hasOwn(inputs(here) ?? {}, name) || clears.includes(name)))
+      return false
+  }
   if (
     !entry.reread &&
     (names.length
@@ -124,9 +190,7 @@ export function canRestore(
   const here = inputs(local.exported.secrets[id]) ?? {}
   if (!cloud || !Object.entries(here).every(([name, v]) => cloud[name] === v)) return false
   const command = serverOf(id)
-  const server = state.items[itemKey('mcp', command)]
-  if (server?.pendingApply || server?.conflictHold || state.stagedExecutables['mcp:' + command])
-    return true
+  if (waiting(state, command)) return true
   // An older client did not say why a declared field went away. Keep both
   // versions for a decision, including after a downgrade that left names on disk.
   return declared(local.exported.mcp[command]).every(
@@ -177,18 +241,10 @@ export function hold(
   const server = state.items[itemKey('mcp', serverId)]
   const names = Object.keys(inputs(value) ?? {})
   const known = entry.mcpNames ?? []
-  if (
-    server?.conflictHold ||
-    server?.pendingApply ||
-    (server?.gated && !server.pendingUpload) ||
-    state.stagedExecutables['mcp:' + serverId] ||
-    (afterCommands && server?.pendingUpload)
-  ) {
+  if (waiting(state, serverId) || (afterCommands && server?.pendingUpload)) {
     return !clears.length || names.some((name) => !known.includes(name))
   }
-  // A conflict may have been settled in favour of a command without these inputs.
-  const allowed = declared(local.exported.mcp[serverId])
-  return !!server && names.some((name) => !allowed.includes(name) && !known.includes(name))
+  return known.some((name) => !names.includes(name) && !clears.includes(name))
 }
 
 // A legacy sender can replace a whole record after pruning values its command
@@ -212,8 +268,7 @@ export function ambiguous(
   const installed = local.exported.mcp[serverId]
   const names = declared(installed)
   return (
-    !!server?.conflictHold ||
-    !!server?.gated ||
+    waiting(state, serverId) ||
     missing.some((name) => !names.includes(name) || server?.mcpAdded?.includes(name))
   )
 }

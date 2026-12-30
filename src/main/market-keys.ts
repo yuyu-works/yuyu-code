@@ -1487,6 +1487,7 @@ export class MarketKeys {
       botChannelSecrets?: Record<string, Record<string, string> | null>
     },
     snapshots?: {
+      localMcpInputs?: ReadonlyMap<string, readonly string[]>
       expected?: MarketKeyValues
       isCurrent?: PluginVersionCheck
       conflicts: Set<string>
@@ -1630,13 +1631,24 @@ export class MarketKeys {
         const server = this.options.servers()?.find((each) => each.id === id)
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
         const inputs = keys.get(id) ?? new Map<string, string>()
+        // An input unique to a discarded command was never in this remote
+        // snapshot. Preserve its current value and destination inside the write queue.
+        const local = snapshots?.localMcpInputs?.get(id)
+        for (const name of local ?? []) {
+          const value = before.keys?.get(name)
+          if (value !== undefined && !inputs.has(name)) inputs.set(name, value)
+        }
+        if (inputs.size > MAX_INPUTS) throw invalid('Too many stored inputs')
+        if (inputs.size) keys.set(id, inputs)
         const incoming = (name: string) =>
           targetsForKeyAlone(syncedTargets(synced?.[name]), name, inputs.get(name) ?? '', server)
         const lists = listsFrom(server, names, incoming)
         const declared = server && inputsOf(server.spec)
         // One that is in use here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
-          (server && kept) ?? (declared && !declared.has(name) ? incoming(name) : lists(name)) ?? []
+          (server || local?.includes(name) ? kept : undefined) ??
+          (declared && !declared.has(name) ? incoming(name) : lists(name)) ??
+          []
         put(targets, id, nextTargets(server, server?.spec, before, inputs, given))
         if (server && movedInputs(server, server.spec, before, inputs).length > 0) moved.push(id)
       }
