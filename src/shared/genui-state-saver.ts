@@ -1,8 +1,9 @@
 // Debounced, serialized state persistence and remote-echo reconciliation controller for inline
-// GenUI cards. Flushes pending edits on unmount / pagehide, preserves pending and in-flight state
-// across immediate remounts (including React StrictMode), prevents stale local save echoes from
-// clobbering newer edits while merging genuine agent `patchState` updates cleanly, and suppresses
-// trailing saves after `submit` / `dismiss`.
+// GenUI cards. Flushes pending edits on unmount / pagehide, preserves pending, in-flight, and
+// owed state across remounts (including React StrictMode), prevents stale local save echoes from
+// clobbering newer edits while merging genuine agent `patchState` updates cleanly, retries owed
+// saves once on reconnect unless the card is permanently gone or settled, and suppresses trailing
+// saves after `submit` / `dismiss`.
 
 import type { GenUiState, GenUiStatus, GenUiValue } from './genui'
 
@@ -12,7 +13,12 @@ export const GENUI_STATE_SAVE_DEBOUNCE_MS = 400
 const MAX_TRACKED_CARDS = 64
 const MAX_UNACKED_SAVES = 32
 
-export type GenUiSaveHandler = (state: GenUiState) => Promise<void> | void
+/**
+ * Persistence callback for a GenUI card. Returning `false` or rejecting with a transient error
+ * leaves the draft intact and marks a save owed for reconnect; rejecting with `not_found` or an
+ * already-settled reason stops further retries.
+ */
+export type GenUiSaveHandler = (state: GenUiState) => Promise<boolean | void> | boolean | void
 
 export interface GenUiStateSessionOptions {
   /** Stable per-card identity (for example `${sessionId}:${entryId}`). */
@@ -23,6 +29,8 @@ export interface GenUiStateSessionOptions {
   status: GenUiStatus
   /** Debounce delay in milliseconds; defaults to `GENUI_STATE_SAVE_DEBOUNCE_MS`. */
   delayMs?: number
+  /** Whether the card's host is currently reachable and ready to accept saves; defaults to `true`. */
+  online?: boolean
   /** Host persistence callback bound to the card's original session/entry ID. */
   save?: GenUiSaveHandler
 }
@@ -32,6 +40,8 @@ export interface GenUiStateSession {
   currentDraft(): GenUiState
   /** Updates the host save callback for this session instance. */
   setSave(save?: GenUiSaveHandler): void
+  /** Updates reachability for this card, flushing an owed save once when returning online. */
+  setOnline(online: boolean): void
   /** Applies a single-field user edit and schedules a debounced save; returns null on no-op or terminal card. */
   editField(key: string, value: GenUiValue): GenUiState | null
   /** Replaces the full draft state (for example from an HTML card or Reset) and schedules a debounced save. */
@@ -44,6 +54,8 @@ export interface GenUiStateSession {
   syncRemote(remoteState: Readonly<GenUiState>, status: GenUiStatus): GenUiState | null
   /** Flushes any pending debounced edit immediately and awaits in-flight saves (idempotent). */
   flushIfScheduled(): Promise<void>
+  /** Retries any owed save (or flushes a pending debounced edit) once and awaits completion. */
+  flushIfOwed(): Promise<void>
   /**
    * Runs an action that carries and persists the latest draft state (such as `genui.promote`),
    * serialized after any in-flight save, suppressing redundant debounced saves and absorbing its
@@ -65,6 +77,16 @@ export interface GenUiStateCoordinator {
   open(options: GenUiStateSessionOptions): GenUiStateSession
   /** Whether a card currently has pending or in-flight local saves waiting to settle. */
   hasPendingOrInFlight(key: string): boolean
+  /** Whether a card owes a retry save after an offline edit or transient save failure. */
+  hasOwedSave(key: string): boolean
+  /** Number of cards currently tracked in memory. */
+  trackedCount(): number
+  /** Updates reachability for all cards matching `predicate`, flushing owed ones on reconnect. */
+  setOnlineFor(predicate: (key: string) => boolean, online: boolean): void
+  /** Retries owed saves for cards matching `predicate` (or all cards when omitted). */
+  flushIfOwed(predicate?: (key: string) => boolean): Promise<void>
+  /** Clears tracked cards matching `predicate` (or all cards when omitted). */
+  clear(predicate?: (key: string) => boolean): void
 }
 
 interface InFlightSave {
@@ -81,6 +103,7 @@ interface UnackedSave {
 }
 
 interface CardRecord {
+  key: string
   draftState: GenUiState
   draftJson: string
   lastRemoteState: GenUiState
@@ -89,6 +112,9 @@ interface CardRecord {
   localGeneration: number
   dirtyKeys: Set<string>
   pendingSave: { state: GenUiState; generation: number } | null
+  owedSave: boolean
+  online: boolean
+  lastSave: GenUiSaveHandler | undefined
   timer: ReturnType<typeof setTimeout> | undefined
   queue: Promise<void>
   inFlightSaves: InFlightSave[]
@@ -97,10 +123,29 @@ interface CardRecord {
   terminalSettled: boolean
   epoch: number
   attachedCount: number
+  removed: boolean
 }
 
 function isTerminalStatus(status: GenUiStatus): boolean {
   return status !== 'active' && status !== 'waiting'
+}
+
+function isPermanentSaveError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false
+  const candidate = error as { code?: unknown; reason?: unknown; data?: { reason?: unknown } }
+  const code = typeof candidate.code === 'string' ? candidate.code : null
+  const reason =
+    typeof candidate.reason === 'string'
+      ? candidate.reason
+      : typeof candidate.data?.reason === 'string'
+        ? candidate.data.reason
+        : null
+  return (
+    code === 'not_found' ||
+    reason === 'already_answered' ||
+    reason === 'submitted' ||
+    reason === 'dismissed'
+  )
 }
 
 function cloneGenUiValue(value: GenUiValue): GenUiValue {
@@ -151,24 +196,61 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
   const cards = new Map<string, CardRecord>()
   let nextTaskId = 0
 
-  function evictIdleCards(): void {
-    if (cards.size < MAX_TRACKED_CARDS) return
-    for (const [id, record] of cards) {
-      if (
-        record.attachedCount === 0 &&
-        record.pendingSave === null &&
-        record.inFlightSaves.length === 0
-      ) {
-        cards.delete(id)
-        if (cards.size < MAX_TRACKED_CARDS) break
-      }
-    }
-  }
-
   function clearTimer(card: CardRecord): void {
     if (card.timer !== undefined) {
       clearTimeout(card.timer)
       card.timer = undefined
+    }
+  }
+
+  function touchRecord(card: CardRecord): void {
+    if (!cards.has(card.key)) return
+    cards.delete(card.key)
+    cards.set(card.key, card)
+  }
+
+  function hasUnsavedWork(card: CardRecord): boolean {
+    return card.owedSave || card.pendingSave !== null || card.inFlightSaves.length > 0
+  }
+
+  function isRecordClean(card: CardRecord): boolean {
+    return (
+      card.pendingSave === null &&
+      card.inFlightSaves.length === 0 &&
+      card.unackedSaves.length === 0 &&
+      !card.owedSave &&
+      card.dirtyKeys.size === 0 &&
+      card.draftJson === card.lastRemoteJson
+    )
+  }
+
+  function discardCard(key: string): void {
+    const record = cards.get(key)
+    if (!record) return
+    cards.delete(key)
+    record.removed = true
+    record.epoch++
+    clearTimer(record)
+    record.pendingSave = null
+    record.owedSave = false
+    record.dirtyKeys.clear()
+    record.unackedSaves.length = 0
+  }
+
+  function evictOverflow(keepKey?: string): void {
+    if (cards.size <= MAX_TRACKED_CARDS) return
+    const passes: Array<(record: CardRecord) => boolean> = [
+      (rec) => rec.attachedCount === 0 && !hasUnsavedWork(rec),
+      (rec) => rec.attachedCount === 0,
+      (rec) => !hasUnsavedWork(rec),
+      () => true,
+    ]
+    for (const match of passes) {
+      for (const [id, rec] of [...cards.entries()]) {
+        if (cards.size <= MAX_TRACKED_CARDS) return
+        if (id === keepKey || !match(rec)) continue
+        discardCard(id)
+      }
     }
   }
 
@@ -182,10 +264,195 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     if (idx >= 0) card.unackedSaves.splice(idx, 1)
   }
 
+  function hasInFlightCoveringLatest(card: CardRecord): boolean {
+    return card.inFlightSaves.some((item) => item.generation >= card.localGeneration)
+  }
+
+  function dispatchFlush(
+    record: CardRecord,
+    allowOwedWithoutPending: boolean,
+    preferredSave?: GenUiSaveHandler,
+  ): Promise<void> {
+    clearTimer(record)
+    if (
+      record.removed ||
+      record.inTerminalAction ||
+      record.terminalSettled ||
+      isTerminalStatus(record.status)
+    ) {
+      return Promise.resolve()
+    }
+    const hadPending = record.pendingSave !== null
+    const owedUncovered =
+      allowOwedWithoutPending && record.owedSave && !hasInFlightCoveringLatest(record)
+    if (!hadPending && !owedUncovered) {
+      return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve()
+    }
+
+    const handler = preferredSave ?? record.lastSave
+    if (!handler || !record.online) {
+      if (hadPending) {
+        record.pendingSave = null
+        record.owedSave = true
+      }
+      return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve()
+    }
+
+    const sendState = cloneGenUiState(
+      record.pendingSave !== null ? record.pendingSave.state : record.draftState,
+    )
+    const sendGen =
+      record.pendingSave !== null ? record.pendingSave.generation : record.localGeneration
+    const sendJson = stableStateJson(sendState)
+    record.pendingSave = null
+    record.lastSave = handler
+
+    const taskEpoch = record.epoch
+    const taskId = ++nextTaskId
+
+    // Record synchronously so an immediate remount before the microtask runs sees this save.
+    record.inFlightSaves.push({
+      id: taskId,
+      generation: sendGen,
+      state: sendState,
+      json: sendJson,
+    })
+    record.unackedSaves.push({ generation: sendGen, state: sendState, json: sendJson })
+    if (record.unackedSaves.length > MAX_UNACKED_SAVES) {
+      record.unackedSaves.splice(0, record.unackedSaves.length - MAX_UNACKED_SAVES)
+    }
+    touchRecord(record)
+
+    const run = record.queue.then(async () => {
+      if (
+        record.removed ||
+        taskEpoch !== record.epoch ||
+        record.inTerminalAction ||
+        record.terminalSettled ||
+        isTerminalStatus(record.status)
+      ) {
+        removeInFlight(record, taskId)
+        removeUnackedByGeneration(record, sendGen)
+        return
+      }
+      if (!record.online) {
+        removeInFlight(record, taskId)
+        removeUnackedByGeneration(record, sendGen)
+        record.owedSave = true
+        return
+      }
+      let savedOk = false
+      let permanent = false
+      try {
+        const result = await Promise.resolve(handler(cloneGenUiState(sendState)))
+        savedOk = result !== false
+      } catch (error) {
+        permanent = isPermanentSaveError(error)
+      } finally {
+        removeInFlight(record, taskId)
+      }
+      if (savedOk) {
+        if (record.localGeneration === sendGen && record.pendingSave === null) {
+          record.owedSave = false
+        }
+      } else {
+        removeUnackedByGeneration(record, sendGen)
+        if (permanent) {
+          record.owedSave = false
+          record.pendingSave = null
+          clearTimer(record)
+          record.dirtyKeys.clear()
+        } else if (
+          !record.removed &&
+          !record.inTerminalAction &&
+          !record.terminalSettled &&
+          !isTerminalStatus(record.status)
+        ) {
+          record.owedSave = true
+        }
+      }
+      if (record.attachedCount === 0 && (record.terminalSettled || isRecordClean(record))) {
+        cards.delete(record.key)
+      }
+    })
+
+    record.queue = run.catch(() => {})
+    return run
+  }
+
+  function setRecordOnline(
+    record: CardRecord,
+    online: boolean,
+    preferredSave?: GenUiSaveHandler,
+  ): void {
+    if (record.removed) return
+    const wasOnline = record.online
+    record.online = online
+    if (preferredSave) record.lastSave = preferredSave
+    if (!online) {
+      if (record.pendingSave !== null) {
+        clearTimer(record)
+        record.pendingSave = null
+        if (
+          !record.inTerminalAction &&
+          !record.terminalSettled &&
+          !isTerminalStatus(record.status)
+        ) {
+          record.owedSave = true
+        }
+      }
+      return
+    }
+    if (
+      (!wasOnline || record.owedSave) &&
+      record.owedSave &&
+      record.timer === undefined &&
+      !hasInFlightCoveringLatest(record)
+    ) {
+      void dispatchFlush(record, true, preferredSave)
+    }
+  }
+
   function hasPendingOrInFlight(key: string): boolean {
     const card = cards.get(key)
     if (!card) return false
     return card.pendingSave !== null || card.inFlightSaves.length > 0
+  }
+
+  function hasOwedSave(key: string): boolean {
+    return cards.get(key)?.owedSave === true
+  }
+
+  function trackedCount(): number {
+    return cards.size
+  }
+
+  function setOnlineFor(predicate: (key: string) => boolean, online: boolean): void {
+    for (const record of [...cards.values()]) {
+      if (predicate(record.key)) {
+        setRecordOnline(record, online)
+      }
+    }
+  }
+
+  async function flushIfOwed(predicate?: (key: string) => boolean): Promise<void> {
+    const runs: Promise<void>[] = []
+    for (const record of [...cards.values()]) {
+      if (predicate && !predicate(record.key)) continue
+      record.online = true
+      if (record.pendingSave !== null || record.owedSave) {
+        runs.push(dispatchFlush(record, true))
+      }
+    }
+    await Promise.all(runs)
+  }
+
+  function clear(predicate?: (key: string) => boolean): void {
+    for (const key of [...cards.keys()]) {
+      if (!predicate || predicate(key)) {
+        discardCard(key)
+      }
+    }
   }
 
   function open(options: GenUiStateSessionOptions): GenUiStateSession {
@@ -196,11 +463,11 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     let card = cards.get(options.key)
     const isExisting = card !== undefined
     if (!card) {
-      evictIdleCards()
       const cloned = cloneGenUiState(options.initialState)
       const json = stableStateJson(cloned)
       const terminal = isTerminalStatus(options.status)
       card = {
+        key: options.key,
         draftState: cloned,
         draftJson: json,
         lastRemoteState: cloneGenUiState(cloned),
@@ -209,6 +476,9 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         localGeneration: 0,
         dirtyKeys: new Set(),
         pendingSave: null,
+        owedSave: false,
+        online: options.online !== false,
+        lastSave: options.save,
         timer: undefined,
         queue: Promise.resolve(),
         inFlightSaves: [],
@@ -217,8 +487,14 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         terminalSettled: terminal,
         epoch: 0,
         attachedCount: 0,
+        removed: false,
       }
       cards.set(options.key, card)
+      evictOverflow(options.key)
+    } else {
+      if (options.save) card.lastSave = options.save
+      if (options.online !== undefined) card.online = options.online
+      touchRecord(card)
     }
 
     const record = card
@@ -227,64 +503,16 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       clearTimer(record)
       record.timer = setTimeout(() => {
         record.timer = undefined
-        void flushIfScheduled()
+        void dispatchFlush(record, false, saveFn)
       }, delayMs)
     }
 
     function flushIfScheduled(): Promise<void> {
-      clearTimer(record)
-      const pending = record.pendingSave
-      if (record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
-        return Promise.resolve()
-      }
-      if (!pending) {
-        return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve()
-      }
-      const handler = saveFn
-      record.pendingSave = null
-      if (!handler) return record.inFlightSaves.length > 0 ? record.queue : Promise.resolve()
+      return dispatchFlush(record, false, saveFn)
+    }
 
-      const sendState = cloneGenUiState(pending.state)
-      const sendGen = pending.generation
-      const sendJson = stableStateJson(sendState)
-      const taskEpoch = record.epoch
-      const taskId = ++nextTaskId
-
-      // Record synchronously so an immediate remount before the microtask runs sees this save.
-      record.inFlightSaves.push({
-        id: taskId,
-        generation: sendGen,
-        state: sendState,
-        json: sendJson,
-      })
-      record.unackedSaves.push({ generation: sendGen, state: sendState, json: sendJson })
-      if (record.unackedSaves.length > MAX_UNACKED_SAVES) {
-        record.unackedSaves.splice(0, record.unackedSaves.length - MAX_UNACKED_SAVES)
-      }
-
-      const run = record.queue.then(async () => {
-        if (
-          taskEpoch !== record.epoch ||
-          record.inTerminalAction ||
-          record.terminalSettled ||
-          isTerminalStatus(record.status)
-        ) {
-          removeInFlight(record, taskId)
-          removeUnackedByGeneration(record, sendGen)
-          return
-        }
-        try {
-          await Promise.resolve(handler(cloneGenUiState(sendState)))
-        } catch {
-          // Local state remains responsive; drop the failed entry so no phantom echo is expected.
-          removeUnackedByGeneration(record, sendGen)
-        } finally {
-          removeInFlight(record, taskId)
-        }
-      })
-
-      record.queue = run.catch(() => {})
-      return run
+    function flushSessionIfOwed(): Promise<void> {
+      return dispatchFlush(record, true, saveFn)
     }
 
     function commitState<T>(action: (state: GenUiState) => Promise<T> | T): Promise<T> {
@@ -316,10 +544,14 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         inFlightEntry.json = snapshotJson
 
         const needsSync =
+          !record.removed &&
           !record.inTerminalAction &&
           !record.terminalSettled &&
           !isTerminalStatus(record.status) &&
-          (hadPendingBefore || hadPendingDuring || snapshotJson !== record.lastRemoteJson)
+          (hadPendingBefore ||
+            hadPendingDuring ||
+            record.owedSave ||
+            snapshotJson !== record.lastRemoteJson)
 
         if (needsSync) {
           record.unackedSaves.push({
@@ -332,23 +564,38 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
           }
         }
         try {
-          return await action(cloneGenUiState(snapshot))
+          const result = await action(cloneGenUiState(snapshot))
+          if (
+            needsSync &&
+            record.localGeneration === commitGeneration &&
+            record.pendingSave === null
+          ) {
+            record.owedSave = false
+          }
+          return result
         } catch (error) {
           if (needsSync) {
             removeUnackedByGeneration(record, commitGeneration)
             if (
+              !record.removed &&
               record.localGeneration === commitGeneration &&
               record.pendingSave === null &&
               !record.inTerminalAction &&
               !record.terminalSettled &&
-              !isTerminalStatus(record.status) &&
-              saveFn
+              !isTerminalStatus(record.status)
             ) {
-              record.pendingSave = {
-                state: cloneGenUiState(snapshot),
-                generation: commitGeneration,
+              if (isPermanentSaveError(error)) {
+                record.owedSave = false
+              } else {
+                record.owedSave = true
+                if (record.online && (saveFn ?? record.lastSave)) {
+                  record.pendingSave = {
+                    state: cloneGenUiState(snapshot),
+                    generation: commitGeneration,
+                  }
+                  armTimer()
+                }
               }
-              armTimer()
             }
           }
           throw error
@@ -368,7 +615,12 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       nextState: GenUiState,
       changedKeys: readonly string[] | null,
     ): GenUiState | null {
-      if (record.inTerminalAction || record.terminalSettled || isTerminalStatus(record.status)) {
+      if (
+        record.removed ||
+        record.inTerminalAction ||
+        record.terminalSettled ||
+        isTerminalStatus(record.status)
+      ) {
         return null
       }
       const nextJson = stableStateJson(nextState)
@@ -383,12 +635,19 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       record.localGeneration++
       record.draftState = nextState
       record.draftJson = nextJson
-      if (saveFn) {
+      touchRecord(record)
+
+      const handler = saveFn ?? record.lastSave
+      if (handler && record.online) {
         record.pendingSave = {
           state: cloneGenUiState(nextState),
           generation: record.localGeneration,
         }
         armTimer()
+      } else if (handler) {
+        clearTimer(record)
+        record.pendingSave = null
+        record.owedSave = true
       }
       return cloneGenUiState(nextState)
     }
@@ -404,17 +663,22 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function syncRemote(remoteState: Readonly<GenUiState>, status: GenUiStatus): GenUiState | null {
-      const prevStatus = record.status
+      if (record.removed) return null
+
+      // Never allow a late non-terminal echo to reopen or revert a locally settled card.
+      if (record.terminalSettled && !isTerminalStatus(status)) {
+        return null
+      }
+
       record.status = status
       if (isTerminalStatus(status)) {
         record.terminalSettled = true
         record.epoch++
         clearTimer(record)
         record.pendingSave = null
+        record.owedSave = false
         record.dirtyKeys.clear()
         record.unackedSaves.length = 0
-      } else if (isTerminalStatus(prevStatus)) {
-        record.terminalSettled = false
       }
 
       const remoteJson = stableStateJson(remoteState)
@@ -440,7 +704,11 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       if (echoIndex >= 0) {
         const matched = record.unackedSaves[echoIndex]!
         record.unackedSaves.splice(0, echoIndex + 1)
-        if (matched.generation >= record.localGeneration && record.pendingSave === null) {
+        if (
+          matched.generation >= record.localGeneration &&
+          record.pendingSave === null &&
+          !record.owedSave
+        ) {
           record.dirtyKeys.clear()
         }
         return null
@@ -450,11 +718,13 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       const hasUnsyncedLocal =
         record.pendingSave !== null ||
         record.inFlightSaves.length > 0 ||
+        record.owedSave ||
         (record.dirtyKeys.size > 0 && record.unackedSaves.length > 0)
 
       if (!hasUnsyncedLocal) {
         record.dirtyKeys.clear()
         record.unackedSaves.length = 0
+        record.owedSave = false
         record.draftState = cloneGenUiState(nextRemoteState)
         record.draftJson = remoteJson
         return remoteJson === prevDraftJson ? null : cloneGenUiState(record.draftState)
@@ -491,18 +761,28 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       record.draftState = merged
       record.draftJson = mergedJson
 
-      if (record.pendingSave !== null) {
+      if (!preservedLocalKey && mergedJson === remoteJson) {
+        clearTimer(record)
+        record.pendingSave = null
+        record.owedSave = false
+        if (record.inFlightSaves.length === 0) {
+          record.unackedSaves.length = 0
+        }
+      } else if (record.pendingSave !== null) {
         record.pendingSave = {
           state: cloneGenUiState(merged),
           generation: record.pendingSave.generation,
         }
-      } else if (preservedLocalKey && saveFn) {
+      } else if (preservedLocalKey) {
         record.localGeneration++
-        record.pendingSave = {
-          state: cloneGenUiState(merged),
-          generation: record.localGeneration,
+        record.owedSave = true
+        if (record.online && (saveFn ?? record.lastSave)) {
+          record.pendingSave = {
+            state: cloneGenUiState(merged),
+            generation: record.localGeneration,
+          }
+          armTimer()
         }
-        armTimer()
       } else if (record.inFlightSaves.length === 0 && record.dirtyKeys.size === 0) {
         record.unackedSaves.length = 0
       }
@@ -515,6 +795,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function beginTerminalAction(): void {
+      if (record.removed) return
       record.epoch++
       clearTimer(record)
       record.pendingSave = null
@@ -522,21 +803,38 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
 
     function endTerminalAction(succeeded: boolean): void {
+      if (record.removed) return
       record.inTerminalAction = false
       if (succeeded) {
         record.terminalSettled = true
         record.epoch++
         clearTimer(record)
         record.pendingSave = null
+        record.owedSave = false
         record.dirtyKeys.clear()
         record.unackedSaves.length = 0
+        if (record.attachedCount === 0) {
+          cards.delete(record.key)
+        }
       }
     }
 
     function attach(): void {
-      if (attached) return
+      if (attached || record.removed) return
       attached = true
+      if (!cards.has(record.key)) {
+        cards.set(record.key, record)
+      }
       record.attachedCount++
+      touchRecord(record)
+      if (
+        record.online &&
+        record.owedSave &&
+        record.timer === undefined &&
+        !hasInFlightCoveringLatest(record)
+      ) {
+        void dispatchFlush(record, true, saveFn)
+      }
     }
 
     function dispose(): void {
@@ -544,8 +842,12 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         attached = false
         record.attachedCount = Math.max(0, record.attachedCount - 1)
       }
-      if (record.attachedCount === 0) {
-        void flushIfScheduled()
+      if (record.removed || record.attachedCount > 0) return
+      void dispatchFlush(record, false, saveFn)
+      if (record.terminalSettled || isRecordClean(record)) {
+        cards.delete(record.key)
+      } else {
+        evictOverflow()
       }
     }
 
@@ -553,11 +855,14 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       currentDraft: () => cloneGenUiState(record.draftState),
       setSave: (nextSave) => {
         saveFn = nextSave
+        if (nextSave) record.lastSave = nextSave
       },
+      setOnline: (online) => setRecordOnline(record, online, saveFn),
       editField,
       replaceState,
       syncRemote,
       flushIfScheduled,
+      flushIfOwed: flushSessionIfOwed,
       commitState,
       beginTerminalAction,
       endTerminalAction,
@@ -566,5 +871,13 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     }
   }
 
-  return { open, hasPendingOrInFlight }
+  return {
+    open,
+    hasPendingOrInFlight,
+    hasOwedSave,
+    trackedCount,
+    setOnlineFor,
+    flushIfOwed,
+    clear,
+  }
 }

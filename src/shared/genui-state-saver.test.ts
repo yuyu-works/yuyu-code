@@ -417,4 +417,173 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     expect(flushed).toBe(true)
     session.dispose()
   })
+
+  it('retries owed save once on reconnect with latest draft and skips when clean (#2394)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    let fail = true
+    const saved: GenUiState[] = []
+
+    const session = coordinator.open({
+      key: 'h1:s1:retry',
+      initialState: { text: '' },
+      status: 'waiting',
+      save: async (state) => {
+        saved.push(state)
+        if (fail) throw new Error('offline')
+      },
+    })
+    session.attach()
+
+    // Initial save fails transiently: draft stays intact and is marked owed.
+    session.editField('text', 'first')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(saved).toEqual([{ text: 'first' }])
+    expect(session.currentDraft()).toEqual({ text: 'first' })
+    expect(coordinator.hasOwedSave('h1:s1:retry')).toBe(true)
+
+    // Going offline and editing further updates the draft without sending doomed saves.
+    session.setOnline(false)
+    session.editField('text', 'latest')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+    expect(saved).toEqual([{ text: 'first' }])
+    expect(session.currentDraft()).toEqual({ text: 'latest' })
+
+    // Even after unmount, reconnecting flushes only once with the latest draft.
+    session.dispose()
+    fail = false
+    await coordinator.flushIfOwed((key) => key.startsWith('h1:'))
+    expect(saved).toEqual([{ text: 'first' }, { text: 'latest' }])
+    expect(coordinator.hasOwedSave('h1:s1:retry')).toBe(false)
+
+    // Reconnecting again when nothing is owed does not send another save.
+    await coordinator.flushIfOwed((key) => key.startsWith('h1:'))
+    expect(saved).toHaveLength(2)
+  })
+
+  it('treats save returning false (kept page) as unsaved and flushes once online (#2394)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    let kept = true
+    const saved: GenUiState[] = []
+
+    const session = coordinator.open({
+      key: 's1:kept',
+      initialState: { text: '' },
+      status: 'active',
+      save: async (state) => {
+        if (kept) return false
+        saved.push(state)
+      },
+    })
+    session.attach()
+
+    session.editField('text', 'during-kept')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(saved).toEqual([])
+    expect(session.currentDraft()).toEqual({ text: 'during-kept' })
+    expect(coordinator.hasOwedSave('s1:kept')).toBe(true)
+
+    // Once the live snapshot replaces the kept page, returning online flushes once.
+    kept = false
+    session.setOnline(true)
+    await session.flushIfOwed()
+    expect(saved).toEqual([{ text: 'during-kept' }])
+    expect(coordinator.hasOwedSave('s1:kept')).toBe(false)
+    session.dispose()
+  })
+
+  it('stops retrying when the host reports the card is not_found or settled (#2394)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    let calls = 0
+
+    const session = coordinator.open({
+      key: 's1:gone',
+      initialState: { text: '' },
+      status: 'waiting',
+      save: async () => {
+        calls++
+        throw Object.assign(new Error('Card no longer exists'), { code: 'not_found' })
+      },
+    })
+    session.attach()
+
+    session.editField('text', 'draft')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    expect(calls).toBe(1)
+    expect(coordinator.hasOwedSave('s1:gone')).toBe(false)
+
+    session.setOnline(false)
+    session.setOnline(true)
+    await session.flushIfOwed()
+    expect(calls).toBe(1)
+    session.dispose()
+  })
+
+  it('ignores late non-terminal echoes after a successful submit (#2394)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+    const saved: GenUiState[] = []
+
+    const session = coordinator.open({
+      key: 's1:late-echo',
+      initialState: { answer: '' },
+      status: 'waiting',
+      save: async (state) => {
+        saved.push(state)
+      },
+    })
+    session.attach()
+
+    session.editField('answer', 'final')
+    session.beginTerminalAction()
+    session.endTerminalAction(true)
+
+    // A stale waiting echo must not reopen the card or revert the draft.
+    expect(session.syncRemote({ answer: 'stale' }, 'waiting')).toBeNull()
+    expect(session.currentDraft()).toEqual({ answer: 'final' })
+    expect(session.editField('answer', 'more')).toBeNull()
+    session.dispose()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+    expect(saved).toEqual([])
+  })
+
+  it('caps tracked cards at 64, evicts non-owed cards first, and clears by predicate (#2394)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+
+    // One owed card offline must survive eviction while clean/non-owed cards are evicted first.
+    const owed = coordinator.open({
+      key: 'h1:s-owed:e0',
+      initialState: { v: '' },
+      status: 'active',
+      online: false,
+      save: async () => {},
+    })
+    owed.attach()
+    owed.editField('v', 'keep')
+    owed.dispose()
+
+    for (let i = 1; i <= 64; i++) {
+      const s = coordinator.open({
+        key: `h2:s${i}:e${i}`,
+        initialState: { v: '' },
+        status: 'active',
+        save: async () => {},
+      })
+      s.attach()
+      s.editField('v', `v${i}`)
+      await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+      s.dispose()
+    }
+
+    expect(coordinator.trackedCount()).toBeLessThanOrEqual(64)
+    expect(coordinator.hasOwedSave('h1:s-owed:e0')).toBe(true)
+
+    coordinator.clear((key) => key.startsWith('h1:'))
+    expect(coordinator.hasOwedSave('h1:s-owed:e0')).toBe(false)
+    coordinator.clear()
+    expect(coordinator.trackedCount()).toBe(0)
+  })
 })

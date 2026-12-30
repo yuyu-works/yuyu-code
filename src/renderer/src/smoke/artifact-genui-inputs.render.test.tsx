@@ -496,6 +496,48 @@ describe('GenUiCardView number_input editing', () => {
     fireEvent.blur(input)
     expect(input.value).toBe('120')
   })
+
+  it('keeps edits owed while offline or kept and flushes once when online returns (#2394)', async () => {
+    vi.useFakeTimers()
+    try {
+      const entry = makeNumberCardEntry('genui-offline-flush', 5)
+      const saved: unknown[] = []
+      const onSaveState = vi.fn(async (state) => {
+        saved.push(state)
+      })
+
+      const view = render(
+        <GenUiCardView
+          entry={entry}
+          stateKey="s1:genui-offline-flush"
+          online={false}
+          callbacks={{ onSaveState }}
+        />,
+      )
+      const input = view.getByLabelText('Replicas') as HTMLInputElement
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: '12' } })
+      fireEvent.blur(input)
+      expect(input.value).toBe('12')
+
+      await vi.advanceTimersByTimeAsync(450)
+      expect(onSaveState).not.toHaveBeenCalled()
+
+      view.rerender(
+        <GenUiCardView
+          entry={entry}
+          stateKey="s1:genui-offline-flush"
+          online
+          callbacks={{ onSaveState }}
+        />,
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      expect(saved).toEqual([{ count: 12 }])
+      expect(onSaveState).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('PageSheet virtual sandbox contents list after in-page link', () => {

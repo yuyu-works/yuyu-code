@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { AccountStatus } from '@shared/account'
+import { clearAllGenUiDrafts } from './genui-drafts'
 
 /** Minimum gap between automatic account refreshes triggered by window focus. */
 export const FOCUS_CHECK_COOLDOWN_MS = 10 * 60_000
@@ -59,7 +60,10 @@ export async function initAccount(): Promise<void> {
     const prev = prevState.status
     const prevId = prev?.state === 'signed-in' ? prev.account.id : null
     const nextId = status.state === 'signed-in' ? status.account.id : null
-    if (prevId !== nextId) lastCheckedAt = 0
+    if (prevId !== nextId) {
+      lastCheckedAt = 0
+      if (prevId !== null) clearAllGenUiDrafts()
+    }
     const signedInAt =
       status.state === 'signed-in'
         ? prev?.state === 'signing-in'
@@ -104,5 +108,6 @@ export async function cancelSignIn(): Promise<void> {
 
 export async function signOut(): Promise<void> {
   lastCheckedAt = 0
+  clearAllGenUiDrafts()
   await take(() => window.kettu.account.signOut(), 'sign out')
 }
