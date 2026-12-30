@@ -322,10 +322,28 @@ struct QuotaPolicyRow: View {
       QuotaPolicyPage(host: host, agentId: agentId)
     } label: {
       SetRow(Text("When it runs out"), lead: .none) {
-        SetValue(
-          text: host.admin.settings?.continuesAfterReset(agentId) == true
-            ? Text("Continue after reset")
-            : Text(LocalizedStringResource("atLimit.mode.stop", defaultValue: "Stop").shown))
+        SetValue(text: Self.value(for: host, agentId: agentId))
+      }
+    }
+  }
+
+  static func value(for host: HostModel, agentId: String) -> Text {
+    host.admin.settings?.continuesAfterReset(agentId) == true
+      ? Text("Continue after reset")
+      : Text(LocalizedStringResource("atLimit.mode.stop", defaultValue: "Stop").shown)
+  }
+}
+
+struct AgentQuotaPolicyRow: View {
+  let host: HostModel
+  let agent: AgentStatus
+
+  var body: some View {
+    SetPush {
+      QuotaPolicyPage(host: host, agentId: agent.id)
+    } label: {
+      SetRow(Text(verbatim: agent.name), lead: .agent(agent.id)) {
+        SetValue(text: QuotaPolicyRow.value(for: host, agentId: agent.id))
       }
     }
   }
