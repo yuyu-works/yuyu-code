@@ -4,10 +4,11 @@ import type { YuyuApi } from '@shared/ipc'
 import type { LinkError } from '@shared/remote/link'
 
 export function refused(what: string): Promise<never> {
-  const error: LinkError = {
+  const error: LinkError & { localized: true } = {
     name: 'PortRequestError',
     code: 'unknown_method',
     message: `The web client cannot ${what}`,
+    localized: true,
   }
   return Promise.reject(error)
 }

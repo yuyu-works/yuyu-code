@@ -705,9 +705,9 @@ export function HistoryPage({
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && onOpenSearch) {
         event.preventDefault()
-        onOpenSearch?.()
+        onOpenSearch()
         return
       }
       if (event.key === 'Escape') {

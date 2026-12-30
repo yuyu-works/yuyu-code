@@ -1132,7 +1132,7 @@ export default function GitPane({
                     scope={effectiveHistoryScope}
                     graph={sideHistoryGraph}
                     searchOpen={historySearchOpen}
-                    onOpenSearch={historyFilter.openSearch}
+                    onOpenSearch={supportsHistoryQuery ? historyFilter.openSearch : undefined}
                     onCloseSearch={historyFilter.closeSearch}
                     fadeMatchOids={sideFadeMatchOids}
                     activeMatchOid={sideFadeMatchOids ? sideMatchStepper.activeCommitOid : null}
