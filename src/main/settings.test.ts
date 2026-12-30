@@ -1940,6 +1940,89 @@ describe("a skill's projects", () => {
     expect(next.marketplace.skills).toEqual([{ ...own, projects }])
     expect(mergeSettings(next, patch(own)).marketplace.skills).toEqual([own])
   })
+
+  it('keeps projects and displayName on a whole-list write from an older client', () => {
+    const withMeta = { ...skill, displayName: 'PDF Reader', projects }
+    const other = { ...skill, id: 'github:owner/other', name: 'other' }
+    const removed = { ...skill, id: 'github:owner/removed', name: 'removed' }
+    const added = { ...skill, id: 'github:owner/added', name: 'added' }
+    const base = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ marketplace: { skills: [withMeta, other, removed] } }),
+    )
+    const olderWrite = validateSettingsPatch({
+      marketplace: {
+        skills: [skill, { ...other, on: false }, added],
+      },
+    })
+    expect(mergeSettings(base, olderWrite).marketplace.skills).toEqual([
+      withMeta,
+      { ...other, on: false },
+      added,
+    ])
+
+    const narrowed = { mode: 'only' as const, paths: [resolve('/work/other')] }
+    const explicit = validateSettingsPatch({
+      marketplace: {
+        skills: [{ ...skill, displayName: 'New PDF', projects: narrowed }, other],
+      },
+    })
+    expect(mergeSettings(base, explicit).marketplace.skills).toEqual([
+      { ...skill, displayName: 'New PDF', projects: narrowed },
+      other,
+    ])
+  })
+
+  it("keeps a plugin skill's projects and displayName on an older whole-list write", () => {
+    const own = {
+      ...skill,
+      id: 'plugin:p0123456789ab:pdf',
+      source: 'plugin' as const,
+      origin: 'kit',
+    }
+    const ownWithName = { ...own, displayName: 'Plugin PDF' }
+    const installed = mergeSettings(
+      DEFAULT_SETTINGS,
+      { marketplace: { skills: [ownWithName] as never } },
+      { plugins: true },
+    )
+    const base = mergeSettings(installed, patch({ ...ownWithName, projects }))
+    const olderWrite = validateSettingsPatch({
+      marketplace: {
+        skills: [{ ...own, description: 'Other.', on: false, agents: ['codex'] }],
+      },
+    })
+    expect(mergeSettings(base, olderWrite).marketplace.skills).toEqual([
+      { ...ownWithName, projects, on: false, agents: ['codex'] },
+    ])
+    const pluginClear = validateSettingsPatch({ marketplace: { skills: [own] } })
+    expect(mergeSettings(base, pluginClear, { plugins: true }).marketplace.skills).toEqual([own])
+  })
+
+  it('clears projects on skillsEdit.put and synced whole-list writes when omitted', () => {
+    const withMeta = { ...skill, displayName: 'PDF Reader', projects }
+    const own = {
+      ...skill,
+      id: 'plugin:p0123456789ab:pdf',
+      source: 'plugin' as const,
+      origin: 'kit',
+    }
+    const installed = mergeSettings(
+      DEFAULT_SETTINGS,
+      { marketplace: { skills: [withMeta, own] as never } },
+      { plugins: true },
+    )
+    const base = mergeSettings(installed, patch({ ...own, projects }))
+    expect(mergeSettings(base, patch(skill)).marketplace.skills).toEqual([
+      skill,
+      { ...own, projects },
+    ])
+    const syncedWhole = validateSettingsPatch({ marketplace: { skills: [skill, own] } })
+    expect(mergeSettings(base, syncedWhole, { synced: true }).marketplace.skills).toEqual([
+      skill,
+      own,
+    ])
+  })
 })
 
 describe('removing what a plugin brought', () => {

@@ -200,6 +200,7 @@ import {
   MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
+  retainSkillFields,
   SKILL_COPY,
   specInputs,
   type MarketServer,
@@ -3081,7 +3082,8 @@ export function mergeSettings(
   }
   if (patch.marketplace?.skills) {
     const marketplace = edit('marketplace')
-    const whole = structuredClone(patch.marketplace.skills)
+    let whole = structuredClone(patch.marketplace.skills)
+    if (!own && !options.synced) whole = retainSkillFields(marketplace.skills, whole)
     marketplace.skills = own ? whole : settledPluginItems(marketplace.skills, whole)
   }
   if (patch.marketplace?.mcpEdit) {
