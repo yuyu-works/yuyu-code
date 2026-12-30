@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +22,59 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(baseDir, { recursive: true, force: true })
+})
+
+describe('AgentFolders.add', () => {
+  it('skips retained folders even after a same-name agent was removed', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const folders = new AgentFolders(store, agentsRoot, vi.fn(), () => {}, homeDir)
+    const old = await folders.add('codex', 'Work', null)
+    const marker = join(agentsRoot, old, 'marker.txt')
+    await writeFile(marker, 'keep')
+    await folders.remove(old, false)
+    await mkdir(join(agentsRoot, 'codex~work-2'))
+
+    const id = await folders.add('codex', 'Work', null)
+    await store.flush()
+    expect(id).toBe('codex~work-3')
+    expect(store.get().addedAgents[0]?.configDir).toBe(join(agentsRoot, id))
+    expect(await readdir(join(agentsRoot, id))).toEqual([])
+    expect(await readFile(marker, 'utf8')).toBe('keep')
+  })
+
+  it('reuses the id after trashing the managed folder', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const trash = (folder: string) => rm(folder, { recursive: true })
+    const folders = new AgentFolders(store, agentsRoot, trash, () => {}, homeDir)
+    const old = await folders.add('codex', 'Work', null)
+    await folders.remove(old, true)
+    expect(await folders.add('codex', 'Work', null)).toBe(old)
+    await store.flush()
+  })
+
+  it('honors an explicit choice of a retained folder', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const folders = new AgentFolders(store, agentsRoot, vi.fn(), () => {}, homeDir)
+    const old = await folders.add('codex', 'Work', null)
+    const path = join(agentsRoot, old)
+    await writeFile(join(path, 'marker.txt'), 'keep')
+    await folders.remove(old, false)
+    folders.remember(path)
+    await folders.add('codex', 'Work', path)
+    await store.flush()
+    expect(store.get().addedAgents[0]).toMatchObject({ configDir: path, created: false })
+    expect(await readFile(join(path, 'marker.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('reserves distinct folders for concurrent additions', async () => {
+    const store = await SettingsStore.load(dataDir)
+    const folders = new AgentFolders(store, agentsRoot, vi.fn(), () => {}, homeDir)
+    const add = () => folders.add('codex', 'Work', null)
+    const ids = await Promise.all([add(), add()])
+    await store.flush()
+    expect(ids.sort()).toEqual(['codex~work', 'codex~work-2'])
+    expect((await readdir(agentsRoot)).sort()).toEqual(ids)
+  })
 })
 
 describe('AgentFolders.remove', () => {

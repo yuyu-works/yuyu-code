@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HOST_METHODS, type AgentStatus } from '@shared/agent-host'
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { MarketServer } from '@shared/marketplace'
@@ -696,6 +696,27 @@ describe('host-admin-remote', () => {
     })
     return { admin, remote, events, status }
   }
+
+  it('gives a phone a fresh agent after it removes one and keeps the folder', async () => {
+    const settings = await SettingsStore.load(dir)
+    const agentFolders = new AgentFolders(settings, join(dir, 'agents'), vi.fn())
+    const { admin } = createAdmin(settings, {}, { agentFolders })
+    const add = (name: string) =>
+      admin.answer(CALLER_ID, 'settings.addAgent', { harnessId: 'codex', name, folder: null })
+    expect(await add('公司')).toHaveProperty('result')
+    const old = settings.get().addedAgents[0]!
+    await writeFile(join(old.configDir, 'marker.txt'), 'keep')
+    expect(
+      await admin.answer(CALLER_ID, 'settings.removeAgent', { agentId: old.id, trash: false }),
+    ).toEqual({ result: null })
+    const reply = await add('个人')
+    await settings.flush()
+    const next = settings.get().addedAgents[0]!
+    expect(reply).toEqual({ result: next.id })
+    expect(next.id).not.toBe(old.id)
+    expect(next.configDir).not.toBe(old.configDir)
+    expect(await readdir(next.configDir)).toEqual([])
+  })
 
   it.each(['hex', 'base64'] as const)('checks a legacy login (%s)', async (encoding) => {
     const settings = await SettingsStore.load(dir)
