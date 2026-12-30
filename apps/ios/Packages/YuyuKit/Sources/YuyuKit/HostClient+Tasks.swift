@@ -145,9 +145,24 @@ extension HostClient {
     try await call("workflows.update", ["workflowId": .string(workflowId)])
   }
 
+  /// Approves the content the user was shown, which `hash` names, returning any backup copy id.
+  public func approveWorkflowReceipt(_ workflowId: String, hash: String) async throws -> ApprovedWorkflowReceipt {
+    try await call("workflows.approve", ["workflowId": .string(workflowId), "hash": .string(hash)])
+  }
+
   /// Approves the content the user was shown, which `hash` names.
   public func approveWorkflow(_ workflowId: String, hash: String) async throws -> WorkflowEntry {
-    try await call("workflows.approve", ["workflowId": .string(workflowId), "hash": .string(hash)])
+    try await approveWorkflowReceipt(workflowId, hash: hash).entry
+  }
+
+  /// Keeps the user's own file over the waiting version identified by `hash`.
+  public func keepMyWorkflow(_ workflowId: String, hash: String) async throws -> WorkflowEntry {
+    try await call("workflows.keepMine", ["workflowId": .string(workflowId), "hash": .string(hash)])
+  }
+
+  /// Restores the backup copy kept when adopting a new version replaced the user's edits.
+  public func undoWorkflowApprove(_ workflowId: String, copyId: String) async throws -> WorkflowEntry {
+    try await call("workflows.undoApprove", ["workflowId": .string(workflowId), "copyId": .string(copyId)])
   }
 
   public func removeWorkflow(_ workflowId: String) async throws {
