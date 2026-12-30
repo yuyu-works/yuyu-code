@@ -59,7 +59,11 @@ import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { focusSession, useLiveSessionViewer, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
-import { useNoteSendAvailability, type NoteDisabledReason } from './file-note-send'
+import {
+  fileMessageMethod,
+  useNoteSendAvailability,
+  type NoteDisabledReason,
+} from './file-note-send'
 import {
   buildPreviewChatMessage,
   extractRecentChatItems,
@@ -243,13 +247,20 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
   }, [mode, feedItems.length, lastAgentLength, running])
 
   const hasContent = draft.trim().length > 0 || contexts.length > 0
+  const method = fileMessageMethod(sessionId)
   const activeKey = useMemo(() => {
     if (!hasContent) return null
     const text = buildPreviewChatMessage(contexts, draft)
     return text
-      ? sentMessageKey('preview-chat', sessionId, [{ type: 'text', text }], revision)
+      ? sentMessageKey(
+          'preview-chat',
+          sessionId,
+          [{ type: 'text', text }],
+          revision,
+          method,
+        )
       : null
-  }, [contexts, draft, hasContent, revision, sessionId])
+  }, [contexts, draft, hasContent, revision, sessionId, method])
   const inFlight = useSendInFlight(activeKey)
   const busy = sending || inFlight
   const canSubmit = availability.canSend && hasContent && !busy
@@ -270,6 +281,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       return true
     }
     void sendMessage({
+      method: fileMessageMethod(sessionId),
       place: 'preview-chat',
       sessionId,
       revision,

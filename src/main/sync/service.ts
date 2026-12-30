@@ -1527,9 +1527,17 @@ export class ConfigSyncService {
       const manager = await this.requireManager(acct)
       const retries = this.snapshotRetries
       if (!retries || manager !== this.manager) throw unavailable()
-      const entries = await retries.read(await manager.listBackups())
+      const snapshots = await manager.listBackups()
+      let entries = await retries.read(snapshots)
       this.requireCurrent(acct)
       if (!entries || manager !== this.manager) throw unavailable()
+      if (entries === 'corrupt') {
+        // Only a confirmed full restore can retire an unreadable list of failed items.
+        if (retry || !snapshots.some(({ id }) => id === snapshotId)) throw unavailable()
+        this.requireNoReset(acct)
+        if (!(await retries.quarantine())) throw unavailable()
+        entries = []
+      }
       const pending = entries.find((entry) => entry.snapshotId === snapshotId)
       if (retry && (!pending || retry.token !== pending.token)) throw unavailable()
       // Retire the previous attempt before either action can change local data. A crash must

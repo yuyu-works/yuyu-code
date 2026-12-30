@@ -2393,6 +2393,70 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await realBridge.dispose()
   })
 
+  it('stops yuyu-remote-desktop right after startup permission probe while preserving cached status and restarts on demand', async () => {
+    const fakeBridge = new MockPluginBridge()
+    fakeBridge.state = {
+      version: null,
+      capabilities: [],
+      hardwareEncoder: false,
+      permissions: { screenRecording: false, accessibility: false },
+      displays: [],
+    }
+    const probedState: RemoteDesktopPluginState = {
+      version: '1.0.0',
+      capabilities: [],
+      hardwareEncoder: true,
+      permissions: { screenRecording: true, accessibility: true },
+      displays: structuredClone(TEST_DISPLAYS),
+    }
+    let ensureStartCalls = 0
+    let stopCalls = 0
+    const origStop = fakeBridge.stop.bind(fakeBridge)
+    fakeBridge.ensureStarted = async () => {
+      ensureStartCalls += 1
+      fakeBridge.state = structuredClone(probedState)
+      fakeBridge.runState = { state: 'running' }
+      fakeBridge.events.emit('runState', fakeBridge.runState)
+      return structuredClone(probedState)
+    }
+    fakeBridge.stop = async () => {
+      stopCalls += 1
+      return origStop()
+    }
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/mock/yuyu-remote-desktop',
+      bridge: fakeBridge,
+    })
+
+    await service.start()
+    expect(ensureStartCalls).toBe(1)
+    expect(stopCalls).toBe(1)
+    expect(fakeBridge.runState.state).toBe('off')
+
+    // Cached permissions & displays survive helper exit; status queries do not respawn it.
+    const status = service.getStatus()
+    expect(status.permissionsReady).toBe(true)
+    expect(status.displays).toEqual(TEST_DISPLAYS)
+
+    // Opening a real viewer restarts the helper on demand and keeps it running.
+    const localPort = createMemoryPortPair()
+    service.connectLocalPort(localPort.host)
+    const opened = (await localPort.rpc('remoteDesktop.open', {
+      mode: 'view',
+      displayIndex: 0,
+    })) as { viewerId: string }
+    expect(opened.viewerId).toBeTruthy()
+    expect(ensureStartCalls).toBe(2)
+    expect(fakeBridge.runState.state).toBe('running')
+
+    await service.dispose()
+  })
+
   it('falls back to bridge.probe() on first remoteDesktop.status when ensureStarted returns unprobed state', async () => {
     const socketDir = await makeTempDir()
     const realBridge = new LocalRemoteDesktopPluginBridge({
@@ -4032,7 +4096,7 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
       agentIdleReleaseMs: opts?.idleMs ?? 60_000,
     })
 
-    const emitJpegOnKeyframe = (handle: MockViewerHandle, seq = 1) => {
+    const emitJpegOnKeyframe = (handle: MockViewerHandle, seq = 1, displayIndex = 0) => {
       const origSend = handle.sendControl
       handle.sendControl = async (msg) => {
         await origSend(msg)
@@ -4040,12 +4104,12 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
           const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9])
           const packet = encodeRemoteDesktopVideoFrame({
             kind: 'jpeg',
-            displayIndex: 0,
+            displayIndex,
             cursorIncluded: true,
             hardwareEncoded: false,
             seq,
             timestampUs: seq * 16_000,
-            width: 1280,
+            width: displayIndex === 0 ? 1280 : 1920,
             height: 800,
             payload: jpeg,
           })
@@ -4240,6 +4304,134 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     await disabledRd.service.dispose()
     await noPerm.service.dispose()
   })
+
+  it.each(['missing display', 'index only'])(
+    'checks the requested display before the first agent click (%s)',
+    async (scenario) => {
+      const h = createAgentHarness({ platform: 'linux' })
+      const missing = scenario === 'missing display'
+      h.bridge.state.version = '1.1.5'
+      h.bridge.state.displays = missing ? [TEST_DISPLAYS[0]!] : []
+      try {
+        const result = await h.service.handleAgentCall(
+          'dev-office',
+          AGENT_CALLER,
+          'computer_screen_act',
+          { display_index: 1, action: 'click', x: 0.4, y: 0.6 },
+        )
+        const handle = [...h.bridge.viewerHandles.values()][0]
+        const sent = handle?.sentControls.filter((msg) => msg.type === 'input') ?? []
+        if (missing) {
+          expect(result.isError).toBe(true)
+          expect(sent).toEqual([])
+        } else {
+          expect(result.structuredContent).toMatchObject({ ok: true, display_index: 1 })
+          expect(sent).toHaveLength(1)
+        }
+      } finally {
+        await h.service.dispose()
+      }
+    },
+  )
+
+  it.each([
+    'late frame',
+    'failed selection',
+    'replaced during capture',
+    'replaced before click',
+    'removed before click',
+  ])(
+    'keeps agent clicks and screenshots on their intended display with helper 1.1.5 (%s)',
+    async (scenario) => {
+      const h = createAgentHarness()
+      h.bridge.state.version = '1.1.5'
+      const open = h.bridge.openViewerStreams.bind(h.bridge)
+      let send!: MockViewerHandle['sendControl']
+      h.bridge.openViewerStreams = async (params) => {
+        const handle = (await open(params)) as MockViewerHandle
+        send = handle.sendControl
+        h.emitJpegOnKeyframe(handle)
+        return handle
+      }
+      try {
+        const snapshot = () =>
+          h.service.handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_snapshot', {})
+        expect((await snapshot()).structuredContent?.display_index).toBe(0)
+        const handle = [...h.bridge.viewerHandles.values()][0]!
+        const replaceDisplay = () => {
+          const displays = [{ ...TEST_DISPLAYS[0]!, id: 42 }, TEST_DISPLAYS[1]!]
+          h.bridge.state.displays = displays
+          handle.emitControl({ type: 'displays.changed', activeDisplayIndex: 0, displays })
+        }
+        let fail = scenario === 'failed selection'
+        handle.sendControl = async (msg) => {
+          if (fail && msg.type === 'session.selectDisplay') {
+            fail = false
+            throw new Error('Display switch failed')
+          }
+          if (scenario === 'replaced during capture' && msg.type === 'video.requestKeyframe') {
+            replaceDisplay()
+          }
+          await send(msg)
+        }
+        h.emitJpegOnKeyframe(handle, 2)
+        if (scenario === 'replaced during capture') {
+          // The capture in flight belongs to the monitor that just left index zero.
+          const result = await snapshot()
+          expect(result.content.some((part) => part.type === 'image')).toBe(false)
+          return
+        }
+        if (scenario === 'replaced before click' || scenario === 'removed before click') {
+          const click = (index = 0) =>
+            h.service.handleAgentCall('dev-office', AGENT_CALLER, 'computer_screen_act', {
+              display_index: index,
+              action: 'click',
+              x: 0.4,
+              y: 0.6,
+            })
+          const removed = scenario === 'removed before click'
+          if (removed) {
+            const displays = [TEST_DISPLAYS[1]!]
+            h.bridge.state.displays = displays
+            handle.emitControl({ type: 'displays.changed', activeDisplayIndex: 1, displays })
+          } else replaceDisplay()
+          expect((await click()).isError).toBe(true)
+          expect(handle.sentControls.some((msg) => msg.type === 'input')).toBe(false)
+          if (!removed) expect((await snapshot()).structuredContent?.display_index).toBe(0)
+          expect((await click(removed ? 1 : 0)).isError).toBeUndefined()
+          expect(handle.sentControls.filter((msg) => msg.type === 'input')).toHaveLength(1)
+          return
+        }
+        // The old stream's JPEG reaches the host before the first JPEG of display one.
+        h.emitJpegOnKeyframe(handle, 3, 1)
+        const result = await h.service.handleAgentCall(
+          'dev-office',
+          AGENT_CALLER,
+          'computer_screen_act',
+          { display_index: 1, action: 'click', x: 0.4, y: 0.6, include_screenshot: true },
+        )
+        if (scenario === 'failed selection') {
+          expect(handle.sentControls.some((msg) => msg.type === 'input')).toBe(false)
+          expect(result.isError).toBe(true)
+          const retry = await h.service.handleAgentCall(
+            'dev-office',
+            AGENT_CALLER,
+            'computer_screen_act',
+            { display_index: 1, action: 'click', x: 0.4, y: 0.6 },
+          )
+          expect(retry.isError).toBeUndefined()
+          expect(handle.sentControls).toContainEqual({
+            type: 'session.selectDisplay',
+            displayIndex: 1,
+          })
+        } else {
+          expect(result.structuredContent).toMatchObject({ display_index: 1, width: 1920 })
+        }
+      } finally {
+        await h.service.dispose()
+      }
+    },
+  )
 
   it('uses the same cover-aware helper for full-display agent snapshots', async () => {
     const h = createAgentHarness()
@@ -5586,6 +5778,37 @@ describe('Remote Desktop full-screen Agent vision mode (caller.kind = agent, #59
     )
     expect(resumedAfterFrame.isError).toBeUndefined()
     await h2.service.dispose()
+  })
+
+  it('keeps a stopped remote turn blocked after release and after a newer turn starts', async () => {
+    const h = createAgentHarness({ computerUseEnabled: true, allowRemote: true })
+    const open = h.bridge.openViewerStreams.bind(h.bridge)
+    let sequence = 1
+    h.bridge.openViewerStreams = async (params) => {
+      const handle = (await open(params)) as MockViewerHandle
+      h.emitJpegOnKeyframe(handle, sequence++)
+      return handle
+    }
+    const snapshot = (turnId: string) =>
+      h.service.handleAgentCall(
+        'dev-office',
+        { ...AGENT_CALLER, turnId },
+        'computer_screen_snapshot',
+        {},
+      )
+    try {
+      expect((await snapshot('owner:2')).isError).toBeUndefined()
+      h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'stop')
+      await vi.waitFor(() => expect(h.service.getStatus().viewerCount).toBe(0))
+      expect((await snapshot('owner:1')).structuredContent?.code).toBe('stopped')
+      h.service.handleAgentControl('dev-office', AGENT_CALLER.sourceSessionId, 'release')
+      expect((await snapshot('owner:2')).structuredContent?.code).toBe('stopped')
+      expect((await snapshot('owner:3')).isError).toBeUndefined()
+      expect((await snapshot('owner:2')).structuredContent?.code).toBe('stopped')
+      expect(h.service.getStatus().viewerCount).toBe(1)
+    } finally {
+      await h.service.dispose()
+    }
   })
 
   it('preserves explicit user stop in stoppedAgentKeys across setting toggles until release (#8414)', async () => {
@@ -7230,6 +7453,43 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
       },
     }
   }
+
+  it('honors an owner disconnect while the first agent read waits for startup', async () => {
+    const { bridge, service } = createConcurrentAgentHarness()
+    const ready = createDeferred()
+    const start = bridge.ensureStarted.bind(bridge)
+    vi.spyOn(bridge, 'ensureStarted').mockImplementationOnce(async () => {
+      await ready.promise
+      return start()
+    })
+    const read = (turnId: string) =>
+      service.handleAgentCall(
+        'dev-office',
+        { ...AGENT_CALLER_A, turnId },
+        'computer_screen_snapshot',
+        {},
+      )
+    const open = bridge.openViewerStreams.bind(bridge)
+    vi.spyOn(bridge, 'openViewerStreams').mockImplementation(async (params) => {
+      const viewer = (await open(params)) as MockViewerHandle
+      attachAutoJpeg(viewer)
+      return viewer
+    })
+    try {
+      const pending = read('office:1')
+      expect(bridge.ensureStarted).toHaveBeenCalledOnce()
+      await service.disconnectByOwner()
+      ready.resolve()
+      expect((await pending).structuredContent?.code).toBe('stopped')
+      expect((await read('office:1')).structuredContent?.code).toBe('stopped')
+      expect(bridge.openViewerStreams).not.toHaveBeenCalled()
+      expect(service.getStatus().viewerCount).toBe(0)
+      expect((await read('office:2')).isError).not.toBe(true)
+    } finally {
+      ready.resolve()
+      await service.dispose()
+    }
+  })
 
   it('coalesces parallel same-key handleAgentCall opens without leaking orphan viewers, streams, or timers', async () => {
     const h = createConcurrentAgentHarness({ idleMs: 60_000 })

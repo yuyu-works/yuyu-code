@@ -89,6 +89,29 @@ export function parseOfficeLosses(value: unknown): OfficeLoss[] | null {
   return officeLosses(counts)
 }
 
+/** The disk copy shown in a replacement prompt, or null if it was removed. */
+export type OfficeFileStamp = { mtime: number; size: number } | null
+
+export function officeFileStamp(value: unknown): OfficeFileStamp | undefined {
+  if (value === null) return null
+  if (typeof value !== 'object' || !('mtime' in value) || !('size' in value)) return undefined
+  const { mtime, size } = value
+  if (typeof mtime !== 'number' || !Number.isFinite(mtime) || mtime < 0) return undefined
+  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return undefined
+  return { mtime, size }
+}
+
+export interface OfficeSaveBack {
+  id: string
+  version: number
+  /** The latest version visible when this version was chosen, before any confirmation. */
+  expectedHead?: number
+  sync?: boolean
+  ask?: boolean
+  replace?: boolean
+  confirmedStamp?: OfficeFileStamp
+}
+
 /** The file of its project an artifact was made from. */
 export interface ArtifactOfficeFile {
   /** Relative to the artifact's project, `/`-separated. */

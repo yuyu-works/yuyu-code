@@ -10,6 +10,67 @@ import {
   type ComputerApp,
 } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+
+export interface Bounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+const BLOCKED: Record<Exclude<BlockReason, 'user'>, string> = {
+  kettu: `Computer use cannot use ${PRODUCT_NAME} itself.`,
+  password_manager: 'Computer use never uses password managers or the keychain.',
+  system:
+    'Computer use never uses system settings or security prompts. Ask the user to change them.',
+  terminal: 'Computer use never uses terminals. Run commands with your own tools instead.',
+  browser:
+    `Computer use never uses the user’s browsers. Open pages in ${PRODUCT_NAME}’s browser with the ` +
+    'browser_* tools.',
+}
+
+export function blockedMessage(reason: BlockReason, app: ComputerApp): string {
+  if (reason === 'user') {
+    return (
+      `The user blocked computer use from accessing “${app.name}”. ` +
+      `Do not try another way to inspect, click, type into, or control “${app.name}” ` +
+      '(including full-screen vision tools, shortcuts, scripts, or opening it another way). ' +
+      'Tell the user if you cannot finish the task without it.'
+    )
+  }
+  return BLOCKED[reason]
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** The driver's `{ x, y, width, height }`, in screen points. */
+export function boundsOf(value: unknown): Bounds | null {
+  const o = value as Record<string, unknown> | null | undefined
+  if (!o || !isNumber(o.x) || !isNumber(o.y) || !isNumber(o.width) || !isNumber(o.height)) {
+    return null
+  }
+  if (o.width <= 0 || o.height <= 0) return null
+  return { x: o.x, y: o.y, width: o.width, height: o.height }
+}
+
+/** An element's `{ x, y, w, h }`, in screen points. */
+export function frameOf(value: unknown): Bounds | null {
+  const o = value as Record<string, unknown> | null | undefined
+  if (!o) return null
+  return boundsOf({ x: o.x, y: o.y, width: o.w, height: o.h })
+}
+
+/** The process of the app in front, from a `list_apps` result; null when none says it is. */
+export function frontApp(result: { structuredContent?: unknown }): number | null {
+  const apps = (result.structuredContent as { apps?: unknown } | undefined)?.apps
+  if (!Array.isArray(apps)) return null
+  const found = apps.find((item) => (item as { active?: unknown } | null)?.active === true) as
+    { pid?: unknown } | undefined
+  return typeof found?.pid === 'number' ? found.pid : null
+}
 
 /** An app as the driver's `list_apps` reports it. */
 export interface DriverApp {

@@ -200,6 +200,7 @@ export struct BotChatPage {
     if (this.waitingForFirstUpload || recoveredText !== undefined) this.onChatShown();
   };
 
+  onWaiting: () => void = () => {};
   onBack: () => void = () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenRoutine?: (hostId: string, routineId: string) => void;
@@ -2364,7 +2365,7 @@ export struct BotChatPage {
               onNewChat: (): void => { void this.startAndSwitchNewChat(); },
               onManageChat: (): void => { this.switcherOpen = true; },
               onArchived: (): void => { this.archivedOpen = true; },
-              onTools: (): void => { this.columnOpen = true; },
+              onWaiting: this.onWaiting, onTools: (): void => { this.columnOpen = true; },
             });
           } else {
             this.NavBar();

@@ -37,7 +37,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import {
   resetInboxRequestsStore,
   useInboxRequests,
-} from '@renderer/features/overview/use-inbox-requests'
+} from '@renderer/features/inbox/use-requests'
 import { WorkflowToolCard } from '@renderer/features/session/entries/workflow-cards'
 import { onHost } from '@renderer/lib/host-paths'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -571,7 +571,7 @@ describe('remote workflow suggestion cached via overview keeps session shortcuts
   }
 
   function OverviewInboxReader(): null {
-    useInboxRequests([], 'en')
+    useInboxRequests('en')
     return null
   }
 

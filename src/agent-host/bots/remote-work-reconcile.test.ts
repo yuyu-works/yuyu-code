@@ -198,6 +198,85 @@ async function createBotWithRunningRemoteWork(manager: BotManager, maxConcurrent
 }
 
 describe('remote work turns', () => {
+  it.each([
+    { via: 'push', archived: false },
+    { via: 'probe', archived: false },
+    { via: 'push', archived: true },
+    { via: 'probe', archived: true },
+  ])(
+    'settles paused work once on a completed remote turn via $via (archived: $archived)',
+    async ({ via, archived }) => {
+      const ready = (resumedAt?: number, archivedAt?: number) => ({
+        status: 'ready' as const,
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: archivedAt === undefined ? clock : archivedAt - 1,
+        lastTurnReason: 'end_turn' as const,
+        workPending: false,
+        ...(resumedAt !== undefined ? { resumedAt } : {}),
+        ...(archivedAt !== undefined ? { archivedAt } : {}),
+      })
+      let state = ready()
+      const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+        if (call.kind === 'session_state' && via === 'probe') return { ok: true, data: state }
+        return { ok: true, data: call.kind === 'read_session_reply' ? 'New result' : null }
+      })
+      const { botId, request } = await createBotWithRunningRemoteWork(manager)
+      const hostId = 'remote-1'
+      const sessionId = request.sessionId!
+      const previous = clock
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId,
+        sessionId,
+        status: 'running',
+        permissionCount: 0,
+        lastTurnEndedAt: null,
+        resumedAt: previous,
+      })
+      const stop = { callerSessionId: 'owner', targetHostId: hostId, cascade: false }
+      const stopId = manager.beginSessionStop({ ...stop, sessionId })
+      await manager.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId] })
+      const push = () =>
+        manager.onRemoteEvent({ kind: 'session_update', hostId, sessionId, ...state })
+      const receive = async (resumedAt?: number, archivedAt?: number) => {
+        state = ready(resumedAt, archivedAt)
+        if (archivedAt !== undefined) {
+          await manager.onRemoteEvent({ kind: 'host_online', hostId, hostName: 'Remote PC' })
+        }
+        if (via === 'push') await push()
+        return (await manager.workOf(botId, request.id))[0]
+      }
+      const reads = () => remoteCalls.filter((call) => call.kind === 'read_session_reply')
+      // A short resumed turn can finish inside the initial registration grace period.
+      clock += archived ? 2_000 : 30_000
+      for (const marker of [undefined, previous - 1, previous]) {
+        expect(await receive(marker)).toMatchObject({
+          status: 'paused',
+          remoteResumedAt: previous,
+        })
+      }
+      expect(reads()).toHaveLength(0)
+
+      // The runner resumed and finished while its home missed the running update.
+      if (archived) await manager.onRemoteEvent({ kind: 'host_offline', hostId })
+      const resumedAt = clock + 100
+      clock += 1_000
+      const archivedAt = archived ? clock : undefined
+      expect(await receive(resumedAt, archivedAt)).toMatchObject({
+        status: 'delivered',
+        summary: 'New result',
+        remoteResumedAt: resumedAt,
+        archivedAt: archivedAt ?? null,
+      })
+      await push()
+      expect(reads()).toHaveLength(1)
+      expect(await manager.workOf(botId, request.id)).toMatchObject([
+        { status: 'delivered', archivedAt: archivedAt ?? null },
+      ])
+    },
+  )
+
   it('remembers the worker when a remote read completes the work', async () => {
     const { manager, remoteCalls } = setupRemoteBot(async (call) => {
       if (call.kind !== 'session_state') return { ok: true, data: null }

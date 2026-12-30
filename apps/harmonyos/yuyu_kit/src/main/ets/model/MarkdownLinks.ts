@@ -5,10 +5,14 @@
 import { parseArtifactLink } from './ArtifactLink';
 import { YUYU_URL_SCHEME } from '../yuyu/YuyuBrand';
 
+import { REPLY_CARD_LANGUAGE, ReplyCard } from './ReplyCard';
+
 export interface CodeFenceInfo {
   language?: string;
   title?: string;
   header?: string;
+  /** The card a `ui` fence holds, as `ui chart` does; undefined for every other fence. */
+  card?: string;
 }
 
 export type ClassifiedLinkKind = 'web' | 'mailto' | 'file' | 'image' | 'artifact' | 'thread' | 'unopened';
@@ -204,10 +208,12 @@ export function parseCodeFence(info: string | undefined): CodeFenceInfo {
 
   const title = parseFenceTitle(meta) ?? colonTitle;
   const header = title ?? language;
+  const card = firstWord.toLowerCase() === REPLY_CARD_LANGUAGE ? ReplyCard.nameOf(tail) : undefined;
   const result: CodeFenceInfo = {};
   if (language !== undefined) result.language = language;
   if (title !== undefined) result.title = title;
   if (header !== undefined) result.header = header;
+  if (card !== undefined) result.card = card;
   return result;
 }
 

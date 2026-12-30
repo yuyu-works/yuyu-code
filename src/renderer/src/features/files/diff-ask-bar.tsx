@@ -24,11 +24,12 @@ import type { UserContent } from '@shared/thread'
 import { toast } from '@renderer/components/ui/toast'
 import { GitBar } from '@renderer/features/git/parts/bar'
 import { GitButton } from '@renderer/features/git/parts/button'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce, sendOnceKey, useSendInFlight } from '@renderer/lib/send-once'
+import { fileSendPayload, sendSessionMessage } from '@renderer/features/session/send-with-switch'
+import { sessionHost } from '@renderer/lib/host'
+import { sendErrorMessage, sendOnceKey, useSendInFlight } from '@renderer/lib/send-once'
 import { setDiffAskDraft, usePreviewChatStore } from '@renderer/stores/preview-chat'
 import { focusSession, showSending, useThreadsStore } from '@renderer/stores/threads'
-import { useNoteSendAvailability } from './file-note-send'
+import { fileMessageMethod, useNoteSendAvailability } from './file-note-send'
 import { nameOf } from './paths'
 
 const MAX_INPUT_HEIGHT = 96
@@ -93,13 +94,14 @@ export function DiffAskBar({
   }, [draft, onHeightChange])
 
   const trimmed = draft.trim()
+  const method = sessionId ? fileMessageMethod(sessionId) : null
   const activeKey = useMemo(() => {
-    if (!sessionId || trimmed.length === 0) return null
+    if (!sessionId || !method || trimmed.length === 0) return null
     const text = formatDiffAskMessage(target, draft)
-    return text
-      ? sendOnceKey('diff-ask', sessionHost(sessionId), sessionId, [text, revision])
-      : null
-  }, [draft, revision, sessionId, target, trimmed.length])
+    if (!text) return null
+    const { payload } = fileSendPayload('diff-ask', sessionId, [text, revision], method)
+    return sendOnceKey('diff-ask', sessionHost(sessionId), sessionId, payload)
+  }, [draft, method, revision, sessionId, target, trimmed.length])
   const inFlight = useSendInFlight(activeKey)
   const busy = sending || inFlight
   const canSend = availability.canSend && sessionId !== null && trimmed.length > 0 && !busy
@@ -124,14 +126,14 @@ export function DiffAskBar({
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
     let placeholder: ReturnType<typeof showSending> | null = null
-    void sendOnce({
+    void sendSessionMessage({
+      sessionId,
+      content,
+      method: fileMessageMethod(sessionId),
       place: 'diff-ask',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
       sent: [text, revision],
-      send: (requestId, again) => {
-        if (optimistic && !again) placeholder = showSending(sessionId, content)
-        return host('sessions.queue', { sessionId, content, requestId })
+      beforeSend: ({ again, switching }) => {
+        if (optimistic && !again && !switching) placeholder = showSending(sessionId, content)
       },
       onArrived: clearSentDraft,
     })

@@ -44,6 +44,28 @@ export async function saveFileAccessReopen(
   return true
 }
 
+/** After the host has stopped, preserve the other sessions it saved during this shutdown. */
+export async function addFileAccessReopen(
+  userDataPath: string,
+  item: FileAccessReopenItem,
+  requestedAt: number,
+): Promise<void> {
+  // The host already saved all tools still waiting at shutdown. A tool missing from
+  // that list was answered or stopped while the user was confirming the restart.
+  if (!isFileAccessReopenItem(item) || item.source !== 'fallback') return
+  let saved: FileAccessReopenFile | null = null
+  try {
+    const text = await readFile(fileAccessReopenPath(userDataPath), 'utf8')
+    saved = parseFileAccessReopenFile(JSON.parse(text))
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
+  }
+  const waiting = saved && saved.createdAt >= requestedAt ? saved.items : []
+  await saveFileAccessReopen(userDataPath, [...waiting, item])
+}
+
 /** Removes any pending reopen record. */
 export async function clearFileAccessReopen(userDataPath: string): Promise<void> {
   await rm(fileAccessReopenPath(userDataPath), { force: true }).catch(() => {})

@@ -1,6 +1,39 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ in all. Tap any file to inspect it before sending or exporting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %@。发送或导出前，轻点任意文件即可预览。"
+          }
+        }
+      }
+    },
+    "%@ in all. Already sent as %@. Retrying won’t send it again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共 %@。已发送，编号为 %@。重试时不会重复发送。"
+          }
+        }
+      }
+    },
+    "%@ · Location and camera metadata removed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · 已移除位置和相机信息。"
+          }
+        }
+      }
+    },
     "Allow AI help for this report": {
       "extractionState": "manual",
       "localizations": {

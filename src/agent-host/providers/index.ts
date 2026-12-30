@@ -40,6 +40,7 @@ export {
 } from './probe'
 
 export interface ProviderLibraryService {
+  readonly listComplete: boolean
   /** Internal views include credentials in headers. Never return them over RPC. */
   listForHost(): ModelProvider[]
   getForHost(providerId: string): ModelProvider | null

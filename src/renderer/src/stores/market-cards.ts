@@ -39,13 +39,19 @@ export function loadCards(hostId: string | null, maxAge = 0): Promise<void> {
   if (running) return running
   const read = hostAt(hostId, 'cards.list', undefined)
     .then(
-      ({ cards, waiting }) => ({ cards, waiting: waiting ?? null }),
+      (res) => {
+        // Keep the current list on malformed replies. Older hosts omit the waiting list.
+        if (!Array.isArray(res?.cards)) return null
+        if (res.waiting !== undefined && !Array.isArray(res.waiting)) return null
+        return { cards: res.cards, waiting: res.waiting ?? null }
+      },
       // An older host has none, and one that is away keeps what it had.
       () => known ?? { cards: NO_CARDS, waiting: null },
     )
-    .then(({ cards, waiting }) => {
+    .then((result) => {
+      if (!result) return
       useMarketCardsStore.setState(({ byHost }) => ({
-        byHost: { ...byHost, [key]: { cards, waiting, at: Date.now() } },
+        byHost: { ...byHost, [key]: { ...result, at: Date.now() } },
       }))
     })
     .finally(() => reading.delete(key))

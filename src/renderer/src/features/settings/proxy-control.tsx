@@ -152,7 +152,7 @@ export function Proxy({ label }: { label: ReactNode }) {
   const invalid = liveIssue !== null
   const urlError =
     liveIssue === 'socks-credentials'
-      ? 'advanced.proxy.socksCredentials'
+      ? 'agents.proxy.socksCredentials'
       : liveIssue === 'path-query-fragment'
         ? 'advanced.proxy.pathQueryFragment'
         : liveIssue === 'invalid'

@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -10,7 +9,6 @@ import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
-import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -19,14 +17,10 @@ import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.waitingEntrySummaryLine
-import com.anzhiyu.yuyucode.android.ui.usage.planPoolSubject
-import com.anzhiyu.yuyucode.android.ui.usage.planUsedUpText
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
-import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
-import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.BotDelivery
 import com.anzhiyu.yuyucode.kit.model.BotHomeHostSnapshot
 import com.anzhiyu.yuyucode.kit.model.resolveBotHomeHost
@@ -34,9 +28,6 @@ import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.DiffLine
-import com.anzhiyu.yuyucode.kit.model.FullestPlanLimit
-import com.anzhiyu.yuyucode.kit.model.HostPlanSnapshot
-import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroup
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionGroups
@@ -51,7 +42,6 @@ import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
 import com.anzhiyu.yuyucode.kit.model.StepState
 import com.anzhiyu.yuyucode.kit.model.TaskStatus
-import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ThreadState
@@ -63,45 +53,26 @@ import com.anzhiyu.yuyucode.kit.model.groupOverviewDecisions
 import com.anzhiyu.yuyucode.kit.model.isBatchSelectablePermission
 import com.anzhiyu.yuyucode.kit.model.isPendingBotWorktreeDelivery
 import com.anzhiyu.yuyucode.kit.model.orderBlockingDecisionItems
-import com.anzhiyu.yuyucode.kit.model.pickFullestPlanLimit
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
-import com.anzhiyu.yuyucode.kit.model.selectDoneAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectOpenAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectPendingBotWorktreeDeliveries
-import com.anzhiyu.yuyucode.kit.teams.HandledDevice
-import com.anzhiyu.yuyucode.kit.teams.TeamView
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.work
 
-internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
 internal const val OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS = 24 * 3600_000L
-internal const val OVERVIEW_OUTPUTS_CONCURRENCY = 4
-internal const val OVERVIEW_SCREEN_OUTPUTS_FRESH_MS = 15_000L
-internal const val OVERVIEW_FILTER_MIN_ITEMS = 3
-internal const val OVERVIEW_QUOTA_ALERT_PERCENT = 85
 
-// ============================================================================
-// Entry badge state (strictly blocking-only for the orange attention badge)
-// ============================================================================
-
-/** Visual tone for the Overview entry badge in the top bar and tablet sidebar. */
 internal enum class OverviewBadgeTone {
     None,
     Waiting,
-    Ready,
+    Unread,
 }
 
-/**
- * Badge state for the Overview navigation entry.
- * Under the unified Overview workbench (`Needs review / Panorama / Resolved`), the orange
- * entry badge counts strictly `blocking` items (`Waiting`); non-blocking deliveries, inbox
- * notices, and unattended failures never inflate the orange badge.
- */
 internal data class OverviewBadgeState(
     val count: Int,
     val tone: OverviewBadgeTone,
 ) {
+    val label: String get() = if (count > 99) "99+" else count.toString()
     val visible: Boolean get() = tone != OverviewBadgeTone.None && count > 0
 }
 
@@ -120,24 +91,12 @@ internal fun isOverviewBlockingWaitingEntry(entry: WaitingRequestEntry): Boolean
 internal fun countOverviewBlockingEntries(entries: List<WaitingRequestEntry>): Int =
     entries.count(::isOverviewBlockingWaitingEntry)
 
-/**
- * Computes the strictly blocking-only orange badge state for the Overview entry button.
- * Non-blocking deliveries, `agentInbox` messages, and failures never increment this badge.
- */
-internal fun computeOverviewBlockingBadgeState(blockingCount: Int): OverviewBadgeState =
-    if (blockingCount > 0) {
-        OverviewBadgeState(count = blockingCount, tone = OverviewBadgeTone.Waiting)
-    } else {
-        OverviewBadgeState(count = 0, tone = OverviewBadgeTone.None)
-    }
-
-/** Legacy badge helper retained for callers/tests comparing Waiting vs Ready counts. */
 internal fun computeOverviewBadgeState(
     waitingRequestCount: Int,
-    readyItemCount: Int,
+    unreadThreadCount: Int,
 ): OverviewBadgeState = when {
     waitingRequestCount > 0 -> OverviewBadgeState(count = waitingRequestCount, tone = OverviewBadgeTone.Waiting)
-    readyItemCount > 0 -> OverviewBadgeState(count = readyItemCount, tone = OverviewBadgeTone.Ready)
+    unreadThreadCount > 0 -> OverviewBadgeState(count = unreadThreadCount, tone = OverviewBadgeTone.Unread)
     else -> OverviewBadgeState(count = 0, tone = OverviewBadgeTone.None)
 }
 
@@ -201,17 +160,6 @@ internal fun SessionSummary.isOverviewFailed(): Boolean =
 internal fun SessionSummary.isOverviewPlanDone(): Boolean =
     plan != null && plan!!.total > 0 && plan!!.done >= plan!!.total
 
-/** Counts unique Ready-to-deliver items across [hosts] (shared with Home greeting). */
-internal fun computeOverviewReadyCount(
-    hosts: List<Pair<HostModel, HostUiState>>,
-    outputsByHost: Map<String, Map<String, SessionOutputs>> = emptyMap(),
-    nowMs: Long = System.currentTimeMillis(),
-): Int = computeOverviewReadyCountForNodes(
-    nodes = buildOverviewNodes(hosts),
-    outputsByHost = outputsByHost,
-    nowMs = nowMs,
-)
-
 /** Counts unique Ready-to-deliver items from [nodes] using [outputsByHost] and [nowMs]. */
 internal fun computeOverviewReadyCountForNodes(
     nodes: List<HomeNode>,
@@ -224,36 +172,6 @@ internal fun computeOverviewReadyCountForNodes(
         nowMs = nowMs,
     ) == OverviewBucket.Ready
 }
-
-/**
- * Returns true when [node] would fall into [OverviewBucket.Stopped] without [SessionOutputs],
- * meaning non-empty `outputs.artifacts` can promote it to [OverviewBucket.Ready].
- */
-internal fun needsOutputsForReadyClassification(
-    node: HomeNode,
-    nowMs: Long = System.currentTimeMillis(),
-): Boolean {
-    if (node.needsYou) return false
-    if (node.running || node.waitsOnBackground || node.task?.status == TaskStatus.RUNNING) return false
-    if (node.task != null) return false
-    val session = node.session ?: return false
-    if (session.isOverviewFailed()) return false
-    if (!session.prs.isNullOrEmpty() || session.pr != null) return false
-    if (session.isOverviewPlanDone()) return false
-    val recentlyActive = (nowMs - session.updatedAt.toLong()) <= OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS
-    if (session.endedReason == LastTurn.Reason.END_TURN && recentlyActive) return false
-    return true
-}
-
-/** Selects online session nodes within the top-[limit] window whose Ready status depends on `sessions.outputs`. */
-internal fun selectOverviewReadyOutputsCandidates(
-    nodes: List<HomeNode>,
-    nowMs: Long = System.currentTimeMillis(),
-    limit: Int = OVERVIEW_OUTPUTS_PREFETCH_LIMIT,
-): List<HomeNode> = nodes
-    .filter { it.hostState.linkVisual == HostLinkVisual.Online }
-    .take(limit)
-    .filter { needsOutputsForReadyClassification(it, nowMs) }
 
 /** Returns the earliest epoch timestamp (ms) when a Ready node drops out of Ready due to 24h expiry. */
 internal fun nextOverviewReadyExpiryMs(
@@ -279,39 +197,49 @@ internal fun nextOverviewReadyExpiryMs(
     return earliest
 }
 
-// ============================================================================
-// View 1 · Needs Review unified queue model (Blocking + Bot Delivery + AgentInbox)
-// ============================================================================
-
-/** Compact category filter pills shown above Needs Review when total items > 3. */
-internal enum class OverviewReviewFilter {
-    All,
-    Team,
-    Permission,
-    Plan,
-    Delivery,
-    Failure,
+/** Home uses the same classification for recently finished sessions. */
+internal enum class OverviewBucket {
+    NeedsYou,
+    Ready,
+    Running,
+    /** Replied, while background tasks go on: neither running nor ready. */
+    Background,
+    Stopped,
 }
 
-internal data class OverviewReviewFilterCounts(
-    val all: Int,
-    val permission: Int,
-    val plan: Int,
-    val delivery: Int,
-    val failure: Int,
-    val team: Int = 0,
-) {
-    fun countFor(filter: OverviewReviewFilter): Int = when (filter) {
-        OverviewReviewFilter.All -> all
-        OverviewReviewFilter.Team -> team
-        OverviewReviewFilter.Permission -> permission
-        OverviewReviewFilter.Plan -> plan
-        OverviewReviewFilter.Delivery -> delivery
-        OverviewReviewFilter.Failure -> failure
+/** Classifies a [HomeNode] into its [OverviewBucket]. */
+internal fun classifyOverviewBucket(
+    node: HomeNode,
+    outputs: SessionOutputs? = null,
+    nowMs: Long = System.currentTimeMillis(),
+): OverviewBucket {
+    if (node.needsYou) return OverviewBucket.NeedsYou
+    if (node.running || node.task?.status == TaskStatus.RUNNING) return OverviewBucket.Running
+    if (node.waitsOnBackground) return OverviewBucket.Background
+
+    val task = node.task
+    if (task != null) {
+        return when (task.status) {
+            TaskStatus.DONE -> OverviewBucket.Ready
+            else -> OverviewBucket.Stopped
+        }
+    }
+
+    val session = node.session ?: return OverviewBucket.Stopped
+    if (session.isOverviewFailed()) return OverviewBucket.Stopped
+
+    val hasDeliverable = !session.prs.isNullOrEmpty() || session.pr != null ||
+        (outputs?.artifacts?.isNotEmpty() == true)
+    val planDone = session.isOverviewPlanDone()
+    val recentlyActive = (nowMs - session.updatedAt.toLong()) <= OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS
+    return if (hasDeliverable || planDone || (session.endedReason == LastTurn.Reason.END_TURN && recentlyActive)) {
+        OverviewBucket.Ready
+    } else {
+        OverviewBucket.Stopped
     }
 }
 
-/** Semantic tone for row badges in the Review queue. */
+/** Semantic tone for inbox row badges. */
 internal enum class InboxKindTone {
     Normal,
     Info,
@@ -319,7 +247,7 @@ internal enum class InboxKindTone {
     Destructive,
 }
 
-/** One unified item in View 1 (`Needs review`). */
+/** A request, delivery or message in the inbox. */
 internal sealed interface OverviewReviewItem {
     val key: String
     val host: HostModel
@@ -368,71 +296,6 @@ internal sealed interface OverviewReviewItem {
     }
 }
 
-/** Whether [item] matches the active compact [filter] pill. */
-internal fun matchesOverviewReviewFilter(
-    item: OverviewReviewItem,
-    filter: OverviewReviewFilter,
-): Boolean {
-    if (filter == OverviewReviewFilter.All) return true
-    return when (item) {
-        is OverviewReviewItem.Blocking -> when (filter) {
-            OverviewReviewFilter.Permission -> item.entry.request is ThreadRequest.Permission ||
-                item.entry.request is ThreadRequest.FileAccess ||
-                item.entry.request is ThreadRequest.BotWorkRequest ||
-                item.entry.request is ThreadRequest.SshAccess ||
-                item.entry.request is ThreadRequest.SshExec ||
-                item.entry.request is ThreadRequest.DeviceAccess ||
-                item.entry.request is ThreadRequest.HostAccess ||
-                item.entry.request is ThreadRequest.SurfaceAccess
-            OverviewReviewFilter.Plan -> item.entry.request is ThreadRequest.PlanApproval ||
-                item.entry.request is ThreadRequest.Decision ||
-                item.entry.request is ThreadRequest.Questions ||
-                item.entry.request is ThreadRequest.WorkflowProposal ||
-                item.entry.suggestion != null ||
-                item.entry.needItem.kind is NeedItem.Kind.Task
-            OverviewReviewFilter.Delivery -> item.entry.request is ThreadRequest.BotDelivery ||
-                item.entry.request is ThreadRequest.MarketPublish
-            OverviewReviewFilter.Failure, OverviewReviewFilter.Team -> false
-            OverviewReviewFilter.All -> true
-        }
-        is OverviewReviewItem.BotWorktreeDelivery -> filter == OverviewReviewFilter.Delivery
-        is OverviewReviewItem.InboxMessage -> when (filter) {
-            OverviewReviewFilter.Failure -> item.item.kind == AgentInboxKind.FAILED
-            OverviewReviewFilter.Plan -> item.item.kind == AgentInboxKind.DEFAULT_CHOSEN ||
-                (item.item.kind == AgentInboxKind.HAND_OFF && !item.item.options.isNullOrEmpty())
-            OverviewReviewFilter.Delivery -> item.item.kind == AgentInboxKind.REPORT ||
-                (item.item.kind == AgentInboxKind.HAND_OFF && item.item.options.isNullOrEmpty())
-            OverviewReviewFilter.Permission, OverviewReviewFilter.Team -> false
-            OverviewReviewFilter.All -> true
-        }
-    }
-}
-
-/** Computes counts for the compact Review filter pills, with the [teamItems] that teams bring along. */
-internal fun countOverviewReviewFilters(
-    items: List<OverviewReviewItem>,
-    teamItems: Int = 0,
-): OverviewReviewFilterCounts {
-    var permission = 0
-    var plan = 0
-    var delivery = 0
-    var failure = 0
-    for (item in items) {
-        if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Permission)) permission++
-        if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Plan)) plan++
-        if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Delivery)) delivery++
-        if (matchesOverviewReviewFilter(item, OverviewReviewFilter.Failure)) failure++
-    }
-    return OverviewReviewFilterCounts(
-        all = items.size + teamItems,
-        team = teamItems,
-        permission = permission,
-        plan = plan,
-        delivery = delivery,
-        failure = failure,
-    )
-}
-
 /**
  * Builds the 3-tier Review queue (`blocking`, `delivery`, `failure`) across scoped hosts from:
  * 1. Scoped waiting blocking requests (ordered newest-first, deferred at end)
@@ -456,14 +319,14 @@ internal fun buildOverviewReviewGroups(
         Triple(host, state, selectPendingBotWorktreeDeliveries(state.botRequests))
     }
     val pendingBotDeliveryIds = pendingDeliveriesByHost
-        .flatMap { (_, _, list) -> list.map { it.id } }
+        .flatMap { (host, _, list) -> list.map { host.id to it.id } }
         .toSet()
 
     // 1. Blocking waiting requests (excluding BotDelivery entries already represented below)
     val orderedBlocking = orderBlockingDecisionItems(
         items = scopedWaitingEntries.filter { entry ->
             val botDelId = (entry.request as? ThreadRequest.BotDelivery)?.entry?.requestId
-            botDelId == null || botDelId !in pendingBotDeliveryIds
+            botDelId == null || (entry.host.id to botDelId) !in pendingBotDeliveryIds
         },
         deferredAt = deferredBlocking,
         keyOf = { "blocking:${it.id}" },
@@ -741,7 +604,7 @@ internal fun resolveInboxRowKind(entry: WaitingRequestEntry): Pair<String, Inbox
 }
 
 // ============================================================================
-// View 2 · Panorama Live Jobs & Recent 24h Deliveries
+// Work across sessions, tasks, Bots and routines
 // ============================================================================
 
 internal enum class OverviewLiveJobKind {
@@ -789,7 +652,7 @@ internal data class OverviewLiveJob(
 internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
     jobs.filter { it.state == OverviewLiveJobState.Running }
 
-/** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
+/** Collects active jobs across the selected computers, including remote Bot sessions. */
 internal fun buildOverviewLiveJobs(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     routinesByHost: Map<String, List<Routine>>,
@@ -1053,397 +916,6 @@ internal fun buildOverviewLiveJobs(
             .thenByDescending { it.startedAtMs }
             .thenBy { it.id },
     )
-}
-
-/** One read-only recent delivery entry (PR, completed workflow task, or completed Bot delivery) within 24h. */
-internal data class OverviewDeliveryRow(
-    val key: String,
-    val hostId: String,
-    val kind: Kind,
-    val state: State,
-    val title: String,
-    val repoLabel: String,
-    val numberLabel: String?,
-    val statsLabel: String?,
-    val ciFailing: Boolean,
-    val atMs: Long,
-    val url: String? = null,
-    val sessionId: String? = null,
-    val taskId: String? = null,
-    val botId: String? = null,
-) {
-    enum class Kind { PR, TASK, BOT }
-    enum class State { MERGED, OPEN, DRAFT, DONE }
-}
-
-/** Builds the read-only last-24h delivery wall across scoped hosts (capped at 6 entries). */
-internal fun buildRecentDeliveries24h(
-    scopedHosts: List<Pair<HostModel, HostUiState>>,
-    nowMs: Long,
-): List<OverviewDeliveryRow> {
-    val cutoff = (nowMs - OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS).toDouble()
-    val rows = mutableListOf<OverviewDeliveryRow>()
-    val seenUrls = HashSet<String>()
-
-    for ((host, state) in scopedHosts) {
-        // 1. Pull requests from active sessions in the last 24h
-        for (summary in state.sessions) {
-            if (summary.prepared != null || state.isSessionArchived(summary.id)) continue
-            if (summary.updatedAt < cutoff) continue
-            val prs = summary.prs.orEmpty()
-            for (pr in prs) {
-                if (!seenUrls.add(pr.url)) continue
-                val prState = when (pr.state?.lowercase()) {
-                    "merged" -> OverviewDeliveryRow.State.MERGED
-                    "draft" -> OverviewDeliveryRow.State.DRAFT
-                    else -> OverviewDeliveryRow.State.OPEN
-                }
-                rows.add(
-                    OverviewDeliveryRow(
-                        key = "pr:${pr.url}",
-                        hostId = host.id,
-                        kind = OverviewDeliveryRow.Kind.PR,
-                        state = prState,
-                        title = summary.title?.takeIf { it.isNotBlank() } ?: "${pr.owner}/${pr.repo} #${pr.number}",
-                        repoLabel = pr.repo,
-                        numberLabel = "#${pr.number}",
-                        statsLabel = null,
-                        ciFailing = pr.failing == true,
-                        atMs = summary.updatedAt.toLong(),
-                        url = pr.url,
-                        sessionId = summary.id,
-                    ),
-                )
-            }
-            val singlePr = summary.pr
-            if (prs.isEmpty() && singlePr != null && seenUrls.add(singlePr.url)) {
-                val prState = when (singlePr.state.lowercase()) {
-                    "merged" -> OverviewDeliveryRow.State.MERGED
-                    "draft" -> OverviewDeliveryRow.State.DRAFT
-                    else -> OverviewDeliveryRow.State.OPEN
-                }
-                rows.add(
-                    OverviewDeliveryRow(
-                        key = "pr:${singlePr.url}",
-                        hostId = host.id,
-                        kind = OverviewDeliveryRow.Kind.PR,
-                        state = prState,
-                        title = summary.displayTitle,
-                        repoLabel = state.projectName(summary.projectPath),
-                        numberLabel = "#${singlePr.number}",
-                        statsLabel = null,
-                        ciFailing = false,
-                        atMs = summary.updatedAt.toLong(),
-                        url = singlePr.url,
-                        sessionId = summary.id,
-                    ),
-                )
-            }
-        }
-
-        // 2. Completed workflow tasks in the last 24h
-        for (task in state.tasks) {
-            if (task.archivedAt != null || task.status != TaskStatus.DONE) continue
-            if (task.updatedAt < cutoff) continue
-            rows.add(
-                OverviewDeliveryRow(
-                    key = "task:${host.id}/${task.id}",
-                    hostId = host.id,
-                    kind = OverviewDeliveryRow.Kind.TASK,
-                    state = OverviewDeliveryRow.State.DONE,
-                    title = task.title,
-                    repoLabel = task.workflowName.ifBlank { state.projectName(task.projectPath) },
-                    numberLabel = null,
-                    statsLabel = YuyuStrings.t("Task completed"),
-                    ciFailing = false,
-                    atMs = task.updatedAt.toLong(),
-                    taskId = task.id,
-                ),
-            )
-        }
-
-        // 3. Completed Bot deliveries in the last 24h (excluding worktrees still pending decision)
-        for (req in state.botRequests) {
-            if (req.archivedAt != null || req.status != BotRequestStatus.Delivered) continue
-            if (isPendingBotWorktreeDelivery(req)) continue
-            val at = req.delivery?.reportedAt ?: req.endedAt ?: req.updatedAt
-            if (at < cutoff) continue
-            val prNum = req.delivery?.prNumber
-            val merged = req.delivery?.isMerged == true
-            val stats = req.delivery?.let { d ->
-                if (d.added != null || d.removed != null) "+${d.added ?: 0} −${d.removed ?: 0}" else null
-            } ?: YuyuStrings.t("Bot delivered")
-            rows.add(
-                OverviewDeliveryRow(
-                    key = "bot:${host.id}/${req.id}",
-                    hostId = host.id,
-                    kind = OverviewDeliveryRow.Kind.BOT,
-                    state = when {
-                        merged -> OverviewDeliveryRow.State.MERGED
-                        prNum != null -> OverviewDeliveryRow.State.OPEN
-                        else -> OverviewDeliveryRow.State.DONE
-                    },
-                    title = req.delivery?.summary?.takeIf { it.isNotBlank() } ?: req.title,
-                    repoLabel = req.projectName.ifBlank { state.projectName(req.projectPath) },
-                    numberLabel = prNum?.let { "#$it" },
-                    statsLabel = stats,
-                    ciFailing = false,
-                    atMs = at.toLong(),
-                    sessionId = req.sessionId,
-                    botId = req.botId,
-                ),
-            )
-        }
-    }
-
-    return rows.sortedByDescending { it.atMs }.take(6)
-}
-
-// ============================================================================
-// View 3 · Resolved History entries
-// ============================================================================
-
-internal sealed interface OverviewResolvedEntry {
-    val key: String
-    val atMs: Long
-
-    /** What an agent on one of the computers asked. */
-    sealed interface OnHost : OverviewResolvedEntry {
-        val hostId: String
-    }
-
-    data class InboxMessage(
-        override val key: String,
-        override val hostId: String,
-        val host: HostModel,
-        val hostState: HostUiState,
-        val item: AgentInboxItem,
-        override val atMs: Long,
-    ) : OnHost
-
-    data class DoneBlocking(
-        override val key: String,
-        override val hostId: String,
-        val hostState: HostUiState?,
-        val record: DoneBlockingRecord,
-        override val atMs: Long,
-    ) : OnHost
-
-    /** A device that waited to be let into a team. */
-    data class Device(val team: TeamView, val device: HandledDevice) : OverviewResolvedEntry {
-        override val key get() = "device:${team.id}/${device.request}"
-        override val atMs get() = device.atMs
-    }
-}
-
-/** [teams] are on no computer, so [effectiveHostFilter] leaves out nothing of them. */
-internal fun buildOverviewResolvedEntries(
-    scopedHosts: List<Pair<HostModel, HostUiState>>,
-    inboxState: AgentInboxStoreState,
-    recentDoneBlocking: List<DoneBlockingRecord>,
-    effectiveHostFilter: String?,
-    teams: List<TeamView>,
-): List<OverviewResolvedEntry> {
-    val hostsById = scopedHosts.associate { it.first.id to it }
-    val out = mutableListOf<OverviewResolvedEntry>()
-
-    for (hosted in selectDoneAgentInboxItems(inboxState, hostFilter = effectiveHostFilter)) {
-        val (host, state) = hostsById[hosted.hostId] ?: continue
-        val at = hosted.item.done?.atMs ?: hosted.item.updatedAtMs
-        out.add(
-            OverviewResolvedEntry.InboxMessage(
-                key = "done_inbox:${hosted.compositeKey}",
-                hostId = hosted.hostId,
-                host = host,
-                hostState = state,
-                item = hosted.item,
-                atMs = at,
-            ),
-        )
-    }
-
-    for (record in recentDoneBlocking) {
-        if (effectiveHostFilter != null && record.hostId != effectiveHostFilter) continue
-        out.add(
-            OverviewResolvedEntry.DoneBlocking(
-                key = "done_blocking:${record.key}",
-                hostId = record.hostId,
-                hostState = hostsById[record.hostId]?.second,
-                record = record,
-                atMs = record.answeredAtMs,
-            ),
-        )
-    }
-
-    for (team in teams) team.handled.mapTo(out) { OverviewResolvedEntry.Device(team, it) }
-
-    return out.sortedByDescending { it.atMs }
-}
-
-// ============================================================================
-// On-demand System Alert derivation (0dp when healthy)
-// ============================================================================
-
-internal enum class OverviewAlertTone { Warning, Danger }
-
-internal sealed interface OverviewAlertAction {
-    data class OpenAgents(val hostId: String, val agentId: String?) : OverviewAlertAction
-    data class ReconnectHosts(val hostIds: List<String>) : OverviewAlertAction
-    data object OpenUsage : OverviewAlertAction
-    data class OpenHostUpdate(val hostId: String) : OverviewAlertAction
-    data object OpenAppUpdate : OverviewAlertAction
-}
-
-internal data class OverviewAlertItem(
-    val id: String,
-    val tone: OverviewAlertTone,
-    val text: String,
-    val actionLabel: String,
-    val action: OverviewAlertAction,
-)
-
-/**
- * Pure alert selector matching desktop `OverviewAlertStrip`:
- * returns an empty list when healthy so the alert strip renders 0dp.
- */
-internal fun computeOverviewSystemAlerts(
-    scopedHosts: List<Pair<HostModel, HostUiState>>,
-    routinesByHost: Map<String, List<Routine>>,
-    dismissedAlertIds: Set<String>,
-    nowMs: Long,
-    appUpdateReadyVersion: String? = null,
-    formatResetShort: (resetsAtMs: Double, nowMs: Double) -> String = { _, _ -> "" },
-): List<OverviewAlertItem> {
-    val alerts = mutableListOf<OverviewAlertItem>()
-
-    // 1. Agents needing sign-in on online hosts
-    val signInNeeded = mutableListOf<Pair<String, AgentStatus>>()
-    for ((host, state) in scopedHosts) {
-        if (state.effectiveLinkVisual(nowMs) != HostLinkVisual.Online) continue
-        for (agent in state.agents) {
-            if (agent.registered == false || agent.disabled == true) continue
-            if (agent.officialDisabled == true || agent.hasUsableProvider == true) continue
-            if (agent.signIn == "required") {
-                signInNeeded.add(host.id to agent)
-            }
-        }
-    }
-    if (signInNeeded.isNotEmpty()) {
-        val ids = signInNeeded.joinToString(",") { "${it.first}:${it.second.id}" }
-        val text = if (signInNeeded.size == 1) {
-            YuyuStrings.tf("%@ needs you to sign in again", signInNeeded.first().second.name)
-        } else {
-            YuyuStrings.tf("%lld agents need you to sign in again", signInNeeded.size.toLong())
-        }
-        val firstHostId = signInNeeded.first().first
-        val singleAgentId = if (signInNeeded.size == 1) signInNeeded.first().second.id else null
-        alerts.add(
-            OverviewAlertItem(
-                id = "sign-in:$ids",
-                tone = OverviewAlertTone.Warning,
-                text = text,
-                actionLabel = YuyuStrings.t("Sign in"),
-                action = OverviewAlertAction.OpenAgents(firstHostId, singleAgentId),
-            ),
-        )
-    }
-
-    // 2. Offline hosts with waiting/running sessions, active tasks, or enabled/active routines
-    val offlineWithWork = scopedHosts.filter { (host, state) ->
-        if (state.effectiveLinkVisual(nowMs) == HostLinkVisual.Online) return@filter false
-        val hasSessionWork = state.sessions.any { s ->
-            s.prepared == null && !state.isSessionArchived(s.id) &&
-                (s.permissionCount > 0 || s.status.isRunning || s.status == SessionStatus.AWAITING_PERMISSION || s.isInterrupted)
-        }
-        val hasTaskWork = state.tasks.any { t -> t.archivedAt == null && t.status == TaskStatus.RUNNING }
-        val hasRoutineWork = routinesByHost[host.id].orEmpty().any { r ->
-            r.enabled || r.activeRun?.status?.isActive == true
-        }
-        hasSessionWork || hasTaskWork || hasRoutineWork
-    }
-    if (offlineWithWork.isNotEmpty()) {
-        val ids = offlineWithWork.joinToString(",") { it.first.id }
-        val text = if (offlineWithWork.size == 1) {
-            YuyuStrings.tf("%@ is offline with work waiting", offlineWithWork.first().second.name)
-        } else {
-            YuyuStrings.tf("%lld paired computers are offline with work waiting", offlineWithWork.size.toLong())
-        }
-        alerts.add(
-            OverviewAlertItem(
-                id = "host-offline:$ids",
-                tone = OverviewAlertTone.Warning,
-                text = text,
-                actionLabel = YuyuStrings.t("Reconnect"),
-                action = OverviewAlertAction.ReconnectHosts(offlineWithWork.map { it.first.id }),
-            ),
-        )
-    }
-
-    // 3. Plan quota >= 85% or reached across scoped hosts
-    val planSnapshots = scopedHosts.map { (host, state) ->
-        HostPlanSnapshot(hostId = host.id, agents = state.agents)
-    }
-    val fullest: FullestPlanLimit? = pickFullestPlanLimit(
-        hosts = planSnapshots,
-        nowMs = nowMs.toDouble(),
-    )
-    val quota = fullest?.summary?.lead?.window
-    if (fullest != null && quota != null && (quota.reached || quota.percent >= OVERVIEW_QUOTA_ALERT_PERCENT)) {
-        val pct = quota.percent
-        val bucket = if (pct >= 100) "max" else (pct / 5).toString()
-        val subject = planPoolSubject(fullest.label, fullest.summary.lead)
-        val resetText = quota.limit.resetsAt
-            ?.let { formatResetShort(it, nowMs.toDouble()) }
-            ?.takeIf { it.isNotBlank() }
-        val text = when {
-            quota.reached -> planUsedUpText(fullest)
-            resetText != null -> YuyuStrings.tf("%@ plan limit at %lld%% (resets in %@)", subject, pct.toLong(), resetText)
-            else -> YuyuStrings.tf("%@ plan limit at %lld%%", subject, pct.toLong())
-        }
-        // A dismissed alert about one pool must not hide the one about the whole plan.
-        val scope = if (fullest.summary.usedUp) "" else ":pool"
-        alerts.add(
-            OverviewAlertItem(
-                id = "quota:${fullest.label}:${quota.limit.window}:$bucket$scope",
-                tone = if (quota.reached || pct >= 95) OverviewAlertTone.Danger else OverviewAlertTone.Warning,
-                text = text,
-                actionLabel = YuyuStrings.t("View usage"),
-                action = OverviewAlertAction.OpenUsage,
-            ),
-        )
-    }
-
-    // 4. Downloaded Kettu update ready (host or Android app)
-    val hostUpdateReady = scopedHosts.firstNotNullOfOrNull { (host, state) ->
-        val ready = (state.updateStatus?.state as? HostUpdateStatus.State.Ready)
-            ?.takeIf { it.version.isNotBlank() && state.updateStatus?.dismissed != it.version }
-            ?.version
-            ?: state.updateReadyVersion?.takeIf { it.isNotBlank() }
-        ready?.let { host.id to it }
-    }
-    if (appUpdateReadyVersion != null) {
-        alerts.add(
-            OverviewAlertItem(
-                id = "app-update:$appUpdateReadyVersion",
-                tone = OverviewAlertTone.Warning,
-                text = YuyuStrings.tf("Kettu %@ is ready to install", appUpdateReadyVersion),
-                actionLabel = YuyuStrings.t("Install update"),
-                action = OverviewAlertAction.OpenAppUpdate,
-            ),
-        )
-    } else if (hostUpdateReady != null) {
-        alerts.add(
-            OverviewAlertItem(
-                id = "host-update:${hostUpdateReady.first}:${hostUpdateReady.second}",
-                tone = OverviewAlertTone.Warning,
-                text = YuyuStrings.tf("Kettu %@ is ready to install", hostUpdateReady.second),
-                actionLabel = YuyuStrings.t("Install update"),
-                action = OverviewAlertAction.OpenHostUpdate(hostUpdateReady.first),
-            ),
-        )
-    }
-
-    return alerts.filterNot { it.id in dismissedAlertIds }
 }
 
 // ============================================================================

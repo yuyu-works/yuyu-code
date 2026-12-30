@@ -1703,8 +1703,13 @@ export function projectsValidators(
       const o = fields(params)
       const pathValue = optionalString(o, 'path', 4_096)
       const runningSend = o.runningSend
-      if (runningSend !== undefined && runningSend !== 'queue' && runningSend !== 'steer') {
-        throw invalidParams('runningSend must be "queue" or "steer"')
+      if (
+        runningSend !== undefined &&
+        runningSend !== 'queue' &&
+        runningSend !== 'steer' &&
+        runningSend !== 'quickReply'
+      ) {
+        throw invalidParams('runningSend must be "queue", "steer", or "quickReply"')
       }
       return {
         sessionId: sessionId(o),
@@ -1733,8 +1738,13 @@ export function projectsValidators(
     'fileAccess.completeFallback': (params) => {
       const o = fields(params)
       const runningSend = o.runningSend
-      if (runningSend !== undefined && runningSend !== 'queue' && runningSend !== 'steer') {
-        throw invalidParams('runningSend must be "queue" or "steer"')
+      if (
+        runningSend !== undefined &&
+        runningSend !== 'queue' &&
+        runningSend !== 'steer' &&
+        runningSend !== 'quickReply'
+      ) {
+        throw invalidParams('runningSend must be "queue", "steer", or "quickReply"')
       }
       return {
         sessionId: sessionId(o),

@@ -55,6 +55,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.RoutineRunRef
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
@@ -994,7 +995,9 @@ private fun AttentionRow(
     }
     val elapsed = entry.since?.let { clock.elapsed(it + entry.computer.state.clockOffsetMs) }
     val note = when {
-        failed && streak > 1 -> tr(zh, "Failed $streak times in a row", "连着 $streak 次没跑成")
+        failed && streak > 1 -> tr(
+            zh, CountForms.english("Failed %lld {time|times} in a row", streak), "连着 $streak 次没跑成",
+        )
         failed -> tr(zh, "Failed", "没跑成")
         elapsed != null -> tr(zh, "Waiting $elapsed", "等了 $elapsed")
         else -> tr(zh, "Waiting for your reply", "等待你的回复")
@@ -1057,7 +1060,7 @@ private fun AskLine(waiting: Waiting?, zh: Boolean) {
     val style = YuyuType.facts.copy(fontSize = 14.sp, lineHeight = 20.sp)
     val text = buildAnnotatedString {
         when {
-            count > 1 -> append(tr(zh, "$count requests need your OK", "有 $count 件事等你点头"))
+            count > 1 -> append(YuyuStrings.tf("^[%lld request](inflect: true) need your OK", count))
             request is ThreadRequest.Permission -> {
                 val shown = buildPermissionRequestPresentation(request)
                 if (resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE) {

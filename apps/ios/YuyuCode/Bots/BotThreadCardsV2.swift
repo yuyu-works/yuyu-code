@@ -23,7 +23,7 @@ struct BotReceiptCard: View {
 
   var body: some View {
     BotJobsCard(title: Text("Handed out \(entry.jobs.count)")) {
-      ForEach(Array(entry.jobs.enumerated()), id: \.element.requestId) { index, job in
+      ForEach(Array(entry.jobs.enumerated()), id: \.offset) { index, job in
         if index > 0 { Rectangle().fill(Palette.lineSubtle).frame(height: 1) }
         Button {
           open(job)
@@ -46,7 +46,7 @@ struct BotReceiptCard: View {
   }
 
   private func open(_ job: BotReceiptJob) {
-    let live = model.host.botRequests.first { $0.id == job.requestId }
+    let live = model.host.botRequest(job.requestId)
     let hostId = live?.targetHostId ?? job.targetHostId
     if let session = live?.sessionId ?? job.sessionId,
       let host = hostId.flatMap({ app.host($0) }) ?? (hostId == nil ? model.host : nil)
@@ -68,22 +68,21 @@ struct BotDeliveryCard: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var answer = BotDeliveryAnswer()
 
-  private var liveDelivery: BotDelivery {
-    model.host.botRequests.first { $0.id == entry.requestId }?.delivery ?? entry.delivery
-  }
-
   /// The computer it was worked on; nil when this device has not paired it.
   private var targetHost: HostModel? {
     entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
   }
 
   var body: some View {
-    let delivery = liveDelivery
+    let request = model.host.botRequest(entry.requestId)
+    let delivery = request?.delivery ?? entry.delivery
+    let workActive = request?.status.isTerminal == false
+    let needsAction = !workActive && delivery.waitsForUser
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
         Image(icon: .pr)
           .font(Typography.icon(15, .medium))
-          .foregroundStyle(delivery.waitsForUser ? Palette.att : Palette.ink2)
+          .foregroundStyle(needsAction ? Palette.att : Palette.ink2)
         VStack(alignment: .leading, spacing: 1) {
           Text(verbatim: entry.title.isEmpty ? entry.projectName : entry.title)
             .font(Typography.scaled(14.5, .semibold, relativeTo: .callout))
@@ -111,6 +110,7 @@ struct BotDeliveryCard: View {
         branch: entry.branch,
         busy: answer.busy,
         disabled: !model.host.state.isConnected,
+        workActive: workActive,
         onAction: { action in
           answer.send(
             action,
@@ -125,9 +125,9 @@ struct BotDeliveryCard: View {
     .background(Palette.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .strokeBorder(delivery.waitsForUser ? Palette.attRing : Palette.line, lineWidth: 0.7)
+        .strokeBorder(needsAction ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
-    .deliveryAnswer(answer, delivery: delivery)
+    .deliveryAnswer(answer, delivery: delivery, workActive: workActive)
   }
 }
 
@@ -141,7 +141,7 @@ struct BotNoticeCard: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
 
   var body: some View {
-    let live = model.host.botRequests.first { $0.id == entry.requestId }
+    let live = model.host.botRequest(entry.requestId)
     let status = live?.status ?? entry.job.status
     let badge = BotV2Labels.requestStatusLabel(status, of: live)
     let display = BotNoticeDisplay.resolve(
@@ -1753,7 +1753,7 @@ struct BotWorkReadOnlyBar: View {
   private func resolveSourceChatId(botId: String, on homeHost: HostModel) -> String {
     guard let bot = homeHost.bot(botId) else { return "main" }
     if let reqId = botRef?.requestId,
-      let req = homeHost.botRequests.first(where: { $0.id == reqId }),
+      let req = homeHost.botRequest(reqId),
       let sid = req.source.sessionId,
       let matched = bot.chat(forSessionId: sid), !matched.archived
     {

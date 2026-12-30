@@ -1,35 +1,56 @@
 import { toast } from '@renderer/components/ui/toast'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { sendErrorMessage } from '@renderer/lib/send-once'
 import { pageIsKept } from '@renderer/stores/kept-page'
-import { rememberCard } from '@renderer/stores/reply-cards'
+import { rememberCard, useReplyCardsStore } from '@renderer/stores/reply-cards'
+import { sendSessionMessage } from '../send-with-switch'
 
 /**
- * Sends what the user pressed on a card as their message. The card folds to `shown` at once, and
- * opens again when the message did not go; it stays as it is when `shown` is null.
+ * Folds to the pending label until the host accepts the message, or to the answer
+ * immediately for cards without a pending label. A failed send reopens the card.
  */
 export function sendFromCard(
   sessionId: string,
   key: string,
   text: string,
   shown: string | null,
+  pending?: string,
 ): void {
-  if (pageIsKept(sessionId)) return
-  if (shown !== null) rememberCard(key, { sent: shown, open: false })
+  const memory = () => useReplyCardsStore.getState().byKey[key]
+  if (pageIsKept(sessionId) || memory()?.pending) return
+  let attempt: string | undefined
+  const body = memory()?.body
+  if (shown !== null && !pending) rememberCard(key, { sent: shown, attempt, open: false })
+  const current = () => memory()?.attempt === attempt
+  const arrived = () => {
+    if (shown === null || !current() || (attempt && memory()?.body !== body)) return
+    rememberCard(key, { sent: shown, pending: undefined, attempt: undefined })
+  }
   // An answer such as "/api" is words, not one of the agent's commands.
   const said = text.startsWith('/') ? ` ${text}` : text
-  sendOnce({
+  sendSessionMessage({
+    sessionId,
+    content: [{ type: 'text', text: said }],
+    method: 'prompt',
     place: 'reply-card',
-    hostId: sessionHost(sessionId),
-    scope: sessionId,
     sent: [key, said],
-    send: (requestId) =>
-      host('sessions.prompt', { sessionId, content: [{ type: 'text', text: said }], requestId }),
-    onArrived: () => {
-      if (shown !== null) rememberCard(key, { sent: shown })
+    beforeSend: ({ requestId }) => {
+      if (!pending) return
+      // Retrying the same timed-out message reuses its original confirmation callback.
+      attempt = requestId
+      rememberCard(key, { sent: undefined, pending, attempt, open: false })
     },
-  }).catch((error: unknown) => {
-    rememberCard(key, { saving: undefined, ...(shown !== null ? { sent: undefined } : {}) })
-    toast(sendErrorMessage(error), undefined, { tone: 'warning' })
-  })
+    onArrived: arrived,
+  }).then(
+    () => {
+      if (pending) arrived()
+    },
+    (error: unknown) => {
+      if (!current()) return
+      rememberCard(key, {
+        saving: undefined,
+        ...(shown !== null ? { sent: undefined, pending: undefined } : {}),
+      })
+      toast(sendErrorMessage(error), undefined, { tone: 'warning' })
+    },
+  )
 }

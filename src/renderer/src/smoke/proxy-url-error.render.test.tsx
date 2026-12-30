@@ -65,7 +65,7 @@ describe.each([
     agentDraftNote: /填入有效代理 URL 后保存/,
   },
 ])('Proxy URL validation error placement ($locale)', (copy) => {
-  it('places the Advanced > Proxy URL error right after the URL row while keeping other notes at the end', async () => {
+  it('places the Advanced > Network proxy URL error right after the URL row while keeping other notes at the end', async () => {
     const { container } = await mountSettings(copy.locale, () => openSettings('advanced'))
     const proxyBlock = must(
       container.querySelector<HTMLElement>('[data-setting-row="proxy"]'),

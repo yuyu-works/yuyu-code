@@ -335,6 +335,7 @@ class HostClient(
         content: List<UserContent>,
         comments: QueuedComments? = null,
         requestId: String? = null,
+        unarchive: Boolean = false,
     ): String? {
         pictures.beginSessionUse(sessionId)
         try {
@@ -342,6 +343,7 @@ class HostClient(
                 put("sessionId", sessionId)
                 put("content", ModelJson.encodeToJsonElement(content))
                 if (comments != null) put("comments", ModelJson.encodeToJsonElement(comments))
+                if (unarchive) put("unarchive", true)
                 if (requestId != null) put("requestId", requestId)
             }
             val result = channel.request("sessions.queue", params) as? JsonObject

@@ -1187,6 +1187,7 @@ function terminalSubmitHarness(t) {
   const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
   const scope = {
     ...parts,
+    needCardIdentity,
     ...requests,
     ...requestFeedback,
     ...decisionNote,
@@ -1233,7 +1234,7 @@ function terminalSubmitHarness(t) {
     'components/RequestDock',
     'components/RequestSheet',
     'components/OverviewReviewTypes',
-    'pages/OverviewDetailPage',
+    'yuyu/parity/YuyuInboxDetailPage',
   ]) {
     Object.assign(scope, load(file + '.ets', scope));
   }
@@ -1367,7 +1368,7 @@ function terminalSubmitHarness(t) {
     };
   };
 
-  const mountOverview = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
+  const mountInbox = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
     item.sessionId = sessionId;
     item.hostOnline = online;
     [item.request] = kit.waitingOpenRequests([{ id: genUi.id, kind: 'genui', genUi }]);
@@ -1378,18 +1379,20 @@ function terminalSubmitHarness(t) {
       answeredHere: false,
       loading: false,
     });
-    const reviewItem = scope.buildUnifiedReviewItems(store, null, 0)[0];
+    const reviewItem = scope.buildUnifiedReviewItems(store, item.hostId)[0];
     assert.ok(reviewItem, 'expected blocking UnifiedReviewItem for GenUiCard');
     let visible = true;
-    const page = open(scope.OverviewDetailPage, {
+    const page = open(scope.YuyuInboxDetailPage, {
       ...ui,
       store,
+      hostId: item.hostId,
+      hostScope: item.hostId,
       rowId: reviewItem.key,
       lang: 'en',
       getUIContext: () => ({}),
       onBack: () => { visible = false; },
       onOpenSession() {},
-      build() { if (visible) scope.OverviewDetailPage.struct.prototype.build.call(this); },
+      build() { if (visible) scope.YuyuInboxDetailPage.struct.prototype.build.call(this); },
     });
     t.mock.timers.tick(kit.OPEN_PAUSE_MS);
     textOn(page);
@@ -1414,7 +1417,7 @@ function terminalSubmitHarness(t) {
     blockingForm,
     mountThread,
     mountSheet,
-    mountOverview,
+    mountInbox,
     setConnected: v => { connected = v; },
     setNextSaveOk: v => { nextSaveOk = v; },
     setSubmitImpl: fn => { submitImpl = fn; },
@@ -1544,7 +1547,7 @@ test('#2387: double-tapping GenUiCard submit in RequestSheet sends once and keep
   reopened.unmount();
 });
 
-test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form editable and retries owed draft', async (t) => {
+test('#2387: failed GenUiCard submit or dismiss in YuyuInboxDetailPage keeps form editable and retries owed draft', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const mode of ['rejected', 'offline', 'busy', 'dismiss-rejected']) {
     const h = terminalSubmitHarness(t);
@@ -1557,7 +1560,7 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
       h.setDismissImpl(async () => ({ failure: 'Rejected by host', failureCode: 'rejected' }));
     }
 
-    const first = h.mountOverview(h.blockingForm(id));
+    const first = h.mountInbox(h.blockingForm(id));
     all(first.page, 'TextInput')[0].onChange[0]('alpha');
 
     if (mode === 'busy') {
@@ -1581,18 +1584,18 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
     assert.equal(h.saves.length, 0, mode);
 
     h.setConnected(true);
-    const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+    const reopened = h.mountInbox(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.deepEqual(JSON.parse(reopened.card().stateJson), { first: 'alpha', second: 'beta' }, mode);
     assert.deepEqual(h.saves, [['chat/bot', id, { first: 'alpha', second: 'beta' }, true]], mode);
     reopened.unmount();
   }
 
-  // Accepted submit in OverviewDetailPage clears owed draft without retrying saves.
+  // Accepted submit in YuyuInboxDetailPage clears owed draft without retrying saves.
   const h = terminalSubmitHarness(t);
   const id = 'overview-ok-submit';
   h.setNextSaveOk(false);
-  const first = h.mountOverview(h.blockingForm(id));
+  const first = h.mountInbox(h.blockingForm(id));
   all(first.page, 'TextInput')[0].onChange[0]('alpha');
   t.mock.timers.tick(350);
   await Promise.resolve();
@@ -1603,7 +1606,7 @@ test('#2387: failed GenUiCard submit or dismiss in OverviewDetailPage keeps form
   first.unmount();
 
   h.setNextSaveOk(true);
-  const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+  const reopened = h.mountInbox(h.blockingForm(id, '{}'));
   await Promise.resolve();
   assert.equal(reopened.card().stateJson, '{}');
   assert.equal(h.saves.length, 1);
@@ -1658,7 +1661,7 @@ test('#2387 round3: stale pendingAsksBySession does not clobber thread state whe
   }
 });
 
-test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread save keeps saved draft in all views', async (t) => {
+test('#2387 round3: opening RequestSheet and YuyuInboxDetailPage after thread save keeps saved draft in all views', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = terminalSubmitHarness(t);
   const id = 'r3-thread-then-sheet-overview';
@@ -1677,7 +1680,7 @@ test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread sav
   assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello' });
   assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello' });
 
-  const overviewView = h.mountOverview(h.blockingForm(id, '{}'));
+  const overviewView = h.mountInbox(h.blockingForm(id, '{}'));
   assert.deepEqual(JSON.parse(overviewView.card().stateJson), { first: 'hello' });
   assert.deepEqual(JSON.parse(sheetView.card().stateJson), { first: 'hello' });
   assert.deepEqual(JSON.parse(threadView2.card().stateJson), { first: 'hello' });
@@ -1686,7 +1689,7 @@ test('#2387 round3: opening RequestSheet and OverviewDetailPage after thread sav
   sheetView.unmount();
   threadView2.unmount();
 
-  // Even after all views unmount (clean record evicted), reopening RequestSheet/OverviewDetailPage reads thread state.
+  // Even after all views unmount (clean record evicted), reopening RequestSheet/YuyuInboxDetailPage reads thread state.
   const reopenedSheet = h.mountSheet(h.blockingForm(id, '{}'));
   assert.deepEqual(JSON.parse(reopenedSheet.card().stateJson), { first: 'hello' });
   reopenedSheet.unmount();
@@ -1844,7 +1847,7 @@ test('#2387 round3: saving in RequestSheet without a loaded thread updates pendi
   reopened.unmount();
 });
 
-test('#2387 round3: terminal status in store.threads stops saves in RequestSheet and OverviewDetailPage', async (t) => {
+test('#2387 round3: terminal status in store.threads stops saves in RequestSheet and YuyuInboxDetailPage', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const status of ['submitted', 'dismissed', 'expired']) {
     for (const surface of ['sheet', 'overview']) {
@@ -1852,7 +1855,7 @@ test('#2387 round3: terminal status in store.threads stops saves in RequestSheet
       const id = `r3-term-${surface}-${status}`;
       const view = surface === 'sheet'
         ? h.mountSheet(h.blockingForm(id, '{}'))
-        : h.mountOverview(h.blockingForm(id, '{}'));
+        : h.mountInbox(h.blockingForm(id, '{}'));
 
       all(view.page, 'TextInput')[0].onChange[0]('alpha');
 
@@ -1871,7 +1874,7 @@ test('#2387 round3: terminal status in store.threads stops saves in RequestSheet
   }
 });
 
-test('#2387 round3: OverviewDetailPage locks form and clears owed draft when submit or dismiss returns gone', async (t) => {
+test('#2387 round3: YuyuInboxDetailPage locks form and clears owed draft when submit or dismiss returns gone', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const action of ['submit', 'dismiss']) {
     const h = terminalSubmitHarness(t);
@@ -1883,7 +1886,7 @@ test('#2387 round3: OverviewDetailPage locks form and clears owed draft when sub
       h.setDismissImpl(async () => ({ gone: true }));
     }
 
-    const first = h.mountOverview(h.blockingForm(id, '{}'));
+    const first = h.mountInbox(h.blockingForm(id, '{}'));
     all(first.page, 'TextInput')[0].onChange[0]('alpha');
     t.mock.timers.tick(350);
     await Promise.resolve();
@@ -1905,7 +1908,7 @@ test('#2387 round3: OverviewDetailPage locks form and clears owed draft when sub
 
     // Reopening must not bring back old draft or retry saving it.
     h.setNextSaveOk(true);
-    const reopened = h.mountOverview(h.blockingForm(id, '{}'));
+    const reopened = h.mountInbox(h.blockingForm(id, '{}'));
     await Promise.resolve();
     assert.equal(reopened.card().stateJson, '{}', action);
     assert.equal(h.saves.length, 1, action);
@@ -2116,7 +2119,7 @@ test('#2387 round4: closed or stale session thread does not mask newer pendingAs
     // 2. Host updates the form to {"first":"v2"}, which arrives in pendingAsksBySession.
     const view = surface === 'sheet'
       ? h.mountSheet(h.blockingForm(id, JSON.stringify({ first: 'v2' })))
-      : h.mountOverview(h.blockingForm(id, JSON.stringify({ first: 'v2' })));
+      : h.mountInbox(h.blockingForm(id, JSON.stringify({ first: 'v2' })));
     assert.deepEqual(JSON.parse(view.card().stateJson), { first: 'v2' }, surface);
 
     // 3. Typing the second field saves {"first":"v2","second":"world"}, not stale v1.
@@ -2145,7 +2148,7 @@ test('#2387 round4: closed or stale session thread does not mask newer pendingAs
   }
 });
 
-test('#2387 round4: gone reply in OverviewDetailPage disables controls and blocks repeat submit/dismiss/reset without showing settled', async (t) => {
+test('#2387 round4: gone reply in YuyuInboxDetailPage disables controls and blocks repeat submit/dismiss/reset without showing settled', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const action of ['submit', 'dismiss']) {
     const h = terminalSubmitHarness(t);
@@ -2176,7 +2179,7 @@ test('#2387 round4: gone reply in OverviewDetailPage disables controls and block
       ],
     };
 
-    const view = h.mountOverview(richForm);
+    const view = h.mountInbox(richForm);
     all(view.page, 'TextInput')[0].onChange[0]('alpha');
     assert.equal(all(view.page, 'TextInput')[0].enabled?.[0], true, action);
 
@@ -2236,7 +2239,7 @@ test('#2387 round4: gone reply in OverviewDetailPage disables controls and block
     mode: 'html',
     html: '<form><input /></form>',
   };
-  const view = h.mountOverview(htmlForm);
+  const view = h.mountInbox(htmlForm);
   assert.match(view.card().preparedHtml(), /var readOnly=false;/);
   await view.card().triggerSubmit('submit');
   assert.equal(view.card().isSettled(), false);

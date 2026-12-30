@@ -17,6 +17,7 @@ import {
   AnswerPause,
   botChatForSessionId,
   botDeliveryAwaitsAction,
+  botDeliveryCanActAfterChat,
   botGrantLevelsUpTo,
   botJobEnding,
   botTargetAccessAllowedUnknownText,
@@ -31,6 +32,7 @@ import {
   defaultBotChat,
   findBotWorkRequest,
   isBotDeliveryPendingDecision,
+  isBotRequestTerminal,
   isDestructivePermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -132,6 +134,7 @@ import { ElicitationCard } from './ElicitationCards';
 import { JobAvatar } from './PersonalAgentCards';
 import type { BotJobSheetRequest } from './PersonalAgentSheets';
 import { PlanApprovalCard } from './PlanApprovalCard';
+import type { QuestionDraft } from './QuestionCard';
 import { QuestionCard } from './QuestionCard';
 import { permissionOptionLabel, RequestSubject } from './RequestCardParts';
 import { ChoiceMenu } from './ChoiceMenu';
@@ -352,11 +355,18 @@ export struct BotDeliveryCard {
   }
 
   private needsAttention(): boolean {
-    return botDeliveryAwaitsAction(this.liveDelivery());
+    return !this.workActive() && botDeliveryAwaitsAction(this.liveDelivery());
   }
 
   private cardPalette(): ThemePalette {
-    return isBotDeliveryPendingDecision(this.liveDelivery()) ? resolveProtectedPalette(this.isDark) : this.palette;
+    const delivery = this.liveDelivery();
+    return isBotDeliveryPendingDecision(delivery) || botDeliveryCanActAfterChat(delivery)
+      ? resolveProtectedPalette(this.isDark) : this.palette;
+  }
+
+  private workActive(): boolean {
+    const request = this.liveReq();
+    return request !== undefined && !isBotRequestTerminal(request.status);
   }
 
   private async runAction(action: BotDeliveryAction): Promise<void> {
@@ -474,6 +484,7 @@ export struct BotDeliveryCard {
 
       BotDeliveryDetailBlock({
         delivery: this.liveDelivery(),
+        workActive: this.workActive(),
         branch: this.entry.branch ?? '',
         busy: this.isBusy(),
         spinnerAction: this.spinningAction(),
@@ -1513,6 +1524,7 @@ export struct BotChannelReplyCard {
   });
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
 
   private approvalPalette(): ThemePalette {
@@ -1573,6 +1585,8 @@ export struct BotChannelReplyCard {
     await this.pendingActions.run(
       sendToChannel ? 'reply:send' : 'reply:keep',
       async (): Promise<void> => {
+        const reading = this.pendingRead?.();
+        if (reading && !await reading) return;
         if (this.entry.replyId !== replyId) return;
         await this.store.answerBotChannelReply(
           this.hostId,
@@ -1871,6 +1885,7 @@ export struct BotWorkRequestCard {
   /** Stands in the Bot's chat, and not in Overview or the Needs you panel. */
   @Prop inThread: boolean = false;
   planEdit?: RequestPlanEdit;
+  questionDraft?: QuestionDraft;
   onOpenArtifactLink?: (url: string, hostId: string) => void;
   @Prop isDark: boolean = false;
   @State private pendingTick: number = 0;
@@ -1888,6 +1903,7 @@ export struct BotWorkRequestCard {
   onOpenSession: (fullSessionId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
 
   private isPending(): boolean {
@@ -2112,12 +2128,29 @@ export struct BotWorkRequestCard {
     );
   }
 
-  private finishReply(outcome: AnswerOutcome | void): void {
+  private finishReply(outcome: AnswerOutcome | void, beforeAdvance?: () => void): void {
     // Older calls also return without sending when the host restricts a reply.
     if (typeof outcome !== 'object' || this.closed) return;
     const decision = evaluateAnswerOutcome(outcome, this.lang);
     if (decision.kind === 'failed') throw new Error(decision.message);
-    if (decision.kind === 'accepted') this.onAnswered();
+    if (decision.kind === 'accepted') {
+      beforeAdvance?.();
+      this.onAnswered();
+    }
+  }
+
+  private async submitWorkQuestion(requestId: string, answers: QuestionAnswer[]): Promise<void> {
+    if (this.closed || !this.hostForeground || this.answersWait || this.entry.step?.question?.requestId !== requestId) return;
+    const sessionId = this.sessionId;
+    const draft = this.questionDraft;
+    const submitted = answers.find(answer => answer.question === 0)?.text?.trim();
+    const reading = this.pendingRead?.();
+    if (reading && !await reading) return;
+    const outcome = await this.store.submitQuestion(sessionId, requestId, answers, this.check);
+    if (sessionId !== this.sessionId || this.entry.step?.question?.requestId !== requestId) return;
+    this.finishReply(outcome, (): void => {
+      if (draft && submitted && draft.read()[0]?.text?.trim() === submitted) draft.discard();
+    });
   }
 
   private async sendPermission(requestId: string, optionId: string, note?: string): Promise<void> {
@@ -2136,6 +2169,8 @@ export struct BotWorkRequestCard {
       }
       check?.(sentTo);
     };
+    const reading = this.pendingRead?.();
+    if (reading && !await reading) return;
     const outcome = await this.store.resolvePermissionOutcome(sessionId, requestId, optionId, note, stillShown);
     if (this.closed || this.hostId !== hostId || this.sessionId !== sessionId ||
       (this.planOrForm() ?? this.entry.permission)?.requestId !== requestId) return;
@@ -2306,18 +2341,15 @@ export struct BotWorkRequestCard {
       if (this.entry.step?.question !== undefined) {
         QuestionCard({
           question: this.entry.step!.question!,
+          draft: this.questionDraft,
           palette: this.cardPalette(),
           strings: stringsFor(this.lang),
           textSizeIndex: this.store.textSizeIndex,
           online: this.store.isHostConnected(this.hostId),
           isDark: this.isDark,
           nested: true,
-          onSubmit: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
-            if (this.closed || !this.hostForeground || this.answersWait || this.entry.step?.question?.requestId !== requestId) return;
-            const sessionId = this.sessionId;
-            const outcome = await this.store.submitQuestion(sessionId, requestId, answers, this.check);
-            if (sessionId === this.sessionId && this.entry.step?.question?.requestId === requestId) this.finishReply(outcome);
-          },
+          onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
+            this.submitWorkQuestion(requestId, answers),
         });
       } else if (this.planOrForm()?.plan !== undefined) {
         PlanApprovalCard({
@@ -2343,6 +2375,8 @@ export struct BotWorkRequestCard {
           onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
             if (this.closed || !this.hostForeground || this.answersWait || this.planOrForm()?.requestId !== requestId) return;
             const sessionId = this.sessionId;
+            const reading = this.pendingRead?.();
+            if (reading && !await reading) return;
             const outcome = await this.store.submitElicitationForm(sessionId, requestId, values, this.check);
             if (sessionId === this.sessionId && this.planOrForm()?.requestId === requestId) this.finishReply(outcome);
           },
@@ -2357,6 +2391,7 @@ export struct BotWorkRequestCard {
               this.hostId === hostId && this.sessionId === sessionId && botWorkRequestWaits(this.entry) &&
               JSON.stringify(this.planOrForm()) === permission;
             return { store: this.store, sessionId, current, visible: this.linkVisible, finish: (): void => this.onAnswered(),
+              pendingRead: this.pendingRead,
               check: (id: string): void => {
                 if (!current() || id !== requestId) throw new AnswerNotShown('');
                 this.check?.(id);
@@ -2456,9 +2491,13 @@ export struct BotWorkRequestCard {
                 .enabled(!this.answersWait)
                 .onClick((): void => {
                   if (this.answersWait) return;
-                  if (this.allowStep() === 'open') this.setTargetOpen(true);
-                  if (this.allowStep() === 'open') { this.setTargetOpen(true); this.setAccessOpen(true); }
-                  else this.onOpenSession(this.fullWorkSessionId());
+                  const step = this.allowStep();
+                  if (step === 'open') {
+                    this.setTargetOpen(true);
+                    this.setAccessOpen(true);
+                  } else if (step === 'elsewhere') {
+                    this.onOpenSession(this.fullWorkSessionId());
+                  }
                 });
             }
           }

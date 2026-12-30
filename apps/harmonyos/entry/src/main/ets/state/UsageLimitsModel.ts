@@ -148,6 +148,7 @@ export interface UsageLimitsCard {
   name: string;
   plan: string | null;
   tier: string | null;
+  signInLabel?: string;
   email: string | null;
   limits: UsageLimitsWindow[];
   balances: UsageLimitsBalance[];
@@ -379,6 +380,9 @@ export function usageLimitsCards(hosts: UsageLimitsHost[], allHosts: UsageLimits
         resets: resets, state: state, readAt: lastRead(limits), readOn: reading?.hostId ?? host.id,
         places: [place], provider: false,
       };
+      if ((agent.harnessId ?? agent.id.split('~')[0]) === 'deveco' && agent.account?.kind === 'external') {
+        card.signInLabel = agent.account.label.trim();
+      }
       if (subscriptions) applySubscription(card, group);
       cards.push(card);
     }

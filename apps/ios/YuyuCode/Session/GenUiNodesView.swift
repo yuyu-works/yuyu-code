@@ -464,7 +464,7 @@ private struct GenUiProgressView: View {
       } else {
         node.value ?? 0
       }
-    let maxValue = (node.max ?? 100) > 0 ? (node.max ?? 100) : 100
+    let maxValue = if let m = node.max, m.isFinite, m > 0 { m } else { 100.0 }
     let fraction = min(1, max(0, rawVal.isFinite ? rawVal / maxValue : 0))
 
     VStack(alignment: .leading, spacing: 5) {
@@ -474,7 +474,7 @@ private struct GenUiProgressView: View {
             .threadFont(12.5, relativeTo: .caption)
             .foregroundStyle(Palette.ink2)
           Spacer(minLength: 8)
-          Text(verbatim: "\(Int((fraction * 100).rounded()))%")
+          Text(verbatim: "\(GeometrySafety.safeInt(fraction * 100, in: 0...100))%")
             .threadFont(12.5, .medium, relativeTo: .caption)
             .monospacedDigit()
             .foregroundStyle(Palette.ink2)
@@ -874,13 +874,14 @@ private struct GenUiChartView: View {
   }
 
   private var barChart: some View {
-    let maxVal = max(1.0, node.data.map { abs($0.value) }.max() ?? 1.0)
+    let maxVal = max(1.0, node.data.map { abs(GeometrySafety.finite($0.value)) }.max() ?? 1.0)
     let plotH = max(72, chartHeight - 44)
     return ScrollView(.horizontal, showsIndicators: false) {
       HStack(alignment: .bottom, spacing: 10) {
         ForEach(Array(node.data.enumerated()), id: \.offset) { idx, pt in
           let isSelected = selectedLabel == pt.label
-          let ratio = max(0, pt.value) / maxVal
+          let value = GeometrySafety.nonNegativeFinite(pt.value)
+          let ratio = GeometrySafety.clamped(value / maxVal, min: 0, max: 1)
           let barH = max(4, CGFloat(ratio) * plotH)
           Button {
             pick(pt.label)
@@ -912,7 +913,7 @@ private struct GenUiChartView: View {
   }
 
   private var lineChart: some View {
-    let maxVal = max(1.0, node.data.map { abs($0.value) }.max() ?? 1.0)
+    let maxVal = max(1.0, node.data.map { abs(GeometrySafety.finite($0.value)) }.max() ?? 1.0)
     return GeometryReader { proxy in
       let width = max(120, proxy.size.width)
       let padTop: CGFloat = 24
@@ -923,7 +924,8 @@ private struct GenUiChartView: View {
       let count = max(1, node.data.count)
       let points: [(CGPoint, GenUiChartNode.Point, Int)] = node.data.enumerated().map { idx, pt in
         let x = padX + (count == 1 ? plotW / 2 : (CGFloat(idx) / CGFloat(count - 1)) * plotW)
-        let y = padTop + plotH - CGFloat(max(0, pt.value) / maxVal) * plotH
+        let ratio = GeometrySafety.clamped(GeometrySafety.nonNegativeFinite(pt.value) / maxVal, min: 0, max: 1)
+        let y = padTop + plotH - CGFloat(ratio) * plotH
         return (CGPoint(x: x, y: y), pt, idx)
       }
 
@@ -983,14 +985,16 @@ private struct GenUiChartView: View {
   }
 
   private var donutChart: some View {
-    let total = node.data.reduce(0.0) { $0 + max(0, $1.value) }
+    let rawTotal = node.data.reduce(0.0) { $0 + GeometrySafety.nonNegativeFinite($1.value) }
+    let total = GeometrySafety.nonNegativeFinite(rawTotal)
     let size = min(chartHeight, 148)
     let slices: [(pt: GenUiChartNode.Point, idx: Int, start: Double, end: Double)] = {
       var cursor = 0.0
       return node.data.enumerated().map { idx, pt in
-        let frac = total > 0 ? max(0, pt.value) / total : 0
+        let frac =
+          total > 0 ? GeometrySafety.clamped(GeometrySafety.nonNegativeFinite(pt.value) / total, min: 0, max: 1) : 0
         let start = cursor
-        cursor += frac
+        cursor = min(1, cursor + frac)
         return (pt, idx, start, cursor)
       }
     }()
@@ -1028,7 +1032,10 @@ private struct GenUiChartView: View {
       VStack(alignment: .leading, spacing: 4) {
         ForEach(Array(node.data.enumerated()), id: \.offset) { idx, pt in
           let isSelected = selectedLabel == pt.label
-          let pct = total > 0 ? Int(((max(0, pt.value) / total) * 100).rounded()) : 0
+          let pct =
+            total > 0
+            ? GeometrySafety.safeInt((GeometrySafety.nonNegativeFinite(pt.value) / total) * 100, in: 0...100)
+            : 0
           Button {
             pick(pt.label)
           } label: {

@@ -837,6 +837,22 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
     #expect(!documented.rounds[1].isNoteOnlyReview)
   }
 
+  @Test func sendsDocumentBackWithoutWaitingForLocalComments() async throws {
+    let channel = RecordingChannel(["tasks.review": taskView()])
+    let documented: TaskView = try taskView().decode()
+    let view = try noteOnlyReview(note: nil)
+    let bare = view.rounds[1]
+    var round = bare
+    round.document = try #require(documented.rounds[0].document)
+    #expect(!round.needsSendBackReason(note: nil))
+    _ = try await HostClient(channel: channel).reviewRound(taskId: view.id, roundId: round.id, approve: false, note: nil)
+    #expect(channel.requests.count == 1)
+    #expect(
+      channel.requests.first?.params == ["taskId": .string(view.id), "roundId": .string(round.id), "approve": false])
+    #expect(bare.needsSendBackReason(note: nil))
+    #expect(!bare.needsSendBackReason(note: "Fix the example"))
+  }
+
   @Test func reviewsANoteOnlyRoundWithoutADocument() async throws {
     let channel = RecordingChannel(["tasks.review": taskView()])
     let client = HostClient(channel: channel)
@@ -1170,7 +1186,7 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
 
   @Test func offersAStuckStepWhatItsReasonTakes() throws {
     #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.18") == .allowSendBack)
-    #expect(try stuck("send_back_limit").recovery(hostVersion: "0.2.19") == .allowSendBack)
+    #expect(try stuck("send_back_limit").recovery(hostVersion: YuyuHostVersion.SINCE_KETTU_0_1_112) == .allowSendBack)
     #expect(try stuck("paths_outside").recovery(hostVersion: "0.1.100") == nil)
     #expect(try stuck("something_new").recovery(hostVersion: "0.0.0") == nil)
   }

@@ -312,22 +312,6 @@ export function BotArtifactDrawer({
         )}
         style={drawerStyle}
       >
-        {!overlay && !maximized && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('personalAgent.deliverables.drawerTitle')}
-            aria-valuenow={layout.width}
-            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
-            aria-valuemax={maxRoom}
-            tabIndex={0}
-            className="kbp-divider-handle"
-            data-separator={resizing ? 'active' : undefined}
-            onPointerDown={handleResizePointerDown}
-            onKeyDown={handleResizeKeyDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_ARTIFACT_WIDTH)}
-          />
-        )}
         <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
           <div className="kbp-browser__title">
             <Glyph icon={File01Icon} size={14} className="shrink-0 text-(--icon-default)" />
@@ -454,6 +438,22 @@ export function BotArtifactDrawer({
             </ErrorBoundary>
           )}
         </div>
+        {!overlay && !maximized && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('personalAgent.deliverables.drawerTitle')}
+            aria-valuenow={layout.width}
+            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
+            aria-valuemax={maxRoom}
+            tabIndex={0}
+            className="kbp-divider-handle app-region-no-drag"
+            data-separator={resizing ? 'active' : undefined}
+            onPointerDown={handleResizePointerDown}
+            onKeyDown={handleResizeKeyDown}
+            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_ARTIFACT_WIDTH)}
+          />
+        )}
       </section>
     </>
   )

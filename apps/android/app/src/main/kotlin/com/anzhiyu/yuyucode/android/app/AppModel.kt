@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.android.ui.home.isWaitingUser
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -600,7 +601,11 @@ class AppModel(val context: Context) {
             if (hostById(host.id) === host) routineDrafts.remove(host.id, id)
         },
     )
+    internal val overviewPreferences
+        get() = context.getSharedPreferences(activeScope.layout.prefsName, Context.MODE_PRIVATE)
+
     val agentInbox = AgentInboxStore(scope)
+    internal val overviewWorkflowAnswers = com.anzhiyu.yuyucode.kit.model.DeferredWorkflowAnswerCoordinator(scope)
     val pairingRequests: PairingRequestsController = PairingRequestsController(
         scope = scope,
         hostsProvider = { hostModels.values.map { HostModelPairingHandle(it) } },
@@ -1258,7 +1263,34 @@ class AppModel(val context: Context) {
 
     // The session screen remembers its first host lookup, including a missing computer.
     fun openSessionNotice(hostId: String, sessionId: String) {
-        whenSessionReady { openExternalSession(hostId, sessionId) }
+        whenSessionReady {
+            val request = notifications.shownRequestId(hostId, sessionId)
+            when {
+                request != null -> openInbox(hostId, "request:$request", sessionId)
+                hostModels[hostId]?.sessionSummary(sessionId)?.isWaitingUser == true ->
+                    openInbox(hostId, "session:$sessionId")
+                else -> openExternalSession(hostId, sessionId)
+            }
+        }
+    }
+
+    /** Signed notices and deep links only select an item. The live request owns the answer. */
+    fun openInbox(hostId: String = "", target: String = "", sessionId: String? = null) {
+        whenSessionReady {
+            if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) finishWelcome()
+            if (hostId.isNotEmpty() && hostId !in hostModels) {
+                showToast(YuyuStrings.t("This item is no longer available."))
+            } else {
+                _externalNavQueue.value = ExternalNavCommand(
+                    section = AppSection.Overview,
+                    stack = listOf(AppRoute.OverviewDetail(hostId, target, sessionId)),
+                )
+            }
+        }
+    }
+
+    fun openRoutines() {
+        navigateTo(AppRoute.Routines())
     }
 
     fun openTypedAnswer(hostId: String, sessionId: String, requestId: String, token: String) {
@@ -2944,6 +2976,18 @@ class AppModel(val context: Context) {
         )
     }
 
+    /** The workflow coordinator owns the undo window and commits on backgrounding. */
+    internal fun showOverviewUndo(message: String, onUndo: () -> Unit): Long {
+        val toast = YuyuToast(
+            message = message,
+            actionLabel = YuyuStrings.t("Undo"),
+            onAction = onUndo,
+            staysUp = true,
+        )
+        _state.update { it.copy(toast = toast) }
+        return toast.id
+    }
+
     fun dismissToast() {
         _state.update { it.copy(toast = null) }
     }
@@ -3194,7 +3238,7 @@ class AppModel(val context: Context) {
         if (!alerts.isCurrent(subscriptionLogin())) return
         val hostId = alerts.target(notice, subscriptionHosts()) ?: return
         val route = AppRoute.Usage(hostId, subscriptionTag = notice.tag)
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = listOf(route))
+        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Computers, stack = listOf(route))
     }
 
     // A tap can wait behind the app lock or come back in a restored navigation stack.
@@ -3210,9 +3254,10 @@ class AppModel(val context: Context) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
-        val pushScoped = ExternalNavigationPlanner.needsHostScopedPush(hostId, _state.value.hostFilter)
-        val stack = if (pushScoped && hostId != null) listOf(AppRoute.Usage(hostId)) else emptyList()
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Usage, stack = stack)
+        _externalNavQueue.value = ExternalNavCommand(
+            section = AppSection.Computers,
+            stack = listOf(AppRoute.Usage(hostId)),
+        )
     }
 
     /** Opens Routines tab (pushing a host-scoped page when the active computer filter points elsewhere). */
@@ -3220,9 +3265,10 @@ class AppModel(val context: Context) {
         if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
             finishWelcome()
         }
-        val pushScoped = ExternalNavigationPlanner.needsHostScopedPush(hostId, _state.value.hostFilter)
-        val stack = if (pushScoped && hostId != null) listOf(AppRoute.Routines(hostId)) else emptyList()
-        _externalNavQueue.value = ExternalNavCommand(section = AppSection.Routines, stack = stack)
+        _externalNavQueue.value = ExternalNavCommand(
+            section = AppSection.Library,
+            stack = listOf(AppRoute.Routines(hostId)),
+        )
     }
 
     /**
@@ -3676,13 +3722,15 @@ class AppModel(val context: Context) {
                     stack = listOf(AppRoute.NewSession(NewSessionTarget(hostId = preferredHost))),
                 )
             }
-            ExternalShortcutDestination.Requests -> {
+            ExternalShortcutDestination.Requests -> openInbox()
+            is ExternalShortcutDestination.Inbox -> openInbox(dest.hostId, dest.target, dest.sessionId)
+            ExternalShortcutDestination.Overview -> {
                 if (_state.value.phase == AppPhase.Welcome && hostModels.isNotEmpty()) {
                     finishWelcome()
                 }
                 _externalNavQueue.value = ExternalNavCommand(
                     section = plan.tab.toAppSection(),
-                    stack = listOf(AppRoute.Overview),
+                    stack = emptyList(),
                 )
             }
             is ExternalShortcutDestination.Search -> {
@@ -5357,6 +5405,9 @@ private fun AppSection.toExternalTab(): ExternalNavTab = when (this) {
     AppSection.Sessions -> ExternalNavTab.SESSIONS
     AppSection.Artifacts -> ExternalNavTab.ARTIFACTS
     AppSection.Routines -> ExternalNavTab.ROUTINES
+    AppSection.Overview -> ExternalNavTab.OVERVIEW
+    AppSection.Library -> ExternalNavTab.LIBRARY
+    AppSection.Computers -> ExternalNavTab.COMPUTERS
     AppSection.Usage -> ExternalNavTab.USAGE
 }
 
@@ -5364,6 +5415,9 @@ private fun ExternalNavTab.toAppSection(): AppSection = when (this) {
     ExternalNavTab.SESSIONS -> AppSection.Sessions
     ExternalNavTab.ARTIFACTS -> AppSection.Artifacts
     ExternalNavTab.ROUTINES -> AppSection.Routines
+    ExternalNavTab.OVERVIEW -> AppSection.Overview
+    ExternalNavTab.LIBRARY -> AppSection.Library
+    ExternalNavTab.COMPUTERS -> AppSection.Computers
     ExternalNavTab.USAGE -> AppSection.Usage
 }
 

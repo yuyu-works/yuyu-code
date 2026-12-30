@@ -70,6 +70,17 @@ const MAX_KEPT = 200
 /** The sends without an answer, by what was sent and where from. */
 const kept = new Map<string, PendingSend>()
 
+/** A file question can outlive the busy turn that determined where it went. */
+export function pendingSendRoute(
+  place: string,
+  hostId: string | null,
+  scope: string,
+  sent: unknown,
+): string | undefined {
+  if (!kept.size) return undefined
+  return kept.get(sendOnceKey(place, hostId, scope, sent))?.options
+}
+
 interface InFlightSend {
   promise: Promise<unknown>
   onArrived: Set<() => void>
@@ -136,6 +147,7 @@ export function sendOnce<T>(options: {
   /** The id of the session, Bot or task it is to, as its host knows it. */
   scope: string
   sent: unknown
+  route?: string
   send(requestId: string, again: boolean): Promise<T>
   onArrived?(): void
 }): Promise<T> {
@@ -148,7 +160,7 @@ export function sendOnce<T>(options: {
     return running.promise as Promise<T>
   }
   const before = kept.get(key)
-  const pending = nextSend(before, { scope, message, options: '' }, randomId)
+  const pending = nextSend(before, { scope, message, options: options.route ?? '' }, randomId)
   const onArrived = new Set<() => void>()
   if (options.onArrived) onArrived.add(options.onArrived)
   const entry: InFlightSend = {

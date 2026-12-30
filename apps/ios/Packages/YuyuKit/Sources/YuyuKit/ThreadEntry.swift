@@ -509,17 +509,25 @@ extension ToolEntry {
     return .safe
   }
 
+  /// Common gate for shortcuts. Each surface must also check that it shows the whole request.
+  public var allowsQuickApproval: Bool {
+    guard let permission, permissionResult == nil, permission.mustAsk != true,
+      permission.clippedDetails?.isEmpty != false, effectivePermissionRisk != .destructive
+    else { return false }
+    return !AskedSubject(self).isCut
+  }
+
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
   public var isBatchSafePermission: Bool { isBatchSafePermission(folder: nil) }
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
   /// one whose line in the batch's list says all it allows.
   public func isBatchSafePermission(folder: String? = nil) -> Bool {
-    guard let permission, permissionResult == nil, !asksForAccess else { return false }
+    guard let permission, effectivePermissionRisk == .safe, allowsQuickApproval, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).originalFitsLine else { return false }
+    guard AskedSubject(self, folder: folder).originalFitsLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 
@@ -826,9 +834,12 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var displayMcpTool: McpTool?
   public var commandPreview: String?
   public var requestId: String
+  public var version: Int?
   public var options: [Option]
   /// Absent on older hosts. An empty list confirms that all details arrived in full.
   public var clippedDetails: [String]?
+  /// User rules require reviewing each request. Older computers omit this flag.
+  public var mustAsk: Bool?
   /// An ask's questions, answered together; `options` then holds the first question's choices for
   /// a client that does not know them.
   public var questions: [PendingQuestion]?
@@ -845,11 +856,12 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public init(
     requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
     elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil,
-    reason: String? = nil, clippedDetails: [String]? = nil
+    reason: String? = nil, clippedDetails: [String]? = nil, mustAsk: Bool? = nil
   ) {
     self.requestId = requestId
     self.options = options
     self.clippedDetails = clippedDetails
+    self.mustAsk = mustAsk
     self.questions = questions
     self.plan = plan
     self.elicitation = elicitation
@@ -1024,6 +1036,27 @@ public struct CompactionEntry: Codable, Hashable, Sendable {
   public var id: String
   public var status: String
   public var summary: String
+  /// What initiated compaction: `"idle"`, `"threshold"`, `"user"`, or nil when omitted/older host.
+  public var trigger: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, status, summary, trigger
+  }
+
+  public init(id: String, status: String, summary: String, trigger: String? = nil) {
+    self.id = id
+    self.status = status
+    self.summary = summary
+    self.trigger = trigger
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    status = try c.decode(String.self, forKey: .status)
+    summary = try c.decode(String.self, forKey: .summary)
+    trigger = (try? c.decodeIfPresent(String.self, forKey: .trigger)) ?? nil
+  }
 }
 
 public struct TurnEndEntry: Codable, Hashable, Sendable {
@@ -1205,6 +1238,36 @@ public struct TakeoverEntry: Codable, Hashable, Sendable {
   public var carried: String?
   /// It was asked to summarize the earlier conversation before carrying on.
   public var summarize: Bool?
+  /// Structured details for an automatic quota-limit takeover; nil for manual handoffs.
+  public var atLimit: AtLimitTakeoverDetails?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, agentId, turns, omitted, carried, summarize, atLimit
+  }
+
+  public init(
+    id: String, agentId: String, turns: Int, omitted: Int? = nil, carried: String? = nil,
+    summarize: Bool? = nil, atLimit: AtLimitTakeoverDetails? = nil
+  ) {
+    self.id = id
+    self.agentId = agentId
+    self.turns = turns
+    self.omitted = omitted
+    self.carried = carried
+    self.summarize = summarize
+    self.atLimit = atLimit
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    agentId = try c.decode(String.self, forKey: .agentId)
+    turns = try c.decode(Int.self, forKey: .turns)
+    omitted = try c.decodeIfPresent(Int.self, forKey: .omitted)
+    carried = try c.decodeIfPresent(String.self, forKey: .carried)
+    summarize = try c.decodeIfPresent(Bool.self, forKey: .summarize)
+    atLimit = try? c.decodeIfPresent(AtLimitTakeoverDetails.self, forKey: .atLimit)
+  }
 }
 
 /// A message another session sent to this one: a sub-agent's instructions from its parent.

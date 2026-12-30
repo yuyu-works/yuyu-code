@@ -754,12 +754,17 @@ export function ensureFreshFiles(projectPath: string): void {
  * Keeps the project's cached file index up to date with `files.changed`, git updates, and window
  * focus while a session view is mounted, without starting a host filesystem watcher.
  */
-export function keepFilesFresh(projectPath: string): () => void {
+export function keepFilesFresh(
+  projectPath: string,
+  options?: { deferInitial?: boolean },
+): () => void {
   const count = activeSessions.get(projectPath) ?? 0
   activeSessions.set(projectPath, count + 1)
-  const current = useFilesStore.getState().byProject[projectPath]
-  if (!current || current.error !== null) void loadFiles(projectPath)
-  else if (staleLists.has(projectPath)) refreshFiles(projectPath)
+  if (!options?.deferInitial) {
+    const current = useFilesStore.getState().byProject[projectPath]
+    if (!current || current.error !== null) void loadFiles(projectPath)
+    else if (staleLists.has(projectPath)) refreshFiles(projectPath)
+  }
   return () => {
     const next = (activeSessions.get(projectPath) ?? 1) - 1
     if (next > 0) activeSessions.set(projectPath, next)
@@ -2823,11 +2828,7 @@ async function readDiff(projectPath: string, target: DiffTarget): Promise<void> 
 
 /** Reads the change a diff tab shows, keeping what it read before until the new one arrives. */
 export function showOpenDiff(projectPath: string, target: DiffTarget): void {
-  const key = diffKey(projectPath, diffId(target))
-  if (!useFilesStore.getState().diffs[key]) {
-    useFilesStore.setState((s) => ({ diffs: { ...s.diffs, [key]: { result: null, error: null } } }))
-  }
-  void readDiff(projectPath, target)
+  void reloadOpenDiff(projectPath, target)
 }
 
 /** Reloads an open diff tab and resolves once the updated diff is stored. */

@@ -1,6 +1,7 @@
 // Pure TypeScript wire decoders & encoders for Kettu Bots RPCs and live events.
 // Mirrors YuyuKit/BotTypes.swift and YuyuKit/HostClient+Bots.swift.
 
+import { parseClippedDetails } from './PermissionDetails';
 import type {
   ModelChoiceOptionEntry,
   BotAuthorizedFolder,
@@ -1086,7 +1087,9 @@ export function parseBotDelivery(value: unknown): BotDelivery | undefined {
     cleanedAt: optNum(raw.cleanedAt),
     empty: optBool(raw.empty),
     stoppedAt: optNum(raw.stoppedAt),
+    triaging: optBool(raw.triaging),
     passedAt: optNum(raw.passedAt),
+    passedInChat: optBool(raw.passedInChat),
     reportedAt: num(raw.reportedAt, 0),
   };
 }
@@ -2647,6 +2650,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       commandPreview: optStr(rawPerm.commandPreview),
       commandInput: raw.commandInput == null ? undefined : typeof raw.commandInput === 'string' ? raw.commandInput : '',
       summary: str(raw.reason) || toolTitle,
+      mustAsk: rawPerm.mustAsk === true || undefined,
+      clippedDetails: parseClippedDetails(raw.clippedDetails ?? rawPerm.clippedDetails),
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
       reason: reason.trim().length > 0 ? reason : optStr(raw.reason),

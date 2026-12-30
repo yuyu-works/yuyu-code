@@ -21,7 +21,9 @@ import type { PushClick } from './push-store'
 
 /** What a notification opens, on the other computer it came from. */
 export function commandOn(hostId: string, command: AppCommand): AppCommand {
-  return command.kind === 'open-session' || command.kind === 'open-subscription'
+  return command.kind === 'open-session' ||
+    command.kind === 'open-subscription' ||
+    command.kind === 'open-inbox-item'
     ? { ...command, hostId }
     : command
 }

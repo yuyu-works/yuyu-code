@@ -246,6 +246,35 @@ import Testing
     #expect(message.destination(pairedHost: host, snapshot: old, now: sent) == usage)
   }
 
+  @Test func aFreshTapCannotSelectAnotherAccountFromAnOlderHostList() throws {
+    let work = try agent()
+    let personal = try agent("codex", account: "workspace/b")
+    var cache = HostCache()
+    cache.loadAgents([personal])
+    // The tap can read the computer over its own connection before the app has reconnected.
+    guard case .agent(_, let id)? = resolve(try alert(event), [work]) else {
+      throw TestError.unexpectedKind
+    }
+    #expect(AgentAccountSelection.viewed(in: cache.agents, requested: id) == nil)
+    cache.loadAgents([personal, work])
+    #expect(AgentAccountSelection.viewed(in: cache.agents, requested: id)?.id == work.id)
+    #expect(AgentAccountSelection.viewed(in: cache.agents, requested: id, picked: personal.id)?.id == personal.id)
+  }
+
+  @Test func removingAnAccountKeepsTheChoiceOrReturnsToAnAvailableAccount() throws {
+    let work = try agent()
+    let personal = try agent("codex", account: "workspace/b")
+    let third = try agent("codex~other", account: "workspace/c")
+    func viewed(_ list: [AgentStatus], picked: String?, removing id: String) -> String? {
+      AgentAccountSelection.viewed(in: list, requested: work.id, picked: picked, afterRemoving: id)?.id
+    }
+    let all = [third, personal, work]
+    #expect(viewed(all, picked: personal.id, removing: work.id) == personal.id)
+    #expect(viewed(all, picked: personal.id, removing: personal.id) == work.id)
+    #expect(viewed(all, picked: nil, removing: work.id) == third.id)
+    #expect(viewed([work], picked: nil, removing: work.id) == nil)
+  }
+
   @Test func anUnknownOrRemovedSenderCannotOpenEvenUsage() throws {
     let message = try alert(event)
     #expect(message.destination(pairedHost: nil, snapshot: nil, now: sent) == nil)

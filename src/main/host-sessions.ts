@@ -19,7 +19,12 @@ import type { MediaFile, MediaGrant, MediaOpenResult } from '@shared/media'
 import type { PortError } from '@shared/port-rpc'
 import { findPlaces, isBinary } from '@shared/remote/places'
 import { DEVICE_ID } from '@shared/remote/device'
-import { canWaitForHostPort, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
+import {
+  canWaitForHostPort,
+  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
+  type HostStatus,
+} from '@shared/remote/hosts'
 import { MAX_MEDIA_STREAMS, type MediaReadParams } from '@shared/remote/streams'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -47,9 +52,14 @@ const ON_DEMAND_WAKE_METHODS: ReadonlySet<string> = new Set([
   'sessions.send',
   'sessions.queue',
   'sessions.steer',
+  'sessions.interruptSteer',
   'sessions.fork',
   'sessions.cancel',
+  'sessions.goalAction',
+  'sessions.retry',
   'sessions.cancelContinue',
+  'sessions.planContinue',
+  'sessions.resumeInterrupted',
   'sessions.rename',
   'sessions.archive',
   'sessions.unarchive',
@@ -85,6 +95,8 @@ const ON_DEMAND_WAKE_METHODS: ReadonlySet<string> = new Set([
   'projects.add',
   'bots.create',
   'bots.checkFolder',
+  'bots.agentHandoff',
+  'bots.agentHandoffFollowUp',
   'bots.moveIn',
   'artifacts.create',
   'artifacts.update',
@@ -105,7 +117,7 @@ export function createOnDemandHostWaker(deps: {
   wakeWsl(hostId: string): Promise<{ ok: boolean }>
   timeoutMs?: number
 }): {
-  trigger(hostId: string): boolean
+  trigger(hostId: string, method: string): boolean
   ensureOnline(hostId: string): Promise<boolean>
 } {
   const start = async (host: HostStatus): Promise<void> => {
@@ -118,18 +130,20 @@ export function createOnDemandHostWaker(deps: {
       failed()
     }
   }
-  const trigger = (hostId: string): boolean => {
+  const trigger = (hostId: string, method: string): boolean => {
     const host = deps.hosts()?.find((entry) => entry.id === hostId)
-    if (!host || !isHostOnDemandStandby(host)) return false
+    // Reads can be refreshes of open tabs. Only a save should retry a failed SSH wake here.
+    const eligible = method === 'files.write' ? isHostOnDemandWakeable : isHostOnDemandStandby
+    if (!host || !eligible(host)) return false
     void start(host)
     return true
   }
   const ensureOnline = async (hostId: string): Promise<boolean> => {
     if (deps.sessions.openHosts().includes(hostId)) return true
     const host = deps.hosts()?.find((entry) => entry.id === hostId)
-    if (!host || !canWaitForHostPort(host)) return false
+    if (!host || !canWaitForHostPort(host, true)) return false
     const wait = deps.sessions.waitUntilOpen(hostId, deps.timeoutMs)
-    if (isHostOnDemandStandby(host)) void start(host)
+    if (isHostOnDemandWakeable(host)) void start(host)
     return wait
   }
   return { trigger, ensureOnline }
@@ -253,7 +267,7 @@ export interface HostSessionsOptions {
    * Triggers a wake for an `on_demand` standby host when an interactive RPC targets it.
    * Returns `true` when wake started (the RPC is held until the host opens or fails).
    */
-  wakeOnDemand?(hostId: string): boolean
+  wakeOnDemand?(hostId: string, method: string): boolean
 }
 
 /** Built when needed, so its words follow the interface language. */
@@ -365,8 +379,8 @@ export class HostSessions {
     for (const hostId of new Set([...this.waking.keys(), ...this.openWaiters.keys()])) {
       if (this.connecting.has(hostId)) continue
       const current = byId.get(hostId)
-      // An idle snapshot can repeat before dialing starts. Returning to idle ends the try.
-      if (!this.waking.has(hostId) || previous.has(hostId) || !isHostOnDemandStandby(current)) {
+      // Idle or failed status can repeat before dialing. Going offline after dialing ends the try.
+      if (!this.waking.has(hostId) || previous.has(hostId) || !isHostOnDemandWakeable(current)) {
         this.waking.delete(hostId)
         this.resolveOpenWaiters(hostId, false)
       }
@@ -748,7 +762,7 @@ export class HostSessions {
     list.push(held)
     this.held.set(hostId, list)
     if (wake) {
-      const started = wake(hostId)
+      const started = wake(hostId, method)
       if (this.held.get(hostId) !== list) return
       if (started) this.beginWake(hostId)
       else this.failHeld(hostId)

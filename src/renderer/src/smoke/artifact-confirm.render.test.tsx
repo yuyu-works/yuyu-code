@@ -89,6 +89,55 @@ it('keeps the pending path and lets the user confirm an unverified export once',
   })
 })
 
+it.each([true, false])('rechecks a historical Office selection with ask=%s', async (ask) => {
+  const disk = { size: 21_000_000, mtime: 42 }
+  const change = (mtime: number) =>
+    new PortRequestError({
+      code: 'conflict',
+      message: 'Changed',
+      data: { currentStamp: { ...disk, mtime } },
+    })
+  const save = vi
+    .spyOn(rpc, 'host')
+    .mockRejectedValueOnce(change(42))
+    .mockRejectedValueOnce(change(43))
+    .mockResolvedValueOnce({ path: 'budget.csv' })
+  const { result } = renderHook(() =>
+    useExportItems({
+      ...doc,
+      latest: false,
+      head: 3,
+      files: 1,
+      type: 'sheet',
+      projectFile: null,
+      officeFile: { path: 'budget.csv', format: 'csv', ask, sync: true },
+    }),
+  )
+  const entry = result.current.find((item) => item.label.includes('budget.csv'))
+  render(<ArtifactDialogs />)
+  await act(async () => entry?.onSelect?.())
+  const button = () => screen.findByRole('button', { name: 'Save back' })
+  if (ask) fireEvent.click(await button())
+  await screen.findByText(/changed after/i)
+  const selected = { id, version: 2, expectedHead: 3, sync: true }
+  expect(save).toHaveBeenNthCalledWith(1, 'artifacts.saveBack', selected)
+  fireEvent.click(await button())
+  await screen.findByText(/changed again/i)
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(save).toHaveBeenNthCalledWith(2, 'artifacts.saveBack', {
+    ...selected,
+    replace: true,
+    confirmedStamp: disk,
+  })
+  fireEvent.click(await button())
+  await waitFor(() => expect(useArtifactsStore.getState().dialog).toBeNull())
+  expect(save).toHaveBeenNthCalledWith(3, 'artifacts.saveBack', {
+    ...selected,
+    replace: true,
+    confirmedStamp: { ...disk, mtime: 43 },
+  })
+})
+
 it('still asks before replacing a file on a host that returns no hash', async () => {
   const save = vi
     .spyOn(rpc, 'host')

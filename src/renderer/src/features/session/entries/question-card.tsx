@@ -124,7 +124,7 @@ export function QuestionCard({
     // An answer from the card's own controls would leave the focus on nothing once the card goes.
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send('submit', () =>
-      respondToQuestions(targetSessionId, permission.requestId, toAnswers(from)),
+      respondToQuestions(sessionId, permission, toAnswers(from), targetSessionId),
     )
     if (sent) {
       submittedRef.current = true
@@ -470,7 +470,7 @@ export function OptionQuestionCard({
     if (!option || busy) return
     const focused = !!root.current?.contains(document.activeElement)
     const sent = await send(option.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, option.id),
+      respondToPermission(sessionId, permission, option.id, undefined, targetSessionId),
     )
     if (sent) {
       submittedRef.current = true

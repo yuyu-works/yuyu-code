@@ -60,6 +60,37 @@ struct UsageCacheTests {
     #expect(merged.page?.summary.clock.isEmpty == true)
   }
 
+  @Test func anOfflineCustomRangeCanUseCoveredLocalDaysAfterMidnight() throws {
+    var local = Calendar(identifier: .gregorian)
+    local.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    let calendar = UsageCalendar(local)
+    let last = try #require(local.date(from: DateComponents(year: 2026, month: 3, day: 12)))
+    var saved = page()
+    saved.calendar = calendar
+    saved.today = last.timeIntervalSince1970 * 1000
+    saved.range = calendar.range(.days(7), today: saved.today, first: nil)
+    saved.clock = calendar.clockRange(saved.range)
+    saved.starts = calendar.dayStarts(saved.range)
+    saved.summary.first = saved.starts[0]
+    saved.summary.days[0].day = 2
+
+    // March 7–9 includes the 23-hour day. Only the first agent's usage falls in this range.
+    let tomorrow = calendar.add(days: 1, to: saved.today)
+    let choice = UsageRange.custom(from: saved.starts[1], to: saved.starts[3])
+    let outside = UsageRange.custom(from: saved.starts[1], to: tomorrow)
+    #expect(saved.offlineSlice(for: outside, today: tomorrow, calendar: calendar) == nil)
+    local.timeZone = try #require(TimeZone(identifier: "America/Denver"))
+    let moved = UsageCalendar(local)
+    #expect(saved.offlineSlice(for: choice, today: moved.day(of: tomorrow), calendar: moved) == nil)
+
+    let slice = try #require(saved.offlineSlice(for: choice, today: tomorrow, calendar: calendar))
+    #expect(slice.today == tomorrow)
+    #expect(slice.range == DayRange(from: saved.starts[1], to: saved.starts[4]))
+    let figures = calendar.figures(slice.days(agent: nil), range: slice.range)
+    #expect(figures.days == 3 && figures.tokens == 17)
+    #expect(slice.summary.models.isEmpty && slice.summary.projects.isEmpty && !slice.exportable)
+  }
+
   @Test func aFailedHourlyReadEndsTheWaitWithoutDroppingDailyTotals() throws {
     var today = page()
     today.range = today.calendar.range(.days(1), today: today.today, first: nil)

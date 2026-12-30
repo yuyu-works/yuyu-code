@@ -295,7 +295,7 @@ export function startUsageService(
       return
     }
     if (!db || !db.open) {
-      if (request.op === 'close') {
+      if (request.op === 'close' || request.op === 'shrinkMemory') {
         answer(() => null)
         return
       }
@@ -414,6 +414,12 @@ export function startUsageService(
           queue = queue.then(() => settle(store, []))
           changed.call()
           scheduleReclaim(reclaimSliceRestMs)
+          return null
+        })
+        return
+      case 'shrinkMemory':
+        answer(() => {
+          store.shrinkMemory()
           return null
         })
         return
