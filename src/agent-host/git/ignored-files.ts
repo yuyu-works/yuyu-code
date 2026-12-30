@@ -15,12 +15,24 @@ export function completeIgnoredList(result: ExecResult, folder: string): boolean
   }
   for (const line of stderr.split(/\r?\n/)) {
     if (/\b(?:error|fatal):/i.test(line)) return false
-    const config = /^warning: unable to access '([^']+)': (?:Permission denied|Operation not permitted)$/i.exec(line)?.[1]
-    if (config && path.isAbsolute(config) && /(?:^|[\\/])(?:\.?gitconfig|git[\\/]config)$/i.test(config)) {
+    const config =
+      /^warning: unable to access '([^']+)': (?:Permission denied|Operation not permitted)$/i.exec(
+        line,
+      )?.[1]
+    if (
+      config &&
+      path.isAbsolute(config) &&
+      /(?:^|[\\/])(?:\.?gitconfig|git[\\/]config)$/i.test(config)
+    ) {
       const rel = path.relative(folder, config)
       if (rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue
     }
-    if (/(?:could not|cannot|can't|failed to|unable to) (?:open|read|access|stat|lstat|enumerate)|permission denied|operation not permitted|input\/output error|truncated/i.test(line)) return false
+    if (
+      /(?:could not|cannot|can't|failed to|unable to) (?:open|read|access|stat|lstat|enumerate)|permission denied|operation not permitted|input\/output error|truncated/i.test(
+        line,
+      )
+    )
+      return false
   }
   return true
 }
@@ -48,6 +60,14 @@ async function ignoresItself(folder: string): Promise<boolean> {
   return /^\*\r?$/m.test(await readFile(file, 'utf8'))
 }
 
+// Look at one entry at a time so a worktree can stop at its first oversized file.
+export async function ignoredFileInfo(tree: string, name: string) {
+  if (name.endsWith('/') || SYSTEM_FILES.has(name.slice(name.lastIndexOf('/') + 1).toLowerCase()))
+    return null
+  const stat = await lstat(path.join(tree, name))
+  return stat.isSymbolicLink() ? null : stat
+}
+
 /**
  * Which of the ignored paths are files that may be only here, such as `.env`. Ignored
  * folders are dependencies and builds, and a link has no content of its own.
@@ -68,9 +88,8 @@ export async function ignoredFiles(
   }
   const result: string[] = []
   for (const file of files) {
-    if (SYSTEM_FILES.has(file.slice(file.lastIndexOf('/') + 1).toLowerCase())) continue
     if (folders.some((folder) => file.startsWith(folder))) continue
-    if (!(await lstat(path.join(tree, file))).isSymbolicLink()) result.push(file)
+    if (await ignoredFileInfo(tree, file)) result.push(file)
   }
   return result
 }

@@ -5,8 +5,10 @@ import { execFileSync } from 'node:child_process'
 import {
   appendFile,
   chmod,
+  lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   realpath,
@@ -19,7 +21,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
 import { WorktreeManager } from './manager'
 import type { Platform } from '@shared/platform'
@@ -31,6 +33,11 @@ import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './a
 import { inspection } from '../validate/git'
 import { taskWorktreeRemoval } from '../workflow/branch-worktrees'
 import { createWorktreeGit } from './git'
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) }
+})
 
 const PLATFORM = process.platform as Platform
 const ENV = {
@@ -1695,6 +1702,37 @@ describe('local file retention', () => {
       expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('draft')
     }
   })
+
+  it('keeps a same-size draft with different contents', async () => {
+    const { manager, project, record, at, remove } = await setup()
+    await writeFile(path.join(project, '.env'), 'alpha')
+    await writeFile(path.join(at, '.env'), 'bravo')
+    await remove()
+    await manager.recreate(project, record)
+    expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('bravo')
+  })
+
+  it.each(['absent', 'different size', 'total'])(
+    'stops before reading the first over-limit file or inspecting later files (%s)',
+    async (reason) => {
+      const { project, at, remove } = await setup()
+      const limit = 5 * 1024 * 1024
+      const over = path.join(at, '.env.over')
+      const later = path.join(at, '.env.zzz')
+      if (reason === 'total') {
+        for (let i = 0; i < 10; i++)
+          await writeFile(path.join(at, '.env.' + i), Buffer.alloc(limit))
+      }
+      if (reason === 'different size') await writeFile(path.join(project, '.env.over'), 'short')
+      await writeFile(over, Buffer.alloc(reason === 'total' ? 1 : limit + 1))
+      await writeFile(later, 'later')
+      vi.mocked(open).mockClear()
+      vi.mocked(lstat).mockClear()
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(vi.mocked(open).mock.calls.filter(([name]) => name === over)).toHaveLength(0)
+      expect(vi.mocked(lstat).mock.calls.filter(([name]) => name === later)).toHaveLength(0)
+    },
+  )
 
   it('restores a private draft over the project copy when reopening the branch', async () => {
     const { project, record, at, manager, remove, files, logs } = await setup()
