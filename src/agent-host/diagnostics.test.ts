@@ -180,6 +180,9 @@ describe('Diagnostics.traffic', () => {
     ])
     const ring = diagnostics['agents'].get('codex')!.traffic
     await expect.poll(() => Buffer.isBuffer(ring.toArray()[0]!.json)).toBe(true)
+    const packed = ring.toArray()[0]!.json
+    if (typeof packed === 'string') throw new Error('Expected packed traffic')
+    expect(packed.buffer.byteLength).toBe(packed.length)
     expect(diagnostics.agentRecords('codex')).toEqual(before)
     diagnostics.releaseAgent('codex', before.traffic[1]!.size)
     expect(diagnostics.agentRecords('codex').traffic).toEqual(before.traffic.slice(1))

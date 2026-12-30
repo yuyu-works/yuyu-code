@@ -576,8 +576,11 @@ export class Diagnostics {
       this.packing++
       deflateRaw(stored, { level: 1 }, (error, packed) => {
         this.packing--
-        // Copy the result out of zlib's larger output slab.
-        if (!error && packed.length < stored.length) record.json = Buffer.from(packed)
+        if (error || packed.length >= stored.length) return
+        // Long-lived records should pin neither zlib's output slab nor Node's shared pool.
+        const bytes = Buffer.alloc(packed.length)
+        packed.copy(bytes)
+        record.json = bytes
       })
     }
     if (verbose) {
