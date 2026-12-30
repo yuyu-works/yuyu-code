@@ -447,8 +447,7 @@ describe('older-host comment spot and area fallback', () => {
   function seedTarget(
     artId: string,
     target:
-      | { kind: 'local' }
-      | { kind: 'remote'; version: string; name?: string; online?: boolean },
+      { kind: 'local' } | { kind: 'remote'; version: string; name?: string; online?: boolean },
   ) {
     seedStores()
     useConnectionStore.setState({ agentHost: 'connected' })
