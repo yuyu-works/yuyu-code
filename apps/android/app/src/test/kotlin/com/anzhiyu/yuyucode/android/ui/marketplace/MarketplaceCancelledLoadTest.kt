@@ -19,10 +19,13 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
 import com.anzhiyu.yuyucode.kit.client.SkillSaveFailed
+import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
@@ -250,6 +253,21 @@ class MarketplaceCancelledLoadTest {
         assertTrue(holder.state.value.installingKeys.isEmpty())
     }
 
+    @Test
+    fun `failed reinstall keeps the detail uninstalled until a successful retry`() {
+        val sync = SkillInstallSync()
+        val cached = MarketSettings(skills = listOf(MarketSkill("two", "Two", source = "catalog")))
+        var detail = MarketSettings()
+        sync.update(true, cached)
+        detail = sync.update(false, cached) ?: detail
+        assertTrue(detail.skills.isEmpty())
+
+        sync.update(true, cached)
+        val installed = cached.copy()
+        detail = sync.update(false, installed) ?: detail
+        assertTrue(detail === installed)
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun `a stalled skill install times out ten minutes after it starts and can retry`() = runTest {
@@ -271,9 +289,10 @@ class MarketplaceCancelledLoadTest {
             stalled.cancel()
         }
         assertFalse(key in holder.state.value.installingKeys)
-        val message = holder.state.value.error.orEmpty()
-        assertTrue(message.isNotBlank())
-        assertFalse("600000" in message)
+        assertEquals(
+            YuyuStrings.t("Could not install skill") + " · " + YuyuStrings.t("Try again"),
+            holder.state.value.error,
+        )
 
         channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", bothInstalled)
         assertTrue(install()?.isSuccess == true)

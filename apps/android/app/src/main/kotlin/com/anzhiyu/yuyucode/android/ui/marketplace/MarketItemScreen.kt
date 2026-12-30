@@ -415,10 +415,10 @@ private fun MarketItemContent(
     val market by activeHost.marketplaceState.state.collectAsState()
     val cardBusy = market.routes === routes && cardKey in market.installingKeys
     val installingSkill = resolvedKindFilter == DiscoverKindFilter.Skills && cardBusy
-    var wasInstalling by remember(routes, cardKey) { mutableStateOf(installingSkill) }
+    val installSync = remember(routes, cardKey) { SkillInstallSync() }
+    val marketSettings = market.settings.takeIf { market.routes === routes }
     LaunchedEffect(routes, cardKey, installingSkill) {
-        if (wasInstalling && !installingSkill && market.routes === routes) settings = market.settings
-        wasInstalling = installingSkill
+        installSync.update(installingSkill, marketSettings)?.let { settings = it }
     }
     val installedSkill = when (itemKind) {
         "skill" -> settings.skills.firstOrNull { it.id == itemId }
