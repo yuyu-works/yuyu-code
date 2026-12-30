@@ -2118,11 +2118,31 @@ public enum BotTargetAccessDecision: String, Codable, Hashable, Sendable {
   case allowPermanent = "allow_permanent"
 }
 
+/// Permanent access checked after an incomplete registration, independent of the saved level.
+public struct BotRegistrationStatus: Hashable, Sendable {
+  public var availableLevel: BotGrantLevel?
+  public var archived: Bool
+
+  public init(availableLevel: BotGrantLevel? = nil, archived: Bool = false) {
+    self.availableLevel = availableLevel
+    self.archived = archived
+  }
+}
+
+/// Unconfirmed project-registration state attached to an allowed `bot_target_access` outcome.
+public struct BotIncompleteRegistration: Hashable, Sendable {
+  public var status: BotRegistrationStatus?
+
+  public init(status: BotRegistrationStatus? = nil) {
+    self.status = status
+  }
+}
+
 /// Settled outcome recorded on a `bot_target_access` thread entry.
 public enum BotTargetAccessOutcome: Hashable, Sendable {
   case allowed(
     permanent: Bool, projectMode: BotHostProjectMode, projectPaths: [String], level: BotGrantLevel?,
-    promotedProject: Bool = false)
+    promotedProject: Bool = false, incompleteRegistration: BotIncompleteRegistration? = nil)
   case declined
   case expired
   case ended
@@ -2135,14 +2155,40 @@ public enum BotTargetAccessOutcome: Hashable, Sendable {
       let paths: [String] = (try? (json["projectPaths"] ?? .array([])).decode()) ?? []
       let level = (json["level"]?.stringValue).flatMap(BotGrantLevel.init(rawValue:))
       let promotedProject = json["promotedProject"]?.boolValue == true
+      let incompleteRegistration: BotIncompleteRegistration? =
+        json["registrationIncomplete"]?.boolValue == true
+        ? BotIncompleteRegistration(status: Self.parseRegistrationStatus(json["registrationStatus"]))
+        : nil
       self = .allowed(
         permanent: decision == "allow_permanent", projectMode: mode, projectPaths: paths, level: level,
-        promotedProject: promotedProject)
+        promotedProject: promotedProject, incompleteRegistration: incompleteRegistration)
     case "decline": self = .declined
     case "expired": self = .expired
     case "ended": self = .ended
     default: return nil
     }
+  }
+
+  private static func parseRegistrationStatus(_ value: JSONValue?) -> BotRegistrationStatus? {
+    guard let obj = value?.objectValue, let levelVal = obj["availableLevel"] else { return nil }
+    let availableLevel: BotGrantLevel?
+    switch levelVal {
+    case .null:
+      availableLevel = nil
+    case .string(let raw):
+      guard let parsed = BotGrantLevel(rawValue: raw) else { return nil }
+      availableLevel = parsed
+    default:
+      return nil
+    }
+    let archived: Bool
+    if let archivedVal = obj["archived"] {
+      guard case .bool(let flag) = archivedVal else { return nil }
+      archived = flag
+    } else {
+      archived = false
+    }
+    return BotRegistrationStatus(availableLevel: availableLevel, archived: archived)
   }
 }
 
@@ -2282,8 +2328,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
     grantsChecked = (try? c.decode(Bool.self, forKey: .grantsChecked)) == true
-    registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
-    unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
+    registerProjectOnly = (try? c.decode(Bool.self, forKey: .registerProjectOnly)) == true
+    unregisterProjectOnly = (try? c.decode(Bool.self, forKey: .unregisterProjectOnly)) == true
     existingFolderGrantLevel = (try? c.decode(String.self, forKey: .existingFolderGrantLevel))
       .flatMap(BotGrantLevel.init(rawValue:))
     existingComputerGrantLevel = (try? c.decode(String.self, forKey: .existingComputerGrantLevel))
