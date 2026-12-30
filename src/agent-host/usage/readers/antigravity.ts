@@ -34,6 +34,7 @@ import {
 import { normalizeLocalPath, pathKey } from '../../paths'
 import { FailedReads } from '../failed-reads'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged, type OpenedLog } from '../lines'
+import { canonicalLocationKey } from '../locations'
 import {
   normalizeModel,
   type FileCursor,
@@ -576,13 +577,15 @@ export async function readWorkspaceMap(
   return map
 }
 
-async function safeReaddir(dir: string, log: ScanContext['log']): Promise<Dirent[] | null> {
+type DirListResult = { kind: 'ok'; entries: Dirent[] } | { kind: 'missing' } | { kind: 'error' }
+
+async function safeReaddir(dir: string, log: ScanContext['log']): Promise<DirListResult> {
   try {
-    return await readdir(dir, { withFileTypes: true })
+    return { kind: 'ok', entries: await readdir(dir, { withFileTypes: true }) }
   } catch (error) {
-    if (isMissing(error)) return null
+    if (isMissing(error)) return { kind: 'missing' }
     log('warn', `Could not list ${dir}: ${(error as Error).message}`)
-    return []
+    return { kind: 'error' }
   }
 }
 
@@ -1681,9 +1684,15 @@ export const antigravityReader: LogReader = {
     )
     let foundAnyRoot = false
     const pendingDbs: PendingDb[] = []
+    const unreadableConvDirs: { agentId: AgentId; dir: string }[] = []
     const dbSessionsWithUsage = new Set<string>()
     const seenConvDirs = new Set<string>()
     const seenDbFiles = new Set<string>()
+    const sessionKeyOf = (agentId: AgentId, sessionId: string): string => `${agentId}:${sessionId}`
+    const storedCursorFor = (file: string, agentId: AgentId): FileCursor | null => {
+      const saved = (context.stored ?? context.cursor)(file)
+      return saved && saved.agentId === agentId ? saved : null
+    }
 
     // 1. Collect ready conversations/*.db files across deduplicated directories and files.
     for (const { agentId, root } of roots) {
@@ -1692,15 +1701,20 @@ export const antigravityReader: LogReader = {
       const convKey = canonicalPathKey(canonicalConvDir, context.platform)
       if (seenConvDirs.has(convKey)) continue
       seenConvDirs.add(convKey)
-      const entries = await safeReaddir(convDir, context.log)
-      if (entries !== null) foundAnyRoot = true
-      if (!entries) continue
+      const listed = await safeReaddir(convDir, context.log)
+      if (listed.kind !== 'missing') foundAnyRoot = true
+      if (listed.kind === 'error') {
+        unreadableConvDirs.push({ agentId, dir: convDir })
+        continue
+      }
+      if (listed.kind !== 'ok') continue
 
-      for (const entry of entries) {
+      for (const entry of listed.entries) {
         if (entry.isDirectory()) continue
         const match = SESSION_DB_RE.exec(entry.name)
         if (!match?.[1]) continue
         const sessionId = match[1].toLowerCase()
+        const sessionKey = sessionKeyOf(agentId, sessionId)
         const file = p.join(convDir, entry.name)
         const canonicalFile =
           entry.isFile() && !entry.isSymbolicLink()
@@ -1709,22 +1723,34 @@ export const antigravityReader: LogReader = {
         const fileKey = canonicalPathKey(canonicalFile, context.platform)
         if (seenDbFiles.has(fileKey)) continue
         seenDbFiles.add(fileKey)
-        if (!isSqliteReadyForRead(file)) continue
+        if (!isSqliteReadyForRead(file)) {
+          if (cursorHasSteps(storedCursorFor(file, agentId)?.state)) {
+            dbSessionsWithUsage.add(sessionKey)
+          }
+          continue
+        }
 
         const info = await statSqliteWithWal(file)
-        if (!info) continue
+        if (!info) {
+          if (cursorHasSteps(storedCursorFor(file, agentId)?.state)) {
+            dbSessionsWithUsage.add(sessionKey)
+          }
+          continue
+        }
         const cursor = context.cursor(file)
         // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
         const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
         if (unchanged(effectiveCursor, info.size, info.mtimeNs)) {
           const prevState = parseConversationCursorState(effectiveCursor?.state)
           if (prevState) {
-            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionId)
+            if (prevState.totalSteps > 0) dbSessionsWithUsage.add(sessionKey)
             continue
           }
         }
         if (failed.waits(file, info)) {
-          if (cursorHasSteps(effectiveCursor?.state)) dbSessionsWithUsage.add(sessionId)
+          if (cursorHasSteps((effectiveCursor ?? storedCursorFor(file, agentId))?.state)) {
+            dbSessionsWithUsage.add(sessionKey)
+          }
           continue
         }
         pendingDbs.push({
@@ -1769,7 +1795,7 @@ export const antigravityReader: LogReader = {
           if (read !== null) {
             const nextState = parseConversationCursorState(read.state)
             if (read.rows.length > 0 || (nextState !== null && nextState.totalSteps > 0)) {
-              dbSessionsWithUsage.add(item.sessionId)
+              dbSessionsWithUsage.add(sessionKeyOf(item.agentId, item.sessionId))
             }
             context.commit(read.rows, {
               id: item.file,
@@ -1789,12 +1815,46 @@ export const antigravityReader: LogReader = {
         }
         // The transcript may number the same steps differently, so it never stands in for a database
         // that was counted before and only cannot be read right now.
-        if (read === null && cursorHasSteps(item.cursor?.state)) {
-          dbSessionsWithUsage.add(item.sessionId)
+        if (
+          read === null &&
+          cursorHasSteps((item.cursor ?? storedCursorFor(item.file, item.agentId))?.state)
+        ) {
+          dbSessionsWithUsage.add(sessionKeyOf(item.agentId, item.sessionId))
         }
         context.done(item.stat.bytes)
         // Yield between databases so interactive queries can run.
         await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+    }
+
+    // When a conversations directory could not be listed, look up saved database cursors under
+    // those directories so transcript fallback never double-counts sessions already read from DB.
+    if (unreadableConvDirs.length > 0 && context.storedCursors) {
+      const unreadableByAgent = new Map<AgentId, Set<string>>()
+      for (const { agentId, dir } of unreadableConvDirs) {
+        const key = await canonicalLocationKey(dir, context.home, context.platform)
+        let dirs = unreadableByAgent.get(agentId)
+        if (!dirs) {
+          dirs = new Set<string>()
+          unreadableByAgent.set(agentId, dirs)
+        }
+        dirs.add(key)
+      }
+      const parentKeyCache = new Map<string, string>()
+      for (const cursor of context.storedCursors()) {
+        const dirs = unreadableByAgent.get(cursor.agentId)
+        if (!dirs || !cursorHasSteps(cursor.state)) continue
+        const match = SESSION_DB_RE.exec(p.basename(cursor.id))
+        if (!match?.[1]) continue
+        const parentDir = p.dirname(cursor.id)
+        let dirKey = parentKeyCache.get(parentDir)
+        if (dirKey === undefined) {
+          dirKey = await canonicalLocationKey(parentDir, context.home, context.platform)
+          parentKeyCache.set(parentDir, dirKey)
+        }
+        if (dirs.has(dirKey)) {
+          dbSessionsWithUsage.add(sessionKeyOf(cursor.agentId, match[1].toLowerCase()))
+        }
       }
     }
 
@@ -1809,15 +1869,15 @@ export const antigravityReader: LogReader = {
       const brainKey = canonicalPathKey(canonicalBrainDir, context.platform)
       if (seenBrainDirs.has(brainKey)) continue
       seenBrainDirs.add(brainKey)
-      const entries = await safeReaddir(brainDir, context.log)
-      if (entries !== null) foundAnyRoot = true
-      if (!entries) continue
+      const listed = await safeReaddir(brainDir, context.log)
+      if (listed.kind !== 'missing') foundAnyRoot = true
+      if (listed.kind !== 'ok') continue
 
-      for (const entry of entries) {
+      for (const entry of listed.entries) {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
         if (!SESSION_UUID_RE.test(entry.name)) continue
         const sessionId = entry.name.toLowerCase()
-        if (dbSessionsWithUsage.has(sessionId)) continue
+        if (dbSessionsWithUsage.has(sessionKeyOf(agentId, sessionId))) continue
 
         const file = p.join(brainDir, entry.name, '.system_generated', 'logs', 'transcript.jsonl')
         let info

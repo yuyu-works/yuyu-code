@@ -47,6 +47,8 @@ export interface LogRemoval {
   accounts?: readonly AgentId[]
   codexPeers?: readonly AgentId[]
   directories?: ReadonlyMap<AgentId, readonly string[]>
+  home?: string
+  platform?: Platform
 }
 
 export type UsageRequest =

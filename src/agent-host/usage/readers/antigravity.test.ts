@@ -1,4 +1,6 @@
 import {
+  appendFileSync,
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -11,8 +13,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import { inUsageWorker } from '../../testing/usage-worker'
 import { UsageDb } from '../db'
+import { UsageManager } from '../manager'
 import type { ScanContext } from '../model'
+import { UsageStore } from '../store'
 import { AGY_EXTRA_HOMES_ENV, antigravityReader } from './antigravity'
 
 const SID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
@@ -340,6 +345,216 @@ describe('Antigravity cursors from before #9935', () => {
     await t.scan()
     expect(t.rows()).toEqual({ 0: 100 })
   })
+
+  it('does not count a grown transcript while the database has a non-empty rollback journal', async () => {
+    const t = setup()
+    t.edit(T0, (db) => t.put(db, 0, PLANNER, { input: 100, at: T0 }))
+    await t.scan()
+    expect(t.rows()).toEqual({ 0: 100 })
+
+    const logs = path.join(t.root, 'brain', SID, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const transcript = path.join(logs, 'transcript.jsonl')
+    writeFileSync(
+      transcript,
+      `${JSON.stringify({ step_index: 7, input_tokens: 100, output_tokens: 10 })}\n`,
+    )
+    writeFileSync(`${t.file}-journal`, Buffer.alloc(64, 1))
+    appendFileSync(
+      transcript,
+      `${JSON.stringify({ step_index: 8, input_tokens: 50, output_tokens: 5 })}\n`,
+    )
+
+    await t.scan()
+    expect(t.rows()).toEqual({ 0: 100 })
+    expect(t.total()).toBe(100)
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'does not double-count transcript on reimport when the database temporarily denies access',
+    async () => {
+      const home = mkdtempSync(path.join(os.tmpdir(), 'kettu-agy-reimport-'))
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }))
+      const root = path.join(home, '.gemini', 'antigravity-cli')
+      mkdirSync(path.join(root, 'conversations'), { recursive: true })
+      const dbFile = path.join(root, 'conversations', `${SID}.db`)
+      const db = new DatabaseSync(dbFile)
+      try {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS steps
+            (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+          CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        `)
+        db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, 0, ?)').run(
+          0,
+          PLANNER,
+          stepBlob(0, { input: 100, at: T0 }),
+        )
+      } finally {
+        db.close()
+      }
+      utimesSync(dbFile, T0 / 1000, T0 / 1000)
+
+      const logs = path.join(root, 'brain', SID, '.system_generated', 'logs')
+      mkdirSync(logs, { recursive: true })
+      writeFileSync(
+        path.join(logs, 'transcript.jsonl'),
+        `${JSON.stringify({
+          created_at: new Date(T0).toISOString(),
+          step_index: 7,
+          input_tokens: 100,
+          output_tokens: 10,
+        })}\n`,
+      )
+
+      const readers = [antigravityReader]
+      const store = new UsageStore({
+        file: path.join(home, 'usage.db'),
+        createWorker: (file) => inUsageWorker(file, readers),
+        log: () => {},
+        onChanged: () => {},
+        onProgress: () => {},
+        onStatus: () => {},
+      })
+      const manager = new UsageManager({
+        store,
+        readers,
+        fromComputer: true,
+        platform: process.platform,
+        home,
+        env: async () => ({}),
+        isScratch: () => false,
+        log: () => {},
+        changed: () => {},
+        status: () => {},
+        timings: { enableWatcher: false },
+      })
+      const agyInput = async () =>
+        (await store.totals(0, T0 + 10_000 * MINUTE, manager.sources('computer'))).reduce(
+          (sum, row) => sum + row.input,
+          0,
+        )
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await agyInput()).toBe(100)
+
+        chmodSync(dbFile, 0o000)
+        await manager.reimport('antigravity')
+        expect(await agyInput()).toBe(100)
+
+        chmodSync(dbFile, 0o600)
+        await manager.reimport('antigravity')
+        expect(await agyInput()).toBe(100)
+      } finally {
+        chmodSync(dbFile, 0o600)
+        await manager.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'blocks db session transcript while keeping transcript-only sessions when conversations dir denies access',
+    async () => {
+      const home = mkdtempSync(path.join(os.tmpdir(), 'kettu-agy-conv-denied-'))
+      cleanups.push(() => rmSync(home, { recursive: true, force: true }))
+      const root = path.join(home, '.gemini', 'antigravity-cli')
+      const convDir = path.join(root, 'conversations')
+      mkdirSync(convDir, { recursive: true })
+      const dbFile = path.join(convDir, `${SID}.db`)
+      const db = new DatabaseSync(dbFile)
+      try {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS steps
+            (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+          CREATE TABLE IF NOT EXISTS gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        `)
+        db.prepare('INSERT OR REPLACE INTO steps VALUES (?, ?, 0, ?)').run(
+          0,
+          PLANNER,
+          stepBlob(0, { input: 100, at: T0 }),
+        )
+      } finally {
+        db.close()
+      }
+      utimesSync(dbFile, T0 / 1000, T0 / 1000)
+
+      const writeTranscript = (sid: string, stepIndex: number, input: number, append = false) => {
+        const logs = path.join(root, 'brain', sid, '.system_generated', 'logs')
+        mkdirSync(logs, { recursive: true })
+        const line = `${JSON.stringify({
+          created_at: new Date(T0).toISOString(),
+          step_index: stepIndex,
+          input_tokens: input,
+          output_tokens: Math.floor(input / 10),
+        })}\n`
+        const file = path.join(logs, 'transcript.jsonl')
+        if (append) appendFileSync(file, line)
+        else writeFileSync(file, line)
+      }
+
+      const sidOnly1 = 'bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+      const sidOnly2 = 'cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+      writeTranscript(SID, 7, 100)
+
+      const readers = [antigravityReader]
+      const store = new UsageStore({
+        file: path.join(home, 'usage.db'),
+        createWorker: (file) => inUsageWorker(file, readers),
+        log: () => {},
+        onChanged: () => {},
+        onProgress: () => {},
+        onStatus: () => {},
+      })
+      const manager = new UsageManager({
+        store,
+        readers,
+        fromComputer: true,
+        platform: process.platform,
+        home,
+        env: async () => ({}),
+        isScratch: () => false,
+        log: () => {},
+        changed: () => {},
+        status: () => {},
+        timings: { enableWatcher: false },
+      })
+      const agyInput = async () =>
+        (await store.totals(0, T0 + 10_000 * MINUTE, manager.sources('computer'))).reduce(
+          (sum, row) => sum + row.input,
+          0,
+        )
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await agyInput()).toBe(100)
+
+        // Deny listing conversations/ while brain/ remains readable; add transcript-only sessions
+        // and grow the database-backed session's transcript.
+        chmodSync(convDir, 0o000)
+        writeTranscript(SID, 8, 70, true)
+        writeTranscript(sidOnly1, 0, 50)
+
+        // Normal sync must keep SID at 100 while importing transcript-only sidOnly1 (50).
+        await manager.sync()
+        expect(await agyInput()).toBe(150)
+
+        // Reimport must also keep SID at 100 while importing new transcript-only sidOnly2 (30).
+        writeTranscript(sidOnly2, 0, 30)
+        await manager.reimport('antigravity')
+        expect(await agyInput()).toBe(180)
+
+        chmodSync(convDir, 0o700)
+        await manager.reimport('antigravity')
+        expect(await agyInput()).toBe(180)
+      } finally {
+        chmodSync(convDir, 0o700)
+        await manager.close()
+      }
+    },
+  )
 })
 
 describe('Antigravity shared directory and file deduplication (#12304)', () => {
