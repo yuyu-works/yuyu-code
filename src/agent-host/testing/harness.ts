@@ -290,6 +290,7 @@ export interface TestHostOptions {
   settings?: HostSettings
   git?: HostOptions['git']
   agentTimings?: Partial<AgentTimings>
+  limitsRequests?: HostOptions['limitsRequests']
   sessionTimings?: Partial<SessionTimings>
   routineTimings?: Partial<RoutineTimings>
   routineClock?: RoutineClock
@@ -663,6 +664,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     protocols,
     ...(options.drivers ? { drivers: options.drivers } : {}),
     agentTimings: options.agentTimings ?? {},
+    ...(options.limitsRequests ? { limitsRequests: options.limitsRequests } : {}),
     sessionTimings: options.sessionTimings ?? {},
     ...(options.routineTimings ? { routineTimings: options.routineTimings } : {}),
     ...(options.routineClock ? { routineClock: options.routineClock } : {}),

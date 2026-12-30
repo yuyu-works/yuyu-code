@@ -6797,6 +6797,11 @@ export class AgentManager {
     await this.usageLimits.refreshLimits(agentId, options)
   }
 
+  /** Whether a plan-limits read is currently in flight for `agentId`. */
+  isReadingLimits(agentId: AgentId): boolean {
+    return Boolean(this.slots.get(agentId)?.limitsRun)
+  }
+
   /** Whether the agent tells its plan limits: from its connection, or from its report. */
   hasLimits(agentId: AgentId): boolean {
     return this.usageLimits.hasLimits(agentId)
