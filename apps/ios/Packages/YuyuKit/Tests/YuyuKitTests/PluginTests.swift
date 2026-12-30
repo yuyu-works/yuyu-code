@@ -844,14 +844,14 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     func entry(version: String, pendingVersion: String?) throws -> WorkflowEntry {
       var obj: JSONObject = [
         "id": "wf-ship", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
-        "problems": [], "approval": "approved", "hash": "h-\(version)",
+        "problems": [], "approval": "approved", "hash": .string("h-\(version)"),
         "origin": [
           "kind": "community", "listingId": "eeeeeeeeee", "version": .string(version), "handle": "pub", "slug": "ship",
         ],
         "pins": [:], "enabled": true,
       ]
       if let pendingVersion {
-        obj["pending"] = ["hash": "h-\(pendingVersion)", "version": .string(pendingVersion), "at": 200]
+        obj["pending"] = ["hash": .string("h-\(pendingVersion)"), "version": .string(pendingVersion), "at": 200]
       }
       return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
     }
