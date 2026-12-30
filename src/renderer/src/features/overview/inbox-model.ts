@@ -216,10 +216,7 @@ export function isHostRequestsBucketFresh(
   currentVersion = 0,
 ): boolean {
   return Boolean(
-    bucket &&
-      bucket.loaded &&
-      bucket.error === null &&
-      (bucket.version ?? 0) === currentVersion,
+    bucket && bucket.loaded && bucket.error === null && (bucket.version ?? 0) === currentVersion,
   )
 }
 
