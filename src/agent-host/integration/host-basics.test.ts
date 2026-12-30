@@ -1658,8 +1658,8 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
         'read-only',
         'workspace-write',
         'agent',
-        'danger-full-access-ask',
         'agent-full-access',
+        'danger-full-access-ask',
       ])
       const askChoice = mode?.choices?.find((c) => c.value === 'danger-full-access-ask')
       expect(askChoice?.name).toBe('Full access (on request)')

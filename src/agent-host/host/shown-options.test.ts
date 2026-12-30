@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { resolveBotEmptyPermissionMode } from '@shared/bots'
 import type { ConfigOption } from '@shared/thread'
 import { FULL_ACCESS_ASK_MODE_ID, FULL_ACCESS_MODE_ID } from '../codex/config'
 import { withStartMode } from './shown-options'
@@ -15,7 +16,7 @@ function modeOption(choices?: ConfigOption['choices'], value = 'workspace-write'
 }
 
 describe('withStartMode', () => {
-  it('inserts danger-full-access-ask before agent-full-access without mutating input', () => {
+  it('places synthesized danger-full-access-ask after agent-full-access without mutating input', () => {
     const choices = Object.freeze([
       Object.freeze({ value: 'read-only', name: 'Read-only' }),
       Object.freeze({ value: 'workspace-write', name: 'Workspace' }),
@@ -42,8 +43,8 @@ describe('withStartMode', () => {
       'read-only',
       'workspace-write',
       'agent',
-      FULL_ACCESS_ASK_MODE_ID,
       FULL_ACCESS_MODE_ID,
+      FULL_ACCESS_ASK_MODE_ID,
     ])
     expect(result[1]).toBe(model)
     expect(mode.choices?.map((c) => c.value)).toEqual([
@@ -54,22 +55,73 @@ describe('withStartMode', () => {
     ])
   })
 
-  it('appends danger-full-access-ask at the end when agent-full-access is absent', () => {
-    const input = [
+  it('inserts right after agent-full-access when later choices exist, or appends when absent', () => {
+    const withTrailing = [
+      modeOption([
+        { value: 'read-only', name: 'Read-only' },
+        { value: FULL_ACCESS_MODE_ID, name: 'Full access' },
+        { value: 'custom', name: 'Custom' },
+      ]),
+    ]
+    expect(
+      withStartMode('codex', withTrailing, FULL_ACCESS_ASK_MODE_ID)[0]?.choices?.map(
+        (c) => c.value,
+      ),
+    ).toEqual(['read-only', FULL_ACCESS_MODE_ID, FULL_ACCESS_ASK_MODE_ID, 'custom'])
+
+    const withoutFull = [
       modeOption([
         { value: 'read-only', name: 'Read-only' },
         { value: 'workspace-write', name: 'Workspace' },
       ]),
     ]
-
-    const result = withStartMode('codex', input, FULL_ACCESS_ASK_MODE_ID)
-
+    const result = withStartMode('codex', withoutFull, FULL_ACCESS_ASK_MODE_ID)
     expect(result[0]?.choices?.map((c) => c.value)).toEqual([
       'read-only',
       'workspace-write',
       FULL_ACCESS_ASK_MODE_ID,
     ])
     expect(result[0]?.value).toBe('workspace-write')
+  })
+
+  it('resolves unpinned chats to danger-full-access-ask while legacy full scans still pick agent-full-access', () => {
+    const input = [
+      modeOption([
+        { value: 'read-only', name: 'Read-only' },
+        { value: 'workspace-write', name: 'Workspace' },
+        { value: 'agent', name: 'Agent' },
+        { value: FULL_ACCESS_MODE_ID, name: 'Full access' },
+      ]),
+    ]
+    const result = withStartMode('codex', input, FULL_ACCESS_ASK_MODE_ID)
+    const choices = result[0]?.choices ?? []
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: {},
+        chat: { kind: 'main' },
+        choices,
+        agentStartMode: FULL_ACCESS_ASK_MODE_ID,
+        fallbackValue: 'workspace-write',
+      }),
+    ).toBe(FULL_ACCESS_ASK_MODE_ID)
+
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: { chatLevel: 'full' },
+        chat: { kind: 'main' },
+        choices,
+        agentStartMode: FULL_ACCESS_ASK_MODE_ID,
+        fallbackValue: 'workspace-write',
+      }),
+    ).toBe(FULL_ACCESS_MODE_ID)
+
+    const legacyFirstFullMatch = choices.find((choice) =>
+      /(bypass|full|yolo|danger)/i.test(`${choice.value} ${choice.name}`),
+    )?.value
+    expect(legacyFirstFullMatch).toBe(FULL_ACCESS_MODE_ID)
   })
 
   it('leaves config untouched when already listed, missing choices, or non-matching', () => {
@@ -80,7 +132,13 @@ describe('withStartMode', () => {
         { value: FULL_ACCESS_MODE_ID, name: 'Full access' },
       ]),
     ]
-    expect(withStartMode('codex', already, FULL_ACCESS_ASK_MODE_ID)).toBe(already)
+    const unchanged = withStartMode('codex', already, FULL_ACCESS_ASK_MODE_ID)
+    expect(unchanged).toBe(already)
+    expect(unchanged[0]?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      FULL_ACCESS_ASK_MODE_ID,
+      FULL_ACCESS_MODE_ID,
+    ])
 
     const noMode: ConfigOption[] = [
       {

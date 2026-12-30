@@ -35,6 +35,8 @@ export function shownOptions(agentId: AgentId, kept: AgentOptions | null): Agent
 /**
  * A saved startMode still takes effect even when omitted from cached choices, so list Codex's
  * `danger-full-access-ask` option whenever it is the saved startMode and missing from `choices`.
+ * Place the synthesized entry after `agent-full-access` so older mobile clients scanning for the
+ * first full/danger choice still pick `agent-full-access` when pinned to Full access.
  */
 export function withStartMode(
   harness: HarnessId,
@@ -57,7 +59,11 @@ export function withStartMode(
     const choices =
       fullIndex === -1
         ? [...option.choices, entry]
-        : [...option.choices.slice(0, fullIndex), entry, ...option.choices.slice(fullIndex)]
+        : [
+            ...option.choices.slice(0, fullIndex + 1),
+            entry,
+            ...option.choices.slice(fullIndex + 1),
+          ]
     return { ...option, choices }
   })
   return changed ? next : config
