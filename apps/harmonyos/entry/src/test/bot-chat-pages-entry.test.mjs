@@ -1104,6 +1104,45 @@ test('locking mid-load invalidates isActive, discards late page, blocks bot.chan
   route.aboutToDisappear();
 });
 
+test('a refresh keys no row below the first one that changed, and writes a session row once', () => {
+  const uiScope = buildRealUiScope();
+  let reads = 0;
+  const makeRow = (i, title) => ({
+    key: `s${i}`,
+    id: `s${i}`,
+    kind: 'session',
+    hostId: 'h1',
+    get title() { reads++; return title; },
+    agentId: 'codex',
+    updatedAt: 1000,
+    waiting: 0,
+    running: 0,
+    fresh: false,
+    failed: false,
+  });
+  const viewFor = first => {
+    const rows = Array.from({ length: 300 }, (_, i) => makeRow(i, i === 0 ? first : `Work ${i}`));
+    return { state: 'ready', total: 300, groups: [{ key: 'all', kind: 'all', foldable: false, count: 300, rows }] };
+  };
+  const list = open(uiScope.YuyuSessionList, {
+    identity: 'proj:1',
+    rowVersion: 0,
+    view: viewFor('Work 0'),
+    language: 'en',
+    palette: uiScope.LIGHT_PALETTE,
+    nowMs: 2000,
+  });
+  list.view = viewFor('Renamed');
+  reads = 0;
+  list.update();
+  assert.ok(reads <= 2, `a change in the first row read ${reads} rows`);
+
+  const session = { id: 'h1/only-once', title: 'Work' };
+  const key = uiScope.rowKey({ ...makeRow(1, 'Work'), session, node: { id: 'n1', session } });
+  assert.equal(key.split('h1/only-once').length - 1, 1);
+  assert.notEqual(key, uiScope.rowKey({ ...makeRow(1, 'Work'), session, node: { id: 'n1', session: { ...session, title: 'New' } } }));
+});
+
 test('rowKey strips BotView roleMarkdown and chats, avoids reloads on chat-only updates, reloads on name/avatar change, and appends via onDataAdd', () => {
   const dataAdds = [];
   let dataReloads = 0;

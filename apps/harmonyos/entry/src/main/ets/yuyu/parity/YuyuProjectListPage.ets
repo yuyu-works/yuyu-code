@@ -72,7 +72,8 @@ export function rowKey(row: ListRow): string {
     title: row.title,
     agentId: row.agentId,
     updatedAt: row.updatedAt,
-    session: row.session,
+    // A session row's node holds the same summary, so write it once.
+    session: row.node?.session === row.session ? undefined : row.session,
     node: row.node,
     chat: row.chat,
     bot: row.bot !== undefined ? listBotFace(row.bot) : undefined,
@@ -98,31 +99,30 @@ export function rowKey(row: ListRow): string {
 
 class GroupRows implements IDataSource {
   private items: ListRow[] = [];
+  // Keys of the first rows, as far as the last comparison went: a key is the whole row as JSON, so a long list
+  // stops at the first row that differs instead of keying every row on each refresh.
   private keys: string[] = [];
   private listeners: Set<DataChangeListener> = new Set();
 
   replace(rows: ListRow[]): void {
-    const nextKeys: string[] = [];
-    for (let i = 0; i < rows.length; i++) nextKeys.push(rowKey(rows[i]));
-    const prevLen = this.items.length;
-    let samePrefix = rows.length >= prevLen;
-    if (samePrefix) {
-      for (let i = 0; i < prevLen; i++) {
-        if (this.keys[i] !== nextKeys[i]) {
-          samePrefix = false;
-          break;
-        }
-      }
+    const before = this.items;
+    const known = this.keys;
+    const keys: string[] = [];
+    let kept = rows.length >= before.length;
+    for (let i = 0; kept && i < before.length; i++) {
+      const key = rowKey(rows[i]);
+      keys.push(key);
+      kept = key === (i < known.length ? known[i] : rowKey(before[i]));
     }
     this.items = rows;
-    this.keys = nextKeys;
-    if (samePrefix) {
-      for (let i = prevLen; i < rows.length; i++) {
-        this.listeners.forEach((listener: DataChangeListener): void => listener.onDataAdd(i));
-      }
+    this.keys = keys;
+    if (!kept) {
+      this.reload();
       return;
     }
-    this.reload();
+    for (let i = before.length; i < rows.length; i++) {
+      this.listeners.forEach((listener: DataChangeListener): void => listener.onDataAdd(i));
+    }
   }
 
   reload(): void {
