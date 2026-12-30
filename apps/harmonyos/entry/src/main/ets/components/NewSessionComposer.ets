@@ -5,7 +5,7 @@
 // computer and project menus in cards right at their buttons, as on iOS.
 
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
-import type { KeepVoice, VoiceDraft } from '../state/VoiceInputController';
+import type { KeepAccountVoice, KeepVoice, VoiceDraft } from '../state/VoiceInputController';
 import { LengthMetrics } from '@kit.ArkUI';
 import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
@@ -120,6 +120,7 @@ export struct NewSessionComposer {
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
   keepVoice?: KeepVoice;
+  keepAccountVoice?: KeepAccountVoice;
   voiceRevision?: (id: string) => number;
   @Prop readUnsupported: boolean = false;
   readDraftImage?: DraftImageReader;
@@ -332,7 +333,8 @@ export struct NewSessionComposer {
             original: this.voice, target: this.host?.id ?? '',
             palette: this.palette, language: this.strings.language, editor: this.editor,
             draft: (): VoiceDraft => this.voiceDraft(),
-            keepVoice: this.keepVoice, voiceRevision: this.voiceRevision,
+            keepAccountVoice: this.keepAccountVoice, voiceRevision: this.voiceRevision,
+            keepVoice: this.keepVoice, connected: this.host !== undefined,
             insert: (text: string, caret: number): void => {
               this.caret = caret;
               this.onText(text);

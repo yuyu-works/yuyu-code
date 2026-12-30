@@ -102,7 +102,7 @@ test('an account refresh switches the open editor before interrupted speech fini
   store.activeSessionId = id;
   store.drafts.open(id);
   store.typeDraft(id, 'ab');
-  const saving = store.keepVoice(store.newSessionDraftId, id, 'ab', 'avoiceb');
+  const saving = store.keepAccountVoice(store.newSessionDraftId, id, 'ab', 'avoiceb');
   select('bob');
   assert.equal(store.activeDraft.text, '');
   assert.ok(await saving);

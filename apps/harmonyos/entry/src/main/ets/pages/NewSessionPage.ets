@@ -59,6 +59,7 @@ import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { newSessionCommands } from '../state/ComposerInput';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { DraftOptions } from '../state/ComposerDrafts';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
   CarriedDocument, CarriedWork, chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole,
@@ -1535,6 +1536,18 @@ export struct NewSessionPage {
     }
   }
 
+  private keepInterruptedVoice(original: VoiceDraft, text: string): void {
+    // A trial has only an in-memory editor. Its text must never become an ordinary new session.
+    const trial = this.roleDraft?.trial;
+    if (trial && original.id === this.draftId()) {
+      if (trial.closed || trial.starting || trial.text !== original.text) return;
+      trial.text = text;
+      trial.changed?.();
+      return;
+    }
+    this.store.keepVoice(original, text);
+  }
+
   private editPrompt(text: string): void {
     if (!this.visible || !this.shareCurrent() || (this.shareId && this.starting)) return;
     this.clearStartFailure();
@@ -2231,7 +2244,8 @@ export struct NewSessionPage {
         NewSessionComposer({
           currentHost: (): string => this.hostId,
           currentPrompt: (): string => this.prompt,
-          keepVoice: this.store.keepVoice, voiceRevision: this.store.voiceRevision,
+          keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
+          keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
           editor: this.editor,
           text: this.prompt,
           enabledState: this.shareCurrent() && this.optionsReady && (!this.shareId || !!this.project()) &&

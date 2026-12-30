@@ -1,15 +1,18 @@
 import type { AsrFailure } from '../../../../../yuyu_kit/src/main/ets/voice/VolcengineAsrProtocol';
 
 export interface VoiceDraft {
-  /** The storage key at the time the microphone was tapped. A desktop preview has none. */
+  /** Local draft key at microphone start. Desktop previews do not have one. */
   id?: string;
+  /** Browsing history temporarily shows a different message above the stored draft. */
+  storedText?: string;
   target: string;
   text: string;
   caret: number;
   systemOnce?: boolean;
 }
 
-export type KeepVoice = (owner: string, id: string, before: string, text: string) => Promise<boolean>;
+export type KeepAccountVoice = (owner: string, id: string, before: string, text: string) => Promise<boolean>;
+export type KeepVoice = (original: VoiceDraft, text: string) => void;
 
 export interface VoiceIssue {
   kind: 'cloud' | 'system' | 'readError';
@@ -20,6 +23,7 @@ export interface VoiceListener {
   started(): void;
   current(): boolean;
   cancelled(): void;
+  interrupted?(): void;
   preview?(text: string): void;
   result(text: string, replace?: boolean): void;
   complete(): void;
@@ -41,8 +45,7 @@ interface VoiceInputPort {
   canCapture(): boolean;
   draft(): VoiceDraft;
   insert(text: string, caret: number): void;
-  suspended?(original: VoiceDraft, text: string): void;
-  interrupted?(original: VoiceDraft, text: string, owner: string): void;
+  interrupted?(original: VoiceDraft, text: string, owner?: string): void;
   changed(): void;
 }
 
@@ -80,19 +83,20 @@ export class VoiceInputController {
   private current(id: number, original: VoiceDraft): boolean {
     if (id !== this.generation) return false;
     const draft = this.port.draft();
-    if (!this.port.canCapture()) {
-      this.stopForAccount();
-      return false;
-    }
-    if (draft.target !== original.target || draft.text !== original.text) {
-      this.cancel();
+    if (!this.port.canCapture() || draft.target !== original.target ||
+      draft.id !== original.id || draft.text !== original.text || draft.storedText !== original.storedText) {
+      this.interrupt('leave');
       return false;
     }
     return true;
   }
 
-  async start(original: VoiceDraft = this.port.draft()): Promise<void> {
+  async start(input: VoiceDraft = this.port.draft()): Promise<void> {
     if (!this.showMicrophone || this.active) return;
+    // The page can reuse this bar and update its props before it disappears.
+    const original: VoiceDraft = {
+      id: input.id, target: input.target, text: input.text, storedText: input.storedText, caret: input.caret,
+    };
     const id = ++this.generation;
     this.failure = undefined;
     this.original = original;
@@ -119,6 +123,7 @@ export class VoiceInputController {
       engine.start({
         current: (): boolean => this.current(id, original),
         cancelled: (): void => { if (id === this.generation) this.cancel(); },
+        interrupted: (): void => { if (id === this.generation) this.interrupt('inactive'); },
         started: (): void => {
           if (!this.current(id, original) || this.phase !== 'preparing') return;
           clearTimeout(this.timeout);
@@ -135,22 +140,27 @@ export class VoiceInputController {
           this.port.changed();
         },
         preview: (text: string): void => {
-          if (id !== this.generation) return;
-          this.preview = text.trim();
+          if (!this.current(id, original)) return;
+          // Some recognizers clear the preview just before reporting a failure.
+          const partial = text.trim();
+          if (partial) this.preview = partial;
           this.updateSpeech(this.words.length > 0 || this.preview.length > 0);
         },
         result: (text: string, replace: boolean = false): void => {
           // System finals are clauses. Volcengine revises the entire transcript.
-          if (id !== this.generation) return;
+          if (!this.current(id, original)) return;
+          const clause = text.trim();
+          if (!clause) return;
           this.preview = '';
-          this.words = replace ? text.trim() : this.words + text.trim();
+          this.words = replace ? clause : this.words + clause;
           this.updateSpeech(this.words.length > 0);
         },
         complete: (): void => {
           if (!this.current(id, original)) return;
           const words = this.words;
           if (words.length === 0) {
-            this.end('empty', false);
+            if (this.preview && original.id && this.port.interrupted) this.keep('idle');
+            else this.end('empty', false);
             return;
           }
           const send = this.sendAfterInsert;
@@ -185,32 +195,30 @@ export class VoiceInputController {
     }
   }
 
-  interrupt(reason: 'inactive' | 'background' | 'locked'): void {
+  interrupt(reason: 'inactive' | 'background' | 'locked' | 'leave'): void {
     // The system permission dialog takes focus before there is a recording.
     if (reason === 'inactive' && this.phase === 'permission') return;
-    this.stopForAccount();
+    this.keep('idle');
+  }
+
+  /** Invalidate the recording and its pending send before the draft can trigger a redraw. */
+  private keep(phase: 'idle' | 'failed', owner?: string): void {
+    const original = this.original;
+    if (!original || !this.active) return;
+    const words = this.words + this.preview;
+    this.end(phase, true, (): void => {
+      if (!words) return;
+      const at = this.insertionPoint(original);
+      this.port.interrupted?.(original, original.text.slice(0, at) + words + original.text.slice(at), owner);
+    });
   }
 
   cancel(): void {
     if (this.active) this.end('idle');
   }
 
-  /** Even during finish-and-send, recover only words already received and never use the new editor. */
   accountChanged(owner: string): void {
-    this.stopForAccount(owner);
-  }
-
-  private stopForAccount(owner?: string): void {
-    const original = this.original;
-    if (!this.active || !original) return;
-    const words = this.words + this.preview;
-    const at = this.insertionPoint(original);
-    const text = original.text.slice(0, at) + words + original.text.slice(at);
-    this.end('idle', true, (): void => {
-      if (!words.length) return;
-      if (owner === undefined) this.port.suspended?.(original, text);
-      else this.port.interrupted?.(original, text, owner);
-    });
+    this.keep('idle', owner);
   }
 
   private insertionPoint(original: VoiceDraft): number {
@@ -228,6 +236,10 @@ export class VoiceInputController {
     const original = this.original;
     if (!original || !this.current(id, original)) return;
     this.failure = reason ?? this.engine?.timeoutFailure;
+    if (this.port.interrupted && original.id) {
+      this.keep('failed');
+      return;
+    }
     const words = this.words;
     this.end('failed', true, words && this.failure ? (): void => this.insert(original, words) : undefined);
   }

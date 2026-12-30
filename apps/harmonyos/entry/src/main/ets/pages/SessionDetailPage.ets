@@ -104,6 +104,7 @@ import {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import { pasteboard } from '@kit.BasicServicesKit';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import type { AttachmentSource } from '../state/AttachmentPicker';
 import { ATTACHMENT_COUNT } from '../state/AttachmentDraft';
 import type { RevisionTarget } from '../state/ArtifactRevision';
@@ -1976,6 +1977,12 @@ export struct SessionDetailPage {
     setTimeout((): void => {
       if (this.sessionId === id && this.store.activeSessionId === id) this.editor.caretPosition(this.store.activeDraft.text.length);
     }, 0);
+  }
+
+  private keepInterruptedVoice(original: VoiceDraft, text: string): void {
+    this.store.keepVoice(original, text);
+    if (original.storedText !== undefined && original.id === this.sessionId &&
+      this.recalledText() === original.text && this.store.activeDraft.text === text) this.recalled = undefined;
   }
 
   private editComposer(text: string, typed: boolean): void {
@@ -3854,7 +3861,8 @@ export struct SessionDetailPage {
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
-            keepVoice: this.store.keepVoice, voiceRevision: this.store.voiceRevision,
+            keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
+            keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
             guardVoiceSend: (): () => boolean => {
               const id = this.sessionId;
               const current = this.store.hostWriteGuard(this.resolvedHostId());
