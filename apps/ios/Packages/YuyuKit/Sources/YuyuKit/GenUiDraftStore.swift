@@ -320,6 +320,20 @@ private extension GenUiStatus {
     endTerminalAction(record, succeeded: succeeded)
   }
 
+  /// Ends a terminal action from its optional RPC error: success or a permanent host rejection
+  /// (`already_answered`, `submitted`, `dismissed`, `not_found`) settles the card without pushing
+  /// a stale draft over the host's result; transient errors keep the draft retryable.
+  public func endTerminalAction(for key: GenUiDraftKey, error: (any Error)?) {
+    guard let record = cards[key] else { return }
+    let settled: Bool
+    if let error {
+      settled = Self.isPermanentSaveFailure(error)
+    } else {
+      settled = true
+    }
+    endTerminalAction(record, succeeded: settled)
+  }
+
   /// Clears all drafts belonging to a removed computer.
   public func removeHost(_ hostId: String) {
     offlineHosts.remove(hostId)
@@ -332,6 +346,30 @@ private extension GenUiStatus {
     guard !sessionIds.isEmpty else { return }
     let keys = cards.keys.filter { $0.hostId == hostId && sessionIds.contains($0.sessionId) }
     for key in keys { discardRecord(key) }
+  }
+
+  /// Clears drafts for task-step sessions removed from `cache` relative to `before`, leaving
+  /// archived, regular, active, and temporarily unreadable tasks' sessions intact.
+  @discardableResult
+  public func removeTaskStepSessionsDeleted(
+    in cache: HostCache, since before: [String: SessionSummary], hostId: String
+  ) -> Set<String> {
+    let deleted = cache.deletedTaskStepSessions(since: before)
+    removeSessions(deleted, hostId: hostId)
+    return deleted
+  }
+
+  /// Settles a locally initiated task deletion on `cache` and clears drafts for the deleted
+  /// task-step sessions under `hostId` once the host confirms deletion.
+  @discardableResult
+  public func settleDeleteTask(
+    _ taskId: String, at token: Double, deleted: Bool, in cache: inout HostCache, hostId: String
+  ) -> Set<String> {
+    let deletedStepIds = cache.deleteTaskSettled(taskId, at: token, deleted: deleted)
+    if deleted {
+      removeSessions(deletedStepIds, hostId: hostId)
+    }
+    return deleted ? deletedStepIds : []
   }
 
   /// Clears all drafts (e.g. when switching server instances).
@@ -438,6 +476,23 @@ private extension GenUiStatus {
 
     notifyListeners(record)
     return nextState
+  }
+
+  fileprivate func syncSubmittedDraft(
+    _ record: CardRecord, submittedState: GenUiState
+  ) -> GenUiState? {
+    guard !record.removed, !record.inTerminalAction, !record.terminalSettled, !record.status.isTerminal else {
+      return nil
+    }
+    if submittedState == record.draftState {
+      return record.draftState
+    }
+    diffDirtyKeys(from: record.draftState, to: submittedState, into: &record.dirtyKeys)
+    record.localGeneration += 1
+    record.draftState = submittedState
+    touch(record)
+    notifyListeners(record)
+    return submittedState
   }
 
   fileprivate func setOnline(_ record: CardRecord, online: Bool, preferredSave: GenUiDraftSave?) {
@@ -602,6 +657,12 @@ private extension GenUiStatus {
       record.owedSave = false
       record.dirtyKeys.removeAll()
       record.unackedSaves.removeAll()
+      let prevDraftState = record.draftState
+      record.lastRemoteState = remoteState
+      if remoteState == prevDraftState { return nil }
+      record.draftState = remoteState
+      notifyListeners(record)
+      return remoteState
     }
 
     if remoteState == record.lastRemoteState {
@@ -611,13 +672,6 @@ private extension GenUiStatus {
     let prevRemoteState = record.lastRemoteState
     let prevDraftState = record.draftState
     record.lastRemoteState = remoteState
-
-    if record.terminalSettled {
-      if remoteState == prevDraftState { return nil }
-      record.draftState = remoteState
-      notifyListeners(record)
-      return remoteState
-    }
 
     // 1. Absorb FIFO echoes of our own earlier local saves without clobbering newer edits.
     if let echoIndex = record.unackedSaves.firstIndex(where: { $0.state == remoteState }) {
@@ -760,14 +814,18 @@ private extension GenUiStatus {
   }
 
   fileprivate func detach(
-    _ record: CardRecord, handleId: Int, flush: Bool, preferredSave: GenUiDraftSave?
+    _ record: CardRecord,
+    handleId: Int,
+    flush: Bool,
+    flushOwed: Bool = false,
+    preferredSave: GenUiDraftSave?
   ) {
     record.attachedCount = max(0, record.attachedCount - 1)
     record.listeners.removeValue(forKey: handleId)
     guard !record.removed, record.attachedCount == 0 else { return }
 
     if flush {
-      _ = dispatchFlush(record, allowOwedWithoutPending: false, preferredSave: preferredSave)
+      _ = dispatchFlush(record, allowOwedWithoutPending: flushOwed, preferredSave: preferredSave)
     } else {
       clearTimer(record)
       record.pendingSave = nil
@@ -866,6 +924,28 @@ private extension GenUiStatus {
     store.commitLocalEdit(record, nextState: nextState, changedKeys: nil, preferredSave: save)
   }
 
+  /// Syncs a custom submit state (e.g. HTML `submit(action, { state })`) into the draft before
+  /// sending the submit RPC, without scheduling a competing debounced save timer.
+  @discardableResult
+  public func syncSubmittedDraft(_ submittedState: GenUiState) -> GenUiState? {
+    store.syncSubmittedDraft(record, submittedState: submittedState)
+  }
+
+  /// Prepares a submit snapshot: records any custom `submittedState` into the draft before sending,
+  /// cancels pending debounced saves, and returns the exact state to transmit (or `nil` if the card
+  /// is already settled or has a terminal action in flight).
+  public func prepareSubmit(customState: GenUiState? = nil) -> GenUiState? {
+    guard !record.removed, !record.inTerminalAction, !record.terminalSettled, !record.status.isTerminal else {
+      return nil
+    }
+    if let customState {
+      _ = store.syncSubmittedDraft(record, submittedState: customState)
+    }
+    let snapshot = record.draftState
+    store.beginTerminalAction(record)
+    return snapshot
+  }
+
   /// Reconciles an incoming remote `entry.state` and `entry.status` from the host.
   @discardableResult
   public func syncRemote(_ remoteState: GenUiState, status: GenUiStatus) -> GenUiState? {
@@ -896,6 +976,18 @@ private extension GenUiStatus {
     store.endTerminalAction(record, succeeded: succeeded, preferredSave: save)
   }
 
+  /// Finalizes a `submit` or `dismiss` attempt from its optional RPC error, settling on success or
+  /// permanent host rejection while keeping transient failures retryable.
+  public func endTerminalAction(error: (any Error)?) {
+    let settled: Bool
+    if let error {
+      settled = GenUiDraftStore.isPermanentSaveFailure(error)
+    } else {
+      settled = true
+    }
+    store.endTerminalAction(record, succeeded: settled, preferredSave: save)
+  }
+
   /// Marks this view handle active.
   public func attach() {
     guard !attached else { return }
@@ -908,5 +1000,78 @@ private extension GenUiStatus {
     guard attached else { return }
     attached = false
     store.detach(record, handleId: handleId, flush: flush, preferredSave: save)
+  }
+
+  fileprivate func disposeForSwitch() {
+    guard attached else { return }
+    attached = false
+    store.detach(
+      record, handleId: handleId, flush: true, flushOwed: true, preferredSave: save)
+  }
+}
+
+/// Coordinates a view's active `GenUiDraftSession` across card switches (`GenUiDraftKey` changes)
+/// without relying on `onAppear` re-firing. Always flushes pending and owed edits on the previous
+/// card before attaching the new one, registers a stale-guarded `onChange` listener, and exposes an
+/// incrementing binding version so late async completions from a prior card are ignored.
+@MainActor public final class GenUiDraftBinding {
+  public private(set) var session: GenUiDraftSession?
+  public private(set) var bindingVersion = 0
+
+  public nonisolated init() {}
+
+  /// Ensures `session` is open and attached for `key`, switching cards cleanly when `key` changes.
+  @discardableResult
+  public func bind(
+    store: GenUiDraftStore,
+    key: GenUiDraftKey,
+    initialState: GenUiState,
+    status: GenUiStatus,
+    delay: Duration = genUiDraftSaveDebounce,
+    online: Bool = true,
+    save: GenUiDraftSave? = nil,
+    onChange: GenUiDraftListener? = nil
+  ) -> GenUiDraftSession {
+    if let existing = session, existing.key == key {
+      existing.setSave(save)
+      existing.setOnline(online)
+      existing.attach()
+      return existing
+    }
+
+    if let previous = session {
+      previous.disposeForSwitch()
+      session = nil
+    }
+
+    bindingVersion += 1
+    let version = bindingVersion
+    let opened = store.open(
+      key: key,
+      initialState: initialState,
+      status: status,
+      delay: delay,
+      online: online,
+      save: save,
+      onChange: { [weak self] nextState in
+        guard let self, self.bindingVersion == version, self.session?.key == key else { return }
+        onChange?(nextState)
+      }
+    )
+    session = opened
+    opened.attach()
+    return opened
+  }
+
+  /// Whether a previously captured `(version, key)` still refers to the currently bound card.
+  public func isCurrent(version: Int, key: GenUiDraftKey) -> Bool {
+    bindingVersion == version && session?.key == key
+  }
+
+  /// Detaches and flushes the currently bound card (e.g. when the view disappears).
+  public func unbind(flush: Bool = true) {
+    bindingVersion += 1
+    session?.dispose(flush: flush)
+    session = nil
   }
 }

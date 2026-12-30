@@ -3049,11 +3049,20 @@ final class SessionModel {
     let key = GenUiDraftKey(hostId: host.id, sessionId: id, entryId: entryId)
     host.genUiDrafts.beginTerminalAction(for: key)
     var succeeded = false
-    defer { host.genUiDrafts.endTerminalAction(for: key, succeeded: succeeded) }
-    try await host.client.genUiSubmit(
-      id, entryId: entryId, action: action, label: label, summary: summary, state: state,
-      payload: payload)
-    succeeded = true
+    var caughtError: (any Error)?
+    defer {
+      host.genUiDrafts.endTerminalAction(
+        for: key, error: succeeded ? nil : (caughtError ?? CancellationError()))
+    }
+    do {
+      try await host.client.genUiSubmit(
+        id, entryId: entryId, action: action, label: label, summary: summary, state: state,
+        payload: payload)
+      succeeded = true
+    } catch {
+      caughtError = error
+      throw error
+    }
   }
 
   /// Dismisses a blocking GenUI card without submitting.
@@ -3061,9 +3070,18 @@ final class SessionModel {
     let key = GenUiDraftKey(hostId: host.id, sessionId: id, entryId: entryId)
     host.genUiDrafts.beginTerminalAction(for: key)
     var succeeded = false
-    defer { host.genUiDrafts.endTerminalAction(for: key, succeeded: succeeded) }
-    try await host.client.genUiDismiss(id, entryId: entryId)
-    succeeded = true
+    var caughtError: (any Error)?
+    defer {
+      host.genUiDrafts.endTerminalAction(
+        for: key, error: succeeded ? nil : (caughtError ?? CancellationError()))
+    }
+    do {
+      try await host.client.genUiDismiss(id, entryId: entryId)
+      succeeded = true
+    } catch {
+      caughtError = error
+      throw error
+    }
   }
 
   /// Promotes an inline GenUI card into a versioned project Artifact.
