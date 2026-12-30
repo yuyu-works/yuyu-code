@@ -408,15 +408,17 @@ export class Instance {
       const abort = new AbortController()
       this.startAbort = abort
       let settled = false
-      let attempt!: Promise<void>
       const clearStarting = (): void => {
         settled = true
+        if (this.generation === generation) {
+          this.starting = null
+          if (this.startAbort === abort) this.startAbort = null
+        }
+      }
+      const attempt = this.start(link, generation, abort.signal, clearStarting).finally(() => {
+        this.pendingStarts.delete(attempt)
         if (this.starting === attempt) this.starting = null
         if (this.startAbort === abort) this.startAbort = null
-      }
-      attempt = this.start(link, generation, abort.signal, clearStarting).finally(() => {
-        this.pendingStarts.delete(attempt)
-        clearStarting()
       })
       if (!settled) this.starting = attempt
       this.pendingStarts.add(attempt)
@@ -481,10 +483,7 @@ export class Instance {
       const missingCommand = rawMissing !== undefined ? this.masked(rawMissing) : undefined
       this.error = reason
       clearStarting()
-      this.options.status?.(
-        reason,
-        missingCommand !== undefined ? { missingCommand } : undefined,
-      )
+      this.options.status?.(reason, missingCommand !== undefined ? { missingCommand } : undefined)
       this.options.startFailed?.(link)
       throw reason === rawText ? error : new Error(reason, { cause: error })
     }
@@ -555,10 +554,7 @@ export class Instance {
       const missingCommand = rawMissing !== undefined ? this.masked(rawMissing) : undefined
       if (this.upstream === upstream) this.upstream = null
       this.error = reason
-      this.options.status?.(
-        reason,
-        missingCommand !== undefined ? { missingCommand } : undefined,
-      )
+      this.options.status?.(reason, missingCommand !== undefined ? { missingCommand } : undefined)
       this.endAll(reason)
       await this.closeTransport(transport)
       if (this.generation === generation) {

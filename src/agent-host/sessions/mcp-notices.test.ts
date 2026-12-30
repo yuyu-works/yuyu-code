@@ -3,6 +3,7 @@ import type { MarketServer } from '@shared/marketplace'
 import type { McpRunState } from '@shared/mcp-insight'
 import { McpProblems } from '../host/mcp-problems'
 import { setLocale } from '../i18n'
+import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
 import { mcpNote, mcpNotices } from './mcp-notices'
 
@@ -26,6 +27,16 @@ function makeServer(name: string): MarketServer {
     agents: 'all',
     on: true,
   }
+}
+
+function depsFor(
+  problems: McpProblems,
+): Pick<SessionManagerDeps, 'mcp' | 'agents' | 'diagnostics'> {
+  return {
+    mcp: { problems: (sid: string) => problems.of(sid) },
+    agents: { name: () => 'Claude Code' },
+    diagnostics: { log: () => {} },
+  } as unknown as Pick<SessionManagerDeps, 'mcp' | 'agents' | 'diagnostics'>
 }
 
 function problemsFor(
@@ -56,11 +67,7 @@ describe('mcpNotices and mcpNote for missing commands', () => {
       at: 1,
       missingCommand: '/opt/homebrew/bin/rea',
     })
-    const deps = {
-      mcp: { problems: (sid: string) => problems.of(sid) },
-      agents: { name: () => 'Claude Code' },
-      diagnostics: { log: () => {} },
-    }
+    const deps = depsFor(problems)
 
     setLocale('en')
     const enLive = makeLive('s-en')
@@ -99,11 +106,7 @@ describe('mcpNotices and mcpNote for missing commands', () => {
       reason: 'Command not found: /opt/homebrew/bin/rea',
       at: 1,
     })
-    const deps = {
-      mcp: { problems: (sid: string) => problems.of(sid) },
-      agents: { name: () => 'Claude Code' },
-      diagnostics: { log: () => {} },
-    }
+    const deps = depsFor(problems)
 
     setLocale('zh-CN')
     expect(mcpNotices(makeLive(), null, deps)).toEqual([
@@ -127,11 +130,7 @@ describe('mcpNotices and mcpNote for missing commands', () => {
       },
       (text) => text.replaceAll('fixture-key-999', '[redacted]'),
     )
-    const deps = {
-      mcp: { problems: (sid: string) => problems.of(sid) },
-      agents: { name: () => 'Claude Code' },
-      diagnostics: { log: () => {} },
-    }
+    const deps = depsFor(problems)
 
     setLocale('en')
     const [notice] = mcpNotices(makeLive(), null, deps)

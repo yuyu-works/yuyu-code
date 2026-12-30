@@ -172,7 +172,13 @@ async function setup(
   own: Partial<
     Pick<
       RouterDeps,
-      'headers' | 'mask' | 'log' | 'command' | 'startFailed' | 'started' | 'listed'
+      | 'headers'
+      | 'mask'
+      | 'log'
+      | 'command'
+      | 'startFailed'
+      | 'started'
+      | 'listed'
     >
   > = {},
 ) {
@@ -2046,7 +2052,7 @@ describe('startFailed, started and listed router callbacks', () => {
       run: { mode: 'session' },
     }
     const multi = await setup([perSession], {}, [perSession], undefined, undefined, {
-      command: () =>
+      command: (): ServerCommand =>
         failNext
           ? { command: '/nonexistent/second-session', args: [], env: { PATH: '' } }
           : {
@@ -2072,7 +2078,7 @@ describe('startFailed, started and listed router callbacks', () => {
     expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
 
     failNext = true
-    await expect(multi.router.tools(perSession, c2)).rejects.toThrow(/Command not found/)
+    await expect(multi.router.call(perSession, c2, 'where', {})).rejects.toThrow(/Command not found/)
     expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
     expect(failedEvents).toEqual([])
 

@@ -66,11 +66,13 @@ export async function startCommand(
     )
   } catch (error) {
     if (isSpawnRetryAbortedError(error)) throw new Error('The server stopped', { cause: error })
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT' && missingCommandOf(error) === undefined) {
-      throw Object.assign(
-        error instanceof Error ? error : new Error(String(error)),
-        { missingCommand: command.command },
-      )
+    if (
+      (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
+      missingCommandOf(error) === undefined
+    ) {
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+        missingCommand: command.command,
+      })
     }
     throw error
   }
