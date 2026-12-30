@@ -213,6 +213,7 @@ export struct BotChatPage {
   onOpenTask?: (hostId: string, taskId: string) => void;
   onOpenTaskDocument?: (hostId: string, artifactId: string, version: number, title: string) => void;
   onAbout?: (hostId: string, botId: string) => void;
+  onArchivedChats?: (hostId: string, botId: string) => void;
   onChatChanged?: (hostId: string, botId: string, chatId: string) => void;
   onQuoteApplied?: (chatId: string, quote: string) => void;
   threadVisit?: ThreadVisit;
@@ -2233,6 +2234,17 @@ export struct BotChatPage {
     return this.quickDispatchOpen || this.switcherOpen;
   }
 
+  private openArchivedChats(): void {
+    if (this.closed || securityLock.isLocked || this.liveBot() === undefined) return;
+    const open = this.onArchivedChats;
+    if (open !== undefined) {
+      this.switcherOpen = false;
+      open(this.hostId, this.botId);
+    } else {
+      this.archivedOpen = true;
+    }
+  }
+
   // A required child prop can update before the enclosing branch unmounts.
   // Keep its initial value only for that teardown, never for actions.
   @Builder
@@ -2273,7 +2285,7 @@ export struct BotChatPage {
         onNewChat: (): void => { void this.startAndSwitchNewChat(); },
         canFindCurrent: this.resolvedFullSessionId().length > 0,
         canOpenSideChat: this.canOpenSideChat(),
-        onOpenArchived: (): void => { this.archivedOpen = true; },
+        onOpenArchived: (): void => this.openArchivedChats(),
         onFindCurrent: (): void => this.openChatAction('findInSession'),
         onOpenSideChat: (): void => this.openChatAction('sideChat'),
         onRenameCurrent: (): void => {
@@ -2413,7 +2425,7 @@ export struct BotChatPage {
               onSelectChat: (id: string): void => this.switchToChat(id),
               onNewChat: (): void => { void this.startAndSwitchNewChat(); },
               onManageChat: (): void => { this.switcherOpen = true; },
-              onArchived: (): void => { this.archivedOpen = true; },
+              onArchived: (): void => this.openArchivedChats(),
               onWaiting: this.onWaiting, onTools: (): void => { this.columnOpen = true; },
             });
           } else {

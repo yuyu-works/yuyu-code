@@ -608,6 +608,48 @@ test('YuyuBotChatsRoute auto-loads chats/archived, skips sent/project, restarts 
   assert.equal(scopedCalls.length, 0);
 });
 
+test('YuyuBotChatsRoute opened with initialTab archived immediately auto-loads older archived chats', async () => {
+  const bot = parseBotView(wireBot({ id: 'bot', openTotal: 91, archivedTotal: 35 }), 'a');
+  const loadCalls = [];
+  let resolveLoad = null;
+  let childProps = null;
+  const base = fixture('BotChats', {
+    bots: [],
+    loadBotChats(hostId, botId, archived, createdAt, isActive) {
+      loadCalls.push({ hostId, botId, archived, createdAt, isActive });
+      return new Promise((resolve) => {
+        resolveLoad = (outcome) => {
+          resolveLoad = null;
+          resolve(outcome);
+        };
+      });
+    },
+  });
+  const { YuyuBotChatsRoute } = load('yuyu/parity/YuyuBotChatsRoute.ets', {
+    ...base.parts,
+    YuyuBotChatsPage: (props) => { childProps = props; },
+  });
+  base.store.bots = [bot];
+  const route = open(YuyuBotChatsRoute, { ...base.props, initialTab: 'archived' });
+  textOn(route);
+  assert.equal(loadCalls.length, 1);
+  assert.equal(loadCalls[0].hostId, 'a');
+  assert.equal(loadCalls[0].botId, 'bot');
+  assert.equal(loadCalls[0].archived, true);
+  assert.equal(loadCalls[0].isActive(), true);
+  assert.equal(childProps.initialTab, 'archived');
+  assert.equal(childProps.morePhase, 'loading');
+  // Child echoing its initial tab on mount must not cancel or duplicate the archived load.
+  childProps.onTabChange('archived');
+  assert.equal(loadCalls.length, 1);
+  assert.equal(loadCalls[0].isActive(), true);
+  resolveLoad('done');
+  await Promise.resolve();
+  textOn(route);
+  assert.equal(childProps.morePhase, 'idle');
+  route.aboutToDisappear();
+});
+
 test('YuyuBotChatsPage & YuyuSessionList footer renders all states, stays during search/select, disables offline, hides when complete, and appends rows via onDataAdd', () => {
   const now = Date.UTC(2026, 11, 20, 12, 0);
   const nov = Date.UTC(2026, 10, 15, 12, 0);
