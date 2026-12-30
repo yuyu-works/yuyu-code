@@ -85,14 +85,13 @@ import com.anzhiyu.yuyucode.kit.client.bundlePrepare
 import com.anzhiyu.yuyucode.kit.client.communityListing
 import com.anzhiyu.yuyucode.kit.client.communityWorkflow
 import com.anzhiyu.yuyucode.kit.client.discardPlugin
-import com.anzhiyu.yuyucode.kit.client.editMarketServers
+import com.anzhiyu.yuyucode.kit.client.MarketServerInstall
 import com.anzhiyu.yuyucode.kit.client.inspectPlugin
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
 import com.anzhiyu.yuyucode.kit.client.marketSkills
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
-import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.client.skillFiles
 import com.anzhiyu.yuyucode.kit.client.workflows
@@ -1186,9 +1185,11 @@ private fun MarketItemContent(
                 plan.token?.let { t -> scope.launch { runCatching { activeHost.client.bundleCancel(t) } } }
             },
             onInstalled = { updated ->
-                bundlePlan = null
                 settings = updated
                 activeHost.marketplaceState.markInstalledDirty()
+            },
+            onComplete = {
+                bundlePlan = null
                 app.showToast(YuyuStrings.tf("%@ installed", ci.name))
                 scope.launch { reload() }
             },
@@ -2078,8 +2079,9 @@ internal fun MarketMcpInstallFlowSheet(
             hostUi.agents.forEach { put(it.id, true) }
         }
     }
-    val keyInputs = remember(stage) { mutableStateMapOf<String, String>() }
     val routes = hostUi.marketRoutes
+    val install = remember(activeHost, routes, stage) { MarketServerInstall(activeHost.client, stage.serverId) }
+    val keyInputs = remember(install) { mutableStateMapOf<String, String>() }
     var busy by remember(activeHost, routes, stage.serverId) { mutableStateOf(false) }
     var error by remember(activeHost, routes, stage.serverId) { mutableStateOf<String?>(null) }
     var loginResult by remember(activeHost, routes, stage.serverId) { mutableStateOf<McpLoginResult?>(null) }
@@ -2450,6 +2452,7 @@ internal fun MarketMcpInstallFlowSheet(
                             loading = busy,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
+                                if (busy) return@MarketPillButton
                                 val missing = stage.spec.inputs.firstOrNull { it.required && keyInputs[it.name].isNullOrBlank() }
                                 if (missing != null) {
                                     error = YuyuStrings.tf("Please fill in %@", missing.name)
@@ -2461,29 +2464,24 @@ internal fun MarketMcpInstallFlowSheet(
                                     MarketAgents.Some(hostUi.agents.filter { selectedAgents[it.id] == true }.map { it.id })
                                 }
                                 submit(YuyuStrings.t("Could not install server")) { attempt ->
-                                    if (keyInputs.isNotEmpty()) {
-                                        activeHost.client.setMarketKeys(
-                                            stage.serverId,
-                                            keyInputs.mapValues { it.value.trim().ifBlank { null } },
+                                    val saved = install.install(keyInputs.toMap(), onSettingsUpdated, { attempt.isCurrent }) {
+                                        MarketServer(
+                                            id = stage.serverId,
+                                            name = install.nameFor(currentServers),
+                                            title = stage.title,
+                                            source = stage.source,
+                                            version = stage.version,
+                                            spec = stage.spec,
+                                            agents = chosenAgents,
                                         )
                                     }
                                     if (!attempt.isCurrent) return@submit
-                                    val added = MarketServer(
-                                        id = stage.serverId,
-                                        name = MarketServer.nameFor(stage.serverId, currentServers),
-                                        title = stage.title,
-                                        source = stage.source,
-                                        version = stage.version,
-                                        spec = stage.spec,
-                                        agents = chosenAgents,
-                                    )
-                                    val updated = activeHost.client.editMarketServers(
-                                        put = listOf(added),
-                                        isCurrent = { attempt.isCurrent },
-                                    )
-                                    if (!attempt.isCurrent) return@submit
-                                    onSettingsUpdated(updated)
-
+                                    if (!saved) {
+                                        logins.cancel()
+                                        busy = false
+                                        error = installKeysError(stage.title)
+                                        return@submit
+                                    }
                                     if (stage.spec.oauthFlow != null) {
                                         connect(attempt, domain)
                                     } else {

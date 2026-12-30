@@ -1512,9 +1512,9 @@ private fun MarketplaceModalHost(
                 modals.bundlePlan = null
                 plan.token?.let { t -> scope.launch { runCatching { activeHost.client.bundleCancel(t) } } }
             },
-            onInstalled = { updated ->
+            onInstalled = onSettingsUpdated,
+            onComplete = {
                 modals.bundlePlan = null
-                onSettingsUpdated(updated)
                 app.showToast(YuyuStrings.tf("%@ installed", ci.name))
                 onReloadCore()
             },
