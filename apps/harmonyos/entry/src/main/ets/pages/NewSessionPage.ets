@@ -1612,19 +1612,31 @@ export struct NewSessionPage {
     this.shareFailure = '';
   }
 
+  private failureWords(): string {
+    return this.failed ? this.shareFailure || this.startFailure || this.strings.nsStartFailed : '';
+  }
+
   /** Only what the user explicitly picked; excludes preparedId and auto defaults that can drift after reconnect. */
   private sessionStartAsked(
+    hostId: string,
     agent: string,
     projectPath: string | null,
     text: string,
     role: string | undefined,
     worktree: NewWorktree | undefined,
+    carried?: CarriedWork,
   ): string[] {
     const attachmentIds: string[] = [];
     const tiles = this.tiles();
     for (let i = 0; i < tiles.length; i++) {
       const id = tiles[i].record?.id;
       if (id !== undefined && id.length > 0) attachmentIds.push(id);
+    }
+    const docLinks: string[] = [];
+    if (carried !== undefined && carried.hostId === hostId) {
+      for (let i = 0; i < carried.documents.length; i++) {
+        docLinks.push(carried.documents[i].link);
+      }
     }
     const pickEntries: string[] = [];
     const pickKeys = Array.from(this.picks.keys()).sort();
@@ -1647,6 +1659,7 @@ export struct NewSessionPage {
       projectPath === null ? '' : 'p:' + projectPath,
       text,
       JSON.stringify(attachmentIds),
+      JSON.stringify(docLinks),
       role ?? '',
       JSON.stringify(pickEntries),
       providerKey,
@@ -1764,7 +1777,7 @@ export struct NewSessionPage {
         ? await this.store.createSession(host.id, agent, projectPath, options,
             promptText, prepId, worktree, provider, role, this.shareId, trial, current)
         : await this.store.sendOnce(host.id, 'new-session', 'sessions.create',
-            this.sessionStartAsked(agent, projectPath, text, role, worktree),
+            this.sessionStartAsked(host.id, agent, projectPath, text, role, worktree, trial?.carried),
             (requestId: string): Promise<string> => this.store.createSession(host.id, agent, projectPath, options,
               promptText, prepId, worktree, provider, role, '', trial, current, requestId));
       if (trial && trial.text.trim() === text) trial.text = '';
@@ -1982,7 +1995,7 @@ export struct NewSessionPage {
             pace: this.taskPace, pins: this.taskPins,
             sharing: !!this.shareId, inbox: this.inbox, retryableFiles: this.retryableFiles,
             canRetry: this.retryableFiles.length > 0 && !this.reuploading && this.store.canUpload(this.initialHostId),
-            failure: this.failed ? this.shareFailure || this.strings.nsStartFailed : '',
+            failure: this.failureWords(),
             shareUnconfirmed: this.shareUnconfirmed,
             onBack: (): void => this.onBack(),
             onResumeShare: (id: string): void => this.onResumeShare(id),
@@ -2237,7 +2250,7 @@ export struct NewSessionPage {
               }, (tile: DraftTile): string => tile.key);
 
               if (this.failed) {
-                Text(this.shareFailure || this.startFailure || this.strings.nsStartFailed)
+                Text(this.failureWords())
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontColor(this.palette.dangerStrong)
                   .textAlign(TextAlign.Center)

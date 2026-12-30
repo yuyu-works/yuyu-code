@@ -5,6 +5,7 @@ import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { openApp } from './app-store.mjs';
 import { attachmentsReady } from '../main/ets/state/AttachmentDraft.ts';
+import { newSessionCommands } from '../main/ets/state/ComposerInput.ts';
 import { buildGitProjectPathParams } from '../main/ets/state/GitFilesProtocol.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import { mayHaveArrived } from '../main/ets/state/PendingSend.ts';
@@ -65,7 +66,7 @@ function attachHost(app, hostId, name, handler) {
 
 function makeDelegateHarness(options = {}) {
   const disk = new Map();
-  const app = openApp(disk);
+  const app = openApp(disk, { sessionStrings: load('theme/SessionStrings.ets').sessionStrings });
   const { store } = app;
   app.removed = [];
 
@@ -819,7 +820,7 @@ test('#2432: submit waits for delegateAgents, ignores stale host reply, and norm
   }
 });
 
-function loadNewSessionPage() {
+function loadNewSessionPage(extra = {}) {
   const { resolveNewWorktree } = load('components/WorktreeSheet.ets', {
     ...kit,
     ...load('theme/ProjectStrings.ets'),
@@ -827,11 +828,15 @@ function loadNewSessionPage() {
   });
   return load('pages/NewSessionPage.ets', {
     ...kit,
+    ...load('theme/HomeNewSessionStrings.ets'),
     attachmentsReady,
     ATTACHMENT_COUNT: 10,
     buildGitProjectPathParams,
+    newSessionCommands,
     resolveNewWorktree,
     HostCallError,
+    scaledFont: (n) => n,
+    ...extra,
   });
 }
 
@@ -847,7 +852,11 @@ function loadNewSubSessionPage() {
 }
 
 test('#2452: NewSessionPage carries requestId, ignores auto option/preparedId drift on disconnect, rotates on refusal/edit, and shows maybeArrived', async () => {
-  const { NewSessionPage } = loadNewSessionPage();
+  const parityProps = [];
+  const chain = () => new Proxy({}, { get: () => () => chain() });
+  const { NewSessionPage } = loadNewSessionPage({
+    YuyuNewSessionPage: (props) => { parityProps.push(props); return chain(); },
+  });
 
   const makePage = (onH1) => {
     const { app, store } = makeDelegateHarness({ includeH2: false, onH1 });
@@ -899,7 +908,11 @@ test('#2452: NewSessionPage carries requestId, ignores auto option/preparedId dr
 
     await page.start();
     assert.equal(page.failed, true);
-    assert.match(page.startFailure ?? '', /may have arrived|didn’t answer/i, 'disconnect should surface maybeArrived wording');
+    assert.match(page.failureWords(), /may have arrived|didn’t answer/i, 'disconnect should surface maybeArrived wording');
+    parityProps.length = 0;
+    all(page, 'YuyuNewSessionPage');
+    assert.equal(parityProps.length, 1, 'default NewSessionPage must render YuyuNewSessionPage');
+    assert.match(parityProps[0].failure, /may have arrived|didn’t answer/i, 'YuyuNewSessionPage must receive startFailure wording');
     assert.deepEqual(app.removed, [], 'disconnect must not discard uploaded attachments');
     assert.deepEqual(store.newTiles.map((t) => t.record?.id), ['att-1'], 'attachment must stay in composer with same id');
 
@@ -958,6 +971,42 @@ test('#2452: NewSessionPage carries requestId, ignores auto option/preparedId dr
     assert.equal(creates.length, 2);
     assert.ok(creates[0].params.requestId && creates[1].params.requestId);
     assert.notEqual(creates[1].params.requestId, creates[0].params.requestId, 'editing prompt must rotate requestId');
+    assert.deepEqual(created, ['h1/created-h1']);
+  }
+
+  // 4. Removing a carried workflow document after disconnect -> rotates to a fresh requestId.
+  {
+    let attempts = 0;
+    const { app, store, page, created } = makePage((req) => {
+      if (req.method === 'sessions.create') {
+        attempts++;
+        if (attempts === 1) throw new Error('host_restarted');
+      }
+      return undefined;
+    });
+    const trialBox = store.makeAttachmentDraft('h1', [], () => {});
+    const docs = [
+      { link: 'yuyu://artifact/doc-1', name: 'Plan' },
+      { link: 'yuyu://artifact/doc-2', name: 'Notes' },
+    ];
+    page.roleDraft = {
+      owner: store.workflowOwner(),
+      trial: {
+        id: 7,
+        text: page.prompt,
+        box: trialBox,
+        carried: { hostId: 'h1', documents: docs, offered: page.prompt, before: '' },
+      },
+    };
+
+    await page.start();
+    docs.pop();
+    await page.start();
+
+    const creates = app.calls.filter((c) => c.method === 'sessions.create');
+    assert.equal(creates.length, 2);
+    assert.ok(creates[0].params.requestId && creates[1].params.requestId);
+    assert.notEqual(creates[1].params.requestId, creates[0].params.requestId, 'dropping a carried document must rotate requestId');
     assert.deepEqual(created, ['h1/created-h1']);
   }
 });
