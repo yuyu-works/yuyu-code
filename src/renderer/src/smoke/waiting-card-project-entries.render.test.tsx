@@ -2,11 +2,15 @@ import { cleanup, fireEvent, render } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type {
+  AgentId,
   BrowserOriginEntry as BrowserOriginItem,
   ProjectHooksEntry as ProjectHooksItem,
   ProjectMcpEntry as ProjectMcpItem,
   ThreadEntry,
+  ToolEntry,
 } from '@shared/thread'
+import { sessionKey } from '@shared/session-keys'
+import type { WorkflowSuggestion } from '@shared/workflow'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BrowserOriginEntry } from '@renderer/features/session/entries/browser-origin-entry'
@@ -30,6 +34,15 @@ import {
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
+import {
+  resetInboxRequestsStore,
+  useInboxRequests,
+} from '@renderer/features/overview/use-inbox-requests'
+import { WorkflowToolCard } from '@renderer/features/session/entries/workflow-cards'
+import { onHost } from '@renderer/lib/host-paths'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { resetSuggestionsStore, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { seedStores, settle } from './fixtures'
 
 const SESSION = 'waiting'
@@ -495,4 +508,235 @@ describe('split-pane waiting-card shortcuts stay scoped to the focused session',
       for (const stop of cleanups) stop()
     }
   })
+})
+
+describe('remote workflow suggestion cached via overview keeps session shortcuts working', () => {
+  const REMOTE_HOST = 'a'.repeat(32)
+  const RAW_SESSION = 'remote-wf-session'
+  const REMOTE_SESSION = sessionKey(REMOTE_HOST, RAW_SESSION)
+  const REMOTE_PROJECT = onHost(REMOTE_HOST, '/Users/remote/code/app')
+  const SUGGESTION_ID = 'wfs-abcdefgh2345'
+  const ENTRY_ID = 'tool-suggest-remote-1'
+  const initialTrustInKettuLook = useSettingsStore.getState().settings.appearance.trustInKettuLook
+
+  function setTrustIsolation(isolated: boolean): void {
+    const { settings } = useSettingsStore.getState()
+    useSettingsStore.setState({
+      settings: {
+        ...settings,
+        appearance: { ...settings.appearance, trustInKettuLook: isolated },
+      },
+    })
+  }
+
+  function makeBareSuggestion(): WorkflowSuggestion {
+    return {
+      id: SUGGESTION_ID,
+      sessionId: RAW_SESSION,
+      purpose: 'start',
+      source: { kind: 'library', workflowId: 'wf-1' },
+      workflow: {
+        format: 1,
+        name: 'Release check',
+        description: 'Run release checks',
+        locales: {},
+        sendBackLimit: 2,
+        steps: [],
+      },
+      hash: 'hash-remote-1',
+      approves: false,
+      task: 'Verify remote release build',
+      title: 'Release check',
+      agentId: 'claude-code' as AgentId,
+      tools: [],
+      facts: { pastMs: null, runs: 0, worktree: false },
+      answer: { kind: 'waiting' },
+      createdAt: 1_770_000_000_000,
+    }
+  }
+
+  function makeSuggestToolEntry(): ToolEntry {
+    return {
+      kind: 'tool',
+      id: ENTRY_ID,
+      title: 'suggest_workflow',
+      toolKind: 'other',
+      status: 'completed',
+      content: [],
+      locations: [],
+      permission: null,
+      permissionResult: null,
+      structured: { suggestion: { id: SUGGESTION_ID } },
+    }
+  }
+
+  function OverviewInboxReader(): null {
+    useInboxRequests([], 'en')
+    return null
+  }
+
+  afterEach(() => {
+    cleanup()
+    setTrustIsolation(initialTrustInKettuLook)
+    resetInboxRequestsStore()
+    resetSuggestionsStore()
+  })
+
+  for (const mode of [
+    { label: 'ordinary light-DOM buttons', isolated: false },
+    { label: 'protected shadow surfaces', isolated: true },
+  ]) {
+    for (const action of [
+      { label: 'confirm', key: 'confirm' as const, answer: 'start' as const },
+      { label: 'decline', key: 'escape' as const, answer: 'decline' as const },
+    ]) {
+      it(`routes ${action.label} shortcut to the remote host after overview loads bare sessionId (${mode.label})`, async () => {
+        setTrustIsolation(mode.isolated)
+        resetInboxRequestsStore()
+        resetSuggestionsStore()
+
+        const remoteCalls: { hostId: string; method: string; params: unknown }[] = []
+        const remoteRequest = (hostId: string, method: string, params: unknown) => {
+          remoteCalls.push({ hostId, method, params })
+          if (method === 'sessions.requests') {
+            return Promise.resolve({
+              entries: [],
+              askedAt: {},
+              suggestions: [makeBareSuggestion()],
+            })
+          }
+          if (method === 'workflows.answerSuggestion') {
+            const picked = (params as { answer?: string }).answer
+            return Promise.resolve({
+              ...makeBareSuggestion(),
+              answer:
+                picked === 'decline'
+                  ? { kind: 'declined' }
+                  : { kind: 'started', taskId: 'task-remote-1' },
+            })
+          }
+          if (method === 'workflows.suggestions') return Promise.resolve([])
+          return Promise.resolve(undefined)
+        }
+        const localRequest = (method: string, params: unknown) => {
+          calls.push({ method, params })
+          return Promise.resolve(undefined)
+        }
+        Object.defineProperty(window, 'kettu', {
+          configurable: true,
+          value: new Proxy(kettu, {
+            get: (known, key) => {
+              if (key === 'agents') return { request: localRequest }
+              if (key === 'hosts') return { ...known.hosts, request: remoteRequest }
+              return Reflect.get(known, key)
+            },
+          }),
+        })
+
+        const baseStatus = useHostsStore.getState().status!
+        const remoteHost = {
+          ...baseStatus.hosts![0]!,
+          id: REMOTE_HOST,
+          name: 'Remote Mac',
+          connection: { state: 'online' as const, peer: true as const },
+        }
+        useHostsStore.setState({ status: { ...baseStatus, hosts: [remoteHost] } })
+
+        const baseSummary = useSessionsStore.getState().byId.waiting!
+        useSessionsStore.getState().setAll(
+          [
+            {
+              ...baseSummary,
+              id: REMOTE_SESSION,
+              projectPath: REMOTE_PROJECT,
+              status: 'awaiting_permission',
+              attention: 'permission',
+              permissionCount: 1,
+              archivedAt: null,
+              turnStartedAt: 1,
+            },
+          ],
+          REMOTE_HOST,
+        )
+
+        // Step 1: Overview fetches sessions.requests from the remote host (returning bare sessionId)
+        // and caches the suggestion in useSuggestionsStore.
+        const overview = render(<OverviewInboxReader />)
+        await settle()
+        overview.unmount()
+
+        expect(remoteCalls.filter((call) => call.method === 'sessions.requests')).toEqual([
+          {
+            hostId: REMOTE_HOST,
+            method: 'sessions.requests',
+            params: { sessionId: RAW_SESSION },
+          },
+        ])
+        expect(useSuggestionsStore.getState().byId[SUGGESTION_ID]?.sessionId).toBe(REMOTE_SESSION)
+
+        // Step 2: Open the prefixed remote session; WorkflowToolCard reads from cache without
+        // re-fetching workflows.suggestions, and keyboard shortcuts must target the remote host.
+        const suggestEntry = makeSuggestToolEntry()
+        useThreadsStore.setState({
+          replicas: {
+            [REMOTE_SESSION]: {
+              status: 'ready',
+              error: null,
+              older: null,
+              loadingOlder: false,
+              olderFailure: null,
+              gap: null,
+              plan: null,
+              state: {
+                order: [suggestEntry.id],
+                byId: { [suggestEntry.id]: suggestEntry },
+                session: {
+                  id: REMOTE_SESSION,
+                  agentId: 'claude-code',
+                  projectPath: REMOTE_PROJECT,
+                  status: 'awaiting_permission',
+                  origin: 'user',
+                  parentId: null,
+                  title: 'Remote session',
+                  commands: [],
+                  config: [],
+                  queue: [],
+                  turnStartedAt: 1,
+                },
+              },
+            },
+          } as never,
+        })
+
+        render(
+          <TooltipProvider>
+            <div data-thread-body={REMOTE_SESSION}>
+              <WorkflowToolCard
+                ref={null}
+                sessionId={REMOTE_SESSION}
+                entry={suggestEntry}
+                agentName="Claude"
+              />
+            </div>
+          </TooltipProvider>,
+        )
+        await settle()
+
+        expect(remoteCalls.filter((call) => call.method === 'workflows.suggestions')).toEqual([])
+        expect(firstWaiting(REMOTE_SESSION)).toBe(ENTRY_ID)
+
+        expect(pressWaitingCard(REMOTE_SESSION, action.key, false)).toBe(true)
+        await settle()
+
+        const answers = remoteCalls.filter((call) => call.method === 'workflows.answerSuggestion')
+        expect(answers).toHaveLength(1)
+        expect(answers[0]!.hostId).toBe(REMOTE_HOST)
+        expect(answers[0]!.params).toMatchObject({
+          id: SUGGESTION_ID,
+          answer: action.answer,
+        })
+        expect(calls.filter((call) => call.method === 'workflows.answerSuggestion')).toEqual([])
+      })
+    }
+  }
 })
