@@ -354,6 +354,7 @@ struct WorkflowPage: View {
       defer { approving = false }
       guard await AppLock.mayAllow() else { return }
       guard let current = library.entry(entry.id),
+        current.awaitsApproval, current.hash == entry.hash,
         let currentHash = WorkflowVersionReviewPolicy.currentApprovalHash(for: current),
         currentHash == targetHash
       else { return }
