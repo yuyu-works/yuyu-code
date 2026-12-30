@@ -36,8 +36,8 @@ export function anchorOf(picked: Picked, shown: ShownVersion): CommentAnchor {
 }
 
 /**
- * Drops `point`, `area`, and `quote` when the host does not support them (< 0.2.18 or unknown
- * remote version), returning the fallback anchor and whether a coordinate spot/area was dropped.
+ * Drops `point`, `area`, and `quote` when the host is older than 0.2.18, returning the fallback
+ * anchor and whether a coordinate spot/area was dropped.
  */
 export function normalizeAnchorForHost(
   anchor: CommentAnchor,

@@ -4,17 +4,15 @@
 import { useTranslation } from 'react-i18next'
 import type { ArtifactRecord } from '@shared/remote/host-admin'
 import { hostDisplayName } from '@shared/remote/hosts'
-import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { artifactHost } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { olderHostMessage } from '@renderer/lib/older-host'
 import {
-  useHostKnownSince,
+  hostSupportsSince,
   useHostSupportsSince,
   useOlderHostMessage,
 } from '@renderer/lib/older-host-state'
 import { isWeb } from '@renderer/lib/platform'
-import { hostVersionOf } from '@renderer/lib/workflow-host-save'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -163,17 +161,17 @@ export function useArtifactHostName(id: string | null): string | null {
 }
 
 /**
- * Whether the artifact's host is known to keep `point`, `area`, and `quote` on comment anchors
- * (added in 0.2.18). Unknown remote versions count as old (fail-closed).
+ * Whether the artifact's host keeps `point`, `area`, and `quote` on comment anchors (added in
+ * 0.2.18). Falls back to persisted `kept` before `status` loads; unknown / `0.0.0` versions count
+ * as supported until a live older version is known.
  */
 export function artifactSupportsAnchorExtrasNow(id: string): boolean {
-  const version = hostVersionOf(artifactHost(id))
-  return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
+  return hostSupportsSince(artifactHost(id))
 }
 
 /** Reactive counterpart of `artifactSupportsAnchorExtrasNow`. */
 export function useArtifactSupportsAnchorExtras(id: string): boolean {
-  return useHostKnownSince(artifactHost(id))
+  return useHostSupportsSince(artifactHost(id))
 }
 
 /** Reactive notice explaining why coordinate/area comments fall back to the whole page. */

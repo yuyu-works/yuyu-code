@@ -282,7 +282,6 @@ export function useViewerTools(input: ToolsInput) {
     id: number
     artifactId: string
     anchor: CommentAnchor
-    droppedSpot: boolean
     page: number | null
     at: Box | null
   } | null>(null)
@@ -347,8 +346,7 @@ export function useViewerTools(input: ToolsInput) {
     ? normalizeAnchorForHost(activeForcedDraft.anchor, supportsAnchorExtras)
     : null
   const activeForcedAnchor = activeForcedNormalized?.anchor ?? null
-  const activeForcedDroppedSpot =
-    (activeForcedDraft?.droppedSpot ?? false) || (activeForcedNormalized?.droppedSpot ?? false)
+  const activeForcedDroppedSpot = activeForcedNormalized?.droppedSpot ?? false
   const matchedPickThread =
     draftAnchor && !draftDroppedSpot && holdDraftPick !== draftPick
       ? matchingOpenThread(threads ?? [], draftAnchor, selected)
@@ -515,16 +513,12 @@ export function useViewerTools(input: ToolsInput) {
   }, [t])
 
   const openDraft = useCallback(
-    (rawAnchor: CommentAnchor, at: Box | null) => {
+    (anchor: CommentAnchor, at: Box | null) => {
       if (!latest || input.editable !== 'yes') return
       editor?.clearPin()
       editor?.clearPick()
       closeCardThread()
-      const { anchor, droppedSpot } = normalizeAnchorForHost(
-        rawAnchor,
-        artifactSupportsAnchorExtrasNow(id),
-      )
-      setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, droppedSpot, page: null, at })
+      setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, page: null, at })
     },
     [latest, input.editable, editor, closeCardThread, id],
   )
@@ -1148,7 +1142,7 @@ export function useViewerTools(input: ToolsInput) {
         waiting={waiting}
         inline
         onCancel={close}
-        onSave={(body) => saveComment(anchor, body)}
+        onSave={(body) => saveComment(rawAnchor, body)}
         onSaved={close}
       />
     )
@@ -1505,7 +1499,7 @@ export function useViewerTools(input: ToolsInput) {
         note={activeForcedDroppedSpot ? olderSpotNote : null}
         waiting={waiting}
         onCancel={() => setForcedDraft(null)}
-        onSave={(body) => saveComment(activeForcedAnchor, body)}
+        onSave={(body) => saveComment(activeForcedDraft.anchor, body)}
         onSaved={() => setForcedDraft(null)}
       />
     )
@@ -1551,28 +1545,17 @@ export function useViewerTools(input: ToolsInput) {
         onNewThread={
           canStartNewHere && shown
             ? () => {
-                const rawAnchor = draftAnchor ?? {
+                const anchor = rawDraftAnchor ?? {
                   ...openThread.anchor,
                   version: shown.version,
                   missing: false,
                 }
-                const { anchor, droppedSpot } = normalizeAnchorForHost(
-                  rawAnchor,
-                  artifactSupportsAnchorExtrasNow(id),
-                )
                 const at = editor?.getAnchor()?.box ?? openThreadAt
                 const page = openThreadPage
                 editor?.clearPin()
                 editor?.clearPick()
                 closeCardThread()
-                setForcedDraft({
-                  id: ++popSeq.current,
-                  artifactId: id,
-                  anchor,
-                  droppedSpot,
-                  page,
-                  at,
-                })
+                setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, page, at })
               }
             : null
         }
@@ -1609,7 +1592,7 @@ export function useViewerTools(input: ToolsInput) {
         }}
         onSave={async (body) => {
           setHoldDraftPick(draftPick)
-          await saveComment(draftAnchor, body)
+          await saveComment(rawDraftAnchor!, body)
         }}
         onSaved={() => {
           setHoldDraftPick(null)
