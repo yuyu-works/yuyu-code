@@ -61,6 +61,7 @@ function makeFailedQuota(overrides: Partial<UsageCard> = {}): PlanQuotaState {
     state: 'failed',
     card,
     windows: [],
+    main: [],
     groups: [],
     showGroupHeadings: false,
   }
