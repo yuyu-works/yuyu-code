@@ -88,7 +88,7 @@ struct NewSessionView: View {
   @State private var caret = 0
   @State private var moveCaret: Int?
   @State private var highlighted = 0
-  @State private var voice = VoiceInputController()
+  @State private var voice = VoiceInputController(requiresDraft: true)
   @State private var slashPopover = SlashPopoverState()
   @State private var completedSlash: CompletedSlash?
   @State private var files = MentionFiles()
@@ -576,7 +576,7 @@ struct NewSessionView: View {
     ready = true
     openedStore = app.draftStore
     openedAccount = app.account.signedInId.value
-    let saved = app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot)
+    let saved = app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot, opening: true)
     let supplied = !target.draft.isEmpty && target.shareId == nil
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let canRestore =
@@ -858,6 +858,10 @@ struct NewSessionView: View {
       }
       .typing($focused)
       .voiceInput(voice, keyboard: keyboard)
+      .onChange(of: app.account.account?.profile.id) { _, accountId in
+        restoreInterruptedVoice(for: accountId)
+      }
+      .onChange(of: app.interruptedVoiceRevision) { restoreInterruptedVoice(for: app.account.signedInId.value) }
       .coversVoiceInput(
         failure != nil || picking != nil || openingFolder != nil || importingProject != nil || editingWorktree != nil
           || choosingProject || choosingWorktree || choosingAgent
@@ -865,6 +869,8 @@ struct NewSessionView: View {
       )
       .onAppear {
         voice.onAutoFinish = { text in
+          guard currentComposer else { return }
+          if keeping == .notYet { keeping = .on }
           let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
           prompt = inserted.text
           caret = inserted.caretUTF16Offset
@@ -1635,6 +1641,19 @@ struct NewSessionView: View {
     keepDraft()
   }
 
+  private func restoreInterruptedVoice(for account: String?) {
+    guard keeping == .on,
+      let saved = openedStore?.reopenVoice(.newSession, for: account, slot: app.newSessionDraftSlot)
+    else { return }
+    if currentComposer {
+      restoreDraft(saved)
+    } else {
+      prompt = ""
+      drafts = nil
+      appliedShares = []
+    }
+  }
+
   private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
     prompt = saved.draft.text
     appliedShares = Set(saved.draft.appliedShares ?? [])
@@ -1657,6 +1676,12 @@ struct NewSessionView: View {
     guard let store = openedStore, currentComposer else { return }
     let slot = app.newSessionDraftSlot
     let revision = store.newSessionRevision(slot: slot)
+    var draft: DraftStore.VoiceDraft?
+    if keeping == .on || keeping == .notYet {
+      draft = store.voiceDraft(
+        .newSession, owner: app.account.pairingAccount, text: prompt, caret: caret,
+        prefilled: keeping == .notYet, slot: slot)
+    }
     let recording = VoiceDraftRecording(
       target: .newSession(target.id),
       current: { currentComposer ? .newSession(target.id) : nil },
@@ -1682,7 +1707,8 @@ struct NewSessionView: View {
             }
           })
       })
-    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+    voice.start(
+      appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft, recording: recording)
   }
 
   private func draftSnapshot(text: String) -> (SessionDraft, String?) {

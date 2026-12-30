@@ -144,7 +144,7 @@
           AddServerFlow.Candidate(
             origin: origin, discovery: discovery(recovery: recovery),
             certificate: certificate(issuer: known ? "Shanque Issuing CA 2" : "Shanque Internal Root CA"),
-            pin: known ? nil : pin, systemTrusted: known))
+            pin: known ? nil : pin, systemTrusted: known, request: app.beginCompanyRead(origin)))
       }
       let check = AddServerPage.Step.certificate(certificate(), previous: nil)
       switch state {

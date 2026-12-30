@@ -86,6 +86,7 @@ extension SignedOutReason {
 extension RelayProblem {
   /// Why the relay did not reach a host, accounting for dual-relay hosts vs own-only hosts.
   func notice(ownRelay: String?, usesKettu: Bool = false) -> String {
+    if self == .companyBlocked { return notice }
     if !usesKettu, let ownRelay {
       let name = OwnRelay.name(ownRelay)
       return self == .hostOffline
@@ -97,6 +98,7 @@ extension RelayProblem {
   /// Why the Kettu relay did not reach a host, with what to do next.
   var notice: String {
     switch self {
+    case .companyBlocked: String(localized: "Your company hasn’t allowed this relay.")
     case .hostOffline: String(localized: "This computer isn't signed in to the relay")
     case .unreachable: String(localized: "Can't reach the relay")
     case .wrongAccount: String(localized: "Sign in with the Kettu account this computer uses")

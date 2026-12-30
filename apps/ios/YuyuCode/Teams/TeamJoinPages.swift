@@ -229,6 +229,9 @@ struct TeamJoinPages: View {
       note: away(team), back: isScannable ? { join.usesDigits = false } : nil
     ) {
       if let request {
+        if request.followsDecline {
+          TeamStepNote(text: yuyuText("Your last request was declined. Check the digits this time."))
+        }
         TeamFacts(facts: [TeamFact(yuyuText("This phone’s fingerprint"), fingerprint: request.fingerprint)])
       }
       TeamWaitLine(text: isPhone ? yuyuText("Waiting for your other phone…") : yuyuText("Waiting for your computer…"))
@@ -354,6 +357,9 @@ private struct TeamWaitPage: View {
             "Can’t reach \(app.activeInstance.nameInText). Your request is still there and picks up once you’re back.")
           : request?.expiresAt?.timeLeft(from: context.date)
       ) {
+        if request?.followsDecline == true {
+          TeamStepNote(text: yuyuText("Your last request was declined. Check the digits this time."))
+        }
         TeamFacts(facts: facts(isByInvite: isByInvite))
       } actions: {
         if let request {
@@ -380,7 +386,7 @@ private struct TeamWaitPage: View {
     ]
     if isByInvite {
       facts.append(TeamFact(yuyuText("Joined with"), yuyuText("Invite link in the app")))
-    } else if team.joining?.inviter != nil {
+    } else if team.joining?.inviter != nil, request?.followsDecline != true {
       facts.append(TeamFact(yuyuText("Joined with"), yuyuText("Web link")))
     }
     return facts

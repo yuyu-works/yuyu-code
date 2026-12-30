@@ -210,22 +210,40 @@ public enum DaemonRenewal: Sendable {
 /// same account id must not revive an outstanding pairing.
 public final class PairingAccount: Sendable {
   let id: String?
+  private let companyPolicy: (@Sendable () -> InstancePolicy)?
+  private struct Observer: Sendable {
+    let cloudVoice: Bool
+    let notify: @Sendable () -> Void
+  }
+
   private struct State {
     var current = true
-    var ended: [UUID: @Sendable () -> Void] = [:]
+    var cloudVoiceEnded = false
+    var ended: [UUID: Observer] = [:]
   }
 
   private let state = Mutex(State())
 
-  fileprivate init(_ id: String?) { self.id = id }
+  fileprivate init(_ id: String?, companyPolicy: (@Sendable () -> InstancePolicy)?) {
+    self.id = id
+    // A personal sign-in or an account-free session keeps its own speech settings.
+    self.companyPolicy = id == nil ? nil : companyPolicy
+  }
 
   public var isCurrent: Bool { state.withLock { $0.current } }
 
+  public var allowsCloudVoice: Bool {
+    state.withLock { $0.current && !$0.cloudVoiceEnded } && companyPolicy?().allowsPublicLinks != false
+  }
+
   /// A sign-out starts before the network revoke completes. Stop account-bound activity then.
-  public func observeEnd(_ id: UUID, _ handler: @escaping @Sendable () -> Void) -> Bool {
-    state.withLock {
-      guard $0.current else { return false }
-      $0.ended[id] = handler
+  public func observeEnd(
+    _ id: UUID, cloudVoice: Bool = false, _ handler: @escaping @Sendable () -> Void
+  ) -> Bool {
+    if cloudVoice && companyPolicy?().allowsPublicLinks == false { return false }
+    return state.withLock {
+      guard $0.current, !cloudVoice || !$0.cloudVoiceEnded else { return false }
+      $0.ended[id] = Observer(cloudVoice: cloudVoice, notify: handler)
       return true
     }
   }
@@ -234,13 +252,20 @@ public final class PairingAccount: Sendable {
     state.withLock { $0.ended[id] = nil }
   }
 
-  fileprivate func invalidate() {
+  /// Leaving the personal service keeps its sign-in, but its speech streams must end at the switch.
+  public func endCloudVoice() {
+    invalidate(cloudVoiceOnly: true)
+  }
+
+  fileprivate func invalidate(cloudVoiceOnly: Bool = false) {
     let observers = state.withLock { state in
-      state.current = false
-      defer { state.ended.removeAll() }
-      return Array(state.ended.values)
+      if !cloudVoiceOnly { state.current = false }
+      state.cloudVoiceEnded = true
+      let ended = state.ended.filter { !cloudVoiceOnly || $0.value.cloudVoice }
+      for id in ended.keys { state.ended[id] = nil }
+      return Array(ended.values)
     }
-    for handler in observers { handler() }
+    for observer in observers { observer.notify() }
   }
 
   /// Serialize just the local write with sign-out. Never wait for a network reply here.
@@ -276,6 +301,8 @@ struct DaemonApproval: Sendable {
 /// service. The access token is kept only in memory. A company sign-in that its server renews is
 /// `CompanySession`'s, and this follows what becomes of it.
 public actor YuyuAccount {
+  public typealias DiscoveryHandler = @MainActor @Sendable (InstanceDiscovery) throws -> Void
+
   /// Opens the website's sign-in at a URL and returns the URL it hands back with the app's scheme;
   /// throws `SignInCancelled` when the user closed it.
   public typealias WebSignIn = @Sendable (URL) async throws -> URL
@@ -308,6 +335,7 @@ public actor YuyuAccount {
   /// Changes with each try to sign in and when one is given up, so what the browser hands back late is dropped.
   private var attempt = 0
   private let session: CompanySession?
+  private let removalsAtStart: Int
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
   /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
@@ -355,10 +383,12 @@ public actor YuyuAccount {
     self.pause = pause
     self.log = log ?? { Logger.account.warning("\($0, privacy: .public)") }
     session = store.session
-    self.policy =
+    removalsAtStart = store.session?.removals ?? 0
+    let effectivePolicy: @Sendable () -> InstancePolicy =
       policy ?? {
         InstancePolicy.evaluate(instance: service.instance, appVersion: client.version ?? "1.0.0", at: now())
       }
+    self.policy = effectivePolicy
     self.language = language
     self.now = now
     do {
@@ -379,7 +409,8 @@ public actor YuyuAccount {
     }
     status = stored.map { .signedIn($0.account) } ?? .signedOut
     launchStatus = status
-    pairing = Mutex(PairingAccount(status.account?.profile.id))
+    pairing = Mutex(
+      PairingAccount(status.account?.profile.id, companyPolicy: service.instance.isPrivate ? effectivePolicy : nil))
     session?.observe(observer) { [weak self] in Task { await self?.follow() } }
   }
 
@@ -419,7 +450,11 @@ public actor YuyuAccount {
   /// without a failure. A company sign-in that is renewed can be replaced while it is good, as just before its
   /// end; it goes on until the new one is there, and `status` stays as it is if that never comes. What the page
   /// hands back counts only when the server that the sign-in began at is the one that answered.
-  public func signIn(with web: WebSignIn) async -> AccountStatus {
+  public func signIn(
+    applyingDiscovery: (@MainActor @Sendable (InstanceDiscovery) throws -> Void)? = nil,
+    prepareDiscovery: (@MainActor @Sendable () -> DiscoveryHandler)? = nil,
+    with web: WebSignIn
+  ) async -> AccountStatus {
     if readStored() { return status }
     let replaces = renewing != nil
     if !replaces { guard case .signedOut = status else { return status } }
@@ -445,12 +480,17 @@ public actor YuyuAccount {
       do {
         // Asked each time, since it can change. No answer is not a no: a sign-in for some minutes would take the place
         // of one that goes on for days.
+        let install = await prepareDiscovery?() ?? applyingDiscovery
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         let server = try await service.discoverInstance(allowLoopbackHTTP: allowLoopbackHTTP)
         guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         guard server.instanceId == service.instance.instanceId?.lowercased() else {
           throw AccountServiceError(
             code: "instance_mismatch", message: "Another server is at \(service.instance.origin) now.", status: 200)
         }
+        // Reconnecting saved computers can begin as soon as the sign-in is published.
+        try await install?(server)
+        guard attempt == signing, !Task.isCancelled else { throw SignedOut() }
         // Without a safe place for it there is no key, and the server gives access for a few minutes only.
         if server.renewsSignIns, session?.canKeep() == true { key = SessionKey() }
       } catch {
@@ -630,6 +670,7 @@ public actor YuyuAccount {
   /// Takes the sign-in off this device before anything else can happen, as when the app leaves its server for good.
   /// `signOut` then ends it at the service.
   public nonisolated func forgetCredentials() {
+    if let session { return session.discard(removals: removalsAtStart) }
     do { try store.remove() } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
@@ -670,6 +711,8 @@ public actor YuyuAccount {
             try session?.update(reading.account, of: renewing)
           } else if service.instance.isOfficial {
             try store.rotation.updateProfile(reading.account, store: store, generation: storedGeneration)
+          } else if let session {
+            try session.update(kept, removals: removalsAtStart)
           } else {
             try store.write(kept)
           }
@@ -1085,7 +1128,7 @@ public actor YuyuAccount {
       kept.accessExpiresAt = nil
     }
     if let session {
-      renewing = try session.adopt(kept, renewable)
+      renewing = try session.adopt(kept, renewable, removals: removalsAtStart)
     } else {
       storedGeneration = try store.rotation.replace { try store.write(kept) }
     }
@@ -1137,6 +1180,8 @@ public actor YuyuAccount {
         session?.discard(renewed)
       } else if service.instance.isOfficial {
         token = try store.rotation.remove(store, generation: storedGeneration) ?? token
+      } else if let session {
+        session.discard(removals: removalsAtStart)
       } else {
         try store.remove()
       }
@@ -1291,9 +1336,10 @@ public actor YuyuAccount {
     }
     if newGeneration || next != status {
       if newGeneration || next.account?.profile.id != status.account?.profile.id {
+        let owner = PairingAccount(next.account?.profile.id, companyPolicy: service.instance.isPrivate ? policy : nil)
         pairing.withLock { current in
           current.invalidate()
-          current = PairingAccount(next.account?.profile.id)
+          current = owner
         }
       }
       status = next
