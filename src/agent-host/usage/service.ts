@@ -262,6 +262,7 @@ export function startUsageService(
           }),
           cursor: (id) => (ignoreCursor ? null : store.cursor(id)),
           stored: (id) => store.cursor(id),
+          storedCursors: () => store.cursorsOf(agentId),
           commit: (rows, cursor, totals) => {
             if (store.write(rows, cursor, totals) > 0) changed.call()
           },
