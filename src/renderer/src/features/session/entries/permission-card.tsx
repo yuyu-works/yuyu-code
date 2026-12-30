@@ -783,6 +783,7 @@ export function PermissionEntry({
     <div
       ref={ref}
       data-entry-id={entry.id}
+      data-entry-session={sessionId}
       className={cn('flex min-w-0 flex-col gap-3.5', className)}
     >
       <div ref={root} className="min-w-0">

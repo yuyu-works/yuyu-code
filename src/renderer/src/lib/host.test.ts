@@ -6207,4 +6207,19 @@ describe('Personal Agent remote-host qualification and deliverables decoding (#4
       forgetHostSessions(HOST_B)
     }
   })
+
+  it('qualifies bare sessionId on sessions.requests suggestions idempotently', () => {
+    const bare = 'remote-suggest-s1'
+    const scoped = sessionKeyForHost(bare, HOST_A)!
+    const payload = fromHost(HOST_A, 'sessions.requests', {
+      entries: [],
+      askedAt: {},
+      suggestions: [
+        { id: 'wfs-abcdefgh2345', sessionId: bare, purpose: 'start' },
+        { id: 'wfs-abcdefgh2346', sessionId: scoped, purpose: 'start' },
+      ],
+    }) as { suggestions: { id: string; sessionId: string }[] }
+
+    expect(payload.suggestions.map((item) => item.sessionId)).toEqual([scoped, scoped])
+  })
 })

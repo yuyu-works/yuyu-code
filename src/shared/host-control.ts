@@ -1890,6 +1890,7 @@ export type RemoteHostToMain =
   | { type: 'remote-host:two-way-revoked'; hostId: string }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
   | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
+  | { type: 'remote-host:hosts-read-failed' }
   // Whether the file holds every known host as it is in memory.
   | { type: 'remote-host:hosts-written'; requestId: number; written: boolean }
   | { type: 'remote-host:host-pairing'; pairId: number; pairing: HostPairingState }

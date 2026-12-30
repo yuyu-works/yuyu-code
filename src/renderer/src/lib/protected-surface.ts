@@ -30,6 +30,8 @@ export interface RegisteredProtectedSurface {
   placeholder: HTMLElement | null
   kind: ProtectedSurfaceKind
   mode: ProtectedHostMode
+  /** Owning session id for shadow-only surfaces without a placeholder inside a thread body. */
+  sessionId?: string | null
   /** True while an elevated surface has hidden its top-layer popover (e.g. scrolled offscreen). */
   isHidden?: () => boolean
 }
@@ -442,11 +444,47 @@ export function notifyProtectedSurfaceReveal(): void {
   for (const listener of [...revealListeners]) listener()
 }
 
+const SESSION_SCOPE_SELECTOR = '[data-entry-session], [data-thread-body]'
+
+/** Resolves the nearest session id enclosing `element` (card shell or thread body), or null. */
+export function ownerSessionIdOf(element: Element | null | undefined): string | null {
+  const scope = element?.closest<HTMLElement>(SESSION_SCOPE_SELECTOR)
+  if (!scope) return null
+  return scope.getAttribute('data-entry-session') ?? scope.getAttribute('data-thread-body')
+}
+
+/** Whether `element` belongs to `sessionId` via its nearest card shell or thread body. */
+export function belongsToSession(element: Element | null | undefined, sessionId: string): boolean {
+  return ownerSessionIdOf(element) === sessionId
+}
+
+function surfaceSessionId(
+  surface: RegisteredProtectedSurface,
+  innerElement?: Element | null,
+): string | null {
+  if (surface.sessionId) return surface.sessionId
+  return (
+    ownerSessionIdOf(innerElement) ??
+    ownerSessionIdOf(surface.placeholder) ??
+    ownerSessionIdOf(surface.rootElement)
+  )
+}
+
+function matchesSurfaceSession(
+  surface: RegisteredProtectedSurface,
+  sessionId: string | undefined,
+  innerElement?: Element | null,
+): boolean {
+  if (sessionId === undefined) return true
+  return surfaceSessionId(surface, innerElement) === sessionId
+}
+
 /**
  * Returns the scroll anchor for `entryId` when its elevated protected surface is currently hidden
  * (e.g. `hideTopLayer` after scrolling out of view), or null when visible or not tracked.
+ * When `sessionId` is provided, only surfaces identifiable as belonging to `sessionId` match.
  */
-export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
+export function findHiddenProtectedEntry(entryId: string, sessionId?: string): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
@@ -454,24 +492,30 @@ export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
     const anchor = surface.placeholder
     if (anchor) {
       if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
-      const matchesEntry =
-        anchor.matches(entrySelector) ||
-        anchor.closest(entrySelector) !== null ||
-        surface.shadowRoot.querySelector(entrySelector) !== null
-      if (!matchesEntry) continue
-      return anchor
+      if (anchor.matches(entrySelector) || anchor.closest(entrySelector) !== null) {
+        if (!matchesSurfaceSession(surface, sessionId)) continue
+        return anchor
+      }
+      for (const entryNode of surface.shadowRoot.querySelectorAll<HTMLElement>(entrySelector)) {
+        if (!matchesSurfaceSession(surface, sessionId, entryNode)) continue
+        return anchor
+      }
+      continue
     }
-    if (surface.shadowRoot.querySelector(entrySelector) !== null) {
-      return surface.rootElement
+    for (const entryNode of surface.shadowRoot.querySelectorAll<HTMLElement>(entrySelector)) {
+      if (!matchesSurfaceSession(surface, sessionId, entryNode)) continue
+      return surface.rootElement ?? entryNode
     }
   }
   return null
 }
 
 // Finds a matching entry control across protected shadow roots, skipping inert subtrees.
+// When `sessionId` is provided, only surfaces identifiable as belonging to `sessionId` match.
 export function queryProtectedEntryControl(
   entryId: string,
   controlSelector: string,
+  sessionId?: string,
 ): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
@@ -479,16 +523,20 @@ export function queryProtectedEntryControl(
     const anchor = surface.placeholder
     if (anchor) {
       if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
-      const matchesEntry =
-        anchor.matches(entrySelector) ||
-        anchor.closest(entrySelector) !== null ||
-        surface.shadowRoot.querySelector(entrySelector) !== null
-      if (!matchesEntry) continue
-    } else if (surface.shadowRoot.querySelector(entrySelector) === null) {
-      continue
+      if (anchor.matches(entrySelector) || anchor.closest(entrySelector) !== null) {
+        if (!matchesSurfaceSession(surface, sessionId)) continue
+        const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
+        if (found && !found.closest('[inert]')) return found
+        continue
+      }
     }
-    const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
-    if (found && !found.closest('[inert]')) return found
+    for (const entryNode of surface.shadowRoot.querySelectorAll<HTMLElement>(entrySelector)) {
+      if (!matchesSurfaceSession(surface, sessionId, entryNode)) continue
+      const found = entryNode.matches(controlSelector)
+        ? entryNode
+        : entryNode.querySelector<HTMLElement>(controlSelector)
+      if (found && !found.closest('[inert]')) return found
+    }
   }
   return null
 }

@@ -8852,6 +8852,49 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.held()[1]).toEqual(tool('run1', 'completed'))
     })
 
+    it.each([
+      { pane: 'overview', count: 1 },
+      { pane: 'overview', count: 18 },
+      { pane: 'thread', count: 18 },
+    ])('refreshes $count waiting cards without scrolling in $pane', async ({ pane, count }) => {
+      const host = farHost()
+      const { end } = mutableCards()
+      const cards = Array.from({ length: count }, (_, i) => ({
+        ...tool(`ask${i}`, 'in_progress'),
+        permission: { requestId: `request${i}`, options: [] },
+      }))
+      const later = Array.from({ length: 20 }, (_, i) => ({ ...end, id: `end${i}` }))
+      host.add('S', [...cards, ...later])
+      const view = await shown('S', 1)
+      const { firstWaiting } = await import('@renderer/features/session/waiting-card')
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const release =
+        pane === 'thread'
+          ? registerThreadViewport('S', () => [
+              { type: 'entry', key: 'end0', id: 'end0', char: 'o', turnStart: false },
+            ])
+          : undefined
+      try {
+        expect(firstWaiting('S')).toBe('ask0')
+        for (const card of cards) host.set('S', tool(card.id, 'completed'))
+        host.add('S', texts('new', 0, PAGE + 1))
+        const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+        await view.reconnect(100)
+        expect(reads()).toHaveLength(16)
+        expect(
+          reads()
+            .slice(0, 2)
+            .map((q) => q.entryId),
+        ).toEqual(['end19', `ask${count - 1}`])
+        await vi.advanceTimersByTimeAsync(1_000)
+        expect(firstWaiting('S')).toBeNull()
+        expect(reads()).toHaveLength(Math.max(16, 1 + count + Number(pane === 'thread')))
+        if (pane === 'thread') expect(reads().at(-1)?.entryId).toBe('end0')
+      } finally {
+        release?.()
+      }
+    })
+
     it('rereads deferred settings, artifacts and usage when scrolled into view', async () => {
       const host = farHost()
       const { setting, artifact, end, changed } = mutableCards()

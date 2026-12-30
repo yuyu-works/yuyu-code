@@ -19,6 +19,7 @@ import { toast } from '@renderer/components/ui/toast'
 import {
   entryToInboxItem,
   isEntryWaiting,
+  isReplicaFresh,
   isTruncatedRawInput,
   permissionRiskOf,
   reconcileWaitingEntries,
@@ -213,7 +214,7 @@ function extractEntryApproval(
   }
 }
 
-function fetchMemberRequests(sessionId: string, signature: string): void {
+function fetchMemberRequests(sessionId: string, signature: string, version: number): void {
   if (inFlightRequests.get(sessionId) === signature) return
   inFlightRequests.set(sessionId, signature)
   void host('sessions.requests', { sessionId })
@@ -224,6 +225,7 @@ function fetchMemberRequests(sessionId: string, signature: string): void {
       for (const suggestion of suggestions) receive(suggestion)
       useInboxRequestsStore.getState().setBucket(sessionId, {
         signature,
+        version,
         entries: result.entries,
         askedAt: result.askedAt ?? {},
         suggestions,
@@ -235,6 +237,7 @@ function fetchMemberRequests(sessionId: string, signature: string): void {
       if (inFlightRequests.get(sessionId) !== signature) return
       useInboxRequestsStore.getState().setBucket(sessionId, {
         signature,
+        version,
         entries: [],
         askedAt: {},
         suggestions: [],
@@ -341,10 +344,22 @@ export function useSwarmApprovals(
       return waitingIdsKey.split('\0').map((id) => s.versions[id] ?? 0)
     }),
   )
-  const threadStates = useThreadsStore(
+  const threadReplicaStates = useThreadsStore(
     useShallow((s) => {
       if (!waitingIdsKey) return []
       return waitingIdsKey.split('\0').map((id) => s.replicas[id]?.state ?? null)
+    }),
+  )
+  const threadReplicaFresh = useThreadsStore(
+    useShallow((s) => {
+      if (!waitingIdsKey) return []
+      return waitingIdsKey.split('\0').map((id) => isReplicaFresh(s.replicas[id]))
+    }),
+  )
+  const threadReplicaUnverified = useThreadsStore(
+    useShallow((s) => {
+      if (!waitingIdsKey) return []
+      return waitingIdsKey.split('\0').map((id) => s.replicas[id]?.unverifiedWaiting ?? null)
     }),
   )
 
@@ -356,7 +371,7 @@ export function useSwarmApprovals(
       const version = versions[i] ?? 0
       const signature = `swarm:${binding.permissionCount}:${version}`
       if (bucket && bucket.signature === signature && bucket.loaded) continue
-      fetchMemberRequests(binding.sessionId, signature)
+      fetchMemberRequests(binding.sessionId, signature, version)
     }
   }, [waitingBindings, buckets, versions])
 
@@ -367,8 +382,13 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
-      const threadState = threadStates[i]
-      const entries = reconcileWaitingEntries(bucket?.entries, threadState)
+      const entries = reconcileWaitingEntries(
+        bucket,
+        threadReplicaStates[i],
+        threadReplicaFresh[i] ?? false,
+        versions[i] ?? 0,
+        threadReplicaUnverified[i],
+      )
       const askedAt = bucket?.askedAt ?? {}
 
       let added = 0
@@ -393,7 +413,15 @@ export function useSwarmApprovals(
       }
     }
     return out
-  }, [waitingBindings, buckets, threadStates, fallbackTitle])
+  }, [
+    waitingBindings,
+    buckets,
+    versions,
+    threadReplicaStates,
+    threadReplicaFresh,
+    threadReplicaUnverified,
+    fallbackTitle,
+  ])
 
   const memberTurnStartedAt = useMemo(() => {
     const map: Record<string, number> = {}
