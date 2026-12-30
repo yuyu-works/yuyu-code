@@ -1721,7 +1721,7 @@ private fun RequestsSystemCard(
                             .padding(8.dp),
                     ) {
                         Text(
-                            text = YuyuStrings.tf("Block %lld (%@ chars)", idx + 1, formatCompactInt(block.chars)),
+                            text = formatSystemBlockHeader(idx + 1, block.chars),
                             style = YuyuType.tag,
                             color = colors.ink3,
                         )
@@ -1912,6 +1912,14 @@ private fun formatShortClock(epochMs: Double): String {
     val locale = if (YuyuStrings.isChinese()) Locale.SIMPLIFIED_CHINESE else Locale.US
     val fmt = SimpleDateFormat("MM-dd HH:mm", locale)
     return fmt.format(Date(epochMs.toLong()))
+}
+
+internal fun formatSystemBlockHeader(blockNumber: Int, chars: Int): String {
+    val compact = formatCompactInt(chars)
+    if (!YuyuStrings.isChinese() && chars == 1) {
+        return YuyuStrings.tf("Block %lld (%@ char)", blockNumber, compact)
+    }
+    return YuyuStrings.tf("Block %lld (%@ chars)", blockNumber, compact)
 }
 
 private fun formatCompactInt(value: Int): String = formatCompactCount(value.toLong())

@@ -419,6 +419,7 @@ function englishPlural(one, other) {
 
 // iOS-specific English overrides that stay separate from `brand()` (shared with Android/HarmonyOS).
 const OWN_IOS_EN = new Map([
+  ['%lld needs you', englishPlural('%lld needs you', '%lld need you')],
   ['Subscription plan', 'Account limits'],
   ['Run now · %@', 'By hand · %@'],
   ['Sent by %@ · Run now', 'Sent by %@ · By hand'],

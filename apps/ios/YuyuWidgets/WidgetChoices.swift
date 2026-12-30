@@ -98,7 +98,10 @@ struct LimitWindowChoice: AppEntity {
         switch selection.windowId {
         case "monthly": String(localized: "This month")
         case "annual": String(localized: "This year")
-        default: selection.windowId ?? String(localized: "Plan limits")
+        default:
+          selection.windowId.flatMap { PlanLimit.localizedLengthWindowName(window: $0, label: $0) }
+            ?? selection.windowId
+            ?? String(localized: "Plan limits")
         }
       }
     if let scope = selection.scope, !scope.isEmpty {
