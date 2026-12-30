@@ -446,7 +446,7 @@ fun MarketplaceScreen(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             marketStore.installPageSkill(activeHost, routes, source, entry.key) {
                 activeHostId == activeHost.id && app.hostById(activeHost.id) === activeHost
-            }.onSuccess { (_, saved) ->
+            }?.onSuccess { (_, saved) ->
                 modals.snackbarState = saved.installedMessage(entry.title) to { modals.skillAgentsTargetId = saved.id }
             }
         }

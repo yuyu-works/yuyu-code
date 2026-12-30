@@ -411,10 +411,17 @@ private fun MarketItemContent(
         } else {
             null
         }
+    val cardKey = discoverEntryKey(itemKind, itemId)
+    val market by activeHost.marketplaceState.state.collectAsState()
+    val cardBusy = market.routes === routes && cardKey in market.installingKeys
+    val installingSkill = resolvedKindFilter == DiscoverKindFilter.Skills && cardBusy
+    // The detail page may have read its settings before the card finished installing.
+    val openedDuringInstall = remember(routes, cardKey) { cardBusy }
+    val skills = if (openedDuringInstall && market.routes === routes) market.settings.skills else settings.skills
     val installedSkill = when (itemKind) {
-        "skill" -> settings.skills.firstOrNull { it.id == itemId }
+        "skill" -> skills.firstOrNull { it.id == itemId }
         "community" -> if (resolvedKindFilter == DiscoverKindFilter.Skills) {
-            settings.skills.firstOrNull { it.id == CommunityIds.kept(itemId) || it.id == itemId }
+            skills.firstOrNull { it.id == CommunityIds.kept(itemId) || it.id == itemId }
         } else {
             null
         }
@@ -498,14 +505,16 @@ private fun MarketItemContent(
         error = null
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                activeHost.marketplaceState.installPageSkill(activeHost, routes, source, isSelected = isSelectedHost)
-                    .onSuccess { (updated, saved) ->
-                        settings = updated
-                        snackbarState = saved.installedMessage(name) to { showSkillAgentsSheet = saved.id }
-                        skillFilesData = runCatchingActive {
-                            activeHost.client.skillFiles(saved.id, kind = "installed")
-                        }.getOrNull()
-                    }.onFailure { error = skillInstallError(it) }
+                val result = activeHost.marketplaceState.installPageSkill(
+                    activeHost, routes, source, cardKey, fromDetail = true, isSelected = isSelectedHost,
+                ) ?: return@launch
+                result.onSuccess { (updated, saved) ->
+                    settings = updated
+                    snackbarState = saved.installedMessage(name) to { showSkillAgentsSheet = saved.id }
+                    skillFilesData = runCatchingActive {
+                        activeHost.client.skillFiles(saved.id, kind = "installed")
+                    }.getOrNull()
+                }.onFailure { error = skillInstallError(it) }
             } finally {
                 busy = false
             }
@@ -801,6 +810,7 @@ private fun MarketItemContent(
                         Spacer(Modifier.height(16.dp))
 
                         val primaryLabel = when {
+                            installingSkill -> YuyuStrings.t("Installing…")
                             resolvedKindFilter == DiscoverKindFilter.Themes && isThemeActive ->
                                 YuyuStrings.t("Active on this device")
                             resolvedKindFilter == DiscoverKindFilter.Themes && installedTheme != null && hasThemeUpdate ->
@@ -830,7 +840,7 @@ private fun MarketItemContent(
                             text = primaryLabel,
                             variant = primaryVariant,
                             icon = primaryIcon,
-                            loading = busy,
+                            loading = busy || installingSkill,
                             enabled = primaryEnabled,
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { handleInstallPrimary() },

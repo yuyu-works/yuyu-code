@@ -198,7 +198,7 @@ class MarketplaceCancelledLoadTest {
     @Test
     fun `leaving during a skill download finishes registration without touching the closed page`() = runTest {
         val routes = host.state.value.marketRoutes
-        for (key in listOf("skill:two", null)) {
+        for (fromDetail in listOf(false, true)) {
             val holder = MarketplaceStateHolder()
             holder.keepFor(routes)
             val download = CompletableDeferred<Unit>()
@@ -208,10 +208,10 @@ class MarketplaceCancelledLoadTest {
             }.respondJson("settings.get", oneInstalled).respondJson("settings.update", bothInstalled)
             var showedNotice = false
             val page = launch(start = CoroutineStart.UNDISPATCHED) {
-                holder.installPageSkill(host, routes, SkillSource.Catalog("two"), key) { true }
-                    .onSuccess { showedNotice = true }
+                holder.installPageSkill(host, routes, SkillSource.Catalog("two"), "skill:two", fromDetail) { true }
+                    ?.onSuccess { showedNotice = true }
             }
-            if (key != null) assertTrue(key in holder.state.value.installingKeys)
+            assertTrue("skill:two" in holder.state.value.installingKeys)
             page.cancel()
             download.complete(Unit)
             page.join()
@@ -245,9 +245,71 @@ class MarketplaceCancelledLoadTest {
         assertEquals(skillInstallError(SkillSaveFailed()), holder.state.value.error)
         assertTrue(holder.state.value.installingKeys.isEmpty())
         channel.respondJson("settings.update", bothInstalled)
-        assertTrue(install().isSuccess)
+        assertTrue(install()?.isSuccess == true)
         assertNull(holder.state.value.error)
         assertTrue(holder.state.value.installingKeys.isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a stalled skill install times out ten minutes after it starts and can retry`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        val key = "skill:two"
+        suspend fun install() = holder.installPageSkill(host, routes, SkillSource.Catalog("two"), key) { true }
+        val stalled = CompletableDeferred<Nothing>()
+        channel.handle("market.addSkill") { stalled.await() }
+        val page = launch(start = CoroutineStart.UNDISPATCHED) { install() }
+        page.cancel()
+        try {
+            testScheduler.advanceTimeBy(599_999L)
+            assertTrue(key in holder.state.value.installingKeys)
+            testScheduler.advanceTimeBy(1L)
+            testScheduler.runCurrent()
+            assertTrue(page.isCompleted)
+        } finally {
+            stalled.cancel()
+        }
+        assertFalse(key in holder.state.value.installingKeys)
+        assertFalse(holder.state.value.error.isNullOrBlank())
+
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.get", bothInstalled)
+        assertTrue(install()?.isSuccess == true)
+        assertNull(holder.state.value.error)
+    }
+
+    @Test
+    fun `a detail install keeps the card busy and owns its marker after leaving`() = runTest {
+        val routes = host.state.value.marketRoutes
+        val holder = MarketplaceStateHolder()
+        val source = SkillSource.Yuyu("two")
+        val key = discoverEntryKey("community", "two")
+        val download = CompletableDeferred<Unit>()
+        channel.handle("market.addSkill") {
+            download.await()
+            Json.parseToJsonElement(secondSkill)
+        }.respondJson("settings.get", oneInstalled).respondJson("settings.update", bothInstalled)
+        val detail = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.installPageSkill(host, routes, source, key, fromDetail = true) { true }
+        }
+        detail.cancel()
+        var repeated = false
+        channel.handle("market.addSkill") {
+            repeated = true
+            Json.parseToJsonElement(secondSkill)
+        }
+        try {
+            assertTrue("community:two" in holder.state.value.installingKeys)
+            assertNull(holder.installPageSkill(host, routes, source, "community:two") { true })
+            assertFalse(repeated)
+            assertTrue(key in holder.state.value.installingKeys)
+            assertNull(holder.state.value.error)
+        } finally {
+            download.complete(Unit)
+        }
+        detail.join()
+        assertFalse(key in holder.state.value.installingKeys)
+        assertTrue(holder.state.value.installedDirty)
     }
 
     @Test

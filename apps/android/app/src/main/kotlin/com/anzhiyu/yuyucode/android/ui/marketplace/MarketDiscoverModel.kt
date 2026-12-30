@@ -234,6 +234,8 @@ internal fun CatalogServer.toDiscoverEntry(
     )
 }
 
+internal fun discoverEntryKey(itemKind: String, itemId: String) = "$itemKind:$itemId"
+
 /** Maps a catalog skill into a unified DiscoverEntry following D2. */
 internal fun CatalogSkill.toDiscoverEntry(
     locale: String,
@@ -241,7 +243,7 @@ internal fun CatalogSkill.toDiscoverEntry(
 ): DiscoverEntry {
     val match = settings.skills.firstOrNull { it.id == id }
     return DiscoverEntry(
-        key = "skill:$id",
+        key = discoverEntryKey("skill", id),
         itemKind = "skill",
         itemId = id,
         filterKind = DiscoverKindFilter.Skills,
@@ -293,7 +295,7 @@ internal fun CommunityItem.toDiscoverEntry(
     val isVerified = official == true
     val isPrivate = visibility == ListingVisibility.ONLY_ME
     return DiscoverEntry(
-        key = "community:$id",
+        key = discoverEntryKey("community", id),
         itemKind = "community",
         itemId = id,
         filterKind = filterKind,
