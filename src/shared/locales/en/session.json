@@ -2326,7 +2326,13 @@
     },
     "openWorkflow": "Open workflow",
     "undoWorkflow": "Undo",
-    "workflowRemoved": "Removed from your library."
+    "workflowRemoved": "Removed from your library.",
+    "mcpNotice": {
+      "held": "Review changes",
+      "key": "Fill in",
+      "signIn": "Sign in",
+      "open": "Open server"
+    }
   },
   "routine": {
     "link": "Open the routine {{name}}",
