@@ -2,17 +2,30 @@ package com.anzhiyu.yuyucode.android.ui.files
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.ui.common.DISABLE_WEBRTC_INLINE_SCRIPT
 import com.anzhiyu.yuyucode.android.ui.common.injectSandboxedHtmlHead
 import com.anzhiyu.yuyucode.android.ui.common.sandboxSecurityHeaders
 import com.anzhiyu.yuyucode.kit.model.ChangedFile
+import com.anzhiyu.yuyucode.kit.model.CodeChanges
+import com.anzhiyu.yuyucode.kit.model.FileContent
 import com.anzhiyu.yuyucode.kit.model.FileDiff
+import com.anzhiyu.yuyucode.kit.model.FileDiffPreview
 import com.anzhiyu.yuyucode.kit.model.FileDiffTooLargeReason
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.GitStatus
-import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
+import com.anzhiyu.yuyucode.kit.model.YuyuLink
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -461,16 +474,166 @@ internal suspend fun loadFilePreviewDiff(
     fetchGitStatus: suspend () -> GitStatus?,
     fetchGitChanges: suspend () -> List<ChangedFile>,
 ): FileDiff? {
+    currentCoroutineContext().ensureActive()
     val initialTarget = FilePreviewDiffTarget(
         path = projectRelativePath.trimStart('/'),
         oldPath = null,
     )
     val initial = fetchFileDiff(initialTarget.path, null)
+    currentCoroutineContext().ensureActive()
     if (!needsFilePreviewDiffTargetFallback(initial)) return initial
     val status = fetchGitStatus()
+    currentCoroutineContext().ensureActive()
     if (status != null && status.repo == null) return initial
     val changes = fetchGitChanges()
+    currentCoroutineContext().ensureActive()
     val resolvedTarget = resolveFilePreviewDiffTarget(projectRelativePath, status, changes)
     if (resolvedTarget == initialTarget) return initial
-    return fetchFileDiff(resolvedTarget.path, resolvedTarget.oldPath) ?: initial
+    val retried = fetchFileDiff(resolvedTarget.path, resolvedTarget.oldPath)
+    currentCoroutineContext().ensureActive()
+    return retried ?: initial
+}
+
+/** Resolved inline diff state for [FileViewerScreen]. */
+internal data class FilePreviewInlineDiff(
+    val hasGitDiff: Boolean = false,
+    val codeChanges: CodeChanges = CodeChanges(),
+)
+
+/** Converts a `git.fileDiff` payload into gutter diff markers off the UI thread when needed. */
+internal suspend fun computeFilePreviewInlineDiff(
+    diff: FileDiff?,
+    computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+): FilePreviewInlineDiff = when (val resolved = diff?.resolvePreview()) {
+    is FileDiffPreview.Patch -> FilePreviewInlineDiff(
+        hasGitDiff = resolved.diff.insertions > 0 || resolved.diff.deletions > 0,
+        codeChanges = CodeChanges.from(resolved.diff),
+    )
+    is FileDiffPreview.Full -> {
+        if (resolved.oldText != resolved.newText) {
+            val computed = withContext(computeDispatcher) {
+                LineDiff.compute(resolved.oldText, resolved.newText, context = 0)
+            }
+            FilePreviewInlineDiff(
+                hasGitDiff = computed.insertions > 0 || computed.deletions > 0,
+                codeChanges = CodeChanges.from(computed),
+            )
+        } else {
+            FilePreviewInlineDiff()
+        }
+    }
+    FileDiffPreview.Binary,
+    is FileDiffPreview.TooLarge,
+    null,
+    -> FilePreviewInlineDiff()
+}
+
+/**
+ * Coordinates two-phase file preview loading: body content is published as soon as `readFile`
+ * finishes (clearing `loading`), while inline git diff lookup runs asynchronously in a separate
+ * job. A monotonic generation token and active-job cancellation ensure target switches, back
+ * navigation, and overlapping reloads (save followed immediately by external updates) only apply
+ * the latest request.
+ */
+internal class FilePreviewLoadCoordinator {
+    private var generation: Long = 0L
+    private var activeTargetKey: Any? = null
+    private var activeLoadJob: Job? = null
+    private var activeDiffJob: Job? = null
+    private var appliedDiffText: String? = null
+
+    fun reset(targetKey: Any? = null) {
+        generation += 1L
+        activeTargetKey = targetKey
+        activeLoadJob?.cancel()
+        activeLoadJob = null
+        activeDiffJob?.cancel()
+        activeDiffJob = null
+        appliedDiffText = null
+    }
+
+    fun isCurrent(token: Long, targetKey: Any?): Boolean =
+        token == generation && targetKey == activeTargetKey
+
+    /**
+     * Returns `true` when the currently displayed gutter markers still belong to [text] and can be
+     * kept while a silent reload refreshes the diff; otherwise clears ownership so stale markers
+     * are not drawn on modified lines.
+     */
+    fun keepInlineDiffForText(text: String): Boolean {
+        if (appliedDiffText == text) return true
+        appliedDiffText = null
+        return false
+    }
+
+    fun launchLoad(
+        scope: CoroutineScope,
+        targetKey: Any,
+        silent: Boolean,
+        onStart: () -> Unit = {},
+        readContent: suspend () -> FileContent,
+        onContentLoaded: suspend (FileContent, keepInlineDiff: Boolean) -> Unit,
+        fetchInlineDiff: suspend (FileContent.Text) -> FilePreviewInlineDiff,
+        onInlineDiffLoaded: (FilePreviewInlineDiff) -> Unit,
+        onFailure: (Throwable) -> Unit,
+        onBodyFinished: () -> Unit,
+    ): Job {
+        generation += 1L
+        val token = generation
+        activeTargetKey = targetKey
+        activeLoadJob?.cancel()
+        activeDiffJob?.cancel()
+        activeDiffJob = null
+        if (!silent) {
+            appliedDiffText = null
+        }
+        onStart()
+
+        val loadJob = scope.launch {
+            var loadedText: FileContent.Text? = null
+            runCatchingActive {
+                val loaded = readContent()
+                if (!isCurrent(token, targetKey)) return@launch
+                val keepDiff = when (loaded) {
+                    is FileContent.Text -> silent && keepInlineDiffForText(loaded.text)
+                    else -> {
+                        appliedDiffText = null
+                        false
+                    }
+                }
+                onContentLoaded(loaded, keepDiff)
+                if (!isCurrent(token, targetKey)) return@launch
+                if (loaded is FileContent.Text) {
+                    loadedText = loaded
+                }
+            }.onFailure { err ->
+                if (isCurrent(token, targetKey)) {
+                    onFailure(err)
+                }
+            }
+            if (!isCurrent(token, targetKey)) return@launch
+            onBodyFinished()
+
+            val textContent = loadedText ?: return@launch
+            val diffJob = scope.launch {
+                val inlineDiff = runCatchingActive {
+                    fetchInlineDiff(textContent)
+                }.getOrNull() ?: return@launch
+                if (!isCurrent(token, targetKey)) return@launch
+                appliedDiffText = textContent.text
+                onInlineDiffLoaded(inlineDiff)
+            }
+            if (isCurrent(token, targetKey)) {
+                activeDiffJob = diffJob
+            } else {
+                diffJob.cancel()
+            }
+        }
+        if (isCurrent(token, targetKey)) {
+            activeLoadJob = loadJob
+        } else {
+            loadJob.cancel()
+        }
+        return loadJob
+    }
 }
