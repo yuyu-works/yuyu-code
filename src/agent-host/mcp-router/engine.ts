@@ -8,6 +8,7 @@
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import type { Answers } from './answers'
+import { missingCommandOf } from './command'
 import {
   DEFAULT_CACHE_SCOPE,
   DEFAULT_TTL_MS,
@@ -132,7 +133,11 @@ export interface InstanceOptions {
   /** The server listed tools: a list's first page, or a later one, for `link`. */
   listed?(tools: readonly unknown[], first: boolean, link: Link): void
   /** It started (null) or failed to start or ended on its own, with the reason. */
-  status?(error: string | null): void
+  status?(error: string | null, details?: { missingCommand?: string }): void
+  /** A start attempt succeeded; `startMs` is how long opening and initializing took. */
+  started?(startMs: number): void
+  /** A start attempt failed for the active generation (not stop, settings change or later exit). */
+  startFailed?(link: Link | null): void
   /** It stopped and has no links left. */
   ended(instance: Instance): void
 }
@@ -402,13 +407,20 @@ export class Instance {
       const generation = this.generation
       const abort = new AbortController()
       this.startAbort = abort
-      const attempt = this.start(link, generation, abort.signal).finally(() => {
-        this.pendingStarts.delete(attempt)
+      let settled = false
+      let attempt!: Promise<void>
+      const clearStarting = (): void => {
+        settled = true
         if (this.starting === attempt) this.starting = null
         if (this.startAbort === abort) this.startAbort = null
+      }
+      attempt = this.start(link, generation, abort.signal, clearStarting).finally(() => {
+        this.pendingStarts.delete(attempt)
+        clearStarting()
       })
-      this.starting = attempt
+      if (!settled) this.starting = attempt
       this.pendingStarts.add(attempt)
+      return attempt
     }
     return this.starting
   }
@@ -448,7 +460,13 @@ export class Instance {
     }
   }
 
-  private async start(link: Link | null, generation: number, signal: AbortSignal): Promise<void> {
+  private async start(
+    link: Link | null,
+    generation: number,
+    signal: AbortSignal,
+    clearStarting: () => void,
+  ): Promise<void> {
+    const began = performance.now()
     const { startMs, serverName } = this.options
     const stoppedReason = (): string =>
       typeof signal.reason === 'string' ? signal.reason : this.stopReason
@@ -457,9 +475,18 @@ export class Instance {
       upstream = await this.options.open(signal)
     } catch (error) {
       if (this.generation !== generation) throw new Error(stoppedReason(), { cause: error })
-      this.error = text(error)
-      this.options.status?.(this.error)
-      throw error
+      const rawText = text(error)
+      const reason = this.masked(rawText)
+      const rawMissing = missingCommandOf(error)
+      const missingCommand = rawMissing !== undefined ? this.masked(rawMissing) : undefined
+      this.error = reason
+      clearStarting()
+      this.options.status?.(
+        reason,
+        missingCommand !== undefined ? { missingCommand } : undefined,
+      )
+      this.options.startFailed?.(link)
+      throw reason === rawText ? error : new Error(reason, { cause: error })
     }
     if (!this.isCurrent(generation)) {
       await this.closeTransport(upstream.transport)
@@ -509,11 +536,14 @@ export class Instance {
       if (!this.isCurrent(generation) || this.upstream !== upstream) {
         throw new Error(this.generation !== generation ? stoppedReason() : 'The server exited')
       }
+      const elapsedMs = Math.max(0, Math.round(performance.now() - began))
       this.error = null
       this.stopReason = 'The server stopped'
       this.startedAt = Date.now()
       this.touch()
+      clearStarting()
       this.options.status?.(null)
+      this.options.started?.(elapsedMs)
     } catch (error) {
       if (this.generation !== generation) {
         if (this.upstream === upstream) this.upstream = null
@@ -521,11 +551,20 @@ export class Instance {
         throw new Error(stoppedReason(), { cause: error })
       }
       const reason = this.reason(error, upstream)
+      const rawMissing = missingCommandOf(error)
+      const missingCommand = rawMissing !== undefined ? this.masked(rawMissing) : undefined
       if (this.upstream === upstream) this.upstream = null
       this.error = reason
-      this.options.status?.(reason)
+      this.options.status?.(
+        reason,
+        missingCommand !== undefined ? { missingCommand } : undefined,
+      )
       this.endAll(reason)
       await this.closeTransport(transport)
+      if (this.generation === generation) {
+        clearStarting()
+        this.options.startFailed?.(link)
+      }
       throw new Error(reason, { cause: error })
     } finally {
       if (timer) clearTimeout(timer)

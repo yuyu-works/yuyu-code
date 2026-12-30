@@ -757,6 +757,7 @@ import {
 import { sessionChangeRequests } from './host/session-changes'
 import { BridgeCalls } from './host/bridge-calls'
 import { mainPausedCheck } from './host/main-paused'
+import { McpCheckTracker } from './host/mcp-checks'
 import { McpProblems } from './host/mcp-problems'
 import { sessionOwnMcp } from './host/session-own-mcp'
 import { SUBSCRIPTION_NOTICES } from '@shared/subscription-expiry'
@@ -778,7 +779,6 @@ import {
 import {
   LIMIT_MERGE_MS,
   LIMIT_FAILED_WITHIN_MS,
-  FAILURE_CHECK_MS,
   PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS,
   PLUGIN_REMOTE_TIMEOUT_MS,
   LAST_EDITS_MS,
@@ -1006,9 +1006,21 @@ export class AgentHost {
   private readonly projectKeys = new Map<string, ServerKeys>()
   private readonly mcpDiscovery: McpDiscoveryService
   private readonly mcpDrafts = new Map<string, Map<string, ConfiguredMcp>>()
-  private readonly mcpCheckStates = new Map<string, McpCheck>()
-  /** The checks going now, by server id, which a second ask joins. */
-  private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
+  private readonly mcpCheckTracker = new McpCheckTracker({
+    servers: () => this.settings.marketplace.mcp,
+    heldCheck: (server) => heldCheck(server, this.marketKeys.get(server.id)),
+    hasHeldKeys: (serverId) => this.hasHeldKeys(serverId),
+    sessionFolder: (sessionId) =>
+      this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId),
+    routerState: (server) => this.mcpRouter.state(server),
+    knownTools: (server) => this.mcpRouter.knownTools(server),
+    check: (server, project) =>
+      this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map(), project),
+    changed: (serverId, check) => {
+      this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId, check })
+      if (MARKETPLACE_PEOPLE && check.state === 'connected') this.namedCounts.answered(serverId)
+    },
+  })
   private readonly inFlightListingTranslations = new Map<string, Promise<{ translation: string }>>()
   private readonly thoughtTranslations = new TranslationRuns<{
     translation: string
@@ -1016,8 +1028,6 @@ export class AgentHost {
     model: string | null
     fallbackFrom?: string
   }>()
-  /** When each server was last checked after a failed call. */
-  private readonly failureChecks = new Map<string, number>()
   private readonly mcpInstallCalls = new Map<number, (error: string | null) => void>()
   private nextMcpInstall = 1
   private readonly mcpTerminal: McpTerminal
@@ -2155,7 +2165,7 @@ export class AgentHost {
       bots: this.botAdds,
       servers: () => this.settings.marketplace.mcp,
       insight: (serverId) => this.mcpInsight(serverId)[0] ?? null,
-      lastCheck: (serverId) => this.mcpCheckStates.get(serverId) ?? null,
+      lastCheck: (serverId) => this.mcpCheckTracker.last(serverId) ?? null,
       canCheck: ({ sessionId, external }) =>
         external
           ? this.sessions.turnLevel(sessionId) !== 'read'
@@ -2593,8 +2603,12 @@ export class AgentHost {
       refused: (server, used) => this.marketConnections.refused(server, used),
       answers: this.mcpAnswers,
       tools: this.mcpToolChanges,
+      startFailed: ({ serverId, sessionId }) =>
+        this.mcpCheckTracker.startFailed(serverId, sessionId),
+      started: ({ serverId, startMs }) => this.mcpCheckTracker.started(serverId, startMs),
+      listed: ({ serverId, tools }) => this.mcpCheckTracker.listed(serverId, tools),
       called: ({ serverId, sessionId, outcome, terminal }) => {
-        if (outcome.result === 'error') this.checkAfterFailure(serverId, sessionId)
+        if (outcome.result === 'error') this.mcpCheckTracker.checkAfterFailure(serverId, sessionId)
         void this.mcpCalls.add({
           at: outcome.at,
           serverId,
@@ -8567,73 +8581,34 @@ export class AgentHost {
     resolve?.(error)
   }
 
-  /**
-   * A call through the router failed: the server is checked once, as an agent would connect, so
-   * its page says why; not again within a minute, however many calls fail meanwhile.
-   */
-  private checkAfterFailure(serverId: string, sessionId: string | null): void {
-    const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
-    if (!server) return
-    const now = Date.now()
-    if (now - (this.failureChecks.get(serverId) ?? 0) < FAILURE_CHECK_MS) return
-    this.failureChecks.set(serverId, now)
-    const folder = sessionId
-      ? (this.sessions.sessionFolder(sessionId) ?? this.sessions.sessionProject(sessionId))
-      : null
-    void this.checkMcpServer(
-      server,
-      this.marketKeys.get(serverId) ?? new Map(),
-      folder ?? undefined,
-    )
-  }
-
   /** Checks a server, or joins the check already going, and gives what it found. */
   private checkMcpServer(
     server: MarketServer,
     keys: ServerKeys,
     project?: string,
   ): Promise<McpCheck> {
-    const going = this.mcpChecking.get(server.id)
-    if (going) return going
-    const changed = (check: McpCheck): McpCheck => {
-      this.mcpCheckStates.set(server.id, check)
-      this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
-      if (MARKETPLACE_PEOPLE && check.state === 'connected') this.namedCounts.answered(server.id)
-      return check
-    }
-    changed({ state: 'checking' })
-    const token =
-      server.spec.type === 'http' && server.spec.oauth ? this.marketConnections.token(server) : null
-    const checked = Promise.all([token, import('./marketplace/mcp-check'), this.env.ready()])
-      .then(([bearer, { checkMcp }]) =>
-        checkMcp(server, keys, {
-          env: this.env.agentEnv(),
-          home: this.options.homeDir ?? os.homedir(),
-          platform: this.options.platform,
-          project: project ?? server.importedWith?.project ?? server.importedFrom?.[0]?.project,
-          node: this.options.nodeRuntime,
-          bearer: bearer ?? undefined,
-          fetch: this.net,
-          publicFetch: this.publicNet,
-          declaredLocal: this.plugins.declaresLocal(server),
-          log: (level, message) => this.diagnostics.log(level, message),
-          listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
-        }),
+    return this.mcpCheckTracker.run(server.id, () => {
+      const token =
+        server.spec.type === 'http' && server.spec.oauth
+          ? this.marketConnections.token(server)
+          : null
+      return Promise.all([token, import('./marketplace/mcp-check'), this.env.ready()]).then(
+        ([bearer, { checkMcp }]) =>
+          checkMcp(server, keys, {
+            env: this.env.agentEnv(),
+            home: this.options.homeDir ?? os.homedir(),
+            platform: this.options.platform,
+            project: project ?? server.importedWith?.project ?? server.importedFrom?.[0]?.project,
+            node: this.options.nodeRuntime,
+            bearer: bearer ?? undefined,
+            fetch: this.net,
+            publicFetch: this.publicNet,
+            declaredLocal: this.plugins.declaresLocal(server),
+            log: (level, message) => this.diagnostics.log(level, message),
+            listed: (tools) => this.mcpToolChanges.seen(server.id, tools, 'list'),
+          }),
       )
-      .then(changed, () => changed({ state: 'error', reason: 'cannot-connect' }))
-      .finally(() => this.mcpChecking.delete(server.id))
-    this.mcpChecking.set(server.id, checked)
-    return checked
-  }
-
-  /** What the last check of each server found; held keys are known without one. */
-  private mcpChecks(): Record<string, McpCheck> {
-    const checks = Object.fromEntries(this.mcpCheckStates)
-    for (const server of this.settings.marketplace.mcp) {
-      const held = server.on && heldCheck(server, this.marketKeys.get(server.id))
-      if (held) checks[server.id] = held
-    }
-    return checks
+    })
   }
 
   /** Whether the keys of a server wait for their user, as it is now. */
@@ -8644,8 +8619,8 @@ export class AgentHost {
 
   /** Tell clients when keys need confirmation and how the server responds once released. */
   private async recheckKeys(serverId: string): Promise<void> {
-    await this.mcpChecking.get(serverId)
-    const last = this.mcpCheckStates.get(serverId)
+    await this.mcpCheckTracker.inFlight(serverId)
+    const last = this.mcpCheckTracker.last(serverId)
     const wasHeld = last?.state === 'error' && last.held === true
     const server = this.settings.marketplace.mcp.find((item) => item.id === serverId)
     if (!server?.on || wasHeld === this.hasHeldKeys(serverId)) return
@@ -9154,13 +9129,13 @@ export class AgentHost {
     for (const server of now) {
       if (!server.on || serverSecretKeys(server).length === 0) continue
       const held = (keys: MarketKeys) => JSON.stringify([...(keys.get(server.id) ?? [])])
-      if (held(before) === held(next) || !this.mcpCheckStates.has(server.id)) continue
+      if (held(before) === held(next) || !this.mcpCheckTracker.has(server.id)) continue
       const again = () => {
         const current = this.settings.marketplace.mcp.find((item) => item.id === server.id)
         if (current?.on)
           void this.checkMcpServer(current, this.marketKeys.get(server.id) ?? new Map())
       }
-      const going = this.mcpChecking.get(server.id)
+      const going = this.mcpCheckTracker.inFlight(server.id)
       if (going) void going.then(again)
       else again()
     }
@@ -9185,6 +9160,10 @@ export class AgentHost {
     if (servers === now && keys === this.marketKeys) return
     const { before, changed } = changedServers(servers, keys, now, this.marketKeys)
     this.mcpRouter.serversChanged(changed)
+    for (const id of changed) this.mcpCheckTracker.invalidate(id)
+    for (const id of before.keys()) {
+      if (!now.some((server) => server.id === id)) this.mcpCheckTracker.invalidate(id)
+    }
     for (const { id } of now) {
       const was = before.get(id)
       if (was && heldKeys(was, keys.get(id)).length > 0 !== this.hasHeldKeys(id)) {
@@ -12155,7 +12134,7 @@ export class AgentHost {
         if (!server) throw new HostError('not_found', 'This MCP server is no longer installed.')
         void this.checkMcpServer(server, this.marketKeys.get(server.id) ?? new Map())
       },
-      'market.mcpChecks': () => this.mcpChecks(),
+      'market.mcpChecks': () => this.mcpCheckTracker.snapshot(),
       'market.connect': ({ serverId, openOnHost }) =>
         this.marketConnections.connect(
           serverId,

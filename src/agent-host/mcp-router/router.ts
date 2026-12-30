@@ -155,6 +155,12 @@ export interface RouterDeps {
   tools?: ToolChanges
   /** A tool call through the router ended. */
   called?(call: RouterCall): void
+  /** An instance failed to start and the server is now in the error state. */
+  startFailed?(info: { serverId: string; sessionId: string | null }): void
+  /** An instance finished starting and opening cleanly. */
+  started?(info: { serverId: string; startMs: number }): void
+  /** An instance received the first page of `tools/list`. */
+  listed?(info: { serverId: string; tools: number }): void
   appVersion: string
   home: string
   log: LogFn
@@ -302,7 +308,10 @@ export class McpRouter {
   >()
   private readonly logs: InstanceLog[] = []
   /** Why a server last failed to start or ended, until it starts again. */
-  private readonly failures = new Map<string, { reason: string; at: number }>()
+  private readonly failures = new Map<
+    string,
+    { reason: string; at: number; missingCommand?: string }
+  >()
   /** The tools turned off of each server, as links last heard of them. */
   private readonly toolsOffSeen = new Map<string, string>()
   /** The link currently receiving a `tools/list` response, skipped by synchronous `heldChanged`. */
@@ -724,13 +733,49 @@ export class McpRouter {
         } finally {
           this.listingLink = previous
         }
+        if (first && !this.closing) {
+          const current = this.deps.servers().find((item) => item.id === server.id)
+          if (
+            current?.on &&
+            specDigest(current.spec) === instance.options.spec &&
+            !(current.spec.type === 'stdio' && runOf(current).mode === 'agent')
+          ) {
+            this.deps.listed?.({ serverId: server.id, tools: tools.length })
+          }
+        }
       },
       client: { name: 'kettu', version: this.deps.appVersion },
       log: (level, message) => this.deps.log(level, log.mask?.(message) ?? message),
-      mask: (text) => log.mask?.(text) ?? text,
-      status: (error) => {
+      mask: (text) => (log.mask ?? this.deps.mask?.(server.id))?.(text) ?? text,
+      status: (error, details) => {
         if (error === null) this.failures.delete(server.id)
-        else this.failures.set(server.id, { reason: error, at: Date.now() })
+        else {
+          this.failures.set(server.id, {
+            reason: error,
+            at: Date.now(),
+            ...(details?.missingCommand !== undefined
+              ? { missingCommand: details.missingCommand }
+              : {}),
+          })
+        }
+      },
+      started: (startMs) => {
+        if (this.closing) return
+        const current = this.deps.servers().find((item) => item.id === server.id)
+        if (!current?.on || specDigest(current.spec) !== instance.options.spec) return
+        if (current.spec.type === 'stdio' && runOf(current).mode === 'agent') return
+        this.deps.started?.({ serverId: server.id, startMs })
+      },
+      startFailed: (link) => {
+        if (this.closing) return
+        const current = this.deps.servers().find((item) => item.id === server.id)
+        if (!current?.on || specDigest(current.spec) !== instance.options.spec) return
+        if (current.spec.type === 'stdio' && runOf(current).mode === 'agent') return
+        if (this.state(current).state !== 'error') return
+        const linked = link ? [...this.links].find((item) => item.link === link) : undefined
+        const sessionId =
+          sharing === 'all' ? null : linked ? sessionOf(linked.caller) : log.sessionId
+        this.deps.startFailed?.({ serverId: server.id, sessionId })
       },
       ended: (ended) => {
         if (this.instances.get(key) === ended) this.instances.delete(key)
@@ -1166,7 +1211,14 @@ export class McpRouter {
     if (running > 0) return { state: 'running', instances: running }
     if (mine.some((instance) => instance.isStarting)) return { state: 'starting' }
     const failed = this.failures.get(server.id)
-    if (failed) return { state: 'error', reason: failed.reason, at: failed.at }
+    if (failed) {
+      return {
+        state: 'error',
+        reason: failed.reason,
+        at: failed.at,
+        ...(failed.missingCommand !== undefined ? { missingCommand: failed.missingCommand } : {}),
+      }
+    }
     return { state: 'idle' }
   }
 

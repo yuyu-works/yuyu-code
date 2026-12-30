@@ -8,7 +8,7 @@ import { spawnAgent } from '../agent-process'
 import { AgentTrees } from '../agent-trees'
 import { processControl } from '../process-tree'
 import { agentProcessesFile } from '../storage'
-import { CommandTransport, startCommand } from './command'
+import { CommandTransport, missingCommandOf, startCommand } from './command'
 
 const platform = process.platform as Platform
 
@@ -213,5 +213,25 @@ describe('startCommand abort before spawn', () => {
     ).rejects.toThrow('The server stopped')
 
     await expect(readFile(marker, 'utf8')).rejects.toThrow()
+  })
+})
+
+describe('startCommand missing command metadata', () => {
+  it('attaches missingCommand when the command is not found', async () => {
+    const missing = path.join(dir, 'definitely-not-installed-mcp-bin')
+    let caught: unknown
+    try {
+      await startCommand(
+        'missing',
+        { command: missing, args: [], env: { PATH: '' } },
+        dir,
+        { platform, trees },
+        () => {},
+      )
+    } catch (error) {
+      caught = error
+    }
+    expect((caught as NodeJS.ErrnoException)?.code).toBe('ENOENT')
+    expect(missingCommandOf(caught)).toBe(missing)
   })
 })
