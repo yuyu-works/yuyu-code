@@ -126,7 +126,7 @@ export interface RemoteStepMessage {
   start?: true
   requestId?: string
   rejected?: true
-  waiting?: true
+  waiting?: true | 'confirmation'
 }
 
 function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
@@ -138,7 +138,7 @@ function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
     (m.start === undefined || m.start === true) &&
     (m.requestId === undefined || typeof m.requestId === 'string') &&
     (m.rejected === undefined || m.rejected === true) &&
-    (m.waiting === undefined || m.waiting === true)
+    (m.waiting === undefined || m.waiting === true || m.waiting === 'confirmation')
   )
 }
 
@@ -191,6 +191,8 @@ export interface RoundRecord extends ReviewReason {
   pathsRecorded?: boolean
   /** Native tier granted to this paired session when starting the step. */
   remoteGrant?: WorkflowPermissionMode
+  /** Effective tier at migration, when full access was assumed rather than granted. */
+  legacyLevel?: WorkflowPermissionMode
   /** The lowest known choice on the same agent while replacing this session. */
   replacementLimit?: WorkflowPermissionMode
   /** Ordered follow-ups held until the paired computer can take them safely. */
@@ -442,6 +444,8 @@ function isBlocked(value: unknown): value is BlockedReason {
       return isString(value.roundId)
     case 'host_offline':
       return isString(value.host) && isNullableString(value.hostId)
+    case 'host_confirmation':
+      return isString(value.host) && isString(value.hostId)
     case 'host_unknown':
       return isString(value.host)
     case 'project_unknown':
@@ -559,6 +563,7 @@ function isRound(value: unknown): value is RoundRecord {
         isNullableString(merge.error))) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
     (value.remoteGrant === undefined || isWorkflowPermissionMode(value.remoteGrant)) &&
+    (value.legacyLevel === undefined || isWorkflowPermissionMode(value.legacyLevel)) &&
     (value.replacementLimit === undefined || isWorkflowPermissionMode(value.replacementLimit)) &&
     (value.remoteMessages === undefined ||
       (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&

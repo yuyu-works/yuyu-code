@@ -564,7 +564,10 @@ export class RemoteStopManager {
   }
 
   /** Only hand work to a new session once the owned turn and its delegates are idle. */
-  async stopForReplacement(task: TaskRecord, round: RoundRecord): Promise<boolean> {
+  async stopForReplacement(
+    task: TaskRecord,
+    round: RoundRecord,
+  ): Promise<boolean | 'confirmation'> {
     const { hostId, sessionId } = round
     if (!hostId || !sessionId || this.deps.isClosed()) return false
     const entry = this.entryOf(round, hostId, sessionId)
@@ -575,6 +578,7 @@ export class RemoteStopManager {
       )
       if (!answer.ok || !answer.data) return null
       const data = answer.data as RemoteSessionInspect
+      if (data.remoteStartedBy === undefined) return 'confirmation' as const
       if (
         !data.remoteStartedBy ||
         this.deps.isClosed() ||
@@ -598,9 +602,11 @@ export class RemoteStopManager {
     }
     const decision = await inspect()
     // An older host's idle summary can hide queued input. Stop also clears that queue.
+    if (decision === 'confirmation') return decision
     if (decision === null) return false
     if (!(await this.stopNow(task, round, hostId, sessionId))) return false
-    return (await inspect()) === 'idle'
+    const after = await inspect()
+    return after === 'confirmation' ? after : after === 'idle'
   }
 
   /** Sends an immediate stop for a remote step session; records it for retry on failure. */

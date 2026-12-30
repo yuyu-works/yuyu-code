@@ -48,15 +48,20 @@ export class RemoteMessages {
 
   /** An idle parent can outlive the last update we see from a busy helper.
    * A lost readback on a healthy link need not cause another online event either. */
-  defer(task: TaskRecord, round: RoundRecord, offline = true): void {
+  defer(
+    task: TaskRecord,
+    round: RoundRecord,
+    waiting: boolean | 'confirmation' = round.remoteMessages?.[0]?.waiting ?? true,
+  ): void {
     const message = round.remoteMessages?.[0]
     if (!message || !this.deps.active(task, round)) return
-    if (offline !== !!message.waiting) {
-      if (offline) message.waiting = true
+    // Only a retry or a fresh host event can provide missing ownership proof.
+    if (waiting !== (message.waiting ?? false)) {
+      if (waiting) message.waiting = waiting
       else delete message.waiting
       void this.deps.save(task)
     }
-    if (this.retries.has(round)) return
+    if (waiting === 'confirmation' || this.retries.has(round)) return
     const delay = this.delays.get(message) ?? 2_000
     this.delays.set(message, Math.min(60_000, delay * 2))
     const timer = setTimeout(() => {
@@ -205,7 +210,8 @@ export class RemoteMessages {
         if (!active()) return
         const stopped = await this.deps.stops.stopForReplacement(task, round)
         if (!active()) return
-        if (!stopped) return this.defer(task, round)
+        if (stopped === 'confirmation') return this.defer(task, round, stopped)
+        if (!stopped) return this.defer(task, round, true)
         await this.deps.replace(task, round)
         return
       }

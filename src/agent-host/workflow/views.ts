@@ -144,7 +144,8 @@ export function needsOf(task: TaskRecord): TaskNeed[] {
         kind: 'blocked',
         stepId: round.stepId,
         reason: {
-          kind: 'host_offline',
+          kind:
+            round.remoteMessages[0].waiting === 'confirmation' ? 'host_confirmation' : 'host_offline',
           hostId: round.hostId,
           host: round.hostName ?? round.hostId,
         },

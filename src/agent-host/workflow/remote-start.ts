@@ -50,7 +50,7 @@ interface Started {
 async function redispatch(input: Start): Promise<'redispatch' | 'wait' | null> {
   const { task, round, stops } = input
   if (!input.active()) return null
-  if (round.sessionId && !(await stops.stopForReplacement(task, round))) return 'wait'
+  if (round.sessionId && (await stops.stopForReplacement(task, round)) !== true) return 'wait'
   return 'redispatch'
 }
 
@@ -165,12 +165,14 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
   if (replace) {
     await input.save()
     if (!active()) return null
-    if (!(await stops.stopForReplacement(task, round))) {
+    const stopped = await stops.stopForReplacement(task, round)
+    if (stopped !== true) {
       if (!active() || !sessionId) return null
       // Keep ownership of this session until its stop can be verified. The new
       // prompt is rebuilt from the saved round, including the send-back note.
       const held = (round.remoteMessages ??= [])
-      held.unshift({ text: '', start: true, rejected: true, waiting: true })
+      const waiting = stopped === 'confirmation' ? stopped : true
+      held.unshift({ text: '', start: true, rejected: true, waiting })
       return { sessionId, baseLastTurnAt: null, sawActive: false }
     }
   }
@@ -180,6 +182,7 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
   const start = await input.locked(() => {
     if (!active()) return null
     round.sessionId = null
+    delete round.legacyLevel
     delete round.pathsRecorded
     // Freeze the notes with the new prompt. Later notes wait for the session id,
     // including those written while the creation request is being saved.

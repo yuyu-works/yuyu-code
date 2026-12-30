@@ -73,7 +73,7 @@ export class StepPermissions {
    * the pins once, before they can be cleared or replaced. A later round on
    * the same session did not create it and cannot prove a narrower grant. */
   restoreRemoteGrants(task: TaskRecord): boolean {
-    const grants = new Map<string, WorkflowPermissionMode>()
+    const grants = new Map<string, RoundRecord>()
     let pins: Record<string, StepPick> | undefined
     let changed = false
     for (const round of task.rounds) {
@@ -90,11 +90,24 @@ export class StepPermissions {
         pins ??= this.deps.library.pins(task.workflowId)
         const pinned = overrideOf(task, pins, stepId)
         // Older hosts sent the explicit pin itself as the creation permission.
-        const original = pinned && pinned === by.permissionMode ? pinned : 'full-access'
-        round.remoteGrant = (key ? grants.get(key) : undefined) ?? original
+        const previous = key ? grants.get(key) : undefined
+        if (previous) {
+          round.remoteGrant = previous.remoteGrant
+          round.legacyLevel = previous.legacyLevel
+        } else if (pinned && pinned === by.permissionMode) {
+          round.remoteGrant = pinned
+        } else {
+          round.remoteGrant = 'full-access'
+          // An unpinned 0.2.17 step following the task has not been lowered
+          // merely because we had to assume the widest possible grant.
+          if (!pinned && !by.permissionMode) {
+            const policy = stepPermissionOf(task, stepId, null)
+            round.legacyLevel = remoteStepSettings(by, policy, null).permissionMode ?? undefined
+          }
+        }
         changed = true
       }
-      if (key) grants.set(key, round.remoteGrant)
+      if (key) grants.set(key, round)
     }
     return changed
   }
@@ -104,7 +117,8 @@ export class StepPermissions {
     const { by, remoteGrant } = round
     if (!by || !remoteGrant || !isRankedHarness(harnessOf(by.agentId))) return
     const { permissionMode: level } = remoteStepSettings(by, this.remote(task, round.stepId), null)
-    if (!level || workflowPermissionRank(level) >= workflowPermissionRank(remoteGrant)) return
+    const before = round.legacyLevel ?? remoteGrant
+    if (!level || workflowPermissionRank(level) >= workflowPermissionRank(before)) return
     return { level, agentId: by.agentId, starterId: task.from?.sessionId ?? task.id }
   }
 
@@ -138,6 +152,7 @@ export class StepPermissions {
       if (!by || !isRankedHarness(harnessOf(by.agentId))) continue
       const before = stepPermissionOf(task, stepId, null, previous)
       const old = remoteStepSettings(by, before, null).permissionMode
+      delete round.legacyLevel
       // Older records have no creation grant. Also cover a limit raised and then lowered.
       if (
         old &&

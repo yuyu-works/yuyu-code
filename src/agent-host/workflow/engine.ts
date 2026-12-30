@@ -2811,6 +2811,7 @@ export class TaskEngine implements TaskSessionHooks {
           merge: null,
           ...(previous.replacementLimit ? { replacementLimit: previous.replacementLimit } : {}),
           ...(previous.remoteTurn ? { remoteTurn: previous.remoteTurn } : {}),
+          ...(previous.legacyLevel ? { legacyLevel: previous.legacyLevel } : {}),
           ...(previous.remoteGrant ? { remoteGrant: previous.remoteGrant } : {}),
           ...(previous.remoteMessages
             ? { remoteMessages: structuredClone(previous.remoteMessages) }
@@ -2894,6 +2895,7 @@ export class TaskEngine implements TaskSessionHooks {
           reasonKind: review?.reasonKind,
           reasonParams: review?.reasonParams,
           sessionId: resumeRemote,
+          ...(previous?.legacyLevel && resumeRemote ? { legacyLevel: previous.legacyLevel } : {}),
           ...(previous?.remoteGrant && resumeRemote ? { remoteGrant: previous.remoteGrant } : {}),
           ...(previous?.state === 'stopped' &&
           previous.by?.agentId === chosen.agentId &&
@@ -7872,6 +7874,15 @@ export class TaskEngine implements TaskSessionHooks {
         return this.view(task)
       }
       task.ending.byAgent = true
+    }
+    const pending = task.rounds.findLast(
+      (r) => r.stepId === stepId && WORKING.has(r.state) && r.remoteMessages?.[0]?.waiting,
+    )
+    if (pending) {
+      // Replacement takes this same lock. Let it run after retry returns.
+      if (text) this.remoteMessages.enqueue(task, pending, text, false)
+      else void this.remoteMessages.flush(task, pending)
+      return this.view(task)
     }
     const held = task.rounds.findLast(
       (r) => r.stepId === stepId && WORKING.has(r.state) && r.limited,

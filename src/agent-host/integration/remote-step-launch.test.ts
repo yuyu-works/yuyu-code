@@ -9,6 +9,7 @@ import type { StepPick } from '@shared/workflow'
 import { handleHostBridgeCall } from '../../main/host-bridge'
 import { inProcessLauncher, loadFakeAgent, startTestHost, type TestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
+import { remoteAgainPrompt } from '../workflow/prompts'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -48,6 +49,8 @@ type Fate = 'lost' | 'closed' | 'late' | 'hangs' | 'refused' | 'unreached' | 'dr
 
 async function setup(options?: {
   oldPeer?: boolean
+  noCeiling?: boolean
+  legacyRecord?: boolean
   confirmsMissing?: boolean | 'rejected'
   switchAgent?: boolean
   running?: boolean
@@ -109,7 +112,7 @@ async function setup(options?: {
   const callHost = async (_id: string, method: string, params: unknown): Promise<unknown> => {
     requests.push({ method, params: structuredClone(params) })
     if (
-      options?.oldPeer &&
+      (options?.oldPeer || options?.noCeiling) &&
       ['sessions.lowerStepMode', 'sessions.sendStep', 'sessions.stepReceipt'].includes(method)
     ) {
       throw new PortRequestError({ code: 'unknown_method', message: `Unknown method ${method}` })
@@ -135,6 +138,10 @@ async function setup(options?: {
     const lastReply = '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
     const inspect = { ...(result as RemoteSessionInspect), lastReply }
     if (options?.oldPeer) {
+      delete inspect.remoteStartedBy
+      inspect.mode = null
+    }
+    if (options?.oldPeer || options?.noCeiling) {
       delete inspect.stepCeiling
       delete inspect.pendingMode
     }
@@ -179,6 +186,18 @@ async function setup(options?: {
     return here.connect()
   }
   let window = await startHere()
+  if (options?.legacyRecord) {
+    const store = here.host.tasks['deps'].store
+    const put = store.put.bind(store)
+    store.put = (task) => {
+      const legacy = structuredClone(task)
+      for (const round of legacy.rounds) {
+        delete round.remoteGrant
+        delete round.remoteTurn
+      }
+      return put(legacy)
+    }
+  }
   const send = far.send.bind(far)
   far.send = (message: FromPort<HostEvent>) => {
     send(message)
@@ -192,13 +211,14 @@ async function setup(options?: {
   const text = flow(there.project)
   const { entry } = await window.request('workflows.save', { text, approve: true })
   const start = async (build?: StepPick) => {
+    const permissionMode = options?.legacyRecord ? 'auto' : 'full-access'
     const task = await window.request('tasks.start', {
       projectPath: here.project,
       workflowId: entry.id,
       text: 'Fix the login bug',
       agentId: 'claude-code',
       options: {},
-      ...(options ? { permissionMode: 'full-access' as const } : {}),
+      ...(options ? { permissionMode } : {}),
       ...(build ? { pins: { build } } : {}),
       worktree: false,
     })
@@ -211,6 +231,7 @@ async function setup(options?: {
     bridge,
     requests,
     beforeReplacement,
+    record: (taskId: string) => here.host.tasks['tasks'].get(taskId)!,
     receipts: () =>
       requests.filter((r) => r.method === 'sessions.stepReceipt').map((r) => r.params),
     workflowId: entry.id,
@@ -285,10 +306,72 @@ describe('remote step ceilings', () => {
     permissionMode: 'full-access',
   }
 
+  it('returns an unchanged legacy step once after upgrading only the sender', async () => {
+    const h = await setup({ oldPeer: true, legacyRecord: true })
+    const taskId = await h.start()
+    const roundId = await h.asks(taskId)
+    const [first] = await h.sessions()
+    await h.restart()
+    const task = h.record(taskId)
+    expect(task.rounds[0]?.remoteGrant).toBe('full-access')
+    const before = h.requests.length
+    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+    await h.asks(taskId, 2)
+    const round = task.rounds.findLast((r) => r.stepId === 'build')!
+    const create = h.launches[0]!
+    if (create.kind !== 'create_session') throw new Error('Expected a new session')
+    const text = remoteAgainPrompt(task, round, {
+      hostName: THERE,
+      coordinatorName: create.params.remoteStartedBy!.hostName!,
+      folder: round.projectPath ?? null,
+    })
+    expect(h.launches).toHaveLength(2)
+    expect(h.launches[1]).toMatchObject({ kind: 'send_session', sessionId: first!.id, text })
+    const methods = h.requests
+      .slice(before)
+      .map((r) => r.method)
+      .filter((m) => m.startsWith('sessions.'))
+    expect(methods.slice(0, 2)).toEqual(['sessions.toolInspect', 'sessions.toolSend'])
+    expect(methods).not.toContain('sessions.toolStop')
+    expect(await h.prompts()).toHaveLength(2)
+  })
+
+  it('keeps a lowered legacy note for retry after the other computer upgrades', async () => {
+    const peer = { oldPeer: true, legacyRecord: true, running: true }
+    const h = await setup(peer)
+    const taskId = await h.start()
+    await vi.waitFor(async () => {
+      expect((await h.sessions())[0]?.status).toBe('running')
+      expect((await h.view(taskId)).rounds[0]?.state).toBe('working')
+    }, WAIT)
+    await h.restart()
+    const text = 'Check the offline case'
+    await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+    await h.request().request('tasks.note', { taskId, text })
+    await vi.waitFor(async () => {
+      expect((await h.view(taskId)).needs).toMatchObject([
+        { kind: 'blocked', stepId: 'build', reason: { kind: 'host_confirmation', host: THERE } },
+      ])
+    }, WAIT)
+    expect(h.launches).toHaveLength(1)
+    expect(h.requests.map((r) => r.method)).not.toContain('sessions.toolStop')
+    expect(h.record(taskId).rounds[0]?.remoteMessages?.[0]?.text).toContain(text)
+    peer.oldPeer = false
+    await h.request().request('tasks.retry', { taskId, stepId: 'build' })
+    await vi.waitFor(async () => {
+      expect((await h.prompts()).filter((prompt) => prompt.includes(text))).toHaveLength(1)
+    }, WAIT)
+    expect(h.beforeReplacement).toEqual(['cancelled'])
+    expect(h.launches[1]).toMatchObject({
+      kind: 'create_session',
+      params: { permissionMode: 'ask' },
+    })
+  })
+
   it.each([false, true])(
-    'lowers a returning step across hosts after restart (old peer: %s)',
-    async (oldPeer) => {
-      const h = await setup({ oldPeer })
+    'lowers a returning step across hosts after restart (no ceiling: %s)',
+    async (noCeiling) => {
+      const h = await setup({ noCeiling })
       const taskId = await h.start()
       const roundId = await h.asks(taskId)
       const [first] = await h.sessions()
@@ -300,13 +383,13 @@ describe('remote step ceilings', () => {
       const next = (await h.view(taskId)).rounds.findLast((r) => r.stepId === 'build')!
       expect(h.launches.map((call) => call.kind)).toEqual([
         'create_session',
-        oldPeer ? 'create_session' : 'send_session',
+        noCeiling ? 'create_session' : 'send_session',
       ])
-      expect(next.sessionId === first!.id).toBe(!oldPeer)
+      expect(next.sessionId === first!.id).toBe(!noCeiling)
       expect(await h.mode(next.sessionId!)).toBe('default')
       const sent = h.requests.filter(({ method }) => method === 'sessions.sendStep')
-      expect(sent).toHaveLength(oldPeer ? 0 : 1)
-      if (!oldPeer) {
+      expect(sent).toHaveLength(noCeiling ? 0 : 1)
+      if (!noCeiling) {
         expect(sent[0]!.params).toMatchObject({
           sessionId: first!.id,
           stepCeiling: { agentId: full.agentId, level: 'ask', starterId: taskId },
@@ -316,8 +399,8 @@ describe('remote step ceilings', () => {
     },
   )
 
-  it('stops an older peer before replacing its running session with the only note', async () => {
-    const h = await setup({ oldPeer: true, running: true })
+  it('stops a verified peer before replacing its running session with the only note', async () => {
+    const h = await setup({ noCeiling: true, running: true })
     const taskId = await h.start()
     const old = await vi.waitFor(async () => {
       const [session] = await h.sessions()
@@ -344,7 +427,7 @@ describe('remote step ceilings', () => {
   })
 
   it('does not trust a narrow mode from a peer that cannot enforce a ceiling', async () => {
-    const h = await setup({ oldPeer: true })
+    const h = await setup({ noCeiling: true })
     const taskId = await h.start()
     const roundId = await h.asks(taskId)
     const sessionId = (await h.sessions())[0]!.id

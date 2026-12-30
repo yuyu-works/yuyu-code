@@ -1047,6 +1047,7 @@ function BlockedCard({
   const hostId = hostOfPath(view.projectPath)
   const step = stepTitle(view.workflow, need.stepId)
   const held = heldRound(view, need.stepId)
+  const needsConfirmation = need.reason.kind === 'host_confirmation'
   const isRemoteBlocked = need.reason.kind === 'host_offline' || need.reason.kind === 'host_unknown'
   const isPoolBlocked =
     need.reason.kind === 'pool_unavailable' || need.reason.kind === 'pool_conflict'
@@ -1109,7 +1110,7 @@ function BlockedCard({
         ),
     })
   }
-  if (canPin) {
+  if (canPin && !needsConfirmation) {
     options.push({
       id: 'pin',
       label: t('blocked.pin'),
@@ -1200,7 +1201,7 @@ function BlockedCard({
             compact
           />
         </div>
-      ) : (
+      ) : needsConfirmation ? null : (
         retry.field
       )}
     </Card>

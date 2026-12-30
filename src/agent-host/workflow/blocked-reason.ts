@@ -46,6 +46,8 @@ export function formatBlockedWaitReason(blocked: BlockedReason): string {
       return 'another step is still picking who runs it'
     case 'host_offline':
       return `target host "${blocked.host}" is offline`
+    case 'host_confirmation':
+      return `confirm the session on "${blocked.host}" or upgrade that computer and retry`
     case 'host_unknown':
       return `target host "${blocked.host}" was not found or is not paired`
     case 'project_unknown':
