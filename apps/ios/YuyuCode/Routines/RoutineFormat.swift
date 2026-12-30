@@ -68,14 +68,15 @@ enum RoutineFormat {
     }
     let room = String(localized: "Runs once when the plan has room again.")
     guard let pause else { return room }
+    let fallback =
+      host.agents.first { $0.id == pause.agentId }?.limits.first { $0.window == pause.window }?.label
+      ?? pause.window
     let window: String =
       switch pause.window {
       case "five_hour": String(localized: "5-hour")
       case "seven_day", "weekly": String(localized: "weekly")
       case "monthly": String(localized: "monthly")
-      default:
-        host.agents.first { $0.id == pause.agentId }?.limits.first { $0.window == pause.window }?.label
-          ?? pause.window
+      default: PlanLimit.localizedLengthWindowName(window: pause.window, label: fallback) ?? fallback
       }
     let use =
       if let used = pause.usedPercent, let percent = GeometrySafety.finiteInt(used, rounding: .toNearestOrAwayFromZero),

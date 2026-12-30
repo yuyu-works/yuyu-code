@@ -1600,6 +1600,10 @@ function brandTable(source) {
     ],
     ['Removed from sidebar', 'Removed from sidebar', '已从侧边栏移除'],
     ['Follow agent default', 'Follow agent default', '跟随智能体默认'],
+    ['Daily (plan window)', 'Daily', '每日'],
+    ['%@-minute', '%@-minute', '%@ 分钟'],
+    ['%@-hour', '%@-hour', '%@ 小时'],
+    ['%@-day', '%@-day', '%@ 天'],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
@@ -1814,6 +1818,8 @@ function brandCountForms(text) {
       'is still running, with no activity for %lld minutes',
       'is still running, with no activity for %lld {minute|minutes}',
     ],
+    ['%lld needs you', '%lld {needs|need} you'],
+    ['^[%lld request](inflect: true) need your OK', '%lld {request needs|requests need} your OK'],
   ]) {
     if (branded.includes(`    "${key}" to "`)) continue
     const end = branded.lastIndexOf('\n)')

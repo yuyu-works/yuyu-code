@@ -712,9 +712,15 @@ private struct RequestsSystemPage: View {
               .font(Typography.mono(12, relativeTo: .footnote))
               .foregroundStyle(Palette.ink)
               .lineLimit(6)
-            Text("\(RequestsPage.compact(block.chars)) chars")
-              .font(Typography.scaled(12, relativeTo: .caption))
-              .foregroundStyle(Palette.ink3)
+            Group {
+              if block.chars == 1 {
+                Text("1 char", tableName: "Yuyu")
+              } else {
+                Text("\(RequestsPage.compact(block.chars)) chars")
+              }
+            }
+            .font(Typography.scaled(12, relativeTo: .caption))
+            .foregroundStyle(Palette.ink3)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(12)
