@@ -1139,6 +1139,8 @@ data class BotView(
     val mainSessionId: String? = null,
     val defaultChatId: String? = null,
     val chats: List<BotChat>? = null,
+    @Serializable(with = LenientBotChatPageSerializer::class)
+    val chatPage: BotChatPage? = null,
     val chatLevel: BotGrantLevel? = null,
     val notify: BotNotify? = null,
     val collab: BotCollab? = null,

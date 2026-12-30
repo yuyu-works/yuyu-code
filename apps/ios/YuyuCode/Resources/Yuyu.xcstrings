@@ -2799,6 +2799,23 @@
         }
       }
     },
+    "%lld of %lld chats listed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld chats listed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已列出 %1$lld 个，共 %2$lld 个"
+          }
+        }
+      }
+    },
     "Delete %lld chats?": {
       "extractionState": "manual",
       "localizations": {

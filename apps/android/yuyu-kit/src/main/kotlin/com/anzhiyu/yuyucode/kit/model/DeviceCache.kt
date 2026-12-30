@@ -361,6 +361,25 @@ class HostCache {
         _bots[bot.id] = botChatsOrder.answered(bot)
     }
 
+    /** Takes a Bot read with `bots.get`; [askedAt] is what [botChatsTaken] was when it was asked for. */
+    fun applyBotSnapshot(bot: BotView, askedAt: Long = botChatsTaken) {
+        _bots[bot.id] = botChatsOrder.listed(bot, askedAt)
+    }
+
+    /** Read-only pages do not acknowledge a pending answer or advance [botChatsTaken]. */
+    fun appendBotChats(
+        result: BotChatsResult,
+        botId: String,
+        archived: Boolean,
+        before: BotChatPage.Cursor,
+        askedAt: Long,
+    ): Boolean {
+        val bot = _bots[botId] ?: return false
+        if (!botChatsOrder.append(result, botId, archived, before, askedAt)) return false
+        _bots[botId] = botChatsOrder.withHostChats(bot)
+        return true
+    }
+
     /** The host is on a new connection, which brings nothing that waited on the last one. */
     fun reconnected() {
         botChatsOrder.reconnected()
