@@ -473,6 +473,7 @@ export function usageLimitsHeading(card: UsageLimitsCard, cards: UsageLimitsCard
 export function usageLimitsLength(window: string): number | null {
   if (window === 'five_hour' || window === 'rolling' || window.startsWith('five_hour_')) return 18000000;
   if (window === 'seven_day' || window === 'weekly' || window.startsWith('seven_day_')) return 604800000;
+  if (window === 'daily') return 86400000;
   if (window === 'monthly') return 2592000000;
   if (window === 'annual') return 31536000000;
   const match = /^(\d+(?:\.\d+)?)_(minute|hour|day)$/.exec(window);

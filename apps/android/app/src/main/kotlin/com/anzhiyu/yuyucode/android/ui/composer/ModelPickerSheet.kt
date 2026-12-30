@@ -3665,44 +3665,118 @@ internal sealed interface SessionPlanLimitsPresentation {
  * Localizes host-reported plan limit window labels such as "5-hour", "Weekly", "Session",
  * "Extra usage", or scoped forms like "Weekly · Sonnet", while preserving unknown labels.
  */
-internal fun localizedPlanLimitLabel(rawLabel: String, window: String = ""): String {
+private val PLAN_WINDOW_DURATION_REGEX = Regex("""^(\d+)[-_](minute|hour|day)$""")
+
+private val KNOWN_PLAN_LIMIT_SEGMENTS: Set<String> = setOf(
+    "5-hour", "five_hour", "rolling", "7-day", "seven_day", "weekly",
+    "daily", "1_day", "1-day", "monthly", "annual", "session",
+    "extra usage", "overage", "5-hour limit", "weekly limit", "monthly limit",
+    "5h", "7d", "30d", "1y", "all models",
+)
+
+internal fun localizedPlanLimitDuration(raw: String, isZh: Boolean = YuyuStrings.isChinese()): String? {
+    val lower = raw.trim().lowercase(Locale.US)
+    if (lower.isEmpty()) return null
+    val useStrings = isZh == YuyuStrings.isChinese()
+    if (lower == "daily" || lower == "1_day" || lower == "1-day") {
+        return if (useStrings) YuyuStrings.t("Daily (plan window)") else if (isZh) "每日" else "Daily"
+    }
+    val match = PLAN_WINDOW_DURATION_REGEX.matchEntire(lower) ?: return null
+    val count = match.groupValues[1].toLongOrNull() ?: return null
+    if (count <= 0L) return null
+    val digits = count.toString()
+    return when (match.groupValues[2]) {
+        "minute" -> if (useStrings) YuyuStrings.tf("%@-minute", digits) else if (isZh) "$digits 分钟" else "$digits-minute"
+        "hour" -> if (useStrings) YuyuStrings.tf("%@-hour", digits) else if (isZh) "$digits 小时" else "$digits-hour"
+        "day" -> if (useStrings) YuyuStrings.tf("%@-day", digits) else if (isZh) "$digits 天" else "$digits-day"
+        else -> null
+    }
+}
+
+private fun isKnownPlanLimitSegment(raw: String): Boolean {
+    val lower = raw.trim().lowercase(Locale.US)
+    if (lower.isEmpty()) return false
+    if (lower in KNOWN_PLAN_LIMIT_SEGMENTS) return true
+    val match = PLAN_WINDOW_DURATION_REGEX.matchEntire(lower) ?: return false
+    val count = match.groupValues[1].toLongOrNull() ?: return false
+    return count > 0L
+}
+
+internal fun localizedPlanLimitLabel(
+    rawLabel: String,
+    window: String = "",
+    isZh: Boolean = YuyuStrings.isChinese(),
+): String {
     val trimmed = rawLabel.trim()
-    if (trimmed.isEmpty()) return localizedPlanLimitSegment(window.trim())
+    val windowTrimmed = window.trim()
+    val windowId = windowTrimmed.substringAfterLast(':')
+    if (trimmed.isEmpty()) return localizedPlanLimitSegment(windowId, isZh)
     val sep = " · "
     if (sep in trimmed) {
         val head = trimmed.substringBefore(sep).trim()
         val tail = trimmed.substringAfter(sep).trim()
-        return "${localizedPlanLimitSegment(head)}$sep${localizedPlanLimitSegment(tail)}"
+        val localizedHead = localizedPlanLimitSegment(head, isZh)
+        val localizedTail = localizedPlanLimitSegment(tail, isZh).let { result ->
+            if (result == tail && !isKnownPlanLimitSegment(tail) && ':' in windowTrimmed) {
+                localizedPlanLimitDuration(windowId, isZh) ?: result
+            } else {
+                result
+            }
+        }
+        return "$localizedHead$sep$localizedTail"
     }
-    return localizedPlanLimitSegment(trimmed)
+    val localized = localizedPlanLimitSegment(trimmed, isZh)
+    if (localized != trimmed || isKnownPlanLimitSegment(trimmed)) return localized
+    if (windowId.isNotEmpty()) {
+        localizedPlanLimitDuration(windowId, isZh)?.let { return it }
+    }
+    return localized
 }
 
 internal fun localizedPlanLimitLabel(limit: PlanLimit): String =
     localizedPlanLimitLabel(limit.label, limit.window)
 
-private fun localizedPlanLimitSegment(raw: String): String {
+private fun localizedPlanLimitSegment(raw: String, isZh: Boolean = YuyuStrings.isChinese()): String {
     if (raw.isEmpty()) return raw
+    val useStrings = isZh == YuyuStrings.isChinese()
     return when (raw.lowercase(Locale.US)) {
-        "5-hour", "five_hour", "rolling" -> YuyuStrings.t("5-hour")
-        "7-day", "seven_day" -> YuyuStrings.t("7-day")
-        "weekly" -> YuyuStrings.t("Weekly")
-        "daily", "1_day" -> YuyuStrings.t("Daily")
-        "monthly" -> YuyuStrings.t("Monthly")
-        "annual" -> YuyuStrings.t("Annual")
-        "session" -> YuyuStrings.t("Session")
+        "5-hour", "five_hour", "rolling" ->
+            if (useStrings) YuyuStrings.t("5-hour") else if (isZh) "5 小时" else "5-hour"
+        "7-day", "seven_day" ->
+            if (useStrings) YuyuStrings.t("7-day") else if (isZh) "7 天" else "7-day"
+        "weekly" ->
+            if (useStrings) YuyuStrings.t("Weekly") else if (isZh) "每周" else "Weekly"
+        "daily", "1_day", "1-day" ->
+            if (useStrings) YuyuStrings.t("Daily (plan window)") else if (isZh) "每日" else "Daily"
+        "monthly" ->
+            if (useStrings) YuyuStrings.t("Monthly") else if (isZh) "每月" else "Monthly"
+        "annual" ->
+            if (useStrings) YuyuStrings.t("Annual") else if (isZh) "每年" else "Annual"
+        "session" ->
+            if (useStrings) YuyuStrings.t("Session") else if (isZh) "会话" else "Session"
         "extra usage", "overage" -> {
-            val translated = YuyuStrings.t("Extra usage")
-            if (YuyuStrings.isChinese() && translated == "Extra usage") "额外用量" else translated
+            if (useStrings) {
+                val translated = YuyuStrings.t("Extra usage")
+                if (isZh && translated == "Extra usage") "额外用量" else translated
+            } else if (isZh) {
+                "额外用量"
+            } else {
+                "Extra usage"
+            }
         }
-        "5-hour limit" -> YuyuStrings.t("5-hour limit")
-        "weekly limit" -> YuyuStrings.t("Weekly limit")
-        "monthly limit" -> YuyuStrings.t("Monthly limit")
-        "5h" -> YuyuStrings.t("5h")
-        "7d" -> YuyuStrings.t("7d")
-        "30d" -> if (YuyuStrings.isChinese()) "30天" else "30d"
-        "1y" -> if (YuyuStrings.isChinese()) "1年" else "1y"
-        "all models" -> YuyuStrings.t("All models")
-        else -> raw
+        "5-hour limit" ->
+            if (useStrings) YuyuStrings.t("5-hour limit") else if (isZh) "5 小时限额" else "5-hour limit"
+        "weekly limit" ->
+            if (useStrings) YuyuStrings.t("Weekly limit") else if (isZh) "每周限额" else "Weekly limit"
+        "monthly limit" ->
+            if (useStrings) YuyuStrings.t("Monthly limit") else if (isZh) "每月限额" else "Monthly limit"
+        "5h" -> if (useStrings) YuyuStrings.t("5h") else if (isZh) "5小时" else "5h"
+        "7d" -> if (useStrings) YuyuStrings.t("7d") else if (isZh) "7天" else "7d"
+        "30d" -> if (isZh) "30天" else "30d"
+        "1y" -> if (isZh) "1年" else "1y"
+        "all models" ->
+            if (useStrings) YuyuStrings.t("All models") else if (isZh) "所有模型" else "All models"
+        else -> localizedPlanLimitDuration(raw, isZh) ?: raw
     }
 }
 
@@ -3712,12 +3786,15 @@ internal fun sessionPlanWindowPeriodLabel(limit: PlanLimit): String = when {
     limit.window == "seven_day" || limit.window == "weekly" || limit.window.startsWith("seven_day_") ->
         YuyuStrings.t("7-day")
     limit.window == "daily" || limit.window == "1_day" ->
-        YuyuStrings.t("Daily")
+        YuyuStrings.t("Daily (plan window)")
     limit.window == "monthly" ->
         YuyuStrings.t("Monthly")
     limit.window == "annual" ->
         YuyuStrings.t("Annual")
-    else -> localizedPlanLimitLabel(limit.label.substringBefore(" · "), limit.window)
+    else -> {
+        val raw = if (':' in limit.window) limit.label else limit.label.substringBefore(" · ")
+        localizedPlanLimitLabel(raw, limit.window)
+    }
 }
 
 /**

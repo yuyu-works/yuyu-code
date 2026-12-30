@@ -553,6 +553,7 @@ val PlanLimit.lengthMs: Double?
         return when {
             window == "five_hour" || window == "rolling" -> 5.0 * hour
             window == "seven_day" || window == "weekly" -> 7.0 * day
+            window == "daily" -> day
             window == "monthly" -> 30.0 * day
             window == "annual" -> 365.0 * day
             window.startsWith("seven_day_") -> 7.0 * day

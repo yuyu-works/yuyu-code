@@ -20283,6 +20283,17 @@
         }
       }
     },
+    "1 char": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 字"
+          }
+        }
+      }
+    },
     "This change includes lines over 4,000 characters, such as a minified file.": {
       "extractionState": "manual",
       "localizations": {
