@@ -66,14 +66,6 @@ export async function startCommand(
     )
   } catch (error) {
     if (isSpawnRetryAbortedError(error)) throw new Error('The server stopped', { cause: error })
-    if (
-      (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
-      missingCommandOf(error) === undefined
-    ) {
-      throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
-        missingCommand: command.command,
-      })
-    }
     throw error
   }
   if (signal?.aborted || deps.quitting?.()) {
@@ -82,11 +74,7 @@ export async function startCommand(
   }
   if (spawned.pid === null) {
     const exit = await spawned.exited
-    const error = new Error(exit.error ?? `${command.command} did not start`)
-    if (exit.errorCode === 'ENOENT') {
-      throw Object.assign(error, { code: 'ENOENT' as const, missingCommand: command.command })
-    }
-    throw error
+    throw new Error(exit.error ?? `${command.command} did not start`)
   }
   return new CommandTransport(name, spawned, deps)
 }

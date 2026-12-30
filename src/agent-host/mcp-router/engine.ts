@@ -550,11 +550,9 @@ export class Instance {
         throw new Error(stoppedReason(), { cause: error })
       }
       const reason = this.reason(error, upstream)
-      const rawMissing = missingCommandOf(error)
-      const missingCommand = rawMissing !== undefined ? this.masked(rawMissing) : undefined
       if (this.upstream === upstream) this.upstream = null
       this.error = reason
-      this.options.status?.(reason, missingCommand !== undefined ? { missingCommand } : undefined)
+      this.options.status?.(reason)
       this.endAll(reason)
       await this.closeTransport(transport)
       if (this.generation === generation) {

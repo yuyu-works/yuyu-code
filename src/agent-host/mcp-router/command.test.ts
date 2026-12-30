@@ -234,4 +234,23 @@ describe('startCommand missing command metadata', () => {
     expect((caught as NodeJS.ErrnoException)?.code).toBe('ENOENT')
     expect(missingCommandOf(caught)).toBe(missing)
   })
+
+  it('omits missingCommand when the command exists but cwd does not', async () => {
+    const missingCwd = path.join(dir, 'no-such-cwd')
+    let caught: unknown
+    try {
+      await startCommand(
+        'missing-cwd',
+        { command: process.execPath, args: ['-e', ''], env: { PATH: process.env.PATH ?? '' } },
+        missingCwd,
+        { platform, trees },
+        () => {},
+      )
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect(missingCommandOf(caught)).toBeUndefined()
+    expect((caught as NodeJS.ErrnoException)?.code).toBeUndefined()
+  })
 })

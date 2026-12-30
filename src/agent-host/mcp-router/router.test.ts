@@ -1977,7 +1977,7 @@ describe('McpRouter.tools() pagination safety (#11001)', () => {
 })
 
 describe('startFailed, started and listed router callbacks', () => {
-  it('reports startFailed with sessionId and missingCommand, and reports started/listed on recovery', async () => {
+  it('reports startFailed, missingCommand, started and listed', async () => {
     const startFailed: Array<{ serverId: string; sessionId: string | null }> = []
     const started: Array<{ serverId: string; startMs: number }> = []
     const listed: Array<{ serverId: string; tools: number }> = []
@@ -2041,8 +2041,8 @@ describe('startFailed, started and listed router callbacks', () => {
     expect(listed).toEqual([{ serverId: echo.id, tools: 2 }])
   })
 
-  it('does not report startFailed on stop, settings change, disable, close, by-agent, another running instance, or post-start exit', async () => {
-    // 1. Another running instance suppresses startFailed; post-start exit (closed) suppresses startFailed.
+  it('suppresses startFailed on stop, change, disable, close, by-agent, other instance, or exit', async () => {
+    // 1. Another running instance and post-start exit suppress startFailed.
     const failedEvents: Array<{ serverId: string; sessionId: string | null }> = []
     let failNext = false
     const perSession: MarketServer = {
@@ -2078,7 +2078,9 @@ describe('startFailed, started and listed router callbacks', () => {
     expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
 
     failNext = true
-    await expect(multi.router.call(perSession, c2, 'where', {})).rejects.toThrow(/Command not found/)
+    await expect(multi.router.call(perSession, c2, 'where', {})).rejects.toThrow(
+      /Command not found/,
+    )
     expect(multi.router.state(perSession)).toEqual({ state: 'running', instances: 1 })
     expect(failedEvents).toEqual([])
 

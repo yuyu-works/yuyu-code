@@ -390,3 +390,68 @@ it('records start failure checks for missing commands, throttles retries, recove
   inner.mcpCheckTracker.started(rea.id, 12)
   expect((await window.request('market.mcpChecks', undefined))[rea.id]).toEqual(held)
 })
+
+it.skipIf(process.platform === 'win32')(
+  'omits missingCommand and keeps the raw reason when the command file exists but its interpreter is missing, while still triggering the check',
+  async () => {
+    const host = await startTestHost()
+    onTestFinished(() => host.stop())
+    const window = host.connect()
+    const inner = host.host as unknown as {
+      settings: Parameters<typeof host.host.updateSettings>[0]
+      mcpRouter: McpRouter
+    }
+
+    const binPath = path.join(host.dir, 'bad-shebang-mcp')
+    await writeFile(binPath, '#!/nonexistent/mcp-shebang-interpreter\n')
+    await chmod(binPath, 0o755)
+    const server: MarketServer = {
+      id: 'manual:shebang',
+      name: 'shebang',
+      title: 'shebang',
+      source: 'manual',
+      version: null,
+      spec: { type: 'stdio', command: binPath, args: [], env: [] },
+      agents: 'all',
+      on: true,
+    }
+    const settings = structuredClone(inner.settings)
+    settings.locale = 'zh-CN'
+    settings.marketplace.mcp = [server]
+    await host.host.updateSettings(settings)
+
+    const { id } = await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: host.project,
+    })
+    await window.open(id)
+    await window.untilStatus(id, 'ready')
+
+    const caller = {
+      key: 'test-shebang',
+      sessionId: id,
+      folder: host.project,
+      servers: new Set([server.id]),
+    }
+    await expect(inner.mcpRouter.tools(server, caller)).rejects.toThrow()
+
+    const state = inner.mcpRouter.state(server)
+    expect(state).toMatchObject({ state: 'error' })
+    expect('missingCommand' in state ? state.missingCommand : undefined).toBeUndefined()
+
+    // Start failure still triggers the throttled check.
+    await expect
+      .poll(async () => (await window.request('market.mcpChecks', undefined))[server.id])
+      .toMatchObject({ state: 'error' })
+
+    // Notice shows the original error reason rather than the command-not-found translation.
+    await window.request('sessions.prompt', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'check shebang' }],
+    })
+    await window.until(() => window.entries(id).some((entry) => entry.kind === 'turn_end'))
+    const notice = window.entries(id).find((entry) => entry.kind === 'notice')
+    expect(notice).toMatchObject({ title: 'shebang 没有连上' })
+    expect(notice && 'description' in notice ? notice.description : '').not.toContain('找不到命令')
+  },
+)
