@@ -270,6 +270,118 @@ public struct ChangedFile: Codable, Hashable, Sendable, Identifiable {
   public func acceptsDiff(from generation: UInt64, current: UInt64, files: [ChangedFile]) -> Bool {
     generation == current && files.contains(self)
   }
+
+  /// Also distinguishes retries of the same file within one generation so a late response cannot
+  /// overwrite a newer read.
+  public func acceptsDiff(
+    from generation: UInt64,
+    current: UInt64,
+    attempt: UInt64,
+    currentAttempt: UInt64?,
+    files: [ChangedFile]
+  ) -> Bool {
+    attempt == currentAttempt && acceptsDiff(from: generation, current: current, files: files)
+  }
+}
+
+/// Coarse load state of a commit file list or single-file diff, used to decide whether opening
+/// or reconnecting should start a new read.
+public enum DiffLoadState: Equatable, Sendable {
+  case idle
+  case loading
+  case ready
+  case terminal
+  case failed
+
+  /// Whether opening or stepping back to a file should start reading its diff.
+  public var shouldLoadOnOpen: Bool {
+    switch self {
+    case .idle, .failed: true
+    case .loading, .ready, .terminal: false
+    }
+  }
+
+  /// Whether reconnecting to the host should retry a failed file read without reloading ready ones.
+  public func shouldRetryOnConnect(connected: Bool) -> Bool {
+    connected && self == .failed
+  }
+
+  /// Whether a commit-list task keyed by connection state should read now: initial idle read,
+  /// takeover of an in-flight read cancelled when connection state changes, or retry after failure
+  /// once connected.
+  public func shouldLoadCommit(connected: Bool) -> Bool {
+    switch self {
+    case .idle, .loading: true
+    case .failed: connected
+    case .ready, .terminal: false
+    }
+  }
+
+  /// Whether a commit-list response from `attempt` may still update state.
+  public static func acceptsCommit(attempt: UInt64, currentAttempt: UInt64, loaded: Bool) -> Bool {
+    attempt == currentAttempt && !loaded
+  }
+}
+
+/// Tracks one commit's file-list load across reconnects and manual retries, so a newer task can
+/// take over a cancelled in-flight read while late results or cancellations from earlier attempts
+/// are ignored.
+public struct CommitLoadTracker: Equatable, Sendable {
+  public private(set) var attempt: UInt64 = 0
+  public private(set) var loading = false
+  public private(set) var loaded = false
+  public private(set) var failure: String?
+
+  public init() {}
+
+  public var state: DiffLoadState {
+    if loaded { return .ready }
+    if loading { return .loading }
+    if failure != nil { return .failed }
+    return .idle
+  }
+
+  /// Marks the commit as already loaded (for example, when files are supplied directly).
+  public mutating func markLoaded() {
+    loading = false
+    loaded = true
+    failure = nil
+  }
+
+  /// Starts a commit load if allowed for the current state, returning the attempt token, or `nil`
+  /// when the load should be skipped.
+  public mutating func begin(connected: Bool, force: Bool = false) -> UInt64? {
+    guard !loaded else { return nil }
+    guard force || state.shouldLoadCommit(connected: connected) else { return nil }
+    attempt &+= 1
+    loading = true
+    failure = nil
+    return attempt
+  }
+
+  /// Records a successful commit load from `token`; returns false if superseded or already loaded.
+  @discardableResult
+  public mutating func finishSuccess(attempt token: UInt64) -> Bool {
+    guard DiffLoadState.acceptsCommit(attempt: token, currentAttempt: attempt, loaded: loaded) else {
+      return false
+    }
+    loading = false
+    loaded = true
+    failure = nil
+    return true
+  }
+
+  /// Records a failed or cancelled commit load from `token`. `words` is `nil` for cancellation.
+  /// Returns true if this attempt was still current.
+  @discardableResult
+  public mutating func finishFailure(attempt token: UInt64, words: String?) -> Bool {
+    guard DiffLoadState.acceptsCommit(attempt: token, currentAttempt: attempt, loaded: loaded) else {
+      return false
+    }
+    loading = false
+    if let words { failure = words }
+    return true
+  }
 }
 
 /// Identifies the visible diff even when a refresh keeps the same path.
