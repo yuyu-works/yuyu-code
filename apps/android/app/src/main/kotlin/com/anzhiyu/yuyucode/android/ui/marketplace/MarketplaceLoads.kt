@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.client.ownPlugins
 import com.anzhiyu.yuyucode.kit.client.plugins
 import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.model.BuiltInSkill
+import kotlinx.coroutines.sync.withLock
 
 private fun MarketplaceStateHolder.updateScoped(
     routes: MarketRouteCache?,
@@ -57,12 +58,24 @@ internal suspend fun MarketplaceStateHolder.loadMcpManaged(
     }
 }
 
+// Serialize reads through publication so another refresh cannot look like a local settings edit.
+private suspend fun MarketplaceStateHolder.withSettingsRefreshLock(
+    routes: MarketRouteCache?,
+    refresh: suspend () -> Unit,
+) {
+    if (routes == null) return refresh()
+    routes.settingsRefreshMutex.withLock {
+        if (state.value.routes !== routes) return@withLock
+        refresh()
+    }
+}
+
 /** Reloads what is installed on [host] and keeps the catalog. */
 internal suspend fun MarketplaceStateHolder.loadInstalled(
     host: HostModel,
     routes: MarketRouteCache? = null,
     refreshThemes: suspend () -> Unit,
-) {
+) = withSettingsRefreshLock(routes) {
     val prev = state.value
     val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
     val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
@@ -125,7 +138,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
         )
     }
     try {
-        runCatchingActive {
+        val refresh: suspend () -> Unit = {
             val prev = state.value
             val nextSettings = runCatchingActive { host.client.marketplace() }.getOrDefault(prev.settings)
             val nextConnections = runCatchingActive { host.client.marketConnections() }.getOrDefault(prev.connections)
@@ -220,7 +233,8 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                 communityList = nextCommunityItems,
                 communityYours = nextCommunityYours,
             )
-        }.onFailure { err ->
+        }
+        runCatchingActive { withSettingsRefreshLock(routes, refresh) }.onFailure { err ->
             updateScoped(routes) { cur ->
                 cur.copy(loading = false, error = err.message ?: YuyuStrings.t("Could not load Marketplace"))
             }

@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -64,6 +65,128 @@ class MarketplaceCancelledLoadTest {
             holder.loadAll(host, refreshRemote = false) {}
             assertTrue(holder.state.value.hasLoadedOnce, method)
         }
+    }
+
+    private val firstSkill = """{"id":"one","name":"Demo","source":"catalog"}"""
+    private val secondSkill = """{"id":"two","name":"Demo copy","source":"catalog"}"""
+    private val oneInstalled = """{"marketplace":{"skills":[$firstSkill]}}"""
+    private val bothInstalled = """{"marketplace":{"skills":[$firstSkill,$secondSkill]}}"""
+
+    private suspend fun MarketplaceStateHolder.refresh(
+        routes: MarketRouteCache,
+        full: Boolean,
+        afterRead: suspend () -> Unit,
+    ) {
+        if (full) loadAll(host, refreshRemote = true, routes = routes, refreshThemes = afterRead)
+        else loadInstalled(host, routes, afterRead)
+    }
+
+    @Test
+    fun `overlapping refreshes publish both imports in order`() = runTest {
+        for ((firstFull, secondFull) in listOf(false to false, true to false, true to true)) {
+            val routes = MarketRouteCache()
+            val holder = MarketplaceStateHolder()
+            holder.keepFor(routes)
+            holder.markInstalledDirty()
+            val firstRead = CompletableDeferred<Unit>()
+            val finishFirst = CompletableDeferred<Unit>()
+            val secondRead = CompletableDeferred<Unit>()
+            val finishSecond = CompletableDeferred<Unit>()
+            channel.respondJson("settings.get", oneInstalled)
+            val first = launch {
+                holder.refresh(routes, firstFull) {
+                    firstRead.complete(Unit)
+                    finishFirst.await()
+                }
+            }
+            firstRead.await()
+            channel.respondJson("settings.get", bothInstalled)
+            val second = launch(start = CoroutineStart.UNDISPATCHED) {
+                holder.refresh(routes, secondFull) {
+                    secondRead.complete(Unit)
+                    finishSecond.await()
+                }
+            }
+            assertFalse(secondRead.isCompleted)
+            finishFirst.complete(Unit)
+            first.join()
+            secondRead.await()
+            assertEquals("one", holder.state.value.settings.skills.single().id)
+            finishSecond.complete(Unit)
+            second.join()
+            val after = holder.state.value
+            assertEquals(setOf("one", "two"), after.settings.skills.map { it.id }.toSet())
+            assertFalse(after.installedDirty)
+        }
+    }
+
+    @Test
+    fun `a skill installed while the next refresh waits stays visible throughout`() = runTest {
+        val routes = MarketRouteCache()
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        channel.respondJson("settings.get", oneInstalled)
+        val finishFirst = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, routes) { finishFirst.await() }
+        }
+        val finishSecond = CompletableDeferred<Unit>()
+        val second = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadAll(host, refreshRemote = true, routes = routes) { finishSecond.await() }
+        }
+        assertTrue(holder.state.value.refreshing)
+        channel.respondJson("market.addSkill", secondSkill).respondJson("settings.update", bothInstalled)
+        val (settings, saved) = MarketSkillInstall(host.client).install(SkillSource.Catalog("two")) { true }
+        holder.updateFor(routes) { it.copy(settings = settings, error = "New notice") }
+        channel.respondJson("settings.get", bothInstalled)
+        finishFirst.complete(Unit)
+        first.join()
+        assertEquals(saved, holder.state.value.settings.skills.single { it.id == saved.id })
+        finishSecond.complete(Unit)
+        second.join()
+        assertEquals(saved, holder.state.value.settings.skills.single { it.id == saved.id })
+        assertEquals("New notice", holder.state.value.error)
+    }
+
+    @Test
+    fun `cancelling a refresh releases the waiting refresh`() = runTest {
+        val routes = MarketRouteCache()
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(routes)
+        channel.respondJson("settings.get", oneInstalled)
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, routes) { awaitCancellation() }
+        }
+        channel.respondJson("settings.get", bothInstalled)
+        val second = launch(start = CoroutineStart.UNDISPATCHED) { holder.loadInstalled(host, routes) {} }
+        assertFalse(second.isCompleted)
+        first.cancelAndJoin()
+        withTimeout(1_000) { second.join() }
+        assertEquals(2, holder.state.value.settings.skills.size)
+    }
+
+    @Test
+    fun `a new route can finish while the previous route is still refreshing`() = runTest {
+        val old = MarketRouteCache()
+        val current = MarketRouteCache()
+        val holder = MarketplaceStateHolder()
+        holder.keepFor(old)
+        channel.respondJson("settings.get", oneInstalled)
+        val finishOld = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, old) { finishOld.await() }
+        }
+        val waiting = launch(start = CoroutineStart.UNDISPATCHED) { holder.loadInstalled(host, old) {} }
+        holder.keepFor(current)
+        channel.respondJson("settings.get", bothInstalled)
+        withTimeout(1_000) { holder.loadInstalled(host, current) {} }
+        assertTrue(first.isActive)
+        assertEquals(2, holder.state.value.settings.skills.size)
+        finishOld.complete(Unit)
+        first.join()
+        waiting.join()
+        assertEquals(2, channel.recorded.count { it.method == "settings.get" })
+        assertEquals(2, holder.state.value.settings.skills.size)
     }
 
     @Test

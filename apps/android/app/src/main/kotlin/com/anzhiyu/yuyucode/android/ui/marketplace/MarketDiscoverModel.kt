@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.kit.model.fingerprint
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
 
 /** Discover space kind filter chips. */
 internal enum class DiscoverKindFilter { All, Plugins, Skills, Mcp, Workflows, Themes }
@@ -96,6 +97,9 @@ internal data class DiscoverSearchResult(
 
 /** In-memory cache bridging MarketplaceScreen and pushed detail routes for instant first-frame rendering. */
 class MarketRouteCache {
+    // A new connection or account must never wait for a refresh on the previous one.
+    internal val settingsRefreshMutex = Mutex()
+
     private val servers = ConcurrentHashMap<String, CatalogServer>()
     private val skills = ConcurrentHashMap<String, CatalogSkill>()
     private val communityItems = ConcurrentHashMap<String, CommunityItem>()

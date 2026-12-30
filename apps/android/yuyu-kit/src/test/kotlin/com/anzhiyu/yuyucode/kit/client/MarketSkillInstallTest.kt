@@ -53,11 +53,15 @@ class MarketSkillInstallTest {
             val page = client.marketplace()
             assertTrue(page.skills.none { !it.on || it.agents != MarketAgents.All })
             channel.clearRecorded()
+            val projects = buildJsonObject {
+                put("mode", "only")
+                put("paths", JsonArray(listOf(JsonPrimitive("/work/project"))))
+            }
             channel.respondJson("market.addSkill", """{"id":"saved","name":"Demo","source":"github"}""")
                 .respondJson(
                     "settings.get",
                     """{"marketplace":{"skills":[
-                        {"id":"saved","name":"Demo","source":"github","agents":["one"],"on":false,"projects":["project"]}
+                        {"id":"saved","name":"Demo","source":"github","agents":["one"],"on":false,"projects":$projects}
                     ]}}""",
                 )
 
@@ -66,7 +70,7 @@ class MarketSkillInstallTest {
             assertEquals("saved", skill.id)
             assertEquals(false, skill.on)
             assertEquals(MarketAgents.Some(listOf("one")), skill.agents)
-            assertEquals(JsonArray(listOf(JsonPrimitive("project"))), skill.rest["projects"])
+            assertEquals(projects, skill.rest["projects"])
             assertEquals(skill, next.skills.single())
         }
     }
