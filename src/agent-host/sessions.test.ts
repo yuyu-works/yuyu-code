@@ -3979,6 +3979,40 @@ describe('agent-given session titles', () => {
     await s2.flush()
   })
 
+  it('keeps OpenClaw session keys out of both the live title and the session list', async () => {
+    const agent = titleAgent({ ownTitles: 'sent' })
+    const { sessions } = manager({}, { agents: agent.agents })
+    await sessions.load()
+    const { id } = await sessions.create({ agentId: 'openclaw', projectPath: '/repo' })
+    const initial = await sessions.open(id)
+    const target = agent.targets.get(initial.session.acpSessionId!)!
+    const sendTitle = (title: string) => {
+      target.apply({
+        patches: [{ op: 'session.update', changes: { title } }],
+        effects: [{ kind: 'title', title }],
+      })
+    }
+    const check = async (title: string | null) => {
+      expect((await sessions.snapshot(id)).session.title).toBe(title)
+      expect(sessions.summary(id).title).toBe(title)
+    }
+    for (const key of ['acp-bridge:acp-1', 'agent:main:acp-bridge:acp-1', 'agent:main:main']) {
+      sendTitle(key)
+      await check(initial.session.title)
+    }
+    sendTitle('Investigate the gateway')
+    await check('Investigate the gateway')
+    sendTitle('agent:main:main')
+    await check('Investigate the gateway')
+    sessions.rename(id, 'agent:main:main')
+    sendTitle('Another agent title')
+    expect(sessions.title(id)).toBe('agent:main:main')
+    expect(sessions.summary(id).title).toBe('agent:main:main')
+    sessions.rename(id, null)
+    await check('Investigate the gateway')
+    await sessions.flush()
+  })
+
   it('protects explicit start_session and custom titles from automatic title and self-subagent root overwrites (#5710)', async () => {
     const sent = titleAgent({ ownTitles: 'sent' })
     const { sessions } = manager({}, { agents: sent.agents, settings: titleSettings })
@@ -51426,6 +51460,50 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
       putOrigin: async (id, origin) => db.putOrigin(id, origin),
     }
   }
+
+  it('recovers the first message from a stored OpenClaw key title', async () => {
+    const db = ThreadDb.open(path.join(dir, 'threads-openclaw.db'), log)
+    try {
+      const file = sessionsFile(dir, log)
+      const record = {
+        id: 'old',
+        agentId: 'openclaw' as const,
+        acpSessionId: 'acp-1',
+        projectPath: '/repo',
+        title: 'agent:main:acp-bridge:acp-1',
+        titleSource: 'agent' as const,
+        createdAt: 1,
+        updatedAt: 1,
+        lastViewedAt: null,
+        parentId: null,
+        origin: 'user' as const,
+        description: null,
+        branch: null,
+      }
+      file.save({
+        version: 1,
+        sessions: [record, { ...record, id: 'custom', customTitle: record.title }],
+      })
+      await file.flush()
+      db.write(record.id, {
+        head: { acpSessionId: record.acpSessionId, agentId: record.agentId },
+        entries: [
+          {
+            pos: 0,
+            entry: { kind: 'user', id: 'u1', content: [{ type: 'text', text: 'Check setup' }] },
+          },
+        ],
+        session: EMPTY_SESSION,
+      })
+      const { sessions } = manager({}, { threads: makeThreadStore(db) })
+      await sessions.load()
+      expect(sessions.summary('custom').title).toBe(record.title)
+      expect((await sessions.snapshot(record.id)).session.title).toBe('Check setup')
+      expect(sessions.summary(record.id).title).toBe('Check setup')
+    } finally {
+      db.close()
+    }
+  })
 
   it('never overwrites an existing Codex parent title with root or null when subagents are active and repairs stale root records (#6238)', async () => {
     const server = new FakeAppServer()

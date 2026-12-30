@@ -4,7 +4,7 @@
 import { harnessOf } from '@shared/thread'
 import type { SessionRecord } from '../storage'
 import type { ImportTimesHost } from './import-times'
-import { isIgnoredCodexTitle, sanitizedTitle } from './titles'
+import { isIgnoredAgentTitle, sanitizedTitle } from './titles'
 
 /** What it needs of the session manager. */
 export interface ImportTitlesHost extends ImportTimesHost {
@@ -71,6 +71,6 @@ export class ImportTitles {
       configDir: info?.sourceConfigDir ?? record.configDir ?? null,
     })
     const title = sanitizedTitle(preview?.title ?? null)
-    return isIgnoredCodexTitle(record.agentId, title) ? null : title
+    return isIgnoredAgentTitle(record.agentId, title) ? null : title
   }
 }

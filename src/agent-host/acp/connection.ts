@@ -110,6 +110,7 @@ import {
   findToolEntryId,
   hasToolContent,
   isEntryOccupied,
+  isOpenClawKey,
   isStopReason,
   mergeConfig,
   previewContext,
@@ -397,7 +398,7 @@ import {
 } from './yuyu-calls'
 import { OmpBackgroundWait } from './omp-background-wait'
 import { PlainBackgroundCommands, preserveCancelledToolStatus } from './plain-commands'
-import { OpenClawModels } from './openclaw-models'
+import { nameOpenClawOptions, OpenClawModels } from './openclaw-models'
 import { OwnBridge } from './own-bridge'
 import { ownTitles } from './own-titles'
 import { applyOpenedProviderModel } from './provider-model'
@@ -1071,6 +1072,7 @@ export class AcpConnection implements AgentConnection {
   private readonly legacyModelSessions = new Set<string>()
   /** Latest known config snapshot for Hermes and legacy-model sessions, used after `session/set_model`. */
   private readonly sessionModelConfigs = new Map<string, ConfigOption[]>()
+  private readonly openclaw: boolean
   private readonly openclawModels?: OpenClawModels
   /** Doubao keeps sessions open and refuses a second load. Retain their options for reattachment. */
   private readonly doubaoOpen = new Map<string, ConfigOption[]>()
@@ -1226,16 +1228,9 @@ export class AcpConnection implements AgentConnection {
     private readonly transport: AcpTransport,
     private readonly hooks: AcpHooks,
   ) {
-    if (
-      hooks.agentId &&
-      harnessOf(hooks.agentId) === 'openclaw' &&
-      hooks.spec?.args.at(-1) === 'acp'
-    ) {
-      this.openclawModels = new OpenClawModels(
-        hooks.spec,
-        hooks.env ?? process.env,
-        hooks.platform ?? (process.platform as Platform),
-      )
+    this.openclaw = !!hooks.agentId && harnessOf(hooks.agentId) === 'openclaw'
+    if (this.openclaw && hooks.spec?.args.at(-1) === 'acp') {
+      this.openclawModels = new OpenClawModels(hooks.spec, hooks, this.targets)
     }
     this.agyAskPolicies = new AgyAskPolicies({
       home: hooks.home,
@@ -1800,6 +1795,7 @@ export class AcpConnection implements AgentConnection {
       })
     this.connection = app.connect(this.tap(transport.stream))
     void this.connection.closed.then(() => {
+      this.openclawModels?.close()
       this.rejectAllPendingPrompts()
     })
     if (!this.agy) {
@@ -2286,7 +2282,7 @@ export class AcpConnection implements AgentConnection {
           this.devin ||
           this.agy ||
           this.hermes ||
-          this.openclawModels?.has(sessionId) ||
+          this.openclaw ||
           this.legacyModelSessions.has(sessionId)) &&
         update.sessionUpdate === 'config_option_update'
       ) {
@@ -3050,6 +3046,7 @@ export class AcpConnection implements AgentConnection {
     this.clearAgyCleanResume(sessionId)
     this.agyMetrics?.forget(sessionId)
     this.acpMetrics?.forget(sessionId)
+    this.openclawModels?.forget(sessionId)
     this.agyWait?.forget(sessionId)
     this.agyStreamRetry?.forget(sessionId)
     this.ompWait?.forget(sessionId)
@@ -3180,6 +3177,7 @@ export class AcpConnection implements AgentConnection {
     if (this.cursor) return normalizeCursorConfig(mapped, this.cursorBooleanSelects)
     if (this.agy) return sanitizeAgyModelChoices(mapped)
     if (this.devin) return nameDevinModels(mapped, this.devinEfforts)
+    if (this.openclaw) return nameOpenClawOptions(mapped)
     return mapped
   }
 
@@ -4635,7 +4633,6 @@ export class AcpConnection implements AgentConnection {
     this.ompAccess.delete(sessionId)
     this.legacyModelSessions.delete(sessionId)
     this.sessionModelConfigs.delete(sessionId)
-    this.openclawModels?.forget(sessionId)
     this.configQueues.delete(sessionId)
     this.agyAppDataDirs.delete(sessionId)
     this.agyHidden.delete(sessionId)
@@ -4688,7 +4685,7 @@ export class AcpConnection implements AgentConnection {
     return {
       sessions: response.sessions.map((info) => ({
         sessionId: info.sessionId,
-        title: info.title ?? null,
+        title: this.openclaw && isOpenClawKey(info.title) ? null : (info.title ?? null),
         updatedAt: info.updatedAt ?? null,
         cwd: info.cwd ? normalizeLocalPath(info.cwd, platform) : info.cwd,
       })),
@@ -5155,6 +5152,7 @@ export class AcpConnection implements AgentConnection {
       models,
       ...(markerSuggestion ? { markerSuggestion } : {}),
     }
+    if (result.stopReason === 'end_turn') this.openclawModels?.afterTurn(sessionId)
     this.agyMetrics?.onPromptEnd(sessionId, result.stopReason)
     this.acpMetrics?.onPromptEnd(sessionId, result.stopReason, result.tokens)
     if (planning && result.stopReason === 'end_turn') await this.showPlan(sessionId)

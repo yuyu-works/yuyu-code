@@ -60,7 +60,7 @@ import { fallbackClaudeEffortOption, resolveClaudeModelChoiceValue } from './cla
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
-import { SYNTHETIC_MODE_ID } from './session-updates'
+import { SYNTHETIC_MODE_ID, withoutDuplicateMode } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
 export {
@@ -672,12 +672,18 @@ export function sanitizeAgentOptionsEntry(entry: AgentOptions): {
     return true
   })
 
+  const config = withoutDuplicateMode(finalConfig)
+  if (config !== finalConfig) {
+    delete nextRemembered[SYNTHETIC_MODE_ID]
+    for (const values of Object.values(nextDefaults ?? {})) delete values[SYNTHETIC_MODE_ID]
+    changed = true
+  }
   if (!changed) return { entry, changed: false }
 
   const provisional = entry.provisional === true || (hadModelOption && droppedModelOption)
   const next: AgentOptions = {
     agentId: entry.agentId,
-    config: finalConfig,
+    config,
     levels: nextLevels,
     ...(nextNoLevels && nextNoLevels.length > 0 ? { noLevels: nextNoLevels } : {}),
     ...(nextSpeeds ? { speeds: nextSpeeds } : {}),

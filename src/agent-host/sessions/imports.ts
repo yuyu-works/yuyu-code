@@ -45,7 +45,7 @@ import { storedSession, type PositionedEntry } from '../threads/model'
 import type { Live, ResolvedImport } from './live'
 import type { SessionManagerDeps } from './deps'
 import { OUTSIDE_WINDOW_MS, LISTED_SESSIONS } from './constants'
-import { sanitizedTitle, isIgnoredCodexTitle } from './titles'
+import { sanitizedTitle, isIgnoredAgentTitle } from './titles'
 import { isListAllFallbackError, classifyImportBatchError } from './notices'
 import { outsideValuesOf } from './config-values'
 
@@ -233,7 +233,7 @@ export class SessionImports {
         return {
           sessions: diskPage.sessions.map((item): ImportableSession => ({
             acpSessionId: item.acpSessionId,
-            title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+            title: isIgnoredAgentTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
             updatedAt: item.updatedAt,
             imported: item.imported,
             ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -344,7 +344,7 @@ export class SessionImports {
         const earlier = existing === undefined && this.takenEarlier(agentId, item.sessionId)
         return {
           acpSessionId: item.sessionId,
-          title: isIgnoredCodexTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
+          title: isIgnoredAgentTitle(agentId, item.title) ? null : sanitizedTitle(item.title),
           updatedAt: item.updatedAt,
           imported: existing !== undefined || earlier,
           ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -400,7 +400,7 @@ export class SessionImports {
     this.listed.delete(key)
     const cwd = item.cwd ? normalizeLocalPath(item.cwd, this.host.deps.platform) : null
     this.listed.set(key, {
-      title: isIgnoredCodexTitle(agentId, item.title) ? null : item.title,
+      title: isIgnoredAgentTitle(agentId, item.title) ? null : item.title,
       updatedAt: item.updatedAt,
       cwd,
     })
@@ -848,9 +848,9 @@ export class SessionImports {
       const listed = this.listed.get(`${targetAgentId}\n${lookupSessionId}`)
       const listedImportTitle =
         sanitizedTitle(params.title ?? null) ??
-        (listed?.title && !isIgnoredCodexTitle(targetAgentId, listed.title)
+        (listed?.title && !isIgnoredAgentTitle(targetAgentId, listed.title)
           ? listed.title
-          : candidate?.session.title && !isIgnoredCodexTitle(targetAgentId, candidate.session.title)
+          : candidate?.session.title && !isIgnoredAgentTitle(targetAgentId, candidate.session.title)
             ? candidate.session.title
             : null)
       if (existing.title === null && listedImportTitle) {
@@ -906,7 +906,7 @@ export class SessionImports {
         this.listed.get(`${params.agentId}\n${params.acpSessionId}`)?.title ??
         null
       const importedTitle =
-        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+        rawTitle && !isIgnoredAgentTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
       const createdAt =
         params.replica?.createdAt ??
         (candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN)
@@ -963,7 +963,7 @@ export class SessionImports {
       const rawTitle =
         sanitizedTitle(params.title ?? null) ?? candidate?.session.title ?? listed?.title ?? null
       const importedTitle =
-        rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
+        rawTitle && !isIgnoredAgentTitle(targetAgentId, rawTitle) ? sanitizedTitle(rawTitle) : null
       const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
       const updatedAt = candidate?.session.updatedAt
         ? Date.parse(candidate.session.updatedAt)
@@ -1054,7 +1054,7 @@ export class SessionImports {
     const rawTitle =
       sanitizedTitle(params.title ?? null) ?? listed?.title ?? candidate?.session.title ?? null
     const importedTitle =
-      rawTitle && !isIgnoredCodexTitle(targetAgentId, rawTitle) ? rawTitle : null
+      rawTitle && !isIgnoredAgentTitle(targetAgentId, rawTitle) ? rawTitle : null
     const createdAt = candidate?.session.createdAt ? Date.parse(candidate.session.createdAt) : NaN
     const updatedAt = listed?.updatedAt
       ? Date.parse(listed.updatedAt)

@@ -1907,6 +1907,15 @@
     "answered": "OpenCode 返回了 {{status}}",
     "usageFailed": "读不了用量。"
   },
+  "openclaw": {
+    "option": {
+      "verbose": "工具详细程度",
+      "trace": "插件跟踪",
+      "reasoning": "推理过程显示",
+      "usage": "用量详情",
+      "elevated": "提权操作"
+    }
+  },
   "omp": {
     "mode": {
       "name": "权限模式",

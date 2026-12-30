@@ -1926,6 +1926,15 @@
     "answered": "OpenCode answered {{status}}",
     "usageFailed": "Usage could not be read."
   },
+  "openclaw": {
+    "option": {
+      "verbose": "Tool verbosity",
+      "trace": "Plugin trace",
+      "reasoning": "Reasoning stream",
+      "usage": "Usage detail",
+      "elevated": "Elevated actions"
+    }
+  },
   "omp": {
     "mode": {
       "name": "Permission mode",

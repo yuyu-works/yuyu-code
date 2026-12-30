@@ -556,7 +556,6 @@ import { isCodexLimitRejectionError } from './codex/account'
 import { cursorTurnOutcome } from './vendor-usage/cursor'
 import { FAST_ID, peerSpeedOptionId, SERVICE_TIER_ID } from './codex/config'
 import { applyInitialRelaySpeed } from './codex/configured-provider'
-import { isReservedCodexTitle } from './codex/mapper'
 import {
   carryMode,
   lostValues,
@@ -1018,7 +1017,7 @@ import {
   DEFAULT_UPDATE_AUTO_RESUME_CONCURRENCY,
   DROPPED_CALLS_KEPT,
 } from './sessions/constants'
-import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './sessions/titles'
+import { fallbackTitle, hasKeyTitles, isIgnoredAgentTitle, sanitizedTitle } from './sessions/titles'
 import {
   clearDiskFullSource,
   drainPendingCheckpoint,
@@ -2804,11 +2803,10 @@ export class SessionManager {
         delete record.projectOwner
       }
       if (
-        harnessOf(record.agentId) === 'codex' &&
         record.origin !== 'subagent' &&
         record.customTitle === undefined &&
         record.titleSource !== 'given' &&
-        isReservedCodexTitle(record.title)
+        isIgnoredAgentTitle(record.agentId, record.title)
       ) {
         record.title = null
         delete record.titleSource
@@ -14463,7 +14461,7 @@ export class SessionManager {
     output = this.roundBreaks.divide(live, withoutIdleActivity(live, output))
     const modelBefore =
       live.thread.session.config.find((option) => option.category === 'model')?.value ?? null
-    const isCodex = harnessOf(live.record.agentId) === 'codex'
+    const agentId = live.record.agentId
     const keepTitle =
       live.record.customTitle !== undefined ||
       live.record.titleSource === 'given' ||
@@ -14480,15 +14478,15 @@ export class SessionManager {
       }
     }
     const patches =
-      this.deps.toolSkills || keepTitle || hasPendingModel || isCodex
+      this.deps.toolSkills || keepTitle || hasPendingModel || hasKeyTitles(agentId)
         ? output.patches.flatMap((patch): Patch[] => {
             if (patch.op !== 'session.update') return [patch]
             let changes = patch.changes
             const dropTitle =
               'title' in changes &&
               (keepTitle ||
-                isIgnoredCodexTitle(live.record.agentId, changes.title) ||
-                (isCodex &&
+                isIgnoredAgentTitle(agentId, changes.title) ||
+                (harnessOf(agentId) === 'codex' &&
                   live.record.origin !== 'subagent' &&
                   changes.title === null &&
                   live.thread.session.title !== null))
@@ -14781,7 +14779,7 @@ export class SessionManager {
           live.record.customTitle !== undefined ||
           live.record.titleSource === 'given' ||
           live.record.titleSource === 'written' ||
-          isIgnoredCodexTitle(agentId, effect.title) ||
+          isIgnoredAgentTitle(agentId, effect.title) ||
           (harnessOf(agentId) === 'codex' &&
             live.record.origin !== 'subagent' &&
             effect.title === null &&
@@ -15089,7 +15087,7 @@ export class SessionManager {
     const madeAt = parent.replaying ? parent.thread.session.updatedAt : now
     let record = this.findByAcp(agentId, effect.sessionId)
     if (record && (record.id === parent.id || record.origin !== 'subagent')) return
-    const subagentTitle = isIgnoredCodexTitle(agentId, effect.title) ? undefined : effect.title
+    const subagentTitle = isIgnoredAgentTitle(agentId, effect.title) ? undefined : effect.title
     if (!record) {
       record = {
         id: randomUUID(),
@@ -25044,17 +25042,16 @@ export class SessionManager {
       order,
       byId,
     }
-    // Recover a readable fallback title for a Codex session whose stale `root` title was cleared.
     if (
       !isSubagent &&
       live.record.origin !== 'task' &&
-      harnessOf(live.record.agentId) === 'codex' &&
+      hasKeyTitles(live.record.agentId) &&
       live.record.customTitle === undefined &&
       live.record.titleSource === undefined &&
       live.thread.session.title === null
     ) {
       const recovered = this.firstUserText(live)
-      if (recovered && !isIgnoredCodexTitle(live.record.agentId, recovered)) {
+      if (recovered && !isIgnoredAgentTitle(live.record.agentId, recovered)) {
         live.thread.session.title = recovered
         live.record.title = recovered
         if (live.saved) this.saveIndex(live.id)
@@ -36271,7 +36268,7 @@ export class SessionManager {
       const listed = await connection.listSessions(projectPath, null)
       const rawListed =
         listed.sessions.find((item) => item.sessionId === acpSessionId)?.title ?? null
-      title = isIgnoredCodexTitle(agentId, rawListed)
+      title = isIgnoredAgentTitle(agentId, rawListed)
         ? null
         : listedTitle(rawListed, firstUserMessage(live.thread))
     } catch (error) {
@@ -49279,7 +49276,7 @@ export class SessionManager {
     const claude = harnessOf(agentId) === 'claude-code'
     const projectOwner = scratch ? undefined : this.projectOwnerOf(projectPath)
     const importedTitle =
-      listed?.title && !isIgnoredCodexTitle(agentId, listed.title) ? listed.title : null
+      listed?.title && !isIgnoredAgentTitle(agentId, listed.title) ? listed.title : null
     const now = this.now()
     const updatedAt = listed?.updatedAt ? Date.parse(listed.updatedAt) : NaN
     const outside = last ? outsideValuesOf(last) : null

@@ -15,7 +15,6 @@ import { longEnough, queryWords } from '@shared/search-fold'
 import { shouldExcludeArchivedBotWorkFromSearch, type BotWorkVisibility } from '@shared/bots'
 import { cutText } from '@shared/whole-text'
 import {
-  harnessOf,
   threadEntries,
   stripLegacyBotContext,
   stripLegacyBotContextFromEntry,
@@ -79,7 +78,7 @@ import type { ThreadStore } from '../threads/store'
 import type { Live } from './live'
 import type { SessionManagerDeps } from './deps'
 import { SEARCH_SESSIONS, FIND_MESSAGES, TRIM_BATCH } from './constants'
-import { sanitizedTitle, fallbackTitle, isIgnoredCodexTitle } from './titles'
+import { fallbackTitle, hasKeyTitles, isIgnoredAgentTitle, sanitizedTitle } from './titles'
 import { hasReadableStoredThread, sanitizeEntries, storedSide } from './stored-entries'
 import { dismissedReferenceKeys, githubReferenceKey } from './pull-requests'
 import { workDir } from './worktree-records'
@@ -320,12 +319,12 @@ export class ThreadPages {
   /** The view of a session that is not live, with its stored page; empty without one. */
   storedSnapshot(record: SessionRecord, page: ThreadPage | null): SessionSnapshot {
     const view = clientView(this.host.closedView(record))
-    // Recover a readable fallback title when opening a cached Codex session whose stale `root` title was cleared.
+    // Recover the first message after clearing a reserved title.
     if (
       page &&
       record.origin !== 'subagent' &&
       record.origin !== 'task' &&
-      harnessOf(record.agentId) === 'codex' &&
+      hasKeyTitles(record.agentId) &&
       record.customTitle === undefined &&
       record.titleSource === undefined &&
       view.title === null
@@ -335,7 +334,7 @@ export class ThreadPages {
           entry.kind === 'user' && !entry.kettu,
       )
       const recovered = firstUser ? fallbackTitle(firstUser.content) : null
-      if (recovered && !isIgnoredCodexTitle(record.agentId, recovered)) {
+      if (recovered && !isIgnoredAgentTitle(record.agentId, recovered)) {
         view.title = recovered
         record.title = recovered
         if (this.host.records.has(record.id)) this.host.saveIndex(record.id)
