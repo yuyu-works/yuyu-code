@@ -295,6 +295,11 @@ import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
 import com.anzhiyu.yuyucode.kit.push.NotificationsState
 import com.anzhiyu.yuyucode.kit.push.NotificationsUpdate
+import com.anzhiyu.yuyucode.kit.push.applying
+import com.anzhiyu.yuyucode.kit.push.isMasterAlertOn
+import com.anzhiyu.yuyucode.kit.push.masterOffUpdate
+import com.anzhiyu.yuyucode.kit.push.masterOnUpdate
+import com.anzhiyu.yuyucode.kit.push.rememberedAlertKindsBeforeMasterOff
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.Relay
@@ -10954,7 +10959,9 @@ fun HostNotificationsScreen(
         }
     }
 
-    val masterOn = choices.permission || choices.turnEnded || choices.errors || choices.routines
+    val subscriptionExpiryVisible = subscriptionPlansEnabled &&
+        choices.subscriptionExpirySwitch(hostUi.effectiveVersion) != null
+    val masterOn = choices.isMasterAlertOn(subscriptionExpiryVisible)
 
     Column(
         modifier = Modifier
@@ -11036,22 +11043,25 @@ fun HostNotificationsScreen(
                             },
                             checked = masterOn,
                             onCheckedChange = { on ->
+                                val prefsKey = "notifications.from.${host.id}"
+                                val update = if (on) {
+                                    val remembered = app.overviewPreferences
+                                        .getStringSet(prefsKey, null)
+                                        ?.toSet()
+                                        .orEmpty()
+                                    choices.masterOnUpdate(remembered)
+                                } else {
+                                    val remembered = choices.rememberedAlertKindsBeforeMasterOff()
+                                    app.overviewPreferences
+                                        .edit()
+                                        .putStringSet(prefsKey, HashSet(remembered))
+                                        .apply()
+                                    choices.masterOffUpdate()
+                                }
                                 applyUpdate(
                                     key = "master",
-                                    update = NotificationsUpdate(
-                                        permission = on,
-                                        turnEnded = on,
-                                        errors = on,
-                                        routines = if (on) choices.routines else false,
-                                    ),
-                                    applyOptimistic = { cur ->
-                                        cur.copy(
-                                            permission = on,
-                                            turnEnded = on,
-                                            errors = on,
-                                            routines = if (on) cur.routines else false,
-                                        )
-                                    },
+                                    update = update,
+                                    applyOptimistic = { cur -> cur.applying(update) },
                                 )
                             },
                         )
@@ -11188,6 +11198,24 @@ fun HostNotificationsScreen(
                                         key = "updates",
                                         update = NotificationsUpdate(updates = on),
                                         applyOptimistic = { it.copy(updates = on) },
+                                    )
+                                },
+                            )
+                        }
+
+                        choices.device?.let { deviceOn ->
+                            Spacer(Modifier.height(10.dp))
+                            HostCardDivider(startIndent = 0.dp)
+                            Spacer(Modifier.height(10.dp))
+                            HostSwitchRow(
+                                title = YuyuStrings.t("Devices"),
+                                subtitle = YuyuStrings.t("A new device wants to connect"),
+                                checked = deviceOn,
+                                onCheckedChange = { on ->
+                                    applyUpdate(
+                                        key = "device",
+                                        update = NotificationsUpdate(device = on),
+                                        applyOptimistic = { it.copy(device = on) },
                                     )
                                 },
                             )
