@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as kit from '../main/ets/index.ts';
 
 test('prepareMathMarkup converts standalone bare TeX paragraphs including \\frac{a}{b} = c', () => {
@@ -640,5 +641,25 @@ test('syncs supported KaTeX commands and delimiters while rejecting unsupported 
   ];
   for (const input of rejected) {
     assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `unsupported KaTeX command must stay plain text: ${input}`);
+  }
+});
+
+test('shared bare-tex edge cases match across platforms', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../../../../../src/shared/yuyu/bare-tex-edges.json', import.meta.url), 'utf8'),
+  );
+  for (const input of fixture.accepted) {
+    assert.equal(
+      kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+      `$$\n${input}\n$$`,
+      `shared accepted edge must stay wrapped: ${input}`,
+    );
+  }
+  for (const input of fixture.rejected) {
+    assert.equal(
+      kit.fenceBareMath(input, false, kit.validateBareDisplayTex),
+      input,
+      `shared rejected edge must stay plain text: ${input}`,
+    );
   }
 });

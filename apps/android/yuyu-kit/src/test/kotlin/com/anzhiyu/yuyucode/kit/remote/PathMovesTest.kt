@@ -1456,6 +1456,35 @@ class PathMovesTest {
         assertEquals(there.name, path())
     }
 
+    @Test
+    fun `does not compare again when a desktop closes after an early comparison settled on the current relay`() = onTestClock {
+        here.ms = 100
+        there.ms = 400
+        connect()
+        val desktop = openDesktop()
+        channel.comparePaths()
+        delay(1_000)
+        assertEquals(0, there.dials)
+
+        // Trigger an early comparison while the desktop is open, then let the current relay answer
+        // before the slower probe completes so the comparison settles on the current path.
+        here.hangs = true
+        backgroundScope.launch { runCatching { channel.request("sessions.list", JsonObject(emptyMap())) } }
+        until { there.dials == 1 }
+        here.hangs = false
+        here.say(NEWS)
+        runCurrent()
+        delay(2_000)
+        assertEquals(here.name, path())
+        assertEquals(1, there.dials)
+
+        // Closing the desktop must not run another comparison from a stale deferred `putOff`.
+        channel.cancelRdRelay(desktop)
+        delay(2_000)
+        assertEquals(1, there.dials)
+        assertEquals(here.name, path())
+    }
+
     /**
      * The most seconds until the session leaves [here] once a round trip there goes from [from] ms to
      * [to], whenever that is between two pings.

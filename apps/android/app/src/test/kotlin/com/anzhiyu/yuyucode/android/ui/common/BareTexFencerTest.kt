@@ -1,5 +1,10 @@
 package com.anzhiyu.yuyucode.android.ui.common
 
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -771,6 +776,31 @@ class BareTexFencerTest {
                 input,
                 BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
                 "unsupported KaTeX command must stay plain text: $input",
+            )
+        }
+    }
+
+    @Test
+    fun `shared bare-tex edge cases match across platforms`() {
+        val root = generateSequence(File("").absoluteFile) { it.parentFile }
+            .first { File(it, "src/shared/yuyu/bare-tex-edges.json").isFile }
+        val fixture = Json.parseToJsonElement(
+            File(root, "src/shared/yuyu/bare-tex-edges.json").readText(),
+        ).jsonObject
+        val accepted = fixture.getValue("accepted").jsonArray.map { it.jsonPrimitive.content }
+        val rejected = fixture.getValue("rejected").jsonArray.map { it.jsonPrimitive.content }
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "shared accepted edge must stay wrapped: $input",
+            )
+        }
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "shared rejected edge must stay plain text: $input",
             )
         }
     }
