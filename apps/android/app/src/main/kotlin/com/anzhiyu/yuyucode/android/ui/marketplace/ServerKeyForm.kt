@@ -1,12 +1,21 @@
 package com.anzhiyu.yuyucode.android.ui.marketplace
 
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.anzhiyu.yuyucode.android.app.runCatchingActive
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.setPluginSecret
+import com.anzhiyu.yuyucode.kit.client.setPluginSetting
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import com.anzhiyu.yuyucode.kit.model.PluginSetting
+import com.anzhiyu.yuyucode.kit.model.PluginSettingValue
 import kotlinx.coroutines.CancellationException
 import java.net.URI
 
@@ -22,7 +31,7 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    val canSave get() = !busy && review == null && drafts.isNotEmpty()
+    val canSave get() = !busy && review == null && drafts.values.any { it.isNotBlank() }
 
     fun confirm() {
         val checked = review ?: return
@@ -39,7 +48,7 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
         busy = true
         error = null
         try {
-            return send(drafts.mapValues { it.value.trim().ifBlank { null } }, version)
+            return send(drafts.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }, version)
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
@@ -81,5 +90,47 @@ internal class ServerKeyForm(private val server: MarketServer, private var versi
         if (scheme != "https" && scheme != "http") return null
         val host = uri.host ?: return null
         return "$scheme://$host" + if (uri.port >= 0) ":${uri.port}" else ""
+    }
+}
+
+@Composable
+internal fun rememberPluginSettingDrafts(hostId: String, plugin: InstalledYuyuPlugin?): PluginSettingDrafts =
+    remember(hostId, plugin?.id) { PluginSettingDrafts() }
+
+/** Keep only local edits. Untouched fields follow the latest plugin returned by the computer. */
+internal class PluginSettingDrafts {
+    val edits = mutableStateMapOf<String, String>()
+
+    fun value(plugin: InstalledYuyuPlugin, setting: PluginSetting): String {
+        edits[setting.key]?.let { return it }
+        if (setting.isSecret) return ""
+        val current = plugin.setting(setting.key) ?: setting.defaultValue
+        return (current as? PluginSettingValue.TextVal)?.value.orEmpty()
+    }
+
+    fun canSave(setting: PluginSetting): Boolean = !setting.isSecret || !edits[setting.key].isNullOrBlank()
+
+    fun discardIfUnchanged(key: String, draft: String) {
+        if (edits[key] == draft) edits.remove(key)
+    }
+
+    suspend fun save(
+        client: HostClient,
+        plugin: InstalledYuyuPlugin,
+        setting: PluginSetting,
+        onFailure: (String?) -> Unit,
+    ): InstalledYuyuPlugin? {
+        if (!canSave(setting)) return null
+        val draft = value(plugin, setting)
+        val secret = if (setting.isSecret) draft.trim() else null
+        val updated = runCatchingActive {
+            if (secret != null) client.setPluginSecret(plugin.id, setting.key, secret)
+            else client.setPluginSetting(plugin.id, setting.key, PluginSettingValue.TextVal(draft))
+        }.getOrElse {
+            onFailure(if (secret != null) it.message?.replace(secret, "••••") else it.message)
+            return null
+        }
+        discardIfUnchanged(setting.key, draft)
+        return updated
     }
 }
