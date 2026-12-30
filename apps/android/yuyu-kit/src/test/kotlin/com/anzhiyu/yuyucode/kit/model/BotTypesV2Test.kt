@@ -954,4 +954,241 @@ class BotTypesV2Test {
         assertEquals("Security Bot (@sec)", ho.targetLabel)
         assertTrue(entry.toPendingRequest() is ThreadRequest.BotTargetAccess)
     }
+
+    @Test
+    fun `BotPermissionMode resolves empty chat startMode pins ceilings and settings confirmation`() {
+        val claudeChoices = listOf(
+            ConfigOption.Choice("default", "Ask"),
+            ConfigOption.Choice("acceptEdits", "Accept edits"),
+            ConfigOption.Choice("auto", "Auto"),
+            ConfigOption.Choice("bypassPermissions", "Full access"),
+        )
+        val claudeNoFullChoices = claudeChoices.filterNot { it.value == "bypassPermissions" }
+        val codexChoices = listOf(
+            ConfigOption.Choice("read-only", "Read only"),
+            ConfigOption.Choice("workspace-write", "Workspace write"),
+            ConfigOption.Choice("agent", "Agent"),
+            ConfigOption.Choice("agent-full-access", "Full access"),
+        )
+        val kimiChoices = listOf(
+            ConfigOption.Choice("default", "Default"),
+            ConfigOption.Choice("auto", "Auto"),
+            ConfigOption.Choice("yolo", "YOLO"),
+        )
+
+        val mainChat = BotChat(id = "main", kind = BotChatKind.MAIN)
+        val userChat = BotChat(id = "u1", kind = BotChatKind.USER)
+        val pinnedChat = BotChat(id = "u2", kind = BotChatKind.USER, level = BotGrantLevel.WRITE)
+        val channelDm = BotChat(
+            id = "c-dm",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "dm-1", direct = true),
+        )
+        val outsideGroup = BotChat(
+            id = "c-grp",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "grp-1"),
+        )
+
+        val unpinnedBot = BotView(
+            id = "b1",
+            name = "Dev",
+            handle = "dev",
+            agentId = "claude-code",
+            channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.WRITE)),
+            chatLevel = null,
+        )
+        val readBot = BotView(
+            id = "b2",
+            name = "Reader",
+            handle = "reader",
+            agentId = "claude-code",
+            chatLevel = BotGrantLevel.READ,
+        )
+
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, mainChat))
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, userChat))
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, null))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(readBot, mainChat))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, pinnedChat))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, channelDm))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, outsideGroup))
+
+        // Unpinned personal chat inherits agentStartMode (full access, ask, and cross-agent full-access alias).
+        assertEquals(
+            "bypassPermissions",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, userChat, claudeChoices, null, "default", "auto",
+            ),
+        )
+        assertEquals(
+            "bypassPermissions",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "full-access", "default",
+            ),
+        )
+
+        // Pinned Bot level or pinned chat level overrides agentStartMode.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", readBot, mainChat, claudeChoices, null, "bypassPermissions", "auto",
+            ),
+        )
+        assertEquals(
+            "acceptEdits",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, pinnedChat, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+
+        // Outside groups and channel DMs never inherit agentStartMode; outside groups cap at entry ceiling.
+        assertEquals(
+            "acceptEdits",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, outsideGroup, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "acceptEdits",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, outsideGroup, claudeChoices, "bypassPermissions", "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, channelDm, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+
+        // Switching agent uses that agent's startMode.
+        assertEquals(
+            "agent-full-access",
+            BotPermissionMode.resolveEmptyMode(
+                "codex", unpinnedBot, mainChat, codexChoices, null, "agent-full-access", "workspace-write",
+            ),
+        )
+        assertEquals(
+            "read-only",
+            BotPermissionMode.resolveEmptyMode(
+                "codex", unpinnedBot, mainChat, codexChoices, null, "read-only", "agent",
+            ),
+        )
+
+        // Unlisted, empty, or absent startMode falls back to the mapped level.
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeNoFullChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "unknown-mode", "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "   ", "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, null, "default",
+            ),
+        )
+
+        // Kimi keeps host-reported value until explicitly picked.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "kimi~work", unpinnedBot, mainChat, kimiChoices, null, null, "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "kimi~work", unpinnedBot, mainChat, kimiChoices, "auto", null, "default",
+            ),
+        )
+
+        // Bot settings chat level selection policy.
+        fun agentOpts(agentId: String, modeValue: String, choices: List<ConfigOption.Choice>, startMode: String?) =
+            AgentOptions(
+                agentId = agentId,
+                config = listOf(
+                    ConfigOption(
+                        id = "mode",
+                        name = "Mode",
+                        category = ConfigOption.Category.MODE,
+                        type = "select",
+                        value = ConfigValue.Text(modeValue),
+                        choices = choices,
+                    ),
+                ),
+                startMode = startMode,
+            )
+
+        val claudeFullOpts = agentOpts("claude-code", "default", claudeChoices, "bypassPermissions")
+        val claudeAskOpts = agentOpts("claude-code", "default", claudeChoices, "default")
+        val kimiAutoOpts = agentOpts("kimi~work", "auto", kimiChoices, null)
+
+        // Unloaded options disable Follow agent default.
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", null),
+        )
+
+        // Switching from non-full to Follow when agent default is Full access requires confirmation.
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.COMMANDS, null, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "kimi~work", kimiAutoOpts),
+        )
+
+        // Switching to Follow when agent default is not Full access (or from Full) applies immediately.
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.COMMANDS, null, "claude-code", claudeAskOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.FULL, null, "claude-code", claudeFullOpts),
+        )
+
+        // Selecting Full access from Follow always requires confirmation (even if agent default is Full or unloaded).
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", claudeAskOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", null),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.FULL, BotGrantLevel.FULL, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(null, null, "claude-code", claudeAskOpts),
+        )
+    }
 }

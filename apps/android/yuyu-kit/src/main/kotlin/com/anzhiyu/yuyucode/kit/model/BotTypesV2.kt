@@ -640,6 +640,120 @@ object BotPermissionMode {
             }
         }
     }
+
+    /**
+     * Whether a Bot chat inherits the selected agent's configured default [AgentOptions.startMode].
+     * Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+     * the Bot pins an explicit permission level.
+     */
+    fun shouldInheritAgentStartMode(bot: BotView, chat: BotChat?): Boolean {
+        if (chat != null && (chat.kind == BotChatKind.CHANNEL || chat.isOutsideGroup)) return false
+        return chat?.level == null && bot.chatLevel == null
+    }
+
+    /**
+     * Resolves the displayed permission mode value before a Bot chat's first message:
+     * 1. Explicit pick in the composer (capped by entry ceiling on outside groups);
+     * 2. Selected agent's [agentStartMode] for personal chats with no pinned Bot/chat level, when
+     *    present in [choices] (mapping cross-agent full-access aliases to an offered full-access
+     *    choice so Full access is never under-displayed);
+     * 3. Kimi keeps the host-reported value until the user explicitly chooses another mode;
+     * 4. Mapped default mode for `chat.level ?: bot.chatLevel ?: commands` capped by entry ceiling,
+     *    falling back to [fallbackValue].
+     */
+    fun resolveEmptyMode(
+        agentId: String,
+        bot: BotView,
+        chat: BotChat?,
+        choices: List<ConfigOption.Choice>,
+        explicitMode: String?,
+        agentStartMode: String?,
+        fallbackValue: String?,
+    ): String? {
+        fun hasChoice(value: String): Boolean = choices.any { it.value == value }
+        val ceiling = bot.chatCeiling(chat)
+
+        // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
+        val trimmedExplicit = explicitMode?.trim().orEmpty()
+        if (trimmedExplicit.isNotEmpty() &&
+            hasChoice(trimmedExplicit) &&
+            isAllowed(agentId, trimmedExplicit, ceiling)
+        ) {
+            return trimmedExplicit
+        }
+
+        // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+        if (shouldInheritAgentStartMode(bot, chat)) {
+            val trimmedStart = agentStartMode?.trim().orEmpty()
+            if (trimmedStart.isNotEmpty()) {
+                if (hasChoice(trimmedStart)) {
+                    return trimmedStart
+                }
+                if (harness(agentId) != "kimi" && isFullAccess(trimmedStart, agentId)) {
+                    val fullChoice = choices.firstOrNull { isFullAccess(it.value, agentId, it.name) }
+                    if (fullChoice != null) return fullChoice.value
+                }
+            }
+        }
+
+        // 3. Kimi preserves the host-reported value until the user explicitly picks one.
+        if (harness(agentId) == "kimi") {
+            return fallbackValue
+        }
+
+        // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+        return defaultMode(choices, bot.effectiveChatLevel(chat), agentId) ?: fallbackValue
+    }
+
+    /** True when the agent's default permission mode runs with Full access. */
+    fun isAgentDefaultFullAccess(agentId: String, agentOptions: AgentOptions?): Boolean {
+        val entry = agentOptions ?: return false
+        val modeOption = entry.config.firstOrNull { it.category == ConfigOption.Category.MODE && !it.isBoolean }
+        val choices = modeOption?.choices.orEmpty()
+        val trimmedStart = entry.startMode?.trim().orEmpty()
+        if (trimmedStart.isNotEmpty()) {
+            val choiceName = choices.firstOrNull { it.value == trimmedStart }?.name.orEmpty()
+            return isFullAccess(trimmedStart, agentId, choiceName)
+        }
+        val fallback = (modeOption?.value as? ConfigValue.Text)?.value?.trim().orEmpty()
+        if (fallback.isNotEmpty()) {
+            val choiceName = choices.firstOrNull { it.value == fallback }?.name.orEmpty()
+            return isFullAccess(fallback, agentId, choiceName)
+        }
+        return false
+    }
+
+    /** Action taken when choosing a Bot's chat level in settings (`null` = Follow agent default). */
+    fun chatLevelSelectionAction(
+        current: BotGrantLevel?,
+        target: BotGrantLevel?,
+        agentId: String,
+        agentOptions: AgentOptions?,
+    ): BotChatLevelSelectionAction {
+        if (target == current) return BotChatLevelSelectionAction.Ignore
+        if (target == null) {
+            if (agentOptions == null) return BotChatLevelSelectionAction.Ignore
+            val changes = BotChanges(clearChatLevel = true)
+            return if (current != BotGrantLevel.FULL && isAgentDefaultFullAccess(agentId, agentOptions)) {
+                BotChatLevelSelectionAction.ConfirmFullAccess(changes)
+            } else {
+                BotChatLevelSelectionAction.Apply(changes)
+            }
+        }
+        val changes = BotChanges(chatLevel = target)
+        return if (target == BotGrantLevel.FULL) {
+            BotChatLevelSelectionAction.ConfirmFullAccess(changes)
+        } else {
+            BotChatLevelSelectionAction.Apply(changes)
+        }
+    }
+}
+
+/** Decision for a chat-level selection in Bot settings. */
+sealed interface BotChatLevelSelectionAction {
+    data object Ignore : BotChatLevelSelectionAction
+    data class Apply(val changes: BotChanges) : BotChatLevelSelectionAction
+    data class ConfirmFullAccess(val changes: BotChanges) : BotChatLevelSelectionAction
 }
 
 /** Result returned by `bots.newChat`. */

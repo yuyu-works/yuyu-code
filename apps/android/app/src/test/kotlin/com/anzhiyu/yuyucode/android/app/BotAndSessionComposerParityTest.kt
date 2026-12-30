@@ -28,7 +28,9 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.Attachment
+import com.anzhiyu.yuyucode.kit.model.BotChannelBinding
 import com.anzhiyu.yuyucode.kit.model.BotChat
+import com.anzhiyu.yuyucode.kit.model.BotChatChannel
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
 import com.anzhiyu.yuyucode.kit.model.BotList
@@ -1735,5 +1737,78 @@ class BotAndSessionComposerParityTest {
         } finally {
             host.stop()
         }
+    }
+
+    @Test
+    fun `resolveBotModeOption follows selected agent startMode only for unpinned personal chats and never sends mode unpicked`() {
+        val claudeFull = claudeOptions().copy(startMode = "bypassPermissions")
+        val claudeAsk = claudeOptions().copy(startMode = "default")
+        val codexFull = codexOptions().copy(startMode = "agent-full-access")
+        val codexReadOnly = codexOptions().copy(startMode = "read-only")
+        val mainChat = BotChat(id = "main", kind = BotChatKind.MAIN)
+        val pinnedChat = BotChat(id = "pinned", kind = BotChatKind.USER, level = BotGrantLevel.WRITE)
+        val outsideGroup = BotChat(
+            id = "grp",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "oc_1"),
+        )
+        val unpinnedBot = BotView(
+            id = "bot-unpinned",
+            name = "Helper",
+            handle = "helper",
+            agentId = "claude-code",
+            channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.READ)),
+            chatLevel = null,
+        )
+        val readBot = unpinnedBot.copy(id = "bot-read", chatLevel = BotGrantLevel.READ)
+
+        // Unpinned personal chat follows agent startMode (full access or ask) without setting start.mode.
+        assertEquals(
+            ConfigValue.Text("bypassPermissions"),
+            resolveBotModeOption(unpinnedBot, mainChat, emptyList(), listOf(claudeFull, codexReadOnly))?.value,
+        )
+        assertNull(buildBotChatStart(unpinnedBot, unpinnedBot.agentId, emptyMap(), listOf(claudeFull)).start)
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, mainChat, emptyList(), listOf(claudeAsk))?.value,
+        )
+
+        // Switching the composer agent follows the switched agent's startMode.
+        assertEquals(
+            ConfigValue.Text("read-only"),
+            resolveBotModeOption(
+                unpinnedBot, mainChat, emptyList(), listOf(claudeFull, codexReadOnly), preSessionAgentId = "codex",
+            )?.value,
+        )
+        assertEquals(
+            ConfigValue.Text("agent-full-access"),
+            resolveBotModeOption(
+                unpinnedBot, mainChat, emptyList(), listOf(claudeAsk, codexFull), preSessionAgentId = "codex",
+            )?.value,
+        )
+        assertNull(
+            buildBotChatStart(unpinnedBot, "codex", emptyMap(), listOf(claudeAsk, codexFull)).start?.mode,
+        )
+
+        // Pinned Bot level, pinned chat level, and outside groups do not inherit startMode.
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(readBot, mainChat, emptyList(), listOf(claudeFull))?.value,
+        )
+        assertEquals(
+            ConfigValue.Text("acceptEdits"),
+            resolveBotModeOption(unpinnedBot, pinnedChat, emptyList(), listOf(claudeFull))?.value,
+        )
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, outsideGroup, emptyList(), listOf(claudeFull))?.value,
+        )
+
+        // Missing or unlisted startMode keeps existing level fallback.
+        val claudeUnknownStart = claudeOptions().copy(startMode = "not-a-choice")
+        assertEquals(
+            ConfigValue.Text("default"),
+            resolveBotModeOption(unpinnedBot, mainChat, emptyList(), listOf(claudeUnknownStart))?.value,
+        )
     }
 }

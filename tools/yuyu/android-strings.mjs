@@ -1599,6 +1599,7 @@ function brandTable(source) {
       '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
     ],
     ['Removed from sidebar', 'Removed from sidebar', '已从侧边栏移除'],
+    ['Follow agent default', 'Follow agent default', '跟随智能体默认'],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
