@@ -156,7 +156,7 @@ class RoutineChangeCardsTest {
         )
         val updateRow = routineChangeCompactPermissionModeRow(updateToFull)
         assertNotNull(updateRow)
-        assertEquals(YuyuStrings.t("Ask (permission)"), updateRow!!.from)
+        assertEquals(YuyuStrings.t("Ask each time"), updateRow!!.from)
         assertEquals(YuyuStrings.t("Full access"), updateRow.to)
         assertTrue(updateRow.danger)
 
