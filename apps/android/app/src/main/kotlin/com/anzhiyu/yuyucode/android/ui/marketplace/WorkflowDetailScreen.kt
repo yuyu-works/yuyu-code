@@ -136,7 +136,8 @@ fun WorkflowDetailScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    var file by remember { mutableStateOf<WorkflowFile?>(null) }
+    var snapshot by remember(host.id, workflowId) { mutableStateOf(WorkflowDetailSnapshot()) }
+    val file = snapshot.file
     var marketSettings by remember { mutableStateOf<MarketSettings?>(null) }
     var connections by remember { mutableStateOf<Map<String, MarketConnection>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
@@ -154,7 +155,8 @@ fun WorkflowDetailScreen(
         if (!preserveError) error = null
         runCatching {
             val loaded = host.client.workflow(workflowId)
-            file = loaded
+            snapshot = snapshot.onReadSucceeded(loaded)
+            if (!preserveError) error = null
             val baseline = loaded.entry.settledCommunityVersion
             val remembered = communityUpdateVersion
             if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
@@ -210,7 +212,8 @@ fun WorkflowDetailScreen(
                                             when {
                                                 canRefresh -> {
                                                     val res = host.client.refreshWorkflow(workflowId)
-                                                    file = file?.copy(entry = res.entry)
+                                                    snapshot = snapshot.onEntryUpdated(res.entry)
+                                                    if (res.changed) reload(preserveError = true)
                                                     app.showToast(
                                                         if (res.changed) YuyuStrings.t("Updated from GitHub — review and approve")
                                                         else YuyuStrings.t("Up to date"),
@@ -220,7 +223,7 @@ fun WorkflowDetailScreen(
                                                     val ci = host.client.communityInstalled(refresh = true)
                                                     host.marketplaceState.update { it.copy(communityInstalledState = ci) }
                                                     val latestFile = runCatching { host.client.workflow(workflowId) }.getOrNull()
-                                                    if (latestFile != null) file = latestFile
+                                                    if (latestFile != null) snapshot = snapshot.onReadSucceeded(latestFile)
                                                     val baseline = (latestFile?.entry ?: entry).settledCommunityVersion
                                                         ?: communityOrigin.version
                                                     val nextVer = ci.standings[communityOrigin.listingId]
@@ -274,8 +277,25 @@ fun WorkflowDetailScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (!error.isNullOrBlank()) {
-                    item { MarketBanner(text = error!!, tone = "danger") }
+                if (!error.isNullOrBlank() || (snapshot.awaitingMatchingRead && !loading)) {
+                    item(key = "workflow_error_retry") {
+                        YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.dangerBorder) {
+                            Text(
+                                text = error?.takeIf { it.isNotBlank() }
+                                    ?: YuyuStrings.t("Couldn't read the file"),
+                                style = YuyuType.facts,
+                                color = colors.dangerStrong,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            YuyuButton(
+                                text = YuyuStrings.t("Try again"),
+                                style = YuyuButtonStyle.Subtle,
+                                compact = true,
+                                enabled = !loading && !busy && isOnline,
+                                onClick = { scope.launch { reload() } },
+                            )
+                        }
+                    }
                 }
 
                 val visibleCommunityUpdate = communityUpdateVersion?.takeIf { target ->
@@ -401,7 +421,7 @@ fun WorkflowDetailScreen(
                                 runCatching {
                                     val updated = host.client.setWorkflowEnabled(workflowId, on)
                                     host.marketplaceState.markInstalledDirty()
-                                    file = file?.copy(entry = updated)
+                                    snapshot = snapshot.onEntryUpdated(updated)
                                 }.onFailure { error = it.message }
                             }
                         }
@@ -514,11 +534,20 @@ fun WorkflowDetailScreen(
                                             onClick = { fileSheetTarget = WorkflowFileSheetTarget.Current },
                                         )
                                     }
-                                    val currentApprovalHash = WorkflowVersionReviewPolicy.currentApprovalHash(entry)
+                                    val currentApprovalHash = snapshot.currentApprovalHash(isOnline)
+                                    if (snapshot.awaitingMatchingRead && !loading) {
+                                        YuyuButton(
+                                            text = YuyuStrings.t("Try again"),
+                                            style = YuyuButtonStyle.Subtle,
+                                            enabled = !busy && isOnline,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { scope.launch { reload() } },
+                                        )
+                                    }
                                     YuyuButton(
                                         text = if (busy) YuyuStrings.t("Approving…") else YuyuStrings.t("Approve & enable"),
                                         icon = YuyuIcon.CheckCircle,
-                                        enabled = !busy && isOnline && currentApprovalHash != null,
+                                        enabled = !busy && currentApprovalHash != null,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
                                             val targetHash = currentApprovalHash ?: return@YuyuButton
@@ -529,8 +558,8 @@ fun WorkflowDetailScreen(
                                                     busy = false
                                                     return@launch
                                                 }
-                                                val liveHash = file?.entry?.let { WorkflowVersionReviewPolicy.currentApprovalHash(it) }
-                                                if (!isOnline || liveHash != targetHash) {
+                                                val liveHash = snapshot.currentApprovalHash(host.isOnline)
+                                                if (liveHash != targetHash) {
                                                     error = YuyuStrings.t("The file changed while you were looking at it. This is the new version; look at it again before you approve.")
                                                     reload(preserveError = true)
                                                     busy = false
@@ -539,7 +568,7 @@ fun WorkflowDetailScreen(
                                                 runCatching {
                                                     val approved = host.client.approveWorkflow(workflowId, targetHash)
                                                     host.marketplaceState.markInstalledDirty()
-                                                    file = file?.copy(entry = approved.copy(replacedCopy = null), approved = null)
+                                                    snapshot = snapshot.onApprovedCurrent(approved, targetHash)
                                                     app.showToast(YuyuStrings.t("Workflow approved"))
                                                 }.onFailure { err ->
                                                     error = if ((err as? HostRpcException)?.code == "conflict") {
@@ -889,7 +918,7 @@ fun WorkflowDetailScreen(
                             scope.launch {
                                 runCatching {
                                     val updated = host.client.pinWorkflowStep(workflowId, step.id, null)
-                                    file = file?.copy(entry = updated)
+                                    snapshot = snapshot.onEntryUpdated(updated)
                                 }.onFailure { error = it.message }
                             }
                         },
@@ -906,7 +935,7 @@ fun WorkflowDetailScreen(
                                 scope.launch {
                                     runCatching {
                                         val updated = host.client.pinWorkflowStep(workflowId, step.id, StepPick(agentId = ag.id))
-                                        file = file?.copy(entry = updated)
+                                        snapshot = snapshot.onEntryUpdated(updated)
                                     }.onFailure { error = it.message }
                                 }
                             },
@@ -928,16 +957,19 @@ fun WorkflowDetailScreen(
         WorkflowFileSheet(
             host = host,
             entry = entry,
-            initialFile = file,
+            initialSnapshot = snapshot,
             reviewPendingHash = (activeSheetTarget as? WorkflowFileSheetTarget.PendingVersion)?.hash,
-            onLoaded = { file = it },
+            onLoaded = { loaded ->
+                snapshot = snapshot.onReadSucceeded(loaded)
+                error = null
+            },
             onCopy = { text ->
                 clipboard.setText(AnnotatedString(text))
                 app.showToast(YuyuStrings.t("Source copied"))
             },
-            onApprovedPending = { approved ->
+            onApprovedPending = { approved, shownHash, reviewedText ->
                 val copyId = approved.replacedCopy?.trim()?.takeIf { it.isNotEmpty() }
-                file = file?.copy(entry = approved.copy(replacedCopy = null), pending = null)
+                snapshot = snapshot.onApprovedPending(approved, shownHash, reviewedText)
                 host.marketplaceState.markInstalledDirty()
                 scope.launch { reload(preserveError = true) }
                 val approvedMsg = YuyuStrings.tf("Approved the new version of %@", shownName)
@@ -948,7 +980,7 @@ fun WorkflowDetailScreen(
                         onAction = {
                             runCatching {
                                 val restored = host.client.undoWorkflowApprove(workflowId, copyId)
-                                file = file?.copy(entry = restored.copy(replacedCopy = null))
+                                snapshot = snapshot.onUndoneApprove(restored)
                                 host.marketplaceState.markInstalledDirty()
                                 app.showToast(YuyuStrings.tf("Your version of %@ is back", shownName))
                             }.onFailure { err ->
@@ -963,7 +995,7 @@ fun WorkflowDetailScreen(
                 }
             },
             onKeptMine = { kept ->
-                file = file?.copy(entry = kept.copy(replacedCopy = null), pending = null)
+                snapshot = snapshot.onKeptMine(kept)
                 host.marketplaceState.markInstalledDirty()
                 scope.launch { reload(preserveError = true) }
                 app.showToast(
@@ -999,6 +1031,131 @@ fun WorkflowDetailScreen(
                 TextButton(onClick = { confirmRemove = false }) { Text(YuyuStrings.t("Cancel"), color = colors.ink2) }
             },
         )
+    }
+}
+
+internal data class WorkflowDetailSnapshot(
+    val file: WorkflowFile? = null,
+    /**
+     * True when the entry changed out-of-band (for example after undoing an approval or refreshing
+     * a changed file) without a matching `workflows.read` snapshot. While true, cached text,
+     * baseline, and pending reads are cleared and current approval stays disabled until reload.
+     */
+    val awaitingMatchingRead: Boolean = false,
+) {
+    fun onReadSucceeded(loaded: WorkflowFile): WorkflowDetailSnapshot =
+        WorkflowDetailSnapshot(file = loaded, awaitingMatchingRead = false)
+
+    fun onApprovedPending(
+        approved: WorkflowEntry,
+        shownHash: String,
+        reviewedText: String,
+    ): WorkflowDetailSnapshot {
+        val cleanEntry = approved.copy(replacedCopy = null)
+        val textMatches = cleanEntry.hash.isNotEmpty() &&
+            cleanEntry.hash == shownHash &&
+            reviewedText.isNotEmpty()
+        return WorkflowDetailSnapshot(
+            file = WorkflowFile(
+                entry = cleanEntry,
+                text = if (textMatches) reviewedText else null,
+                approved = null,
+                pending = null,
+            ),
+            awaitingMatchingRead = !textMatches,
+        )
+    }
+
+    fun onApprovedCurrent(approved: WorkflowEntry, targetHash: String): WorkflowDetailSnapshot {
+        val current = file
+        val cleanEntry = approved.copy(replacedCopy = null)
+        val sameActive = !awaitingMatchingRead &&
+            current != null &&
+            cleanEntry.hash.isNotEmpty() &&
+            cleanEntry.hash == targetHash
+        val currentPending = current?.pending
+        val samePending = sameActive &&
+            currentPending != null &&
+            currentPending.hash == cleanEntry.pending?.hash
+        return WorkflowDetailSnapshot(
+            file = WorkflowFile(
+                entry = cleanEntry,
+                text = if (sameActive && current != null) current.text else null,
+                approved = null,
+                pending = if (samePending) currentPending else null,
+            ),
+            awaitingMatchingRead = !sameActive,
+        )
+    }
+
+    fun onUndoneApprove(restored: WorkflowEntry): WorkflowDetailSnapshot =
+        WorkflowDetailSnapshot(
+            file = WorkflowFile(
+                entry = restored.copy(replacedCopy = null),
+                text = null,
+                approved = null,
+                pending = null,
+            ),
+            awaitingMatchingRead = true,
+        )
+
+    fun onKeptMine(kept: WorkflowEntry): WorkflowDetailSnapshot {
+        val current = file
+        val cleanEntry = kept.copy(replacedCopy = null)
+        val sameActive = !awaitingMatchingRead &&
+            current != null &&
+            cleanEntry.hash.isNotEmpty() &&
+            cleanEntry.hash == current.entry.hash
+        return WorkflowDetailSnapshot(
+            file = WorkflowFile(
+                entry = cleanEntry,
+                text = if (sameActive && current != null) current.text else null,
+                approved = if (sameActive && current != null) current.approved else null,
+                pending = null,
+            ),
+            awaitingMatchingRead = !sameActive,
+        )
+    }
+
+    fun onEntryUpdated(updated: WorkflowEntry): WorkflowDetailSnapshot {
+        val current = file
+        val cleanEntry = updated.copy(replacedCopy = null)
+        val sameActive = !awaitingMatchingRead &&
+            current != null &&
+            cleanEntry.hash.isNotEmpty() &&
+            cleanEntry.hash == current.entry.hash
+        val currentPending = current?.pending
+        val samePending = sameActive &&
+            currentPending != null &&
+            currentPending.hash == cleanEntry.pending?.hash
+        return WorkflowDetailSnapshot(
+            file = WorkflowFile(
+                entry = cleanEntry,
+                text = if (sameActive && current != null) current.text else null,
+                approved = if (sameActive && current != null) current.approved else null,
+                pending = if (samePending) currentPending else null,
+            ),
+            awaitingMatchingRead = !sameActive,
+        )
+    }
+
+    /** Current-version approval hash; null while cached file content does not match this entry. */
+    fun currentApprovalHash(isOnline: Boolean): String? {
+        if (!isOnline || awaitingMatchingRead) return null
+        val currentFile = file ?: return null
+        val entry = currentFile.entry
+        val hash = WorkflowVersionReviewPolicy.currentApprovalHash(entry) ?: return null
+        if (entry.file != null && currentFile.text.isNullOrEmpty()) return null
+        return hash
+    }
+
+    /** True only when `WorkflowFileSheet` in Current mode can safely show `file` without re-reading. */
+    fun canReuseForCurrentSheet(entry: WorkflowEntry): Boolean {
+        if (awaitingMatchingRead) return false
+        val currentFile = file ?: return false
+        if (currentFile.entry.hash != entry.hash) return false
+        if (entry.file != null && currentFile.text.isNullOrEmpty()) return false
+        return true
     }
 }
 
@@ -1075,11 +1232,11 @@ private fun WorkflowChangedTimesRow(
 private fun WorkflowFileSheet(
     host: HostModel,
     entry: WorkflowEntry,
-    initialFile: WorkflowFile?,
+    initialSnapshot: WorkflowDetailSnapshot,
     reviewPendingHash: String? = null,
     onLoaded: ((WorkflowFile) -> Unit)? = null,
     onCopy: (String) -> Unit,
-    onApprovedPending: ((WorkflowEntry) -> Unit)? = null,
+    onApprovedPending: ((WorkflowEntry, String, String) -> Unit)? = null,
     onKeptMine: ((WorkflowEntry) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -1090,12 +1247,17 @@ private fun WorkflowFileSheet(
     val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
     val isVersionReview = reviewPendingHash != null
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val reusableInitialFile = if (!isVersionReview && initialSnapshot.canReuseForCurrentSheet(entry)) {
+        initialSnapshot.file
+    } else {
+        null
+    }
 
     var loaded by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
-        mutableStateOf(if (isVersionReview) null else initialFile)
+        mutableStateOf(reusableInitialFile)
     }
     var loading by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
-        mutableStateOf(isVersionReview || initialFile == null)
+        mutableStateOf(isVersionReview || reusableInitialFile == null)
     }
     var failure by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) { mutableStateOf<String?>(null) }
     var attempt by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) { mutableStateOf(0) }
@@ -1513,6 +1675,7 @@ private fun WorkflowFileSheet(
                     onApprove = {
                         val snapshot = decision
                         val shownHash = snapshot.approveHash ?: return@WorkflowVersionActionBar
+                        val reviewedText = snapshot.matchedPending?.text ?: return@WorkflowVersionActionBar
                         if (!snapshot.canApprove || !isOnline) return@WorkflowVersionActionBar
                         busy = WorkflowVersionBusy.APPROVE
                         reviewNotice = null
@@ -1529,7 +1692,7 @@ private fun WorkflowFileSheet(
                             runCatching {
                                 host.client.approveWorkflow(entry.id, shownHash)
                             }.onSuccess { approved ->
-                                onApprovedPending?.invoke(approved)
+                                onApprovedPending?.invoke(approved, shownHash, reviewedText)
                                 onDismiss()
                             }.onFailure { err ->
                                 if ((err as? HostRpcException)?.code == "conflict") {
