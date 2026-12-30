@@ -691,4 +691,155 @@ private func pendingReadJSON(
     #expect(diff.stepsRemoved.map(\.id) == ["old-dup"])
     #expect(diff.stepsAdded.map(\.id) == ["fresh"])
   }
+
+  private static func mutateJSONValue(
+    _ node: JSONValue,
+    path: [JSONValue],
+    index: Int,
+    op: String,
+    value: JSONValue?
+  ) -> JSONValue {
+    let segment = path[index]
+    if index == path.count - 1 {
+      guard case .object(var obj) = node, case .string(let key) = segment else {
+        Issue.record("Expected object and string key at path index \(index)")
+        return node
+      }
+      if op == "delete" {
+        obj.removeValue(forKey: key)
+      } else {
+        obj[key] = value ?? .null
+      }
+      return .object(obj)
+    }
+    switch (node, segment) {
+    case (.object(var obj), .string(let key)):
+      if let child = obj[key] {
+        obj[key] = mutateJSONValue(child, path: path, index: index + 1, op: op, value: value)
+      }
+      return .object(obj)
+    case (.array(var arr), .int(let idx)):
+      arr[idx] = mutateJSONValue(arr[idx], path: path, index: index + 1, op: op, value: value)
+      return .array(arr)
+    default:
+      Issue.record("Unsupported path segment at index \(index)")
+      return node
+    }
+  }
+
+  @Test func sharedPendingWorkflowSamplesMatchCompletenessRulesAcrossApproveAndKeepMine() throws {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let repoRoot = iosRoot.deletingLastPathComponent().deletingLastPathComponent()
+    let data = try Data(contentsOf: repoRoot.appendingPathComponent("src/shared/yuyu/workflow-pending-samples.json"))
+    let fixture = try JSONDecoder().decode(JSONValue.self, from: data)
+    guard case .array(let validItems) = fixture["valid"],
+      case .array(let invalidItems) = fixture["invalid"]
+    else {
+      Issue.record("Missing valid/invalid arrays in workflow-pending-samples.json")
+      return
+    }
+    #expect(validItems.count >= 2)
+    #expect(!invalidItems.isEmpty)
+
+    var bases: [String: JSONValue] = [:]
+    for item in validItems {
+      let id = try #require(item["id"]?.stringValue)
+      let wf = try #require(item["workflow"])
+      bases[id] = wf
+      let file: WorkflowFile = try JSONValue.object([
+        "entry": entryJSON(pending: pendingMetaJSON(hash: "hash-\(id)", edited: true, keepable: true)),
+        "text": "name: Ship\n",
+        "pending": [
+          "hash": .string("hash-\(id)"),
+          "version": "2.0.0",
+          "at": 2000,
+          "edited": true,
+          "keepable": true,
+          "text": "name: Ship v2\n",
+          "workflow": wf,
+          "problems": [],
+        ],
+      ]).decode(as: WorkflowFile.self)
+
+      #expect(file.pending?.unreadablePayload == false, "valid sample \(id) should decode cleanly")
+      #expect(file.pending?.isApprovable == true, "valid sample \(id) should be approvable")
+      let decision = WorkflowVersionReviewPolicy.evaluate(
+        expectedHash: "hash-\(id)", file: file, isOnline: true, isBusy: false, isPaused: false, readError: nil)
+      #expect(!decision.incomplete, "valid sample \(id) must not be incomplete")
+      #expect(!decision.unreadable, "valid sample \(id) must not be unreadable")
+      #expect(decision.canApprove, "valid sample \(id) must allow approve")
+      #expect(decision.canKeepMine, "valid sample \(id) must allow keep-mine")
+      #expect(WorkflowVersionReviewPolicy.verifyBeforeApprovePending(
+        shownHash: "hash-\(id)", latestEntry: file.entry, file: file, isOnline: true))
+    }
+
+    for item in invalidItems {
+      let id = try #require(item["id"]?.stringValue)
+      let baseId = try #require(item["base"]?.stringValue)
+      let baseWf = try #require(bases[baseId])
+      guard case .array(let path) = item["path"] else {
+        Issue.record("Missing path for invalid sample \(id)")
+        continue
+      }
+      let op = try #require(item["op"]?.stringValue)
+      let mutated = Self.mutateJSONValue(baseWf, path: path, index: 0, op: op, value: item["value"])
+      let file: WorkflowFile = try JSONValue.object([
+        "entry": entryJSON(pending: pendingMetaJSON(hash: "hash-\(id)", edited: true, keepable: true)),
+        "text": "name: Ship\n",
+        "pending": [
+          "hash": .string("hash-\(id)"),
+          "version": "2.0.0",
+          "at": 2000,
+          "edited": true,
+          "keepable": true,
+          "text": "name: Ship v2\n",
+          "workflow": mutated,
+          "problems": [],
+        ],
+      ]).decode(as: WorkflowFile.self)
+
+      #expect(file.pending?.unreadablePayload == true, "invalid sample \(id) must flag unreadablePayload")
+      #expect(file.pending?.isApprovable == false, "invalid sample \(id) must not be approvable")
+      let decision = WorkflowVersionReviewPolicy.evaluate(
+        expectedHash: "hash-\(id)", file: file, isOnline: true, isBusy: false, isPaused: false, readError: nil)
+      #expect(decision.incomplete, "invalid sample \(id) must be incomplete")
+      #expect(decision.unreadable, "invalid sample \(id) must be unreadable")
+      #expect(!decision.canApprove, "invalid sample \(id) must block approve")
+      #expect(!decision.canKeepMine, "invalid sample \(id) must block keep-mine")
+      #expect(decision.approveHash == nil)
+      #expect(decision.keepMineHash == nil)
+      #expect(!WorkflowVersionReviewPolicy.verifyBeforeApprovePending(
+        shownHash: "hash-\(id)", latestEntry: file.entry, file: file, isOnline: true))
+    }
+
+    // Direct model construction also enforces format, sendBackLimit, handIn, and reviewOf.
+    let validBase: Workflow = try #require(bases["format-2"]).decode(as: Workflow.self)
+    #expect(PendingWorkflowRead.isCompleteWorkflow(validBase))
+
+    var badFormatZero = validBase
+    badFormatZero.format = 0
+    #expect(!PendingWorkflowRead.isCompleteWorkflow(badFormatZero))
+
+    var badFormatThree = validBase
+    badFormatThree.format = 3
+    #expect(!PendingWorkflowRead.isCompleteWorkflow(badFormatThree))
+
+    var badSendBackZero = validBase
+    badSendBackZero.sendBackLimit = 0
+    #expect(!PendingWorkflowRead.isCompleteWorkflow(badSendBackZero))
+
+    var badSendBackNeg = validBase
+    badSendBackNeg.sendBackLimit = -1
+    #expect(!PendingWorkflowRead.isCompleteWorkflow(badSendBackNeg))
+
+    var badHandIn = validBase
+    badHandIn.steps[0].handIn = .unknown
+    #expect(!PendingWorkflowRead.isCompleteWorkflow(badHandIn))
+
+    var badReviewOf = validBase
+    badReviewOf.steps[0].reviewOf = ["   "]
+    #expect(!PendingWorkflowRead.isCompleteWorkflow(badReviewOf))
+  }
 }

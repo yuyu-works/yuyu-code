@@ -1,8 +1,18 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import java.io.File
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -624,6 +634,7 @@ class WorkflowVersionReviewTest {
                       "handIn": "note",
                       "outcomes": [{ "name": "Done", "to": [], "end": "done" }],
                       "youReview": true,
+                      "reviewOf": [],
                       "tools": { "mcp": [], "skills": [] },
                       "permission": "ask",
                       "allowedPaths": ["src/**"]
@@ -657,5 +668,150 @@ class WorkflowVersionReviewTest {
         val diff = WorkflowVersionDiff.compute(current = dupCurrent, next = cleanNext)
         assertEquals(listOf("old-dup"), diff.stepsRemoved.map { it.id })
         assertEquals(listOf("fresh"), diff.stepsAdded.map { it.id })
+    }
+
+    private fun loadPendingSamples(): JsonObject {
+        val text = WorkflowVersionReviewTest::class.java.getResourceAsStream("/workflow-pending-samples.json")
+            ?.bufferedReader()
+            ?.use { it.readText() }
+            ?: listOf(
+                File("../../src/shared/yuyu/workflow-pending-samples.json"),
+                File("../../../src/shared/yuyu/workflow-pending-samples.json"),
+            ).firstOrNull { it.isFile }?.readText()
+            ?: error("workflow-pending-samples.json fixture not found")
+        return YuyuJson.parseToJsonElement(text).jsonObject
+    }
+
+    private fun mutateJson(
+        node: JsonElement,
+        path: JsonArray,
+        index: Int,
+        op: String,
+        value: JsonElement?,
+    ): JsonElement {
+        val segment = path[index].jsonPrimitive
+        if (index == path.lastIndex) {
+            val obj = node.jsonObject.toMutableMap()
+            val key = segment.content
+            if (op == "delete") {
+                obj.remove(key)
+            } else {
+                obj[key] = value ?: JsonNull
+            }
+            return JsonObject(obj)
+        }
+        return if (segment.isString) {
+            val obj = node.jsonObject.toMutableMap()
+            val key = segment.content
+            obj[key] = mutateJson(obj.getValue(key), path, index + 1, op, value)
+            JsonObject(obj)
+        } else {
+            val arr = node.jsonArray.toMutableList()
+            val idx = segment.int
+            arr[idx] = mutateJson(arr[idx], path, index + 1, op, value)
+            JsonArray(arr)
+        }
+    }
+
+    @Test
+    fun `shared pending workflow samples enforce identical approve and keep-mine decisions`() {
+        val fixture = loadPendingSamples()
+        val validItems = fixture.getValue("valid").jsonArray
+        val invalidItems = fixture.getValue("invalid").jsonArray
+        assertTrue(validItems.size >= 2)
+        assertTrue(invalidItems.isNotEmpty())
+
+        val bases = LinkedHashMap<String, JsonElement>()
+        for (rawItem in validItems) {
+            val item = rawItem.jsonObject
+            val id = item.getValue("id").jsonPrimitive.content
+            val wfEl = item.getValue("workflow")
+            bases[id] = wfEl
+            val wfJson = YuyuJson.encodeToString(wfEl)
+            val file = YuyuJson.decodeFromString<WorkflowFile>(
+                """
+                {
+                  "entry": ${entryJson(pendingJson = pendingMetaJson(hash = "hash-$id", edited = true, keepable = true))},
+                  "text": "name: Ship\n",
+                  "pending": {
+                    "hash": "hash-$id",
+                    "version": "2.0.0",
+                    "at": 2000,
+                    "edited": true,
+                    "keepable": true,
+                    "text": "name: Ship v2\n",
+                    "workflow": $wfJson,
+                    "problems": []
+                  }
+                }
+                """.trimIndent(),
+            )
+            assertNotNull(file.pending, "valid sample $id should parse")
+            assertFalse(file.pending!!.unreadablePayload, "valid sample $id must not flag unreadablePayload")
+            assertTrue(file.pending!!.isApprovable, "valid sample $id must be approvable")
+            val decision = WorkflowVersionReviewPolicy.evaluate("hash-$id", file, true, false, false, null)
+            assertFalse(decision.incomplete, "valid sample $id must not be incomplete")
+            assertFalse(decision.unreadable, "valid sample $id must not be unreadable")
+            assertTrue(decision.canApprove, "valid sample $id must allow approve")
+            assertTrue(decision.canKeepMine, "valid sample $id must allow keep-mine")
+            assertTrue(WorkflowVersionReviewPolicy.verifyBeforeApprovePending("hash-$id", file.entry, file, true))
+        }
+
+        for (rawItem in invalidItems) {
+            val item = rawItem.jsonObject
+            val id = item.getValue("id").jsonPrimitive.content
+            val baseId = item.getValue("base").jsonPrimitive.content
+            val path = item.getValue("path").jsonArray
+            val op = item.getValue("op").jsonPrimitive.content
+            val mutated = mutateJson(bases.getValue(baseId), path, 0, op, item["value"])
+            val wfJson = YuyuJson.encodeToString(mutated)
+            val file = YuyuJson.decodeFromString<WorkflowFile>(
+                """
+                {
+                  "entry": ${entryJson(pendingJson = pendingMetaJson(hash = "hash-$id", edited = true, keepable = true))},
+                  "text": "name: Ship\n",
+                  "pending": {
+                    "hash": "hash-$id",
+                    "version": "2.0.0",
+                    "at": 2000,
+                    "edited": true,
+                    "keepable": true,
+                    "text": "name: Ship v2\n",
+                    "workflow": $wfJson,
+                    "problems": []
+                  }
+                }
+                """.trimIndent(),
+            )
+            assertNotNull(file.pending, "invalid sample $id should keep pending metadata")
+            assertTrue(file.pending!!.unreadablePayload, "invalid sample $id must flag unreadablePayload")
+            assertFalse(file.pending!!.isApprovable, "invalid sample $id must not be approvable")
+            val decision = WorkflowVersionReviewPolicy.evaluate("hash-$id", file, true, false, false, null)
+            assertTrue(decision.incomplete, "invalid sample $id must be incomplete")
+            assertTrue(decision.unreadable, "invalid sample $id must be unreadable")
+            assertFalse(decision.canApprove, "invalid sample $id must block approve")
+            assertFalse(decision.canKeepMine, "invalid sample $id must block keep-mine")
+            assertNull(decision.approveHash)
+            assertNull(decision.keepMineHash)
+            assertFalse(WorkflowVersionReviewPolicy.verifyBeforeApprovePending("hash-$id", file.entry, file, true))
+        }
+
+        // Direct model construction enforces format, sendBackLimit, handIn, and reviewOf.
+        val validStep = WorkflowStep(
+            id = "plan",
+            name = "Plan",
+            prompt = "Draft plan.",
+            by = StepBy.AGENT,
+            handIn = HandIn.NOTE,
+            reviewOf = emptyList(),
+        )
+        val validWorkflow = Workflow(format = 2, name = "Ship", sendBackLimit = 3, steps = listOf(validStep))
+        assertTrue(PendingWorkflowRead.isCompleteWorkflow(validWorkflow))
+        assertFalse(PendingWorkflowRead.isCompleteWorkflow(validWorkflow.copy(format = 0)))
+        assertFalse(PendingWorkflowRead.isCompleteWorkflow(validWorkflow.copy(format = 3)))
+        assertFalse(PendingWorkflowRead.isCompleteWorkflow(validWorkflow.copy(sendBackLimit = 0)))
+        assertFalse(PendingWorkflowRead.isCompleteWorkflow(validWorkflow.copy(sendBackLimit = -1)))
+        assertFalse(PendingWorkflowRead.isCompleteWorkflow(validWorkflow.copy(steps = listOf(validStep.copy(handIn = HandIn.UNKNOWN)))))
+        assertFalse(PendingWorkflowRead.isCompleteWorkflow(validWorkflow.copy(steps = listOf(validStep.copy(reviewOf = listOf("   "))))))
     }
 }

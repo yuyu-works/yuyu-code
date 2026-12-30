@@ -1,5 +1,6 @@
 // Tests for #2393 pending workflow version wire parsing, security diff, and WorkflowDetailPage review flow.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
@@ -875,4 +876,103 @@ test('incomplete or unrecognized staged workflow payloads block both approve and
   const diff = kit.computeWorkflowVersionDiff(dupCurrent, cleanNext);
   assert.deepEqual(diff.stepsRemoved.map((s) => s.id), ['old-dup']);
   assert.deepEqual(diff.stepsAdded.map((s) => s.id), ['fresh']);
+});
+
+test('shared pending workflow samples enforce identical approve and keep-mine decisions', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('../../../../../src/shared/yuyu/workflow-pending-samples.json', import.meta.url), 'utf8'),
+  );
+  assert.ok(Array.isArray(fixture.valid) && fixture.valid.length >= 2);
+  assert.ok(Array.isArray(fixture.invalid) && fixture.invalid.length > 0);
+
+  const bases = new Map();
+  for (const sample of fixture.valid) {
+    bases.set(sample.id, sample.workflow);
+    const hash = `hash-${sample.id}`;
+    const file = parseWorkflowFile({
+      entry: sampleEntryRaw({ pending: { hash, version: '2.0.0', at: 2000, edited: true, keepable: true } }),
+      text: 'name: Release Flow\n',
+      pending: {
+        hash,
+        version: '2.0.0',
+        at: 2000,
+        edited: true,
+        keepable: true,
+        text: 'name: Ship v2\n',
+        workflow: sample.workflow,
+        problems: [],
+      },
+    }, 'h1');
+    assert.ok(file?.pending, sample.id);
+    assert.equal(file.pending.unreadablePayload, undefined, sample.id);
+    assert.equal(kit.pendingReadIsApprovable(file.pending), true, sample.id);
+    const decision = kit.evaluateWorkflowVersionReview(hash, file, true, false, false, '');
+    assert.equal(decision.incomplete, false, sample.id);
+    assert.equal(decision.unreadable, false, sample.id);
+    assert.equal(decision.canApprove, true, sample.id);
+    assert.equal(decision.canKeepMine, true, sample.id);
+    assert.equal(kit.verifyBeforeApprovePendingWorkflow(hash, file.entry, file, true), true, sample.id);
+  }
+
+  const applyMutation = (base, sample) => {
+    const clone = structuredClone(base);
+    let cur = clone;
+    for (let i = 0; i < sample.path.length - 1; i++) cur = cur[sample.path[i]];
+    const last = sample.path[sample.path.length - 1];
+    if (sample.op === 'delete') delete cur[last];
+    else cur[last] = sample.value;
+    return clone;
+  };
+
+  for (const sample of fixture.invalid) {
+    const hash = `hash-${sample.id}`;
+    const mutated = applyMutation(bases.get(sample.base), sample);
+    const file = parseWorkflowFile({
+      entry: sampleEntryRaw({ pending: { hash, version: '2.0.0', at: 2000, edited: true, keepable: true } }),
+      text: 'name: Release Flow\n',
+      pending: {
+        hash,
+        version: '2.0.0',
+        at: 2000,
+        edited: true,
+        keepable: true,
+        text: 'name: Ship v2\n',
+        workflow: mutated,
+        problems: [],
+      },
+    }, 'h1');
+    assert.ok(file?.pending, sample.id);
+    assert.equal(file.pending.unreadablePayload, true, sample.id);
+    assert.equal(kit.pendingReadIsApprovable(file.pending), false, sample.id);
+    const decision = kit.evaluateWorkflowVersionReview(hash, file, true, false, false, '');
+    assert.equal(decision.incomplete, true, sample.id);
+    assert.equal(decision.unreadable, true, sample.id);
+    assert.equal(decision.canApprove, false, sample.id);
+    assert.equal(decision.canKeepMine, false, sample.id);
+    assert.equal(decision.approveHash, undefined, sample.id);
+    assert.equal(decision.keepMineHash, undefined, sample.id);
+    assert.equal(kit.verifyBeforeApprovePendingWorkflow(hash, file.entry, file, true), false, sample.id);
+  }
+
+  // Direct model construction also enforces format, sendBackLimit, handIn, and reviewOf.
+  const validBase = structuredClone(bases.get('format-2'));
+  assert.equal(kit.isStagedWorkflowComplete(validBase), true);
+  assert.equal(kit.isStagedWorkflowComplete({ ...validBase, format: 0 }), false);
+  assert.equal(kit.isStagedWorkflowComplete({ ...validBase, format: 3 }), false);
+  assert.equal(kit.isStagedWorkflowComplete({ ...validBase, sendBackLimit: 0 }), false);
+  assert.equal(kit.isStagedWorkflowComplete({ ...validBase, sendBackLimit: -1 }), false);
+  assert.equal(
+    kit.isStagedWorkflowComplete({
+      ...validBase,
+      steps: [{ ...validBase.steps[0], handIn: 'unknown' }],
+    }),
+    false,
+  );
+  assert.equal(
+    kit.isStagedWorkflowComplete({
+      ...validBase,
+      steps: [{ ...validBase.steps[0], reviewOf: ['   '] }],
+    }),
+    false,
+  );
 });
