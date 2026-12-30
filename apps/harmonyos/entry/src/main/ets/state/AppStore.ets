@@ -12452,6 +12452,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.tileWatchers.set(id, changed);
     if (beforeReceipt) this.beforeFirstReceipt.set(id, beforeReceipt);
     const box = this.attachmentBox(id, hostId);
+    if (id.startsWith(NEW_SESSION_DRAFT + ':')) box.setContentDigestEnabled(true);
     this.restoreAttachments(id, hostId);
     return box;
   }
@@ -12461,6 +12462,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.tileWatchers.get(id) === changed) {
       this.tileWatchers.delete(id);
       this.beforeFirstReceipt.delete(id);
+      if (id.startsWith(NEW_SESSION_DRAFT + ':')) {
+        this.attachmentDrafts.get(id)?.setContentDigestEnabled(false);
+      }
     }
   }
 

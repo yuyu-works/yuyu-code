@@ -1119,6 +1119,141 @@ test('added attachment falls back to upload id when content digest computation f
   }
 });
 
+test('ordinary new-session, existing-session, and bot drafts never compute attachment digests', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  let shaCalls = 0;
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: async (bytes) => {
+      shaCalls++;
+      return prev.sha256(bytes);
+    },
+  });
+  try {
+    const app = openApp(new Map());
+    const { store } = app;
+    for (const draftId of [store.newSessionDraftId, 'h1/session-1', store.botFirstDraftId('h1', 'bot-1')]) {
+      const box = store.openDraftBox(draftId, 'h1', () => {});
+      await box.add({ key: 'k-' + draftId, name: 'doc.pdf' },
+        async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 2, 3), thumb: null }));
+      assert.equal(box.ready, true, draftId);
+      assert.equal(box.records().length, 1, draftId);
+      store.closeDraftBox(draftId, () => {});
+    }
+    assert.equal(shaCalls, 0);
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
+test('leaving a share editor stops queued and in-flight attachment digests while letting uploads finish, and reopening re-enables digests', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  let shaCalls = 0;
+  let blockDigest = null;
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: async (bytes) => {
+      shaCalls++;
+      if (blockDigest) return blockDigest.promise;
+      return prev.sha256(bytes);
+    },
+  });
+  try {
+    // Case A: leave while the first of three queued files is still preparing -> none compute digests, all 3 upload cleanly.
+    const app = computers([photo, { content: 'first' }], new Map());
+    await choose(app, 'h1');
+    const page = app.editor();
+    await tick();
+    const prep1 = Promise.withResolvers();
+    const p1 = page.shareBox.add({ key: 'q1', name: 'one.pdf' }, () => prep1.promise);
+    const p2 = page.shareBox.add({ key: 'q2', name: 'two.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(2, 2), thumb: null }));
+    const p3 = page.shareBox.add({ key: 'q3', name: 'three.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(3, 3), thumb: null }));
+    await tick();
+    assert.equal(shaCalls, 0);
+    page.aboutToDisappear();
+    prep1.resolve({ mimeType: 'application/pdf', bytes: Uint8Array.of(1, 1), thumb: null });
+    await Promise.all([p1, p2, p3]);
+    assert.equal(shaCalls, 0);
+    assert.equal(page.shareBox.ready, true);
+    assert.deepEqual(page.shareBox.records().map(r => r.name), ['a.jpg', 'one.pdf', 'two.pdf', 'three.pdf']);
+
+    // Reopening the same share editor re-enables digests for newly added files.
+    const reopened = app.editor();
+    await tick();
+    await reopened.shareBox.add({ key: 'q4', name: 'four.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(4, 4), thumb: null }));
+    assert.equal(shaCalls, 1);
+    const draft = app.store.sharedDraftForDiscard('share-one');
+    const fourId = reopened.shareBox.records().find(r => r.name === 'four.pdf').id;
+    assert.ok(draft.attachmentDigests?.[fourId]);
+
+    // Case B: leave while a file's digest is still running after upload finished -> registers immediately without waiting, queued file skips digest.
+    blockDigest = Promise.withResolvers();
+    const f1 = reopened.shareBox.add({ key: 'q5', name: 'five.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(5, 5), thumb: null }));
+    const f2 = reopened.shareBox.add({ key: 'q6', name: 'six.pdf' },
+      async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(6, 6), thumb: null }));
+    await tick();
+    await tick();
+    assert.equal(shaCalls, 2);
+    reopened.aboutToDisappear();
+    await Promise.all([f1, f2]);
+    assert.equal(shaCalls, 2);
+    assert.equal(reopened.shareBox.ready, true);
+    assert.ok(reopened.shareBox.records().some(r => r.name === 'five.pdf'));
+    assert.ok(reopened.shareBox.records().some(r => r.name === 'six.pdf'));
+    blockDigest.resolve(new Uint8Array(32));
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
+test('deleting a share attachment while its digest is still running discards the upload immediately without waiting', async () => {
+  const prev = kit.currentCryptoPrimitives();
+  const digestGate = Promise.withResolvers();
+  kit.setCryptoPrimitives({
+    ...prev,
+    sha256: () => digestGate.promise,
+  });
+  try {
+    for (const removeBeforeUpload of [false, true]) {
+      const app = computers([photo, { content: 'first' }], new Map());
+      const removed = [];
+      const origCall = app.store.clients.get('h1').call;
+      const uploadGate = removeBeforeUpload ? Promise.withResolvers() : null;
+      app.store.clients.get('h1').call = async (req, bytes, guard, mode) => {
+        if (req.method === 'attachments.remove') {
+          removed.push(req.params.id);
+          return {};
+        }
+        if (req.method === 'attachments.add' && uploadGate && req.params.source.name === 'slow.pdf') {
+          await uploadGate.promise;
+        }
+        return origCall(req, bytes, guard, mode);
+      };
+      await choose(app, 'h1');
+      const page = app.editor();
+      await tick();
+      const adding = page.shareBox.add({ key: 'slow', name: 'slow.pdf' },
+        async () => ({ mimeType: 'application/pdf', bytes: Uint8Array.of(9, 8, 7), thumb: null }));
+      await tick();
+      await tick();
+      page.shareBox.remove('slow');
+      if (uploadGate) uploadGate.resolve();
+      // Must finish and remove the uploaded attachment without digestGate ever resolving.
+      await adding;
+      await tick();
+      assert.equal(removed.length, 1, String(removeBeforeUpload));
+      assert.equal(page.shareBox.items.some(t => t.key === 'slow'), false);
+    }
+    digestGate.resolve(new Uint8Array(32));
+  } finally {
+    kit.setCryptoPrimitives(prev);
+  }
+});
+
 test('editing keeps the warning but only matching content can reuse a request', async () => {
   const disk = new Map();
   const first = await atDestination(disk, 'h1');
