@@ -16,6 +16,26 @@ import Testing
 
   private let task = BackgroundTask(id: "t", kind: "shell", title: "Build", status: .running, startedAt: 1)
 
+  @Test func readsOnlyTheTrailingExitCode() {
+    func code(_ summary: String?) -> Int? {
+      var command = task
+      command.status = .failed
+      command.summary = summary
+      return command.exitCode
+    }
+    #expect(code(#"Background command "x" failed with exit code 1"#) == 1)
+    #expect(code(#"Background command "x" completed (exit code 0)"#) == 0)
+    #expect(code("(exit code -1)") == -1)
+    #expect(code("Failed with exit code 2.") == 2)
+    #expect(code("Completed (exit code 0).") == 0)
+    #expect(code(#"Background command "check exit code 3 handling" failed with exit code 1"#) == 1)
+    #expect(code(#"Background command "explain exit code 3" was stopped"#) == nil)
+    #expect(code("Check (exit code 3) was stopped") == nil)
+    #expect(code("Failed with exit code") == nil)
+    #expect(code("") == nil)
+    #expect(code(nil) == nil)
+  }
+
   @Test func clearedHostReportOverridesStaleDescendants() throws {
     func work(_ fields: String, waiting: Bool = false) throws -> SessionBoardWork {
       let root = try JSONDecoder().decode(

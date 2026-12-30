@@ -1,6 +1,19 @@
 [
   {
     "version": "1.0.1",
+    "build": "2553",
+    "date": "2026-12-31",
+    "en": [
+      "Background tasks no longer run off the screen when a command has failed",
+      "A failed command shows its exit code instead of a long English sentence"
+    ],
+    "zh": [
+      "有后台命令失败时，后台任务页不再被挤到屏幕外",
+      "失败的命令直接写退出码，不再是一长句英文"
+    ]
+  },
+  {
+    "version": "1.0.1",
     "build": "2552",
     "date": "2026-12-31",
     "en": [

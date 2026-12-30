@@ -166,6 +166,7 @@ struct BoardList: View {
         .font(Typography.mono(14.5, relativeTo: .body))
         .foregroundStyle(Palette.ink)
       note
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         .font(Typography.scaled(13, relativeTo: .footnote))
         .foregroundStyle(Palette.ink3)
     }
@@ -228,8 +229,12 @@ struct BoardList: View {
   }
 
   private func commandRow(_ task: YuyuKit.BackgroundTask) -> some View {
-    taskLink(task.id) {
-      HStack(spacing: 11) {
+    let layout =
+      typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(spacing: 11))
+    return taskLink(task.id) {
+      layout {
         Tile(icon: .terminal, size: .small)
         TimelineView(.periodic(from: .now, by: 30)) { context in
           rowText(
@@ -258,33 +263,9 @@ struct BoardList: View {
       }
     }
     .padding(.horizontal, 20)
-    .frame(height: 34)
+    .frame(minHeight: 34)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
-  }
-
-  private func endedRow(failed: Bool, _ name: Text, _ trail: Text) -> some View {
-    HStack(spacing: 10) {
-      name
-        .font(Typography.mono(14.5, relativeTo: .body))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(1)
-      Spacer(minLength: 8)
-      trail
-        .font(Typography.scaled(13, relativeTo: .footnote))
-        .foregroundStyle(failed ? Palette.danger : Palette.ink3)
-        .monospacedDigit()
-        .lineLimit(1)
-        .fixedSize()
-      SubagentStateMark(state: failed ? .failed : .finished)
-        .accessibilityHidden(false)
-        .accessibilityLabel(failed ? Text("Failed") : Text("Done"))
-    }
-    // Its name starts where the sub-agents' titles do.
-    .padding(.leading, 51)
-    .padding(.trailing, 20)
-    .frame(minHeight: 36)
-    .contentShape(Rectangle())
   }
 
   private func endedAgentRow(_ agent: SessionSummary) -> some View {
@@ -300,9 +281,26 @@ struct BoardList: View {
 
   private func endedCommandRow(_ task: YuyuKit.BackgroundTask) -> some View {
     taskLink(task.id) {
-      let took = task.took(now: .now)
-      let ended = task.note(agent: nil).map { "\($0) \u{00B7} \(took)" } ?? took
-      endedRow(failed: task.status == .failed, Text(verbatim: task.command ?? task.title), Text(ended))
+      let failed = task.status == .failed
+      HStack(spacing: 10) {
+        CommandLine {
+          Text(verbatim: task.command ?? task.title)
+            .font(Typography.mono(14.5, relativeTo: .body))
+            .foregroundStyle(Palette.ink)
+        } status: {
+          CommandEnd(note: task.note(agent: nil), took: task.took(now: .now))
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(failed ? Palette.danger : Palette.ink3)
+        }
+        SubagentStateMark(state: failed ? .failed : .finished)
+          .accessibilityHidden(false)
+          .accessibilityLabel(failed ? Text("Failed") : Text("Done"))
+      }
+      // Its name starts where the sub-agents' titles do.
+      .padding(.leading, 51)
+      .padding(.trailing, 20)
+      .frame(minHeight: 36)
+      .contentShape(Rectangle())
     }
     .buttonStyle(PanelRowStyle())
   }
@@ -383,6 +381,45 @@ struct BoardList: View {
   }
 }
 
+/// A host's summary can be longer than the command. Reserve room for both, and put
+/// the status below the title at accessibility sizes.
+private struct CommandLine<Title: View, Status: View>: View {
+  @ViewBuilder var title: Title
+  @ViewBuilder var status: Status
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let large = typeSize.isAccessibilitySize
+    let layout =
+      large
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(spacing: 8))
+    layout {
+      title.frame(maxWidth: .infinity, alignment: .leading)
+      if large {
+        status
+      } else {
+        status.containerRelativeFrame(.horizontal, alignment: .trailing) { width, _ in width * 0.40 }
+      }
+    }
+    .lineLimit(1)
+  }
+}
+
+private struct CommandEnd: View {
+  let note: String?
+  let took: String
+
+  var body: some View {
+    HStack(spacing: 0) {
+      if let note { Text(verbatim: note).truncationMode(.tail) }
+      Text(verbatim: note == nil ? took : " · \(took)").fixedSize()
+    }
+    .monospacedDigit()
+    .accessibilityElement(children: .combine)
+  }
+}
+
 /// Stop on a running command's row: red on the danger tint.
 private struct StopTask: View {
   let session: SessionModel
@@ -458,23 +495,24 @@ struct BackgroundTaskPage: View {
     let live = task.status == .running
     return ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        HStack(spacing: 7) {
-          if let agentId = session.session?.agentId { AgentMark(agentId, size: 15) }
-          Text(
-            "Started by \(session.agentName) · \(Date(timeIntervalSince1970: task.startedAt / 1000).formatted(date: .omitted, time: .shortened))"
-          )
-          .font(Typography.scaled(13.5, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink2)
-          .lineLimit(1)
-          .minimumScaleFactor(0.8)
-          Spacer(minLength: 8)
+        CommandLine {
+          HStack(spacing: 7) {
+            if let agentId = session.session?.agentId { AgentMark(agentId, size: 15) }
+            Text(
+              "Started by \(session.agentName) · \(Date(timeIntervalSince1970: task.startedAt / 1000).formatted(date: .omitted, time: .shortened))"
+            )
+            .font(Typography.scaled(13.5, relativeTo: .subheadline))
+            .foregroundStyle(Palette.ink2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+          }
+        } status: {
           TimelineView(.periodic(from: .now, by: live ? 30 : 3600)) { context in
             statePill(task, now: session.host.clock.hostTime(context.date))
           }
-          .fixedSize()
         }
         .padding(.horizontal, 20)
-        .frame(height: 42)
+        .frame(minHeight: 42)
 
         label(task.kind == "monitor" ? Text("Watching") : Text("Command")).padding(.top, 8)
         box {
@@ -573,21 +611,26 @@ struct BackgroundTaskPage: View {
   /// How the command is doing: running and for how long, or how it ended.
   private func statePill(_ task: YuyuKit.BackgroundTask, now: Date) -> some View {
     let took = task.took(now: now)
-    let (text, tone): (Text, Tone) =
+    let tone: Tone =
       switch task.status {
-      case .running: (Text("Running \(took)"), .fox)
-      case .failed: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Failed")) \u{00B7} \(took)"), .bad)
-      case .completed:
-        (Text(verbatim: [task.note(agent: nil), took].compactMap(\.self).joined(separator: " \u{00B7} ")), .ok)
-      default: (Text(verbatim: "\(task.note(agent: nil) ?? String(localized: "Stopped")) \u{00B7} \(took)"), .neutral)
+      case .running: .fox
+      case .failed: .bad
+      case .completed: .ok
+      default: .neutral
       }
-    return
-      text
-      .font(Typography.pill)
-      .foregroundStyle(tone.ink)
-      .padding(.horizontal, 8)
-      .frame(minHeight: 22)
-      .background(tone.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    return Group {
+      if task.status == .running {
+        Text("Running \(took)").monospacedDigit().lineLimit(nil)
+      } else {
+        let fallback = task.status == .other ? String(localized: "Stopped") : nil
+        CommandEnd(note: task.note(agent: nil) ?? fallback, took: took)
+      }
+    }
+    .font(Typography.pill)
+    .foregroundStyle(tone.ink)
+    .padding(.horizontal, 8)
+    .frame(minHeight: 22)
+    .background(tone.tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
   }
 
   private func label(_ text: Text, end: Text? = nil) -> some View {
@@ -645,9 +688,7 @@ extension YuyuKit.BackgroundTask {
       return agent.map { String(localized: "Started by \($0)") }
     case .stopped: return String(localized: "Stopped")
     default:
-      if let match = (summary ?? "").firstMatch(of: /\(exit code (-?\d+)\)/) {
-        return String(localized: "Exit \(String(match.1))")
-      }
+      if let exitCode { return String(localized: "Exit \(String(exitCode))") }
       return status == .failed ? summary ?? String(localized: "Failed") : nil
     }
   }

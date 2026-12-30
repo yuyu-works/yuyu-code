@@ -168,6 +168,17 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+extension BackgroundTask {
+  /// The exit code reported at the end of the summary, never one quoted in the command.
+  public var exitCode: Int? {
+    guard
+      let match = summary?.firstMatch(of: /(?:\(exit code (-?[0-9]+)\)|(?:^|\s)exit code (-?[0-9]+))\.?\s*$/),
+      let digits = match.1 ?? match.2
+    else { return nil }
+    return Int(digits)
+  }
+}
+
 /// A session's hold on the computer, which the label on its composer shows.
 public struct ComputerUse: Codable, Hashable, Sendable {
   /// The app it last read or drove; nil before its first.
