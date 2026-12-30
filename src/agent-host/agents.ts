@@ -525,20 +525,23 @@ export class AgentManager {
 
   constructor(private readonly deps: AgentManagerDeps) {
     this.timings = { ...AGENT_TIMINGS, ...deps.timings }
-    this.usageLimits = new UsageLimits({
+    const shared = {
       deps: this.deps,
-      network: () => this.network,
       slots: this.slots,
       timings: this.timings,
-      deferredLimitsHomes: this.deferredLimitsHomes,
       stopped: () => this.stopped,
       hooks: () => this.hooks,
+    }
+    this.usageLimits = new UsageLimits({
+      ...shared,
+      network: () => this.network,
+      deferredLimitsHomes: this.deferredLimitsHomes,
       has: (agentId) => this.has(agentId),
       registeredSlot: (agentId) => this.registeredSlot(agentId),
       isDisabled: (agentId) => this.isDisabled(agentId),
       slot: (agentId) => this.slot(agentId),
       detectAll: () => this.detectAll(),
-      ensureReady: (agentId) => this.ensureReady(agentId),
+      ensureReady: (id) => this.warmPrograms.ensureForLimits(id, () => this.ensureReadyCore(id)),
       programVersion: (h, spec) => this.programVersion(h, spec),
       startEnv: (slot) => this.startEnv(slot),
       driver: (slot) => this.driver(slot),
@@ -583,11 +586,7 @@ export class AgentManager {
       emit: (slot) => this.emit(slot),
     })
     this.configWatch = new ConfigWatch({
-      deps: this.deps,
-      slots: this.slots,
-      timings: this.timings,
-      stopped: () => this.stopped,
-      hooks: () => this.hooks,
+      ...shared,
       usageLimits: this.usageLimits,
       has: (agentId) => this.has(agentId),
       isDisabled: (agentId) => this.isDisabled(agentId),
@@ -608,18 +607,13 @@ export class AgentManager {
       emit: (slot) => this.emit(slot),
     })
     this.codexSignIns = new CodexSignIns({
-      timings: this.timings,
-      stopped: () => this.stopped,
+      ...shared,
       ensureReady: (agentId) => this.ensureReady(agentId),
       replaceProcess: (slot) => this.configWatch.replaceCodexProcess(slot),
       log: (message) => this.deps.diagnostics.log('warn', message),
     })
     this.warmPrograms = new WarmPrograms({
-      slots: this.slots,
-      timings: this.timings,
-      diagnostics: this.deps.diagnostics,
-      hooks: () => this.hooks,
-      stopped: () => this.stopped,
+      ...shared,
       isSigningIn: (slot) => this.codexSignIns.pending(slot),
       stop: (id) => this.stop(id),
     })
@@ -1564,7 +1558,15 @@ export class AgentManager {
    * checked again after each wait, so between the last check and `slot.starting` nothing else
    * runs, and callers that waited together share one start.
    */
-  async ensureReady(agentId: AgentId): Promise<AgentRuntime> {
+  ensureReady(agentId: AgentId): Promise<AgentRuntime> {
+    return this.warmPrograms.ensureForOther(agentId, () => this.ensureReadyCore(agentId))
+  }
+
+  noteRuntimeUse(agentId: AgentId): void {
+    this.warmPrograms.noteOtherUse(agentId)
+  }
+
+  private async ensureReadyCore(agentId: AgentId): Promise<AgentRuntime> {
     // A session keeps its agent, which may have been removed since.
     this.registeredSlot(agentId)
     this.assertEnabled(agentId)
@@ -5414,7 +5416,6 @@ export class AgentManager {
   sessionsChanged(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
-    this.warmPrograms.noteSession(slot)
     this.usageLimits.scheduleDeferredLimitsFlush(slot)
     const live = liveSessionCount(slot, this.hooks)
     if (live === 0 && slot.openCodeRestartPending && !this.stopped) {

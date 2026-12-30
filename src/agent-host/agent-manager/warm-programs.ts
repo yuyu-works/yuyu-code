@@ -1,5 +1,5 @@
-// Caps idle programs started without a user session (such as for plan-limit reads) while keeping
-// the normal 5-minute idle timer for programs that have served a user session.
+// Caps idle programs started solely for plan-limit reads while keeping the normal 5-minute idle
+// timer for any program that has ever been requested or used outside plan-limit reads.
 
 import type { AgentId } from '@shared/thread'
 import type { Diagnostics } from '../diagnostics'
@@ -7,13 +7,13 @@ import type { AgentRuntime, AgentSessionHooks, AgentTimings } from './deps'
 import { liveSessionCount } from './hidden-activity'
 import type { Slot } from './slot'
 
-/** Maximum idle programs kept warm when they have never served a user session. */
-export const MAX_IDLE_WARM_PROGRAMS = 3
+/** Maximum idle programs kept warm when every `ensureReady` since start was for plan-limit reads. */
+export const MAX_IDLE_WARM_PROGRAMS = 8
 
 export interface WarmProgramsHost {
   readonly slots: ReadonlyMap<AgentId, Slot>
   readonly timings: Pick<AgentTimings, 'idleMs'>
-  readonly diagnostics: Pick<Diagnostics, 'event'>
+  readonly deps: { readonly diagnostics: Pick<Diagnostics, 'event'> }
   hooks(): AgentSessionHooks
   stopped(): boolean
   isSigningIn?(slot: Slot): boolean
@@ -27,10 +27,14 @@ interface IdleWarmEntry {
 
 /**
  * Manages the idle stop timer on agent slots and immediately stops the oldest idle program once
- * more than `maxWarm` programs that have never had a user session are sitting idle.
+ * more than `maxWarm` quota-only programs are sitting idle. A program counts as quota-only only
+ * when every `ensureReady` since it started came from plan-limit reads and no other caller has
+ * marked its runtime as used.
  */
 export class WarmPrograms {
-  private readonly usedBySession = new WeakSet<AgentRuntime>()
+  private readonly limitsRuntimes = new WeakSet<AgentRuntime>()
+  private readonly otherUseRuntimes = new WeakSet<AgentRuntime>()
+  private readonly watchedStarts = new WeakSet<Promise<AgentRuntime>>()
   private readonly watchedRuns = new WeakSet<Promise<unknown>>()
   private readonly idleWarm = new Map<AgentId, IdleWarmEntry>()
   private seq = 0
@@ -40,19 +44,52 @@ export class WarmPrograms {
     private readonly maxWarm = MAX_IDLE_WARM_PROGRAMS,
   ) {}
 
-  /** Records that `slot`'s current runtime has served at least one user session. */
-  noteSession(slot: Slot): void {
-    if (slot.runtime && this.host.hooks().liveSessions(slot.id) > 0) {
-      this.usedBySession.add(slot.runtime)
-      this.idleWarm.delete(slot.id)
+  /** Wraps an `ensureReady` call made by plan-limit reads so the runtime may join the warm cap. */
+  async ensureForLimits(
+    agentId: AgentId,
+    open: () => Promise<AgentRuntime>,
+  ): Promise<AgentRuntime> {
+    const runtime = await open()
+    this.limitsRuntimes.add(runtime)
+    void agentId
+    return runtime
+  }
+
+  /**
+   * Wraps any non-limits `ensureReady` call, marking the existing, starting, and returned runtime
+   * as used outside plan-limit reads so it keeps the full 5-minute idle timer.
+   */
+  async ensureForOther(agentId: AgentId, open: () => Promise<AgentRuntime>): Promise<AgentRuntime> {
+    this.noteOtherUse(agentId)
+    const runtime = await open()
+    this.noteOtherUse(agentId, runtime)
+    return runtime
+  }
+
+  /** Marks `agentId`'s current or starting runtime as used outside plan-limit reads. */
+  noteOtherUse(agentId: AgentId, runtime?: AgentRuntime): void {
+    const slot = this.host.slots.get(agentId)
+    const active = runtime ?? slot?.runtime
+    if (active) this.otherUseRuntimes.add(active)
+    const starting = slot?.starting
+    if (starting && !this.watchedStarts.has(starting)) {
+      this.watchedStarts.add(starting)
+      void starting.then(
+        (resolved) => {
+          this.otherUseRuntimes.add(resolved)
+          if (this.idleWarm.get(agentId)?.runtime === resolved) this.idleWarm.delete(agentId)
+        },
+        () => {},
+      )
     }
+    this.idleWarm.delete(agentId)
   }
 
   /** Arms or clears the idle timer for `slot` and trims excess quota-only warm programs. */
   sync(slot: Slot): void {
     const hooks = this.host.hooks()
     if (slot.runtime && hooks.liveSessions(slot.id) > 0) {
-      this.usedBySession.add(slot.runtime)
+      this.otherUseRuntimes.add(slot.runtime)
     }
     const live = liveSessionCount(slot, hooks)
     if (live > 0 || !slot.runtime || slot.def.external?.keepRunning()) {
@@ -80,7 +117,10 @@ export class WarmPrograms {
       this.idleWarm.delete(agentId)
       return
     }
-    this.noteSession(slot)
+    if (slot.runtime && this.host.hooks().liveSessions(slot.id) > 0) {
+      this.otherUseRuntimes.add(slot.runtime)
+      this.idleWarm.delete(slot.id)
+    }
     this.noteIfIdleWarm(slot, touch)
     this.trim()
   }
@@ -88,6 +128,10 @@ export class WarmPrograms {
   /** Drops tracked entries on host shutdown. */
   clear(): void {
     this.idleWarm.clear()
+  }
+
+  private isQuotaOnly(runtime: AgentRuntime): boolean {
+    return this.limitsRuntimes.has(runtime) && !this.otherUseRuntimes.has(runtime)
   }
 
   private activeRunOf(slot: Slot): Promise<unknown> | null {
@@ -125,7 +169,7 @@ export class WarmPrograms {
       this.idleWarm.delete(slot.id)
       return
     }
-    if (this.usedBySession.has(runtime)) {
+    if (!this.isQuotaOnly(runtime)) {
       this.idleWarm.delete(slot.id)
       return
     }
@@ -154,7 +198,7 @@ export class WarmPrograms {
     if (this.host.stopped()) return
     const hooks = this.host.hooks()
     if (liveSessionCount(slot, hooks) === 0 && !slot.signInAbort) {
-      this.host.diagnostics.event(slot.id, 'idle stop')
+      this.host.deps.diagnostics.event(slot.id, 'idle stop')
       void this.host.stop(slot.id).catch(() => {})
     }
   }
@@ -170,7 +214,7 @@ export class WarmPrograms {
         slot.runtime !== entry.runtime ||
         !slot.idleTimer ||
         slot.def.external?.keepRunning() ||
-        this.usedBySession.has(entry.runtime) ||
+        !this.isQuotaOnly(entry.runtime) ||
         liveSessionCount(slot, hooks) > 0 ||
         slot.starting ||
         slot.stopping ||
@@ -182,7 +226,7 @@ export class WarmPrograms {
       }
       const activeRun = this.activeRunOf(slot)
       if (activeRun) {
-        this.idleWarm.delete(agentId)
+        this.idleWarm.delete(slot.id)
         this.watchRun(slot, activeRun)
         continue
       }

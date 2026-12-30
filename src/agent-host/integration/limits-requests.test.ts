@@ -2,6 +2,7 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { PlanLimit } from '@shared/agent-host'
+import type { ContextBreakdown } from '@shared/context'
 import { DEFAULT_SETTINGS, type AddedAgent, type HostSettings } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { ExitInfo } from '../agent-process'
@@ -55,6 +56,9 @@ async function startFakeCodexHost(options: {
   onReadLimits: (agentId: AgentId) => Promise<PlanLimit[]>
   onLaunch?: (agentId: AgentId) => void
   onStop?: (agentId: AgentId) => void
+  onDeleteSession?: (agentId: AgentId, acpSessionId: string) => Promise<void>
+  onArchiveSession?: (agentId: AgentId, acpSessionId: string) => Promise<void>
+  onReadContext?: (agentId: AgentId, acpSessionId: string) => Promise<ContextBreakdown | null>
 }) {
   const root = await tempFolder('kettu-limits-host-')
   const { ids, added } = buildTwentyAgentIds()
@@ -69,13 +73,12 @@ async function startFakeCodexHost(options: {
     downloadService: false,
   }
 
-  let nextAgentForLaunch: AgentId = 'codex'
+  const agentByTransport = new WeakMap<object, AgentId>()
   const launcher: AgentLauncher = {
     launch: (_def, _spec, env) => {
       const home = env.CODEX_HOME
       const matched = addedAgents.find((a) => a.configDir === home)
       const agentId = matched?.id ?? 'codex'
-      nextAgentForLaunch = agentId
       options.onLaunch?.(agentId)
       let resolveExit!: (info: ExitInfo) => void
       const exited = new Promise<ExitInfo>((resolve) => (resolveExit = resolve))
@@ -88,6 +91,12 @@ async function startFakeCodexHost(options: {
         }
         return exited
       }
+      const transport = {
+        kind: 'stdio' as const,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+      }
+      agentByTransport.set(transport, agentId)
       return {
         pid: null,
         startedAt: Date.now(),
@@ -97,16 +106,16 @@ async function startFakeCodexHost(options: {
         },
         stop,
         kill: async () => void (await stop()),
-        transport: { kind: 'stdio', stdin: new PassThrough(), stdout: new PassThrough() },
+        transport,
       }
     },
   }
 
   const driver: ProcessDriver = {
     kind: 'process',
-    reads: { limits: true },
-    connect: (_transport, ctx) => {
-      const agentId = nextAgentForLaunch
+    reads: { limits: true, context: true },
+    connect: (transport, ctx) => {
+      const agentId = agentByTransport.get(transport as object) ?? 'codex'
       let closed = false
       return {
         get isClosed() {
@@ -120,7 +129,12 @@ async function startFakeCodexHost(options: {
             name: 'Codex App Server',
             version: '1.0.0',
             authMethods: [],
-            capabilities: { authStatus: true, closeSession: true },
+            capabilities: {
+              authStatus: true,
+              closeSession: true,
+              deleteSession: true,
+              archiveSession: true,
+            },
           }) as unknown as AgentInit,
         readAuthStatus: async () => {
           ctx.hooks.account({
@@ -133,6 +147,26 @@ async function startFakeCodexHost(options: {
         readLimits: () => options.onReadLimits(agentId),
         newSession: async () => ({ sessionId: `s-${agentId}`, config: [] }),
         closeSession: async () => {},
+        deleteSession: async (acpSessionId: string) => {
+          if (closed) throw new Error('Connection closed before deleteSession')
+          await options.onDeleteSession?.(agentId, acpSessionId)
+        },
+        archiveSession: async (acpSessionId: string) => {
+          if (closed) throw new Error('Connection closed before archiveSession')
+          await options.onArchiveSession?.(agentId, acpSessionId)
+        },
+        readContext: async (acpSessionId: string) => {
+          if (closed) throw new Error('Connection closed before readContext')
+          if (options.onReadContext) return options.onReadContext(agentId, acpSessionId)
+          return {
+            model: 'codex',
+            used: 120,
+            size: 1000,
+            categories: [],
+            lists: [],
+            observedAt: Date.now(),
+          }
+        },
         register: () => {},
         unregister: () => {},
         close: () => {
@@ -223,9 +257,9 @@ describe('host agents.refreshLimits queue integration', () => {
     await Promise.all(requests)
     expect(started).toHaveLength(20)
     expect(maxActive).toBe(4)
-    expect(maxOpenPrograms).toBeLessThanOrEqual(4 + 3)
+    expect(maxOpenPrograms).toBeLessThanOrEqual(4 + 8)
     await vi.waitFor(() => {
-      expect(openPrograms.size).toBe(3)
+      expect(openPrograms.size).toBe(8)
     })
   })
 
@@ -254,7 +288,8 @@ describe('host agents.refreshLimits queue integration', () => {
       window.request('agents.refreshLimits', { agentId }),
     )
     await vi.waitFor(() => {
-      expect(readStarted).toEqual(blockers)
+      expect(readStarted).toHaveLength(blockers.length)
+      expect(new Set(readStarted)).toEqual(new Set(blockers))
     })
 
     // 1. Post-login check (`agents.refreshAccount` with afterSignIn) bypasses the RPC queue.
@@ -296,7 +331,7 @@ describe('host agents.refreshLimits queue integration', () => {
     await Promise.all(rpcPromises)
   })
 
-  it('spares an agent that served a user session while capping quota-only programs at 3', async () => {
+  it('spares an agent that served a user session while capping quota-only programs at 8', async () => {
     const openPrograms = new Set<AgentId>()
     const { host, ids } = await startFakeCodexHost({
       cpuCount: 8,
@@ -310,7 +345,7 @@ describe('host agents.refreshLimits queue integration', () => {
     })
 
     const window = host.connect()
-    // Open and close a real user session on codex so its runtime is marked as session-used.
+    // Open and close a real user session on codex so its runtime is marked as non-limits-used.
     const session = await window.request('sessions.create', {
       agentId: 'codex',
       projectPath: host.project,
@@ -318,15 +353,185 @@ describe('host agents.refreshLimits queue integration', () => {
     await window.request('sessions.close', { sessionId: session.id })
     expect(openPrograms.has('codex')).toBe(true)
 
-    // Run 8 quota-only accounts through the RPC queue.
+    // Run 12 quota-only accounts through the RPC queue.
     await Promise.all(
-      ids.slice(1, 9).map((agentId) => window.request('agents.refreshLimits', { agentId })),
+      ids.slice(1, 13).map((agentId) => window.request('agents.refreshLimits', { agentId })),
     )
 
-    // codex (had a user session) stays warm alongside the 3 newest quota-only programs.
+    // codex (had a user session) stays warm alongside the 8 newest quota-only programs.
     await vi.waitFor(() => {
-      expect(openPrograms.size).toBe(4)
+      expect(openPrograms.size).toBe(9)
     })
+    expect(openPrograms.has('codex')).toBe(true)
+  })
+
+  it('does not evict the oldest quota-only Codex program while sessions.delete waits before deleteSession', async () => {
+    const openPrograms = new Set<AgentId>()
+    let deletedAcpSession: string | null = null
+    const { host, ids } = await startFakeCodexHost({
+      cpuCount: 8,
+      onLaunch: (agentId) => {
+        openPrograms.add(agentId)
+      },
+      onStop: (agentId) => {
+        openPrograms.delete(agentId)
+      },
+      onReadLimits: async () => [sampleLimit(25)],
+      onDeleteSession: async (_agentId, acpSessionId) => {
+        deletedAcpSession = acpSessionId
+      },
+    })
+
+    const window = host.connect()
+    // Persist a session owned by codex, then close and stop codex so its next runtime starts purely for limits.
+    const session = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    await window.request('sessions.close', { sessionId: session.id })
+    const agents = Reflect.get(host.host, 'agents') as { stop(id: AgentId): Promise<void> }
+    await agents.stop('codex')
+    expect(openPrograms.has('codex')).toBe(false)
+
+    // Start 8 quota-only programs with codex as the oldest idle one.
+    for (const agentId of ids.slice(0, 8)) {
+      await window.request('agents.refreshLimits', { agentId })
+    }
+    expect(openPrograms.size).toBe(8)
+    expect(openPrograms.has('codex')).toBe(true)
+
+    // Pause sessions.delete right between ensureReady('codex') and runtime.connection.deleteSession().
+    const usage = Reflect.get(host.host, 'usage') as {
+      syncAgents(agentIds: readonly AgentId[]): Promise<void>
+    }
+    const enteredSync = deferred<void>()
+    const releaseSync = deferred<void>()
+    const origSync = usage.syncAgents.bind(usage)
+    usage.syncAgents = async (agentIds) => {
+      enteredSync.resolve()
+      await releaseSync.promise
+      return origSync(agentIds)
+    }
+
+    const deleting = window.request('sessions.delete', { sessionId: session.id })
+    await enteredSync.promise
+
+    // While sessions.delete is paused before deleteSession, finish 2 more quota reads (10 programs total > 8).
+    await window.request('agents.refreshLimits', { agentId: ids[8]! })
+    await window.request('agents.refreshLimits', { agentId: ids[9]! })
+
+    // codex must still be running (not evicted by warm-program trimming).
+    expect(openPrograms.has('codex')).toBe(true)
+    releaseSync.resolve()
+    await deleting
+    expect(deletedAcpSession).toBe('s-codex')
+    expect(openPrograms.has('codex')).toBe(true)
+  })
+
+  it('does not evict the oldest quota-only Codex program while readContext is in progress', async () => {
+    const openPrograms = new Set<AgentId>()
+    const { host, ids } = await startFakeCodexHost({
+      cpuCount: 8,
+      onLaunch: (agentId) => {
+        openPrograms.add(agentId)
+      },
+      onStop: (agentId) => {
+        openPrograms.delete(agentId)
+      },
+      onReadLimits: async () => [sampleLimit(25)],
+    })
+
+    const window = host.connect()
+    const session = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    await window.request('sessions.close', { sessionId: session.id })
+    const agents = Reflect.get(host.host, 'agents') as { stop(id: AgentId): Promise<void> }
+    await agents.stop('codex')
+
+    // Start 8 quota-only programs with codex as the oldest idle one.
+    for (const agentId of ids.slice(0, 8)) {
+      await window.request('agents.refreshLimits', { agentId })
+    }
+    expect(openPrograms.has('codex')).toBe(true)
+
+    // Pause readContext between ensureReady('codex') and withHiddenSession / connection.readContext.
+    const sessions = Reflect.get(host.host, 'sessions') as object
+    const mappedCwd = Reflect.get(sessions, 'mappedCwd') as {
+      contextOptions: (...args: unknown[]) => Promise<unknown>
+    }
+    const enteredOptions = deferred<void>()
+    const releaseOptions = deferred<void>()
+    const origContextOptions = mappedCwd.contextOptions.bind(mappedCwd)
+    mappedCwd.contextOptions = async (...args: unknown[]) => {
+      enteredOptions.resolve()
+      await releaseOptions.promise
+      return origContextOptions(...args)
+    }
+
+    const reading = window.request('sessions.context', { sessionId: session.id })
+    await enteredOptions.promise
+
+    // Finish 2 more quota reads (10 total > 8) while readContext is paused before withHiddenSession.
+    await window.request('agents.refreshLimits', { agentId: ids[8]! })
+    await window.request('agents.refreshLimits', { agentId: ids[9]! })
+
+    expect(openPrograms.has('codex')).toBe(true)
+    releaseOptions.resolve()
+    const breakdown = await reading
+    expect(breakdown).toMatchObject({ model: 'codex', used: 120, size: 1000 })
+    expect(openPrograms.has('codex')).toBe(true)
+  })
+
+  it('does not evict the oldest quota-only Codex program during syncUpstreamArchive via runtime()', async () => {
+    const openPrograms = new Set<AgentId>()
+    const enteredArchive = deferred<void>()
+    const releaseArchive = deferred<void>()
+    let archivedAcpSession: string | null = null
+    const { host, ids } = await startFakeCodexHost({
+      cpuCount: 8,
+      onLaunch: (agentId) => {
+        openPrograms.add(agentId)
+      },
+      onStop: (agentId) => {
+        openPrograms.delete(agentId)
+      },
+      onReadLimits: async () => [sampleLimit(25)],
+      onArchiveSession: async (_agentId, acpSessionId) => {
+        enteredArchive.resolve()
+        await releaseArchive.promise
+        archivedAcpSession = acpSessionId
+      },
+    })
+
+    const window = host.connect()
+    const session = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    await window.request('sessions.close', { sessionId: session.id })
+    const agents = Reflect.get(host.host, 'agents') as { stop(id: AgentId): Promise<void> }
+    await agents.stop('codex')
+
+    // Start 8 quota-only programs with codex as the oldest idle one.
+    for (const agentId of ids.slice(0, 8)) {
+      await window.request('agents.refreshLimits', { agentId })
+    }
+    expect(openPrograms.has('codex')).toBe(true)
+
+    // sessions.archive calls syncUpstreamArchive, which reads agents.runtime('codex') directly without ensureReady.
+    const archiving = window.request('sessions.archive', { sessionId: session.id })
+    await enteredArchive.promise
+
+    // Finish 2 more quota reads (10 total > 8) while archiveSession is in flight.
+    await window.request('agents.refreshLimits', { agentId: ids[8]! })
+    await window.request('agents.refreshLimits', { agentId: ids[9]! })
+
+    expect(openPrograms.has('codex')).toBe(true)
+    releaseArchive.resolve()
+    await archiving
+    expect(archivedAcpSession).toBe('s-codex')
     expect(openPrograms.has('codex')).toBe(true)
   })
 })

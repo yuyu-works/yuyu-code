@@ -62,7 +62,7 @@ async function createCodexManager(options?: {
   const root = await tempFolder('kettu-warm-programs-')
   const program = path.join(root, 'codex')
   await writeFile(program, '')
-  const count = options?.count ?? 6
+  const count = options?.count ?? 11
   const addedIds = Array.from({ length: count - 1 }, (_, i) => `codex~acct${i + 1}` as AgentId)
   const ids: AgentId[] = ['codex', ...addedIds]
   const addedAgents: AddedAgent[] = addedIds.map((id, i) => ({
@@ -89,12 +89,12 @@ async function createCodexManager(options?: {
     downloadService: false,
   }
 
-  let nextAgent: AgentId = 'codex'
+  const agentByTransport = new WeakMap<object, AgentId>()
   const driver: ProcessDriver = {
     kind: 'process',
     reads: { limits: true },
-    connect: (_transport, ctx) => {
-      const agentId = nextAgent
+    connect: (transport, ctx) => {
+      const agentId = agentByTransport.get(transport as object) ?? 'codex'
       let closed = false
       return {
         get isClosed() {
@@ -155,7 +155,6 @@ async function createCodexManager(options?: {
       launch: (def, _spec, env) => {
         const matched = addedAgents.find((a) => a.configDir === env.CODEX_HOME)
         const agentId = def.id === 'codex' ? (matched?.id ?? 'codex') : def.id
-        nextAgent = agentId
         running.add(agentId)
         let resolveExit!: (info: ExitInfo) => void
         const exited = new Promise<ExitInfo>((resolve) => (resolveExit = resolve))
@@ -169,6 +168,12 @@ async function createCodexManager(options?: {
           }
           return exited
         }
+        const transport = {
+          kind: 'stdio' as const,
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+        }
+        agentByTransport.set(transport, agentId)
         return {
           pid: null,
           startedAt: Date.now(),
@@ -178,7 +183,7 @@ async function createCodexManager(options?: {
           },
           stop,
           kill: async () => void (await stop()),
-          transport: { kind: 'stdio', stdin: new PassThrough(), stdout: new PassThrough() },
+          transport,
         }
       },
     },
@@ -221,38 +226,38 @@ async function createCodexManager(options?: {
 }
 
 describe('WarmPrograms', () => {
-  it('keeps at most 3 idle quota-only programs and stops the oldest idle one with idle stop diagnostics', async () => {
+  it('keeps at most 8 idle quota-only programs and stops the oldest idle one with idle stop diagnostics', async () => {
     const { agents, ids, running, stoppedOrder, diagnostics } = await createCodexManager({
-      count: 6,
+      count: 11,
     })
     const eventSpy = vi.spyOn(diagnostics, 'event')
-    expect(MAX_IDLE_WARM_PROGRAMS).toBe(3)
+    expect(MAX_IDLE_WARM_PROGRAMS).toBe(8)
 
-    // Start first 3 sequentially for limits reads -> all 3 stay warm.
-    for (const id of ids.slice(0, 3)) {
+    // Start first 8 sequentially for limits reads -> all 8 stay warm.
+    for (const id of ids.slice(0, 8)) {
       await agents.refreshLimits(id, { force: true })
     }
-    expect([...running]).toEqual(ids.slice(0, 3))
+    expect([...running]).toEqual(ids.slice(0, 8))
     expect(stoppedOrder).toEqual([])
 
-    // 4th finishes -> oldest idle (ids[0]) is stopped immediately with 'idle stop'.
-    await agents.refreshLimits(ids[3]!, { force: true })
+    // 9th finishes -> oldest idle (ids[0]) is stopped immediately with 'idle stop'.
+    await agents.refreshLimits(ids[8]!, { force: true })
     await vi.waitFor(() => {
-      expect(running.size).toBe(3)
+      expect(running.size).toBe(8)
     })
     expect(stoppedOrder).toEqual([ids[0]])
     expect(eventSpy).toHaveBeenCalledWith(ids[0], 'idle stop')
 
-    // 5th finishes -> ids[1] stops; 6th finishes -> ids[2] stops.
-    await agents.refreshLimits(ids[4]!, { force: true })
-    await agents.refreshLimits(ids[5]!, { force: true })
+    // 10th finishes -> ids[1] stops; 11th finishes -> ids[2] stops.
+    await agents.refreshLimits(ids[9]!, { force: true })
+    await agents.refreshLimits(ids[10]!, { force: true })
     await vi.waitFor(() => {
       expect(stoppedOrder).toEqual([ids[0], ids[1], ids[2]])
     })
-    expect([...running]).toEqual(ids.slice(3, 6))
+    expect([...running]).toEqual(ids.slice(3, 11))
   })
 
-  it('does not evict programs that have had a user session, are reading, signing in, or keepRunning', async () => {
+  it('spares any program ever requested via public ensureReady, noteRuntimeUse, reading, signing in, or keepRunning', async () => {
     vi.useFakeTimers()
     const heldReads = new Map<AgentId, Deferred<PlanLimit[]>>()
     const keepDef: AgentDefinition = {
@@ -267,11 +272,11 @@ describe('WarmPrograms', () => {
         keepRunning: () => true,
       },
     }
-    const { agents, ids, running, liveByAgent } = await createCodexManager({
-      count: 7,
+    const { agents, ids, running } = await createCodexManager({
+      count: 13,
       extraDefs: [keepDef],
       onReadLimits: async (agentId) => {
-        if (agentId === ids[1]) {
+        if (agentId === ids[2]) {
           const wait = deferred<PlanLimit[]>()
           heldReads.set(agentId, wait)
           return wait.promise
@@ -280,82 +285,81 @@ describe('WarmPrograms', () => {
       },
     })
 
-    // ids[0]: opened a user session, then closed it -> must stay warm for full 5 minutes.
+    // ids[0]: started for limits, then borrowed via public ensureReady (without any user session).
+    await agents.refreshLimits(ids[0]!, { force: true })
     await agents.ensureReady(ids[0]!)
-    liveByAgent.set(ids[0]!, 1)
-    agents.sessionsChanged(ids[0]!)
-    liveByAgent.set(ids[0]!, 0)
-    agents.sessionsChanged(ids[0]!)
+
+    // ids[1]: started directly via public ensureReady (never opened a session).
+    await agents.ensureReady(ids[1]!)
 
     // ext-keep: external keepRunning -> must never be counted or evicted.
     await agents.ensureReady(keepDef.id)
 
-    // ids[1]: actively reading limits -> must not be counted or evicted while reading.
-    const activeRead = agents.refreshLimits(ids[1]!, { force: true })
+    // ids[2]: actively reading limits -> must not be counted or evicted while reading.
+    const activeRead = agents.refreshLimits(ids[2]!, { force: true })
     await vi.waitFor(() => {
-      expect(heldReads.has(ids[1]!)).toBe(true)
+      expect(heldReads.has(ids[2]!)).toBe(true)
     })
 
-    // ids[2]: signing in -> must not be evicted while signInAbort is active.
-    await agents.ensureReady(ids[2]!)
+    // ids[3]: signing in -> must not be evicted while signInAbort is active.
+    await agents.refreshLimits(ids[3]!, { force: true })
     const slots = Reflect.get(agents, 'slots') as Map<
       AgentId,
       { signInAbort: AbortController | null }
     >
-    slots.get(ids[2]!)!.signInAbort = new AbortController()
+    slots.get(ids[3]!)!.signInAbort = new AbortController()
 
-    // Now finish 4 pure quota-only programs: ids[3], ids[4], ids[5], ids[6].
-    for (const id of ids.slice(3, 7)) {
+    // Now finish 9 pure quota-only programs: ids[4..12].
+    for (const id of ids.slice(4, 13)) {
       await agents.refreshLimits(id, { force: true })
     }
     await vi.waitFor(() => {
-      expect(running.has(ids[3]!)).toBe(false)
-    })
-
-    // ids[3] was the oldest pure quota-only idle program and got evicted;
-    // ids[0] (had user session), ext-keep, ids[1] (reading), ids[2] (signing in), and ids[4..6] stay running.
-    expect(running.has(ids[0]!)).toBe(true)
-    expect(running.has(keepDef.id)).toBe(true)
-    expect(running.has(ids[1]!)).toBe(true)
-    expect(running.has(ids[2]!)).toBe(true)
-    expect(running.has(ids[4]!)).toBe(true)
-    expect(running.has(ids[5]!)).toBe(true)
-    expect(running.has(ids[6]!)).toBe(true)
-
-    // Finish ids[1]'s read -> now 4 pure quota-only idle programs (ids[4], ids[5], ids[6], ids[1]),
-    // so ids[4] is evicted, while ids[0] (had user session) STILL remains until 5 minutes pass!
-    heldReads.get(ids[1]!)!.resolve([sampleLimit(50)])
-    await activeRead
-    await vi.waitFor(() => {
       expect(running.has(ids[4]!)).toBe(false)
     })
-    expect(running.has(ids[0]!)).toBe(true)
 
-    // After 5 minutes (idleMs), ids[0] and the remaining idle warm programs stop normally.
-    slots.get(ids[2]!)!.signInAbort = null
+    // ids[4] was the oldest pure quota-only idle program and got evicted;
+    // ids[0] (borrowed via ensureReady), ids[1] (started via ensureReady), ext-keep, ids[2] (reading),
+    // ids[3] (signing in), and ids[5..12] stay running.
+    expect(running.has(ids[0]!)).toBe(true)
+    expect(running.has(ids[1]!)).toBe(true)
+    expect(running.has(keepDef.id)).toBe(true)
+    expect(running.has(ids[2]!)).toBe(true)
+    expect(running.has(ids[3]!)).toBe(true)
+    for (const id of ids.slice(5, 13)) expect(running.has(id)).toBe(true)
+
+    // Finish ids[2]'s read -> now 9 pure quota-only idle programs (ids[5..12], ids[2]),
+    // so ids[5] is evicted while ids[0] and ids[1] STILL stay warm until the 5-minute idle timer.
+    heldReads.get(ids[2]!)!.resolve([sampleLimit(50)])
+    await activeRead
+    await vi.waitFor(() => {
+      expect(running.has(ids[5]!)).toBe(false)
+    })
+    expect(running.has(ids[0]!)).toBe(true)
+    expect(running.has(ids[1]!)).toBe(true)
+
+    // After 5 minutes (idleMs), ids[0], ids[1], and the remaining idle programs stop normally.
+    slots.get(ids[3]!)!.signInAbort = null
     await vi.advanceTimersByTimeAsync(IDLE_MS)
     await vi.waitFor(() => {
       expect(running.has(ids[0]!)).toBe(false)
       expect(running.has(ids[1]!)).toBe(false)
-      expect(running.has(ids[5]!)).toBe(false)
-      expect(running.has(ids[6]!)).toBe(false)
+      expect(running.has(ids[2]!)).toBe(false)
     })
     expect(running.has(keepDef.id)).toBe(true)
   })
 
   it('refreshes recency when an already-warm program reads again so another older one stops first', async () => {
-    const { agents, ids, running, stoppedOrder } = await createCodexManager({ count: 5 })
-    for (const id of ids.slice(0, 3)) {
+    const { agents, ids, running, stoppedOrder } = await createCodexManager({ count: 10 })
+    for (const id of ids.slice(0, 8)) {
       await agents.refreshLimits(id, { force: true })
     }
     // Re-read ids[0] so ids[1] becomes the oldest idle warm program.
     await agents.refreshLimits(ids[0]!, { force: true })
-    await agents.refreshLimits(ids[3]!, { force: true })
+    await agents.refreshLimits(ids[8]!, { force: true })
     await vi.waitFor(() => {
       expect(stoppedOrder).toEqual([ids[1]])
     })
     expect(running.has(ids[0]!)).toBe(true)
-    expect(running.has(ids[2]!)).toBe(true)
-    expect(running.has(ids[3]!)).toBe(true)
+    for (const id of ids.slice(2, 9)) expect(running.has(id)).toBe(true)
   })
 })
