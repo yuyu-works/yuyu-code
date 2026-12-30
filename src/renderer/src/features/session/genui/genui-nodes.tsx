@@ -1,4 +1,14 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CompositionEvent,
+  type FocusEvent,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -24,6 +34,7 @@ import {
   type GenUiState,
   type GenUiTableNode,
   type GenUiTabsNode,
+  type GenUiTextInputNode,
   type GenUiTone,
   type GenUiValue,
 } from '@shared/genui'
@@ -49,9 +60,14 @@ export interface GenUiRenderContext {
   state: GenUiState
   readOnly: boolean
   busy: boolean
+  idPrefix?: string
   onChange: (key: string, value: GenUiValue) => void
   onButton: (button: GenUiButtonNode) => void
   registerDraft?: (controls: GenUiDraftControls) => () => void
+}
+
+function fieldControlId(prefix: string | undefined, kind: string, bind: string): string {
+  return prefix ? `${prefix}-genui-${kind}-${bind}` : `genui-${kind}-${bind}`
 }
 
 const CHART_PALETTE = [
@@ -275,10 +291,11 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
       const current =
         typeof ctx.state[node.bind] === 'number' ? (ctx.state[node.bind] as number) : node.min
       const step = node.step ?? 1
+      const sliderId = fieldControlId(ctx.idPrefix, 'slider', node.bind)
       return (
         <div className="ks-genui-field">
           <div className="ks-genui-field__head">
-            <label className="ks-genui-field__label" htmlFor={`genui-slider-${node.bind}`}>
+            <label className="ks-genui-field__label" htmlFor={sliderId}>
               {node.label}
             </label>
             <span className="ks-genui-field__value">
@@ -287,7 +304,7 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
             </span>
           </div>
           <input
-            id={`genui-slider-${node.bind}`}
+            id={sliderId}
             type="range"
             className="ks-genui-slider"
             min={node.min}
@@ -311,39 +328,8 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
     case 'number_input':
       return <NumberInputView node={node} ctx={ctx} />
 
-    case 'text_input': {
-      const current =
-        typeof ctx.state[node.bind] === 'string' ? (ctx.state[node.bind] as string) : ''
-      return (
-        <div className="ks-genui-field">
-          <label className="ks-genui-field__label" htmlFor={`genui-text-${node.bind}`}>
-            {node.label}
-          </label>
-          {node.multiline ? (
-            <textarea
-              id={`genui-text-${node.bind}`}
-              className="ks-genui-textarea"
-              value={current}
-              placeholder={node.placeholder}
-              maxLength={node.maxLength}
-              disabled={ctx.readOnly || ctx.busy}
-              onChange={(e) => ctx.onChange(node.bind, e.target.value)}
-            />
-          ) : (
-            <input
-              id={`genui-text-${node.bind}`}
-              type="text"
-              className="ks-genui-input"
-              value={current}
-              placeholder={node.placeholder}
-              maxLength={node.maxLength}
-              disabled={ctx.readOnly || ctx.busy}
-              onChange={(e) => ctx.onChange(node.bind, e.target.value)}
-            />
-          )}
-        </div>
-      )
-    }
+    case 'text_input':
+      return <TextInputView node={node} ctx={ctx} />
 
     case 'switch': {
       const checked = Boolean(ctx.state[node.bind])
@@ -389,13 +375,14 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
 
     case 'select': {
       const current = String(ctx.state[node.bind] ?? node.options[0]?.value ?? '')
+      const selectId = fieldControlId(ctx.idPrefix, 'sel', node.bind)
       return (
         <div className="ks-genui-field">
-          <label className="ks-genui-field__label" htmlFor={`genui-sel-${node.bind}`}>
+          <label className="ks-genui-field__label" htmlFor={selectId}>
             {node.label}
           </label>
           <select
-            id={`genui-sel-${node.bind}`}
+            id={selectId}
             className="ks-genui-select"
             value={current}
             disabled={ctx.readOnly || ctx.busy}
@@ -486,13 +473,14 @@ export function GenUiNodeView({ node, ctx }: { node: GenUiNode; ctx: GenUiRender
     case 'date_picker': {
       const current =
         typeof ctx.state[node.bind] === 'string' ? (ctx.state[node.bind] as string) : ''
+      const dateId = fieldControlId(ctx.idPrefix, 'date', node.bind)
       return (
         <div className="ks-genui-field">
-          <label className="ks-genui-field__label" htmlFor={`genui-date-${node.bind}`}>
+          <label className="ks-genui-field__label" htmlFor={dateId}>
             {node.label}
           </label>
           <input
-            id={`genui-date-${node.bind}`}
+            id={dateId}
             type="date"
             className="ks-genui-input"
             value={current}
@@ -548,6 +536,204 @@ export function GenUiButtonView({
       )}
       <span>{interpolateGenUiText(button.label, ctx.state)}</span>
     </button>
+  )
+}
+
+function TextInputView({ node, ctx }: { node: GenUiTextInputNode; ctx: GenUiRenderContext }) {
+  const external = typeof ctx.state[node.bind] === 'string' ? (ctx.state[node.bind] as string) : ''
+  const [draft, setDraft] = useState<string | null>(null)
+  const [focused, setFocused] = useState(false)
+  const [composing, setComposing] = useState(false)
+  const [shownBind, setShownBind] = useState(node.bind)
+  const [shownExternal, setShownExternal] = useState(external)
+
+  if (shownBind !== node.bind) {
+    setShownBind(node.bind)
+    setShownExternal(external)
+    if (draft !== null) setDraft(null)
+    if (composing) setComposing(false)
+  } else if (shownExternal !== external) {
+    setShownExternal(external)
+    if (!focused && !composing && draft !== null) {
+      setDraft(null)
+    }
+  }
+  if (ctx.readOnly && (draft !== null || composing)) {
+    setDraft(null)
+    setComposing(false)
+  }
+
+  const latestRef = useRef({
+    draft,
+    focused,
+    composing,
+    uncommitted: false,
+    compositionStartValue: external,
+    external,
+    readOnly: ctx.readOnly,
+    busy: ctx.busy,
+    bind: node.bind,
+    onChange: ctx.onChange,
+  })
+  useEffect(() => {
+    latestRef.current = {
+      ...latestRef.current,
+      draft,
+      focused,
+      composing,
+      external,
+      readOnly: ctx.readOnly,
+      busy: ctx.busy,
+      bind: node.bind,
+      onChange: ctx.onChange,
+    }
+  })
+
+  const commitNow = useCallback(() => {
+    const s = latestRef.current
+    if (!s.uncommitted || s.draft === null) return
+    s.uncommitted = false
+    if (!s.readOnly && !s.busy && s.draft !== s.compositionStartValue) {
+      s.external = s.draft
+      s.onChange(s.bind, s.draft)
+    }
+  }, [])
+
+  const resetDraft = useCallback(() => {
+    latestRef.current.draft = null
+    latestRef.current.composing = false
+    latestRef.current.uncommitted = false
+    setDraft(null)
+    setComposing(false)
+  }, [])
+
+  const registerDraft = ctx.registerDraft
+  useEffect(() => {
+    if (!registerDraft) return
+    return registerDraft({ commit: commitNow, reset: resetDraft })
+  }, [registerDraft, commitNow, resetDraft])
+
+  const inputId = fieldControlId(ctx.idPrefix, 'text', node.bind)
+  const displayed = ctx.readOnly ? external : (draft ?? external)
+
+  const handleFocus = () => {
+    const s = latestRef.current
+    s.focused = true
+    setFocused(true)
+    if (s.draft === null) {
+      s.draft = s.external
+      setDraft(s.external)
+    }
+  }
+
+  const handleCompositionStart = () => {
+    const s = latestRef.current
+    const current = s.draft ?? s.external
+    s.composing = true
+    s.compositionStartValue = current
+    setComposing(true)
+    if (s.draft === null) {
+      s.draft = current
+      setDraft(current)
+    }
+  }
+
+  const handleCompositionEnd = (e: CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const s = latestRef.current
+    const next = e.currentTarget.value
+    const changed = next !== s.compositionStartValue
+    s.composing = false
+    s.uncommitted = false
+    const held = s.focused ? next : null
+    s.draft = held
+    setComposing(false)
+    setDraft(held)
+    if (changed && !s.readOnly && !s.busy) {
+      s.external = next
+      s.onChange(s.bind, next)
+    }
+  }
+
+  const handleChange = (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const s = latestRef.current
+    const next = e.target.value
+    const isComposingNow =
+      s.composing || (e.nativeEvent as InputEvent | undefined)?.isComposing === true
+    if (isComposingNow) {
+      if (!s.composing) {
+        s.compositionStartValue = s.draft ?? s.external
+      }
+      s.draft = next
+      s.uncommitted = true
+      setDraft(next)
+      return
+    }
+    s.uncommitted = false
+    if (s.focused) {
+      s.draft = next
+      setDraft(next)
+    } else if (s.draft !== null) {
+      s.draft = null
+      setDraft(null)
+    }
+    s.external = next
+    s.onChange(s.bind, next)
+  }
+
+  const handleBlur = (e: FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    const s = latestRef.current
+    const shouldCommit = s.uncommitted
+    const startVal = s.compositionStartValue
+    const finalValue = e.currentTarget.value
+    s.focused = false
+    s.composing = false
+    s.uncommitted = false
+    s.draft = null
+    setFocused(false)
+    setComposing(false)
+    setDraft(null)
+    if (shouldCommit && finalValue !== startVal && !s.readOnly && !s.busy) {
+      s.external = finalValue
+      s.onChange(s.bind, finalValue)
+    }
+  }
+
+  return (
+    <div className="ks-genui-field">
+      <label className="ks-genui-field__label" htmlFor={inputId}>
+        {node.label}
+      </label>
+      {node.multiline ? (
+        <textarea
+          id={inputId}
+          className="ks-genui-textarea"
+          value={displayed}
+          placeholder={node.placeholder}
+          maxLength={node.maxLength}
+          disabled={ctx.readOnly || ctx.busy}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+          onCompositionStart={handleCompositionStart}
+          onCompositionEnd={handleCompositionEnd}
+          onChange={handleChange}
+        />
+      ) : (
+        <input
+          id={inputId}
+          type="text"
+          className="ks-genui-input"
+          value={displayed}
+          placeholder={node.placeholder}
+          maxLength={node.maxLength}
+          disabled={ctx.readOnly || ctx.busy}
+          onFocus={handleFocus}
+          onBlur={handleBlur}
+          onCompositionStart={handleCompositionStart}
+          onCompositionEnd={handleCompositionEnd}
+          onChange={handleChange}
+        />
+      )}
+    </div>
   )
 }
 
@@ -654,10 +840,11 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
 
   const displayed = ctx.readOnly ? String(current) : (draft ?? String(current))
   const stepBase = draft === null ? current : (parseFiniteNumber(draft) ?? editStart ?? current)
+  const numId = fieldControlId(ctx.idPrefix, 'num', node.bind)
 
   return (
     <div className="ks-genui-field">
-      <label className="ks-genui-field__label" htmlFor={`genui-num-${node.bind}`}>
+      <label className="ks-genui-field__label" htmlFor={numId}>
         {node.label}
       </label>
       <div className="ks-genui-number">
@@ -671,7 +858,7 @@ function NumberInputView({ node, ctx }: { node: GenUiNumberInputNode; ctx: GenUi
           −
         </button>
         <input
-          id={`genui-num-${node.bind}`}
+          id={numId}
           type="text"
           inputMode="decimal"
           role="spinbutton"
