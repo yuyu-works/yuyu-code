@@ -1591,7 +1591,9 @@ function SurfaceTab({
               const sessionId = terminal?.sessionId ?? panelSession(panel)
               if (!sessionId) return
               if (terminal) {
-                void host('terminals.revokeAccess', { sessionId, terminalId: terminal.id })
+                void host('terminals.revokeAccess', { sessionId, terminalId: terminal.id }).catch(
+                  () => toast(t('terminal:tab.revokeFailed'), undefined, { tone: 'warning' }),
+                )
               } else if (item.kind === 'browser') {
                 void window.kettu.browser.revokeTab(sessionId, item.id)
               }

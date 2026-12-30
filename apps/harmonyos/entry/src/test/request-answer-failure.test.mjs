@@ -454,6 +454,28 @@ test('#375 RequestDock stops on refusal/timeout across permission, plan feedback
   }
 });
 
+test('terminal revocation reports a missing terminal, an old host and a disconnected host', async () => {
+  const Store = loadAppStoreClass();
+  const store = new Store();
+  const calls = [];
+  let code = 'not_found';
+  const client = new HostSessions('h1', 'Studio', async (raw) => {
+    const { id, method, params } = JSON.parse(raw);
+    calls.push([method, params]);
+    client.receive(code ? { type: 'error', id, error: { code, message: code } } : { type: 'response', id });
+  }, () => {});
+  store.clients.set('h1', client);
+  const revoke = () => store.revokeTerminalAccess('h1/s1', 't1');
+  await assert.rejects(revoke, { code: 'not_found' });
+  code = 'unknown_method';
+  await assert.rejects(revoke, { code: 'unknown_method' });
+  code = '';
+  await revoke();
+  store.clients.delete('h1');
+  await assert.rejects(revoke, /offline/i);
+  assert.deepEqual(calls, Array(3).fill(['terminals.revokeAccess', { sessionId: 's1', terminalId: 't1' }]));
+});
+
 test('#375 AppStore dock answer methods return AnswerOutcome on refusal, timeout, offline, and gone', async () => {
   const Store = loadAppStoreClass();
   const store = new Store();

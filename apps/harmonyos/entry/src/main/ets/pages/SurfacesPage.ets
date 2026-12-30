@@ -843,7 +843,10 @@ export struct SurfacesPage {
 
   private async revokeAgentTerminalAccess(term: TerminalInfoFull): Promise<void> {
     const rawSid = this.rawSessionId();
-    if (rawSid.length === 0) return;
+    if (rawSid.length === 0) {
+      this.store.showToast(terminalPageText(this.language).revokeFailed);
+      return;
+    }
     const generation = this.pageGeneration;
     try {
       await this.store.requestHost(
@@ -853,11 +856,12 @@ export struct SurfacesPage {
       );
       if (generation !== this.pageGeneration) return;
       this.store.showToast(formatLiveCopy(this.copy().stopAgentUsingIt, 'agent', this.agentName()));
-      await this.reloadAll(false);
-    } catch (err) {
+    } catch {
       if (generation !== this.pageGeneration) return;
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      this.store.showToast(terminalPageText(this.language).revokeFailed);
+      return;
     }
+    await this.reloadAll(false);
   }
 
   private async submitRenameTerminal(): Promise<void> {

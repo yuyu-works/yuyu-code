@@ -1640,6 +1640,11 @@ function brandTable(source) {
     ...ANDROID_STORAGE_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    [
+      'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
+      'Couldn’t revoke the agent’s terminal access. Revoke it on the computer running the terminal.',
+      '未能收回智能体的终端权限，请到运行终端的那台电脑上收回。',
+    ],
     ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))

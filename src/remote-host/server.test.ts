@@ -33,6 +33,10 @@ import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@sh
 import { writeFileAtomic, type JsonFileOptions } from '../agent-host/storage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { tempFolder } from '../agent-host/testing/temp'
+import type { TerminalContract } from '@shared/terminal-host'
+import { ProjectRegistry } from '../terminal-host/projects'
+import { TerminalManager } from '../terminal-host/terminals'
+import { validators } from '../terminal-host/validate'
 import { ActivityLog } from './activity'
 import { DeviceStore } from './devices'
 import { HostStore } from './hosts'
@@ -3112,6 +3116,125 @@ describe('ending a request of the account that was approved', () => {
     channel.close()
     await expect.poll(ended).toEqual({ state: 'closed', reason: 'cancelled' })
     await nothingKept()
+  })
+})
+
+describe('paired device terminal access', () => {
+  it.each([true, false])('revokes active access with terminals set to %s', async (enabled) => {
+    const t = await setup({ withAgent: true })
+    t.server.setTerminal(enabled)
+    const device = await t.connect()
+    await device.first
+    const projectPath = t.agent.project
+    const { id: sessionId } = await device.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath,
+    })
+    const projects = new ProjectRegistry('darwin', async (path) => path)
+    projects.set([projectPath])
+    const write = vi.fn()
+    const noop = (): void => {}
+    const manager = new TerminalManager({
+      projects,
+      platform: 'darwin',
+      appVersion: '0.0.0',
+      env: { SHELL: '/bin/zsh' },
+      findOnPath: async () => null,
+      sink: { data: noop, replay: noop, info: noop, removed: noop },
+      loadPty: async () => () => ({
+        pid: 4242,
+        process: 'zsh',
+        onData: () => ({ dispose: noop }),
+        onExit: () => ({ dispose: noop }),
+        write,
+        resize: noop,
+        kill: noop,
+        pause: noop,
+        resume: noop,
+      }),
+    })
+    cleanups.push(() => manager.dispose())
+    vi.spyOn(t.agent.host, 'terminalCall').mockImplementation((call) => manager.agentCall(call))
+    const { id: terminalId } = await manager.create('window', {
+      projectPath,
+      sessionId,
+      cols: 80,
+      rows: 24,
+    })
+    const target = { sessionId, terminalId }
+    await manager.agentCall({ kind: 'allow', ...target, allowed: true })
+    const input = { kind: 'input', ...target, text: 'ls', enter: true } as const
+    await manager.agentCall(input)
+    expect(write).toHaveBeenCalledOnce()
+    expect(await manager.list()).toMatchObject([{ agentAllowed: true, control: { kind: 'agent' } }])
+
+    await device.port.request('terminals.revokeAccess', target)
+    expect(await manager.list()).toMatchObject([{ agentAllowed: false, control: { kind: 'idle' } }])
+    expect(await manager.agentCall(input)).toMatchObject({ result: { kind: 'ask' } })
+    expect(await manager.agentCall({ kind: 'read', ...target, lines: 5 })).toMatchObject({
+      result: { kind: 'ask' },
+    })
+    expect(write).toHaveBeenCalledOnce()
+  })
+
+  it('routes every terminal host method through the owner switch', async () => {
+    const t = await setup()
+    const [port, terminal] = memoryPorts()
+    t.server.options.openTerminalPort = async () => port
+    const received: unknown[] = []
+    terminal.onMessage((message) => {
+      const { id } = message as { id: number }
+      if (id >= 0) received.push(message)
+      terminal.send({ type: 'response', id, result: [] })
+    })
+    const device = await t.connect()
+    await device.first
+    const size = { cols: 80, rows: 24 }
+    const term = { id: 'term' }
+    const params = {
+      'terminals.create': { ...size, projectPath: t.dir },
+      'terminals.signIn': { ...size, command: 'login' },
+      'terminals.list': {},
+      'terminals.assign': { projectPath: t.dir, sessionId: 's' },
+      'terminals.attach': term,
+      'terminals.detach': term,
+      'terminals.input': { ...term, data: 'ls' },
+      'terminals.resize': { ...term, ...size },
+      'terminals.ack': { ...term, chars: 1 },
+      'terminals.kill': term,
+      'terminals.restart': term,
+      'terminals.rename': { ...term, name: 'Shell' },
+      'terminals.takeOver': term,
+      'terminals.handBack': term,
+    } satisfies { [M in keyof TerminalContract]: TerminalContract[M]['params'] }
+    expect(Object.keys(params).sort()).toEqual(Object.keys(validators).sort())
+    const requests = Object.entries(params).map(([method, params], i) => ({
+      type: 'request',
+      id: i + 1,
+      method,
+      params,
+    }))
+    for (const request of requests) await device.send(request)
+    await expect.poll(() => received).toEqual(requests)
+    t.server.setTerminal(false)
+    for (const request of requests) await device.send({ ...request, id: request.id + 100 })
+    await expect
+      .poll(() => device.messages)
+      .toEqual(
+        expect.arrayContaining(
+          requests.map(({ id }) =>
+            expect.objectContaining({
+              type: 'error',
+              id: id + 100,
+              error: expect.objectContaining({ code: 'terminal_not_allowed' }),
+            }),
+          ),
+        ),
+      )
+    expect(t.forwarded).toEqual([])
+    await expect(device.port.request('terminals.unknown' as HostMethod, {})).rejects.toMatchObject({
+      code: 'unknown_method',
+    })
   })
 })
 
