@@ -92,6 +92,8 @@ export interface GenUiStateCoordinator {
 interface InFlightSave {
   id: number
   generation: number
+  epoch: number
+  started: boolean
   state: GenUiState
   json: string
 }
@@ -215,6 +217,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
 
   function isRecordClean(card: CardRecord): boolean {
     return (
+      !card.inTerminalAction &&
       card.pendingSave === null &&
       card.inFlightSaves.length === 0 &&
       card.unackedSaves.length === 0 &&
@@ -265,7 +268,10 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
   }
 
   function hasInFlightCoveringLatest(card: CardRecord): boolean {
-    return card.inFlightSaves.some((item) => item.generation >= card.localGeneration)
+    return card.inFlightSaves.some(
+      (item) =>
+        item.generation >= card.localGeneration && (item.started || item.epoch === card.epoch),
+    )
   }
 
   function dispatchFlush(
@@ -311,12 +317,15 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
     const taskId = ++nextTaskId
 
     // Record synchronously so an immediate remount before the microtask runs sees this save.
-    record.inFlightSaves.push({
+    const inFlightEntry: InFlightSave = {
       id: taskId,
       generation: sendGen,
+      epoch: taskEpoch,
+      started: false,
       state: sendState,
       json: sendJson,
-    })
+    }
+    record.inFlightSaves.push(inFlightEntry)
     record.unackedSaves.push({ generation: sendGen, state: sendState, json: sendJson })
     if (record.unackedSaves.length > MAX_UNACKED_SAVES) {
       record.unackedSaves.splice(0, record.unackedSaves.length - MAX_UNACKED_SAVES)
@@ -341,6 +350,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         record.owedSave = true
         return
       }
+      inFlightEntry.started = true
       let savedOk = false
       let permanent = false
       try {
@@ -526,6 +536,8 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       const inFlightEntry: InFlightSave = {
         id: taskId,
         generation: record.localGeneration,
+        epoch: record.epoch,
+        started: false,
         state: initialSnapshot,
         json: stableStateJson(initialSnapshot),
       }
@@ -563,6 +575,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
             record.unackedSaves.splice(0, record.unackedSaves.length - MAX_UNACKED_SAVES)
           }
         }
+        inFlightEntry.started = true
         try {
           const result = await action(cloneGenUiState(snapshot))
           if (
@@ -816,6 +829,21 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
         if (record.attachedCount === 0) {
           cards.delete(record.key)
         }
+        return
+      }
+      if (record.terminalSettled || isTerminalStatus(record.status)) {
+        if (record.attachedCount === 0) {
+          cards.delete(record.key)
+        }
+        return
+      }
+      if (record.draftJson !== record.lastRemoteJson && !hasInFlightCoveringLatest(record)) {
+        record.owedSave = true
+        if (record.online && record.timer === undefined && (saveFn ?? record.lastSave)) {
+          void dispatchFlush(record, true, saveFn)
+        }
+      } else if (record.attachedCount === 0 && isRecordClean(record)) {
+        cards.delete(record.key)
       }
     }
 

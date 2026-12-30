@@ -242,10 +242,10 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
     expect(saved).toHaveLength(0)
 
-    // Simulated transient submit error unlocks future edits without firing the cancelled timer.
+    // Simulated transient submit error unlocks future edits and immediately flushes the interrupted draft.
     session.endTerminalAction(false)
-    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
-    expect(saved).toHaveLength(0)
+    await session.flushIfScheduled()
+    expect(saved).toEqual([{ answer: 'yes' }])
 
     // User edits again and submits successfully: zero trailing saves even on unmount.
     session.editField('answer', 'yes, confirmed')
@@ -254,7 +254,7 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     expect(session.editField('answer', 'ignored')).toBeNull()
     session.dispose()
     await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
-    expect(saved).toHaveLength(0)
+    expect(saved).toEqual([{ answer: 'yes' }])
 
     // Settled remote update still applies final authoritative state.
     const reopened = coordinator.open({
@@ -585,5 +585,110 @@ describe('GenUI state persistence and echo reconciliation (#6338)', () => {
     expect(coordinator.hasOwedSave('h1:s-owed:e0')).toBe(false)
     coordinator.clear()
     expect(coordinator.trackedCount()).toBe(0)
+  })
+
+  it('recovers interrupted drafts on failed submit/dismiss online or offline without duplicating active saves (#2394)', async () => {
+    vi.useFakeTimers()
+    const coordinator = createGenUiStateCoordinator()
+
+    // 1. Online: cancelling a pending edit for submit and failing flushes the draft immediately.
+    const onlineSaved: GenUiState[] = []
+    const onlineSession = coordinator.open({
+      key: 's1:failed-submit-online',
+      initialState: { answer: '' },
+      status: 'waiting',
+      save: async (state) => {
+        onlineSaved.push(state)
+      },
+    })
+    onlineSession.attach()
+    onlineSession.editField('answer', 'online-draft')
+    onlineSession.beginTerminalAction()
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+    expect(onlineSaved).toEqual([])
+
+    onlineSession.endTerminalAction(false)
+    await onlineSession.flushIfScheduled()
+    expect(onlineSaved).toEqual([{ answer: 'online-draft' }])
+    expect(coordinator.hasOwedSave('s1:failed-submit-online')).toBe(false)
+    onlineSession.dispose()
+
+    // 2. Offline: failed submit/dismiss marks the draft owed and flushes once when online returns.
+    const offlineSaved: GenUiState[] = []
+    const offlineSession = coordinator.open({
+      key: 's1:failed-submit-offline',
+      initialState: { answer: '' },
+      status: 'waiting',
+      save: async (state) => {
+        offlineSaved.push(state)
+      },
+    })
+    offlineSession.attach()
+    offlineSession.editField('answer', 'offline-draft')
+    offlineSession.beginTerminalAction()
+    offlineSession.setOnline(false)
+    offlineSession.endTerminalAction(false)
+    expect(coordinator.hasOwedSave('s1:failed-submit-offline')).toBe(true)
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS * 2)
+    expect(offlineSaved).toEqual([])
+
+    offlineSession.setOnline(true)
+    await offlineSession.flushIfScheduled()
+    expect(offlineSaved).toEqual([{ answer: 'offline-draft' }])
+    expect(coordinator.hasOwedSave('s1:failed-submit-offline')).toBe(false)
+    offlineSession.dispose()
+
+    // 3. Active in-flight save already started covering latest generation is not duplicated.
+    const gate = deferred<void>()
+    const inFlightSaved: GenUiState[] = []
+    const inFlightSession = coordinator.open({
+      key: 's1:failed-submit-inflight',
+      initialState: { answer: '' },
+      status: 'waiting',
+      save: async (state) => {
+        inFlightSaved.push(state)
+        await gate.promise
+      },
+    })
+    inFlightSession.attach()
+    inFlightSession.editField('answer', 'in-flight')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    await Promise.resolve()
+    expect(inFlightSaved).toEqual([{ answer: 'in-flight' }])
+
+    inFlightSession.beginTerminalAction()
+    inFlightSession.endTerminalAction(false)
+    gate.resolve()
+    await inFlightSession.flushIfScheduled()
+    expect(inFlightSaved).toEqual([{ answer: 'in-flight' }])
+    inFlightSession.dispose()
+
+    // 4. Queued-but-unstarted save cancelled by beginTerminalAction epoch bump IS re-saved on failure.
+    const firstGate = deferred<void>()
+    const queuedSaved: GenUiState[] = []
+    const queuedSession = coordinator.open({
+      key: 's1:failed-submit-queued',
+      initialState: { answer: '' },
+      status: 'waiting',
+      save: async (state) => {
+        queuedSaved.push(state)
+        if (queuedSaved.length === 1) await firstGate.promise
+      },
+    })
+    queuedSession.attach()
+    queuedSession.editField('answer', 'v1')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    await Promise.resolve()
+    expect(queuedSaved).toEqual([{ answer: 'v1' }])
+
+    queuedSession.editField('answer', 'v2')
+    await vi.advanceTimersByTimeAsync(GENUI_STATE_SAVE_DEBOUNCE_MS)
+    // v2 is queued behind v1 (unstarted); beginTerminalAction bumps epoch and cancels v2.
+    queuedSession.beginTerminalAction()
+    queuedSession.endTerminalAction(false)
+    firstGate.resolve()
+    await queuedSession.flushIfScheduled()
+    expect(queuedSaved).toEqual([{ answer: 'v1' }, { answer: 'v2' }])
+    queuedSession.dispose()
   })
 })

@@ -450,7 +450,7 @@ import Testing
     #expect(store.currentDraft(for: saved2Key) == ["v": .string("c2")])
     #expect(store.currentDraft(for: fourthKey) == ["v": .string("c4")])
 
-    // Session deletion, host removal, and account switch clear drafts cleanly.
+    // Session deletion, host removal, and server instance switch clear drafts cleanly.
     store.removeSessions(["s1"], hostId: "h1")
     #expect(store.currentDraft(for: owedKey) == nil)
 
@@ -460,5 +460,137 @@ import Testing
 
     store.clearAll()
     #expect(store.trackedCount == 0)
+  }
+
+  @Test func recoversInterruptedDraftOnFailedTerminalActionOnlineAndOffline() async {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+
+    // 1. Online: cancelling a pending save for submit and failing flushes the draft right away.
+    let onlineKey = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "failed-online")
+    let onlineRecorder = SaveRecorder()
+    let onlineSession = store.open(
+      key: onlineKey,
+      initialState: ["answer": .string("")],
+      status: .waiting,
+      save: onlineRecorder.handler()
+    )
+    onlineSession.attach()
+    onlineSession.editField("answer", value: .string("draft-online"))
+    onlineSession.beginTerminalAction()
+    scheduler.advance(by: 800)
+    await yieldMain()
+    #expect(onlineRecorder.saved.isEmpty)
+
+    onlineSession.endTerminalAction(succeeded: false)
+    await onlineSession.flushIfScheduled()
+    await yieldMain()
+    #expect(onlineRecorder.saved == [["answer": .string("draft-online")]])
+    #expect(!store.hasOwedSave(for: onlineKey))
+    onlineSession.dispose()
+
+    // 2. Offline: failed submit/dismiss marks the draft owed and retries once on reconnect.
+    let offlineKey = GenUiDraftKey(hostId: "h2", sessionId: "s1", entryId: "failed-offline")
+    let offlineRecorder = SaveRecorder()
+    let offlineSession = store.open(
+      key: offlineKey,
+      initialState: ["answer": .string("")],
+      status: .waiting,
+      save: offlineRecorder.handler()
+    )
+    offlineSession.attach()
+    offlineSession.editField("answer", value: .string("draft-offline"))
+    offlineSession.beginTerminalAction()
+    store.setHostOnline("h2", online: false)
+    offlineSession.endTerminalAction(succeeded: false)
+    #expect(store.hasOwedSave(for: offlineKey))
+    scheduler.advance(by: 800)
+    await yieldMain()
+    #expect(offlineRecorder.saved.isEmpty)
+
+    store.setHostOnline("h2", online: true)
+    await store.flushHostAsync("h2")
+    #expect(offlineRecorder.saved == [["answer": .string("draft-offline")]])
+    #expect(!store.hasOwedSave(for: offlineKey))
+    offlineSession.dispose()
+
+    // 3. Active in-flight save already started covering latest generation is not duplicated.
+    let inFlightKey = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "failed-inflight")
+    let gate = AsyncGate()
+    let inFlightRecorder = SaveRecorder()
+    inFlightRecorder.holdFirstGate = gate
+    let inFlightSession = store.open(
+      key: inFlightKey,
+      initialState: ["answer": .string("")],
+      status: .waiting,
+      save: inFlightRecorder.handler()
+    )
+    inFlightSession.attach()
+    inFlightSession.editField("answer", value: .string("in-flight"))
+    scheduler.advance(by: 400)
+    await yieldMain()
+    #expect(inFlightRecorder.saved == [["answer": .string("in-flight")]])
+
+    inFlightSession.beginTerminalAction()
+    inFlightSession.endTerminalAction(succeeded: false)
+    gate.open()
+    await inFlightSession.flushIfScheduled()
+    await yieldMain()
+    #expect(inFlightRecorder.saved == [["answer": .string("in-flight")]])
+    inFlightSession.dispose()
+  }
+
+  @Test func keepsCleanRecordAliveWhenLeavingDuringTerminalAction() async {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+    let key = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "clean-leave")
+    let recorder = SaveRecorder()
+
+    // Save and echo so the card is completely clean before submitting.
+    let session = store.open(
+      key: key,
+      initialState: ["answer": .string("")],
+      status: .waiting,
+      save: recorder.handler()
+    )
+    session.attach()
+    session.editField("answer", value: .string("ready"))
+    scheduler.advance(by: 400)
+    await session.flushIfScheduled()
+    _ = session.syncRemote(["answer": .string("ready")], status: .waiting)
+
+    // Tapping Submit and immediately navigating away must keep the record while inTerminalAction.
+    session.beginTerminalAction()
+    session.dispose()
+    #expect(store.currentDraft(for: key) == ["answer": .string("ready")])
+
+    // Re-entering before submit finishes shares the record so completion locks it cleanly.
+    let reopened = store.open(
+      key: key,
+      initialState: ["answer": .string("ready")],
+      status: .waiting,
+      save: recorder.handler()
+    )
+    reopened.attach()
+    store.endTerminalAction(for: key, succeeded: true)
+    #expect(reopened.isTerminalSettled)
+    #expect(store.isTerminalSettled(for: key))
+    #expect(reopened.editField("answer", value: .string("duplicate")) == nil)
+    reopened.dispose()
+
+    // A clean detached card whose terminal action fails is pruned once inTerminalAction clears.
+    let failKey = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "clean-leave-fail")
+    let failSession = store.open(
+      key: failKey,
+      initialState: ["answer": .string("ok")],
+      status: .waiting,
+      save: recorder.handler()
+    )
+    failSession.attach()
+    failSession.beginTerminalAction()
+    failSession.dispose()
+    #expect(store.currentDraft(for: failKey) == ["answer": .string("ok")])
+    store.endTerminalAction(for: failKey, succeeded: false)
+    #expect(store.currentDraft(for: failKey) == nil)
   }
 }

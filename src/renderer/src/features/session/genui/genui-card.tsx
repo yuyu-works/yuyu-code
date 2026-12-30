@@ -24,6 +24,7 @@ import { copyText } from '@renderer/lib/copy-text'
 import { observeOverviewAnswer, useOverviewAnswerObserver } from '../entries/answer-observer'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useConnectionStore } from '@renderer/stores/connection'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { genUiStateCoordinator } from '@renderer/stores/genui-drafts'
 import { isHostOnline, useOtherHost } from '@renderer/stores/hosts'
@@ -77,8 +78,11 @@ export const GenUiEntry = memo(function GenUiEntry({
     return summary ? hostOfSession(summary) : null
   })
   const hostId = sessionHost(sessionId) ?? summaryHostId
+  const localOnline = useConnectionStore(
+    (state) => state.agentHost === 'connected' || state.agentHost === 'resuming',
+  )
   const otherHost = useOtherHost(hostId)
-  const online = !kept && (hostId === null || isHostOnline(otherHost?.connection))
+  const online = !kept && (hostId === null ? localOnline : isHostOnline(otherHost?.connection))
 
   const callbacks = useMemo<GenUiCardCallbacks>(
     () => ({

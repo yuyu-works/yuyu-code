@@ -87,6 +87,8 @@ private extension GenUiStatus {
   fileprivate struct InFlightSave: Sendable {
     var id: Int
     var generation: Int
+    var epoch: Int
+    var started: Bool
     var state: GenUiState
   }
 
@@ -144,7 +146,8 @@ private extension GenUiStatus {
     }
 
     var isClean: Bool {
-      pendingSave == nil
+      !inTerminalAction
+        && pendingSave == nil
         && inFlightSaves.isEmpty
         && unackedSaves.isEmpty
         && !owedSave
@@ -153,7 +156,9 @@ private extension GenUiStatus {
     }
 
     var hasInFlightCoveringLatest: Bool {
-      inFlightSaves.contains { $0.generation >= localGeneration }
+      inFlightSaves.contains {
+        $0.generation >= localGeneration && ($0.started || $0.epoch == epoch)
+      }
     }
   }
 
@@ -329,7 +334,7 @@ private extension GenUiStatus {
     for key in keys { discardRecord(key) }
   }
 
-  /// Clears all drafts (e.g. when the signed-in account changes).
+  /// Clears all drafts (e.g. when switching server instances).
   public func clearAll() {
     offlineHosts.removeAll()
     for key in Array(cards.keys) { discardRecord(key) }
@@ -495,7 +500,9 @@ private extension GenUiStatus {
     let taskEpoch = record.epoch
 
     // Record synchronously so remounts or remote updates before the task runs see this save.
-    record.inFlightSaves.append(InFlightSave(id: taskId, generation: sendGen, state: sendState))
+    record.inFlightSaves.append(
+      InFlightSave(
+        id: taskId, generation: sendGen, epoch: taskEpoch, started: false, state: sendState))
     record.unackedSaves.append(UnackedSave(generation: sendGen, state: sendState))
     if record.unackedSaves.count > maxUnackedSaves {
       record.unackedSaves.removeFirst(record.unackedSaves.count - maxUnackedSaves)
@@ -548,6 +555,10 @@ private extension GenUiStatus {
       removeUnacked(record, generation: sendGen)
       record.owedSave = true
       return
+    }
+
+    if let idx = record.inFlightSaves.firstIndex(where: { $0.id == taskId }) {
+      record.inFlightSaves[idx].started = true
     }
 
     do {
@@ -697,9 +708,12 @@ private extension GenUiStatus {
     record.inTerminalAction = true
   }
 
-  fileprivate func endTerminalAction(_ record: CardRecord, succeeded: Bool) {
+  fileprivate func endTerminalAction(
+    _ record: CardRecord, succeeded: Bool, preferredSave: GenUiDraftSave? = nil
+  ) {
     guard !record.removed else { return }
     record.inTerminalAction = false
+    if let preferredSave { record.lastSave = preferredSave }
     if succeeded {
       record.terminalSettled = true
       record.epoch += 1
@@ -711,6 +725,21 @@ private extension GenUiStatus {
       if record.attachedCount == 0 {
         cards.removeValue(forKey: record.key)
       }
+      return
+    }
+    if record.terminalSettled || record.status.isTerminal {
+      if record.attachedCount == 0 {
+        cards.removeValue(forKey: record.key)
+      }
+      return
+    }
+    if record.draftState != record.lastRemoteState && !record.hasInFlightCoveringLatest {
+      record.owedSave = true
+      if record.online && record.timer == nil && (preferredSave ?? record.lastSave) != nil {
+        _ = dispatchFlush(record, allowOwedWithoutPending: true, preferredSave: preferredSave)
+      }
+    } else if record.attachedCount == 0 && record.isClean {
+      cards.removeValue(forKey: record.key)
     }
   }
 
@@ -864,7 +893,7 @@ private extension GenUiStatus {
 
   /// Finalizes a `submit` or `dismiss` attempt; locks out trailing saves and stale echoes on success.
   public func endTerminalAction(succeeded: Bool) {
-    store.endTerminalAction(record, succeeded: succeeded)
+    store.endTerminalAction(record, succeeded: succeeded, preferredSave: save)
   }
 
   /// Marks this view handle active.

@@ -51,7 +51,6 @@ import {
   type WritingActivity,
 } from '@shared/turn-phase'
 import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
-import { forgetSessionGenUiDrafts } from '@renderer/stores/genui-drafts'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { invalidateFilePreviewCache } from '@renderer/features/files/file-hover-cache'
@@ -2095,7 +2094,6 @@ export function forgetSession(sessionId: string): void {
   endedEpochs.delete(sessionId)
   useThoughtTranslationsStore.getState().clearSession(sessionId)
   clearSessionContext(sessionId)
-  forgetSessionGenUiDrafts(sessionId)
   useThreadsStore.setState((s) => {
     if (!(sessionId in s.replicas)) return s
     const replicas = { ...s.replicas }

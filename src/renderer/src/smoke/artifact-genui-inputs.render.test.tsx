@@ -7,7 +7,9 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasPage } from '@shared/canvas-doc'
 import type { DiagramNode } from '@shared/diagram/format'
+import { SIGNED_OUT, type AccountStatus } from '@shared/account'
 import type { GenUiEntry } from '@shared/thread'
+import { archiveSession, sessionRemoved } from '@renderer/app/actions'
 import { TweakCard } from '@renderer/features/artifacts/canvas-editor-panels'
 import { DiagramPropsCard } from '@renderer/features/artifacts/diagram-props-card'
 import { PageSheet } from '@renderer/features/artifacts/page-sheet'
@@ -15,6 +17,14 @@ import { NO_SHELL, ShellContext } from '@renderer/features/artifacts/viewer-shel
 import { setVirtualFrameHost } from '@renderer/features/artifacts/virtual-frame-host'
 import { GenUiCardView } from '@renderer/features/session/genui/genui-card'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { initAccount, signOut } from '@renderer/stores/account'
+import { useConnectionStore } from '@renderer/stores/connection'
+import {
+  flushHostGenUiDrafts,
+  forgetHostGenUiDrafts,
+  genUiStateCoordinator,
+  markHostGenUiDraftsOffline,
+} from '@renderer/stores/genui-drafts'
 import type { VirtualFrameHost } from '@renderer/web/virtual-frames'
 
 const originalResizeObserver = window.ResizeObserver
@@ -535,6 +545,251 @@ describe('GenUiCardView number_input editing', () => {
       expect(saved).toEqual([{ count: 12 }])
       expect(onSaveState).toHaveBeenCalledTimes(1)
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an open card editable and savable after account switch and sign-out (#2394)', async () => {
+    vi.useFakeTimers()
+    const originalKettu = window.kettu
+    let accountListener: ((status: AccountStatus) => void) | undefined
+    const acctA: AccountStatus = {
+      state: 'signed-in',
+      account: { id: 'acct-a', email: 'a@example.com', name: 'Alice', avatar: null },
+      subscription: 'none',
+      plan: null,
+      usage: null,
+      points: null,
+      manageUrl: 'https://account.example',
+      pointsUrl: 'https://account.example/points',
+      plainText: false,
+    }
+    const acctB: AccountStatus = {
+      ...acctA,
+      account: { id: 'acct-b', email: 'b@example.com', name: 'Bob', avatar: null },
+    }
+    const page = originalKettu as unknown as Record<PropertyKey, unknown>
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(page, {
+        get(_target, key) {
+          if (key === 'account') {
+            return {
+              onChanged: (listener: (status: AccountStatus) => void) => {
+                accountListener = listener
+                return () => {}
+              },
+              status: () => Promise.resolve(acctA),
+              check: () => Promise.resolve(acctA),
+              signOut: () => Promise.resolve(SIGNED_OUT),
+            }
+          }
+          return page[key]
+        },
+      }),
+    })
+    try {
+      await initAccount()
+      const saved: unknown[] = []
+      const onSaveState = vi.fn(async (state) => {
+        saved.push(state)
+      })
+      const entry = makeNumberCardEntry('genui-acct-keep', 5)
+      const view = render(
+        <GenUiCardView
+          entry={entry}
+          stateKey="s-acct:genui-acct-keep"
+          callbacks={{ onSaveState }}
+        />,
+      )
+
+      // Switching accounts and signing out must NOT clear or freeze an open local/LAN card.
+      act(() => {
+        accountListener?.(acctB)
+      })
+      await signOut()
+
+      const input = view.getByLabelText('Replicas') as HTMLInputElement
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: '33' } })
+      fireEvent.blur(input)
+      expect(input.value).toBe('33')
+
+      await vi.advanceTimersByTimeAsync(450)
+      expect(saved).toEqual([{ count: 33 }])
+
+      // Removing a remote host still clears that host's drafts without touching local ones.
+      const remote = genUiStateCoordinator.open({
+        key: 'kettu-host:h-removed:s-rem:e1',
+        initialState: { count: 1 },
+        status: 'active',
+        online: false,
+        save: async () => {},
+      })
+      remote.attach()
+      remote.editField('count', 9)
+      remote.dispose()
+      expect(genUiStateCoordinator.hasOwedSave('kettu-host:h-removed:s-rem:e1')).toBe(true)
+      forgetHostGenUiDrafts('h-removed')
+      expect(genUiStateCoordinator.hasOwedSave('kettu-host:h-removed:s-rem:e1')).toBe(false)
+      view.unmount()
+    } finally {
+      Object.defineProperty(window, 'kettu', { configurable: true, value: originalKettu })
+      vi.useRealTimers()
+    }
+  })
+
+  it('flushes pending edits on archive within 400ms and clears drafts only on session deletion (#2394)', async () => {
+    vi.useFakeTimers()
+    const originalKettu = window.kettu
+    const page = originalKettu as unknown as Record<PropertyKey, unknown>
+    const agentsBase = page.agents as Record<PropertyKey, unknown>
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(page, {
+        get(_target, key) {
+          if (key === 'agents') {
+            return new Proxy(agentsBase, {
+              get(base, prop) {
+                if (prop === 'request') {
+                  return (method: string) =>
+                    method === 'sessions.archive' ? Promise.resolve({}) : Promise.resolve(undefined)
+                }
+                return base[prop]
+              },
+            })
+          }
+          return page[key]
+        },
+      }),
+    })
+    try {
+      // 1. Archive within 400ms of typing: cleanupArchivedSession must NOT drop the pending edit.
+      const archiveSaved: unknown[] = []
+      const onArchiveSave = vi.fn(async (state) => {
+        archiveSaved.push(state)
+      })
+      const archiveEntry = makeNumberCardEntry('genui-archive-flush', 10)
+      const archiveView = render(
+        <GenUiCardView
+          entry={archiveEntry}
+          stateKey="s-archive-flush:genui-archive-flush"
+          callbacks={{ onSaveState: onArchiveSave }}
+        />,
+      )
+      const archiveInput = archiveView.getByLabelText('Replicas') as HTMLInputElement
+      fireEvent.focus(archiveInput)
+      fireEvent.change(archiveInput, { target: { value: '42' } })
+      fireEvent.blur(archiveInput)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(archiveSaved).toEqual([])
+
+      await archiveSession('s-archive-flush')
+      archiveView.unmount()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(archiveSaved).toEqual([{ count: 42 }])
+
+      // 2. Real session deletion clears drafts immediately without sending trailing saves.
+      const deleteSaved: unknown[] = []
+      const onDeleteSave = vi.fn(async (state) => {
+        deleteSaved.push(state)
+      })
+      const deleteEntry = makeNumberCardEntry('genui-delete-clear', 10)
+      const deleteView = render(
+        <GenUiCardView
+          entry={deleteEntry}
+          stateKey="s-delete-clear:genui-delete-clear"
+          callbacks={{ onSaveState: onDeleteSave }}
+        />,
+      )
+      const deleteInput = deleteView.getByLabelText('Replicas') as HTMLInputElement
+      fireEvent.focus(deleteInput)
+      fireEvent.change(deleteInput, { target: { value: '99' } })
+      fireEvent.blur(deleteInput)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(deleteSaved).toEqual([])
+
+      sessionRemoved('s-delete-clear')
+      deleteView.unmount()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(deleteSaved).toEqual([])
+      expect(genUiStateCoordinator.hasPendingOrInFlight('s-delete-clear:genui-delete-clear')).toBe(
+        false,
+      )
+      expect(genUiStateCoordinator.hasOwedSave('s-delete-clear:genui-delete-clear')).toBe(false)
+    } finally {
+      Object.defineProperty(window, 'kettu', { configurable: true, value: originalKettu })
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries owed primary-connection draft once on reconnect with latest draft (#2394)', async () => {
+    vi.useFakeTimers()
+    try {
+      let fail = true
+      const primarySaved: unknown[] = []
+      const onSaveState = vi.fn(async (state) => {
+        primarySaved.push(state)
+        if (fail) throw new Error('offline')
+      })
+      const remoteSaved: unknown[] = []
+      const remoteSession = genUiStateCoordinator.open({
+        key: 'kettu-host:other:s-remote:e1',
+        initialState: { count: 1 },
+        status: 'active',
+        online: false,
+        save: async (state) => {
+          remoteSaved.push(state)
+        },
+      })
+      remoteSession.attach()
+      remoteSession.editField('count', 7)
+      remoteSession.dispose()
+
+      const entry = makeNumberCardEntry('genui-primary-reconnect', 5)
+      const view = render(
+        <GenUiCardView
+          entry={entry}
+          stateKey="s-primary:genui-primary-reconnect"
+          callbacks={{ onSaveState }}
+        />,
+      )
+      const input = view.getByLabelText('Replicas') as HTMLInputElement
+
+      // First edit fails transiently while primary connection drops.
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: '11' } })
+      fireEvent.blur(input)
+      await vi.advanceTimersByTimeAsync(450)
+      expect(primarySaved).toEqual([{ count: 11 }])
+      expect(genUiStateCoordinator.hasOwedSave('s-primary:genui-primary-reconnect')).toBe(true)
+
+      // Primary connection marked offline: newer edits update the draft without doomed RPCs.
+      useConnectionStore.setState({ agentHost: 'reconnecting' })
+      markHostGenUiDraftsOffline(null)
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: '22' } })
+      fireEvent.blur(input)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(primarySaved).toEqual([{ count: 11 }])
+
+      // Even after unmounting, reconnecting primary connection flushes once with the latest draft.
+      view.unmount()
+      fail = false
+      useConnectionStore.setState({ agentHost: 'connected' })
+      flushHostGenUiDrafts(null)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(primarySaved).toEqual([{ count: 11 }, { count: 22 }])
+      expect(genUiStateCoordinator.hasOwedSave('s-primary:genui-primary-reconnect')).toBe(false)
+      expect(remoteSaved).toEqual([])
+
+      // Reconnecting again when clean sends no duplicate save.
+      flushHostGenUiDrafts(null)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(primarySaved).toHaveLength(2)
+      forgetHostGenUiDrafts('other')
+    } finally {
+      useConnectionStore.setState({ agentHost: 'connected' })
       vi.useRealTimers()
     }
   })
