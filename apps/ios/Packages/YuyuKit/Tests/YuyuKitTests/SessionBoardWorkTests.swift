@@ -41,6 +41,26 @@ import Testing
     #expect(code(nil) == nil)
   }
 
+  @Test func showsHostReasonOnlyForUnrecognizedFailures() {
+    func reason(_ status: BackgroundTask.Status, _ summary: String?) -> String? {
+      var command = task
+      command.status = status
+      command.summary = summary
+      return command.hostFailureReason
+    }
+
+    let message = "The preview server could not start because the port is in use."
+    #expect(reason(.failed, message) == message)
+    #expect(reason(.failed, "Background command failed with exit code 1") == nil)
+    #expect(reason(.failed, "Command exited with code 1.") == nil)
+    #expect(reason(.failed, nil) == nil)
+    #expect(reason(.failed, "") == nil)
+    #expect(reason(.failed, "  \n") == nil)
+    #expect(reason(.stopped, message) == nil)
+    #expect(reason(.completed, message) == nil)
+    #expect(reason(.running, message) == nil)
+  }
+
   @Test func clearedHostReportOverridesStaleDescendants() throws {
     func work(_ fields: String, waiting: Bool = false) throws -> SessionBoardWork {
       let root = try JSONDecoder().decode(

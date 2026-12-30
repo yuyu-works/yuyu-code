@@ -169,6 +169,14 @@ public struct BackgroundTask: Codable, Hashable, Sendable, Identifiable {
 }
 
 extension BackgroundTask {
+  /// A failure description to show verbatim when no exit code can replace it.
+  public var hostFailureReason: String? {
+    guard status == .failed, let summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      exitCode == nil
+    else { return nil }
+    return summary
+  }
+
   /// The exit code reported at the end of the summary, never one quoted in the command.
   public var exitCode: Int? {
     guard

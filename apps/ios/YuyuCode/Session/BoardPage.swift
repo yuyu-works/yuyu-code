@@ -283,7 +283,7 @@ struct BoardList: View {
     taskLink(task.id) {
       let failed = task.status == .failed
       HStack(spacing: 10) {
-        CommandLine {
+        CommandLine(hasHostReason: task.hostFailureReason != nil) {
           Text(verbatim: task.command ?? task.title)
             .font(Typography.mono(14.5, relativeTo: .body))
             .foregroundStyle(Palette.ink)
@@ -384,6 +384,7 @@ struct BoardList: View {
 /// A host's summary can be longer than the command. Reserve room for both, and put
 /// the status below the title at accessibility sizes.
 private struct CommandLine<Title: View, Status: View>: View {
+  let hasHostReason: Bool
   @ViewBuilder var title: Title
   @ViewBuilder var status: Status
   @Environment(\.dynamicTypeSize) private var typeSize
@@ -392,7 +393,7 @@ private struct CommandLine<Title: View, Status: View>: View {
     let layout =
       typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-      : AnyLayout(CommandRowLayout())
+      : AnyLayout(CommandRowLayout(statusLimit: hasHostReason ? 0.4 : 0.75))
     layout {
       title.frame(maxWidth: .infinity, alignment: .leading)
       status
@@ -401,14 +402,15 @@ private struct CommandLine<Title: View, Status: View>: View {
   }
 }
 
-/// Short statuses take their natural width. Only a long one needs a limit, measured
-/// against the space left inside this row after its padding and state icon.
+/// Leave room for a localized status and its duration together. A host's free-form
+/// explanation gets a smaller share of the row so the command stays visible.
 private struct CommandRowLayout: Layout {
+  let statusLimit: CGFloat
   private let gap: CGFloat = 8
 
   private func offers(_ subviews: Subviews, width: CGFloat) -> (title: ProposedViewSize, status: ProposedViewSize) {
     let ideal = subviews[1].sizeThatFits(.unspecified).width
-    let limit = width * 0.4
+    let limit = width * statusLimit
     let status = ideal <= limit ? ProposedViewSize.unspecified : ProposedViewSize(width: limit, height: nil)
     let remaining = max(0, width - gap - subviews[1].sizeThatFits(status).width)
     return (ProposedViewSize(width: remaining, height: nil), status)
@@ -475,6 +477,7 @@ private struct StopTask: View {
 struct BackgroundTaskPage: View {
   let session: SessionModel
   let taskId: String
+  @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.drawerPulledUp) private var pulledUp
   @State private var output: String?
   @State private var truncated = false
@@ -521,7 +524,7 @@ struct BackgroundTaskPage: View {
     let live = task.status == .running
     return ScrollView {
       VStack(alignment: .leading, spacing: 0) {
-        CommandLine {
+        CommandLine(hasHostReason: task.hostFailureReason != nil) {
           HStack(spacing: 7) {
             if let agentId = session.session?.agentId { AgentMark(agentId, size: 15) }
             Text(
@@ -646,7 +649,7 @@ struct BackgroundTaskPage: View {
       }
     return Group {
       if task.status == .running {
-        Text("Running \(took)").monospacedDigit().lineLimit(nil)
+        Text("Running \(took)").monospacedDigit().lineLimit(typeSize.isAccessibilitySize ? nil : 1)
       } else {
         let fallback = task.status == .other ? String(localized: "Stopped") : nil
         CommandEnd(note: task.note(agent: nil) ?? fallback, took: took)
@@ -715,7 +718,7 @@ extension YuyuKit.BackgroundTask {
     case .stopped: return String(localized: "Stopped")
     default:
       if let exitCode { return String(localized: "Exit \(String(exitCode))") }
-      return status == .failed ? summary ?? String(localized: "Failed") : nil
+      return status == .failed ? hostFailureReason ?? String(localized: "Failed") : nil
     }
   }
 

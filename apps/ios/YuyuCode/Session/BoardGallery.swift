@@ -29,12 +29,14 @@
 
     private static func makeHost() -> HostModel {
       let now = Date.now.timeIntervalSince1970 * 1000
-      func command(_ id: String, _ title: String, _ status: String, _ ago: Double, _ summary: String? = nil)
-        -> JSONValue
-      {
+      let longDuration: Double = 83 * 60_000
+      func command(
+        _ id: String, _ title: String, _ status: String, _ ago: Double, _ summary: String? = nil,
+        duration: Double = 32_000
+      ) -> JSONValue {
         [
           "id": .string(id), "kind": "shell", "title": .string(title), "command": .string(title),
-          "status": .string(status), "startedAt": .double(now - ago - 32_000),
+          "status": .string(status), "startedAt": .double(now - ago - duration),
           "endedAt": status == "running" ? nil : .double(now - ago), "summary": summary.map(JSONValue.string) ?? .null,
         ]
       }
@@ -42,8 +44,10 @@
       let tasks: [JSONValue] = [
         command(
           "live", "xcodebuild -scheme Journal -destination 'platform=iOS Simulator,name=iPhone 16 Pro Max' test",
-          "running", 0),
-        command("exit", check, "failed", 60_000, "Background command \"\(check)\" failed with exit code 1"),
+          "running", 0, duration: longDuration),
+        command(
+          "exit", check, "failed", 60_000, "Background command \"\(check)\" failed with exit code 1",
+          duration: longDuration),
         command(
           "reason", "make preview", "failed", 120_000,
           "The preview server could not start because the requested port was already in use by another application."),
