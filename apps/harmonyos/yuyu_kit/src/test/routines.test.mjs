@@ -700,23 +700,74 @@ test('routinePermissionModeLabel and RoutineChangeCards show every preset name i
   for (const path of ['theme/RequestStrings.ets', 'theme/RoutineStrings.ets', 'components/RequestCardParts.ets', 'components/PermissionTargetBox.ets', 'components/RoutineChangeCards.ets']) {
     Object.assign(cardParts, load(path, cardParts));
   }
-  const updateEntry = parseRoutineChangeEntry({
+  const dummyStore = {
+    requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false,
+    agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '',
+    answerRoutineChange: async () => {},
+  };
+  const renderCard = (entry, lang) => textOn(open(cardParts.RoutineChangeCard, {
+    store: dummyStore, sessionId: 's1', hostId: 'h1', entry, palette: {}, lang, answersInDock: false,
+  }));
+
+  // Legacy '完全权限' branch is gone from routinePermissionLabel; it only formats scope.
+  assert.equal(cardParts.routinePermissionLabel({ level: 'commands', web: false }, 'full-access', 'zh-CN'), '执行命令');
+  assert.equal(cardParts.routinePermissionLabel({ level: 'commands', web: true }, 'full-access', 'zh-CN'), '执行命令 + 联网');
+  assert.equal(cardParts.routinePermissionLabel({ level: 'commands', web: true }, undefined, 'en'), 'Run commands + web');
+
+  // 1. Preset changes while scope stays identical: both preset and scope are shown.
+  const presetChange = parseRoutineChangeEntry({
     kind: 'routine_change', id: 'rc-preset', action: 'update', routineId: 'r1', expiresAt: 0,
     before: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope, permissionMode: 'ask', timeLimitMinutes: 60, enabled: true },
     routine: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope, permissionMode: 'auto', timeLimitMinutes: 60, enabled: true },
   });
-  const cardEn = open(cardParts.RoutineChangeCard, {
-    store: { requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false, agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '', answerRoutineChange: async () => {} },
-    sessionId: 's1', hostId: 'h1', entry: updateEntry, palette: {}, lang: 'en', answersInDock: false,
+  assert.match(renderCard(presetChange, 'en'), /Ask each time · Run commands \+ web/);
+  assert.match(renderCard(presetChange, 'en'), /Auto · Run commands \+ web/);
+  assert.match(renderCard(presetChange, 'zh-CN'), /每次询问 · 执行命令 \+ 联网/);
+  assert.match(renderCard(presetChange, 'zh-CN'), /自动 · 执行命令 \+ 联网/);
+
+  // 2. Preset stays 'auto' while web toggles off -> on: before and after differ and after includes web/联网.
+  const webToggleWithPreset = parseRoutineChangeEntry({
+    kind: 'routine_change', id: 'rc-web', action: 'update', routineId: 'r1', expiresAt: 0,
+    before: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope: { level: 'commands', web: false }, permissionMode: 'auto', timeLimitMinutes: 60, enabled: true },
+    routine: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope: { level: 'commands', web: true }, permissionMode: 'auto', timeLimitMinutes: 60, enabled: true },
   });
-  assert.match(textOn(cardEn), /Ask each time/);
-  assert.match(textOn(cardEn), /Auto/);
-  const cardZh = open(cardParts.RoutineChangeCard, {
-    store: { requiresApprovalVerification: () => false, textSizeIndex: 2, reduceMotion: false, agentDisplayName: (_h, a) => a, formatModelChoiceLabel: () => '', formatEffortChoiceLabel: () => '', answerRoutineChange: async () => {} },
-    sessionId: 's1', hostId: 'h1', entry: updateEntry, palette: {}, lang: 'zh-CN', answersInDock: false,
+  const webRowsZh = cardParts.buildRoutineDiffRows(webToggleWithPreset, 'h1', dummyStore, 'zh-CN');
+  const webScopeRowZh = webRowsZh.find(r => r.key === 'scope');
+  assert.ok(webScopeRowZh);
+  assert.notEqual(webScopeRowZh.before, webScopeRowZh.after);
+  assert.equal(webScopeRowZh.before, '自动 · 执行命令');
+  assert.equal(webScopeRowZh.after, '自动 · 执行命令 + 联网');
+  assert.match(webScopeRowZh.after, /联网/);
+  const webRowsEn = cardParts.buildRoutineDiffRows(webToggleWithPreset, 'h1', dummyStore, 'en');
+  const webScopeRowEn = webRowsEn.find(r => r.key === 'scope');
+  assert.equal(webScopeRowEn.before, 'Auto · Run commands');
+  assert.equal(webScopeRowEn.after, 'Auto · Run commands + web');
+
+  // 3. No preset -> full-access: after includes 完全访问 / Full access alongside scope.
+  const toFullAccess = parseRoutineChangeEntry({
+    kind: 'routine_change', id: 'rc-full', action: 'update', routineId: 'r1', expiresAt: 0,
+    before: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope: { level: 'read', web: false }, timeLimitMinutes: 60, enabled: true },
+    routine: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope: { level: 'commands', web: false }, permissionMode: 'full-access', timeLimitMinutes: 60, enabled: true },
   });
-  assert.match(textOn(cardZh), /每次询问/);
-  assert.match(textOn(cardZh), /自动/);
+  const fullRowZh = cardParts.buildRoutineDiffRows(toFullAccess, 'h1', dummyStore, 'zh-CN').find(r => r.key === 'scope');
+  assert.equal(fullRowZh.before, '只读');
+  assert.equal(fullRowZh.after, '完全访问 · 执行命令');
+  const fullRowEn = cardParts.buildRoutineDiffRows(toFullAccess, 'h1', dummyStore, 'en').find(r => r.key === 'scope');
+  assert.equal(fullRowEn.before, 'Read only');
+  assert.equal(fullRowEn.after, 'Full access · Run commands');
+
+  // 4. Cards without a preset are byte-identical to before.
+  const noPresetChange = parseRoutineChangeEntry({
+    kind: 'routine_change', id: 'rc-scope', action: 'update', routineId: 'r1', expiresAt: 0,
+    before: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope: { level: 'read', web: false }, timeLimitMinutes: 60, enabled: true },
+    routine: { name: 'Check', prompt: 'P', schedule: { kind: 'daily', time: '09:00' }, agentId: 'codex', scope: { level: 'edit', web: true }, timeLimitMinutes: 60, enabled: true },
+  });
+  const plainRowZh = cardParts.buildRoutineDiffRows(noPresetChange, 'h1', dummyStore, 'zh-CN').find(r => r.key === 'scope');
+  assert.equal(plainRowZh.before, '只读');
+  assert.equal(plainRowZh.after, '编辑文件 + 联网');
+  const plainRowEn = cardParts.buildRoutineDiffRows(noPresetChange, 'h1', dummyStore, 'en').find(r => r.key === 'scope');
+  assert.equal(plainRowEn.before, 'Read only');
+  assert.equal(plainRowEn.after, 'Edit files + web');
 
   const cleared = encodeRoutineUpdateChanges({ scope: { level: 'commands', web: false }, clearPermissionMode: true });
   assert.deepEqual(cleared, { scope: { level: 'commands', web: false }, permissionMode: null });

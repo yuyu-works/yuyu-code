@@ -758,6 +758,13 @@ function patchCode(source, path) {
       "const failed = entry.action === 'run' ? c.runStatusFailed : c.rcSettledFailed;\n" +
         '  return msg.length > 0 ? `${failed}: ${msg}` : failed;',
     )
+    // Presets are formatted by routinePermissionModeLabel in YuyuRoutineText.ts; drop the legacy branch.
+    text = text.replace(
+      "  if (permissionMode === 'full-access' || permissionMode === 'full' || permissionMode === 'bypassPermissions') {\n" +
+        "    return lang === 'zh-CN' ? '完全权限' : 'Full access';\n" +
+        '  }\n',
+      '',
+    )
     return { text, changed: Number(text !== source) }
   }
   if (path.endsWith('/WorkflowStrings.ets')) {
