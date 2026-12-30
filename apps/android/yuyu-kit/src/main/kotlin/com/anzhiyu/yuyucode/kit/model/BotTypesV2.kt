@@ -552,6 +552,46 @@ data class BotChatStart(
     }
 }
 
+/**
+ * Filters permission mode options for starting a workflow task: drops any non-boolean `mode`
+ * option unless the user explicitly picked its current value on this page AND that value is not
+ * broader than the computer's default mode in [givenConfig]. Leaves all other options untouched.
+ */
+fun workflowStartOptions(
+    options: Map<String, ConfigValue>,
+    picked: Map<String, ConfigValue>,
+    givenConfig: List<ConfigOption>,
+    agentId: String,
+    hostVersion: String? = null,
+    usedConfig: List<ConfigOption> = givenConfig,
+): Map<String, ConfigValue> {
+    val modeIds = LinkedHashSet<String>()
+    for (opt in usedConfig) {
+        if (opt.category == ConfigOption.Category.MODE && !opt.isBoolean) modeIds.add(opt.id)
+    }
+    for (opt in givenConfig) {
+        if (opt.category == ConfigOption.Category.MODE && !opt.isBoolean) modeIds.add(opt.id)
+    }
+    if (modeIds.isEmpty()) return options
+    val result = LinkedHashMap<String, ConfigValue>(options.size)
+    for ((id, value) in options) {
+        if (id !in modeIds) {
+            result[id] = value
+            continue
+        }
+        val pickedText = (picked[id] as? ConfigValue.Text)?.value
+        val sentText = (value as? ConfigValue.Text)?.value
+        if (pickedText == null || sentText == null || pickedText != sentText) continue
+        val givenText = givenConfig
+            .firstOrNull { it.id == id && it.category == ConfigOption.Category.MODE && !it.isBoolean }
+            ?.stringValue
+        if (BotPermissionMode.isNotBroader(agentId, sentText, givenText, hostVersion)) {
+            result[id] = value
+        }
+    }
+    return result
+}
+
 /** Native agent permission mode ceiling enforcement and default-mode selection for Bot chats. */
 object BotPermissionMode {
     private val fullAccessModes: Set<String> = setOf(
@@ -845,6 +885,33 @@ object BotPermissionMode {
             return if (rank != null) rank <= maxRank else ceiling != BotGrantLevel.READ
         }
         return unrankedAllowed
+    }
+
+    /**
+     * True when a manually picked permission mode [picked] is not broader than the computer's default
+     * [given] mode; ties or incomparable ranks return true, while full access (rank 4) over any
+     * non-rank-4 default (including unknown) returns false.
+     */
+    fun isNotBroader(
+        agentId: String,
+        picked: String,
+        given: String?,
+        hostVersion: String? = null,
+    ): Boolean {
+        if (given != null && picked == given) return true
+        val harnessId = harness(agentId)
+        val table = if (usesModeRules(harnessId, hostVersion)) rankedModes[harnessId] else null
+        fun rank(mode: String): Int? = when {
+            table != null -> table[mode] ?: if (isExactFullAccess(mode, agentId)) 4 else null
+            isUnrankedFullAccess(mode, agentId) -> 4
+            isSafeUnranked(mode) -> 1
+            else -> null
+        }
+        val pickedRank = rank(picked)
+        val givenRank = given?.let(::rank)
+        if (pickedRank == 4 && givenRank != 4) return false
+        if (pickedRank == null || givenRank == null) return true
+        return pickedRank <= givenRank
     }
 
     /**

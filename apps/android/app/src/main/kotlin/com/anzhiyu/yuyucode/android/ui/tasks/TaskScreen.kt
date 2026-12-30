@@ -158,8 +158,11 @@ import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.client.updateTask
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.AgentOptions
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.CommentThread
+import com.anzhiyu.yuyucode.kit.model.ConfigOption
+import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.HostEventMessage
 import com.anzhiyu.yuyucode.kit.model.LocalFileLink
 import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
@@ -180,6 +183,7 @@ import com.anzhiyu.yuyucode.kit.model.YuyuThemeBackgroundRegion
 import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.kit.model.latestRound
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.phoneStepPick
 import com.anzhiyu.yuyucode.kit.model.workflowStep
 import kotlin.math.max
 import kotlin.math.min
@@ -777,8 +781,13 @@ fun TaskScreen(
                 hostUi = state,
                 onSelect = { pick ->
                     picking = null
-                    perform(YuyuStrings.t(if (pick == null) "Set to Auto" else "Step updated")) {
-                        host.client.pinStep(task.id, pickedStep.id, pick)
+                    val workflowPin = host.marketplaceState.state.value.workflowList
+                        .firstOrNull { it.id == shown.summary.workflowId }
+                        ?.pins
+                        ?.get(pickedStep.id)
+                    val sent = phoneStepPick(pick, own = shown.pins[pickedStep.id], workflow = workflowPin)
+                    perform(YuyuStrings.t(if (sent == null) "Set to Auto" else "Step updated")) {
+                        host.client.pinStep(task.id, pickedStep.id, sent)
                     }
                 },
             )
@@ -1409,6 +1418,37 @@ fun TaskDocumentScreen(
     }
 }
 
+/**
+ * Keeps the current effort when picking another model of the same agent and the target model
+ * still offers that effort choice; clears it otherwise or when switching agents.
+ */
+internal fun keptEffortForStepPick(
+    currentPin: StepPick?,
+    agentId: String,
+    model: String?,
+    agentOptions: List<AgentOptions>,
+): String? {
+    if (currentPin == null || currentPin.agentId != agentId) return null
+    val effort = currentPin.effort ?: return null
+    val entry = agentOptions.firstOrNull { it.agentId == agentId } ?: return null
+    val targetModel = model ?: entry.config
+        .firstOrNull { it.category == ConfigOption.Category.MODEL && !it.isBoolean }
+        ?.stringValue
+    val option = entry.effortOption(targetModel) ?: return null
+    return effort.takeIf { option.takes(ConfigValue.Text(it)) }
+}
+
+internal fun buildTaskStepPick(
+    agentId: String,
+    model: String?,
+    currentPin: StepPick?,
+    agentOptions: List<AgentOptions>,
+): StepPick = StepPick(
+    agentId = agentId,
+    model = model,
+    effort = keptEffortForStepPick(currentPin, agentId, model, agentOptions),
+)
+
 /** 步骤指派底部面板：选择 Auto 或指派特定 Agent（含可选模型）。 */
 @Composable
 private fun StepPickSheet(
@@ -1487,7 +1527,7 @@ private fun StepPickSheet(
                         .fillMaxWidth()
                         .clickable {
                             if (modelChoices.isEmpty()) {
-                                onSelect(StepPick(agentId = agent.id))
+                                onSelect(buildTaskStepPick(agent.id, null, currentPin, hostUi.agentOptions))
                             } else {
                                 expandedAgentId = if (expandedAgentId == agent.id) null else agent.id
                             }
@@ -1523,7 +1563,7 @@ private fun StepPickSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelect(StepPick(agentId = agent.id, model = null, effort = null)) }
+                            .clickable { onSelect(buildTaskStepPick(agent.id, null, currentPin, hostUi.agentOptions)) }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1541,7 +1581,7 @@ private fun StepPickSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelect(StepPick(agentId = agent.id, model = choice.value, effort = null)) }
+                                .clickable { onSelect(buildTaskStepPick(agent.id, choice.value, currentPin, hostUi.agentOptions)) }
                                 .padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
