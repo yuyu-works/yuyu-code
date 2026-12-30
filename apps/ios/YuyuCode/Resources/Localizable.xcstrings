@@ -114890,44 +114890,6 @@
         }
       }
     },
-    "days outside %@ are gray": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@ 以外为灰色"
-          }
-        }
-      }
-    },
-    "days outside the last %lld days are gray": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "days outside the last %lld day are gray"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "days outside the last %lld days are gray"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "最近 %lld 天以外为灰色"
-          }
-        }
-      }
-    },
     "since %@": {
       "localizations": {
         "zh-Hans": {
@@ -115044,16 +115006,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "其中一台恢复连接后，这里会显示套餐额度。"
-          }
-        }
-      }
-    },
-    "days outside today are gray": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "今天以外为灰色"
           }
         }
       }
