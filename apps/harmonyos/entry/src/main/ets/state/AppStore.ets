@@ -4,7 +4,7 @@ import { AgentUpdates } from '../yuyu/parity/YuyuAgentUpdates';
 import { forgetHomeModes } from '../yuyu/parity/YuyuHomeModeStore';
 import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
-import { activeWorkflow, canStopWorkflowImmediately, workflowNoteSession } from '@yuyu/kit';
+import { activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, workflowNoteSession } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
 import {
   activeSshServers,
@@ -841,6 +841,7 @@ import {
   stagedShareFileExists,
   pendingShares,
   removePendingShare,
+  savePendingShare,
   shareOwner,
   readOfflineShareClaims,
   readOfflineShares,
@@ -16264,6 +16265,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           if (remaining.length > 0) {
             this.changeDraft(key, { shareSends: remaining });
             await this.persistDraft(key);
+            const retargeted = retargetPendingShareAfterSend(share, remaining);
+            if (retargeted !== share) savePendingShare(retargeted);
           } else if (removePendingShare(shareId, true)) {
             box.releaseTiles(box.take());
             this.discardSharedDraft(shareId);

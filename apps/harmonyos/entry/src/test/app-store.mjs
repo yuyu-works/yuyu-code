@@ -75,6 +75,7 @@ export function openApp(disk = new Map(), system = {}) {
       else disk.set(id, structuredClone(stored));
     },
     beginOfflineShareLoad: () => ({ current: true }),
+    savePendingShare: () => true,
     writeOfflineShares: async () => {},
     cleanupStagedShareFiles: () => {},
     attachmentName: (uri) => uri.split('/').pop(),

@@ -3,6 +3,7 @@
 import {
   BOT_SHARE_QUEUE_MAX,
   composeSharedPrompt,
+  hasUnconfirmedShareSend,
   orderPinnedProjects,
   orderShareCandidateBots,
   pickDefaultShareBot,
@@ -382,6 +383,12 @@ export struct SystemShareSheet {
     }
     const session = this.selectedSession();
     return session === undefined ? 'ready' : this.store.sharedDraftStateFor(session.hostId, '', session.id, files, this.shownPayloadId);
+  }
+
+  private selectedTargetUnconfirmed(): boolean {
+    return this.newSession && !!this.selectedHostId && !!this.projectPath &&
+      hasUnconfirmedShareSend(this.store.sharedDraftForDiscard(this.shownPayloadId).shareSends,
+        this.selectedHostId, this.projectPath);
   }
 
   /** Why the files cannot go into the draft now; empty when they can. */
@@ -1182,6 +1189,13 @@ export struct SystemShareSheet {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center);
+              }
+
+              if (this.selectedTargetUnconfirmed()) {
+                Text(this.copy().shareSendUnconfirmed)
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .width('100%');
               }
 
               if (this.draftNotice().length > 0) {

@@ -148,7 +148,7 @@ test('saved shares survive closing, replacement and late copies, even during a h
 });
 
 const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 'new-session',
-  ...load('theme/HomeNewSessionStrings.ets') };
+  scaledFont: size => size, ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
   ...parts, IOS_PARITY_UI: false, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, yuyuAgentText, scaledFont: size => size,
@@ -165,6 +165,7 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     securityLock: lock, shareOwner: () => state.owner,
     stagedShareFileExists: (uri) => !state.missing && uri === photo.uri,
     pendingShares: () => !state.removed && state.owner === record.owner ? [state.record] : [],
+    savePendingShare: (next) => { state.record = next; return true; },
     removePendingShare: (id) => { state.removed = id; return true; },
   });
   app.uploads = previousUploads;
@@ -597,6 +598,107 @@ test('returning to the original computer or project restores its warning and req
     assert.equal(await back.send(true), original);
     assert.equal(back.app.removed, 'share-one');
   }
+});
+
+test('success at a second computer retargets the pending share to the sole unconfirmed computer or clears multiple', async () => {
+  const disk = new Map();
+  const app = computers([{ content: 'first' }], disk);
+  app.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await app.sheet.loadProjects('h1');
+  app.sheet.pickProject('/p');
+  await app.sheet.submitSaveDraft();
+  const firstPage = app.editor();
+  await tick();
+  app.create = () => { throw new Error('host_restarted'); };
+  await firstPage.start();
+  const firstRequest = app.writes.at(-1)[2].requestId;
+  firstPage.aboutToDisappear();
+  await tick();
+
+  await app.sheet.loadProjects('h2');
+  app.sheet.pickProject('/q');
+  app.record = { ...app.record, agentId: 'codex', agentAccountId: 'codex-2' };
+  await app.sheet.submitSaveDraft();
+  const secondPage = app.editor();
+  await tick();
+  app.create = undefined;
+  await secondPage.start();
+  assert.equal(app.created, 'h2/created');
+  assert.equal(app.removed, undefined);
+  assert.equal(app.record.newSession, true);
+  assert.equal(app.record.hostId, 'h1');
+  assert.equal(app.record.projectPath, '/p');
+  assert.equal(app.record.agentId, undefined);
+  assert.equal(app.record.agentAccountId, undefined);
+  secondPage.aboutToDisappear();
+  await tick();
+
+  const reopenedSheet = open(SystemShareSheet, {
+    store: app.store, palette: {}, lang: 'en', payload: app.record.payload,
+    saved: () => app.record, save: (next) => { app.record = next; return true; },
+    onNewSession: (...args) => app.routes.push(args),
+  });
+  await tick();
+  assert.equal(reopenedSheet.newSession, true);
+  assert.equal(reopenedSheet.selectedHostId, 'h1');
+  assert.equal(reopenedSheet.projectPath, '/p');
+  assert.ok(textOn(reopenedSheet).includes(personalAgentCopy('en').shareSendUnconfirmed));
+  await reopenedSheet.submitSaveDraft();
+  const backPage = app.editor();
+  await tick();
+  assert.equal(backPage.shareUnconfirmed, true);
+  await backPage.start();
+  assert.equal(app.writes.at(-1)[2].requestId, firstRequest);
+  assert.equal(app.removed, 'share-one');
+
+  // When more than one distinct destination remains unconfirmed, clear preselection.
+  const multi = computers([{ content: 'first' }], new Map());
+  multi.projects = [{ name: 'P', path: '/p' }, { name: 'Q', path: '/q' }];
+  await multi.sheet.loadProjects('h1');
+  multi.sheet.pickProject('/p');
+  await multi.sheet.submitSaveDraft();
+  let page = multi.editor();
+  await tick();
+  multi.create = () => { throw new Error('host_restarted'); };
+  await page.start();
+  page.aboutToDisappear();
+  await tick();
+
+  await multi.sheet.loadProjects('h2');
+  multi.sheet.pickProject('/p');
+  await multi.sheet.submitSaveDraft();
+  page = multi.editor();
+  await tick();
+  await page.start();
+  page.aboutToDisappear();
+  await tick();
+
+  await multi.sheet.loadProjects('h2');
+  multi.sheet.pickProject('/q');
+  await multi.sheet.submitSaveDraft();
+  page = multi.editor();
+  await tick();
+  multi.create = undefined;
+  await page.start();
+  assert.equal(multi.created, 'h2/created');
+  assert.equal(multi.removed, undefined);
+  assert.equal(multi.record.newSession, true);
+  assert.equal(multi.record.hostId, '');
+  assert.equal(multi.record.projectPath, '');
+  assert.equal(multi.record.agentId, undefined);
+  page.aboutToDisappear();
+  await tick();
+
+  const clearedSheet = open(SystemShareSheet, {
+    store: multi.store, palette: {}, lang: 'en', payload: multi.record.payload,
+    saved: () => multi.record, save: (next) => { multi.record = next; return true; },
+    onNewSession: (...args) => multi.routes.push(args),
+  });
+  await tick();
+  assert.equal(clearedSheet.newSession, true);
+  assert.equal(clearedSheet.selectedHostId, '');
+  assert.equal(clearedSheet.projectPath, '');
+  assert.equal(clearedSheet.canSaveDraft(), false);
 });
 
 test('success at another destination leaves the earlier unanswered share available', async () => {
