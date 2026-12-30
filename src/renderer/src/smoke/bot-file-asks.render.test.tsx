@@ -5,8 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { botChats, type BotWorkspaceEntry } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSpacePreview } from '@renderer/features/bots/bot-panel-views'
+import { shouldShowSelectionActions } from '@renderer/features/files/passage-send'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useViewStore } from '@renderer/stores/view'
 import { mountGuard, seedStores, settle } from './fixtures'
 
@@ -49,14 +52,20 @@ async function open(path: string, content: string, draft = 'bot-main') {
       workspacePath: '/bots/release',
     }),
   })
-  render(
-    <TooltipProvider>
+  function LiveBotSpacePreview() {
+    const bot = useBotsStore((s) => s.byId[BOT_ID]!)
+    return (
       <BotSpacePreview
-        bot={useBotsStore.getState().byId[BOT_ID]!}
+        bot={bot}
         entry={{ name: path, path, size: content.length, updatedAt: 1 } as BotWorkspaceEntry}
         currentFolder={null}
         onBack={() => undefined}
       />
+    )
+  }
+  render(
+    <TooltipProvider>
+      <LiveBotSpacePreview />
     </TooltipProvider>,
     guard.rootOptions,
   )
@@ -167,4 +176,166 @@ it('offers nothing while the Bot is paused', async () => {
   useBotsStore.setState((s) => ({ byId: { [BOT_ID]: { ...s.byId[BOT_ID]!, paused: true } } }))
   await open('plan.md', 'Ship the beta on Friday.\n')
   await expect(select('beta')).rejects.toThrow()
+})
+
+function setRemoteHostState(state: 'online' | 'offline') {
+  act(() => {
+    useHostsStore.setState((s) => ({
+      ...s,
+      status: {
+        ...s.status!,
+        hosts: (s.status!.hosts ?? []).map((h) =>
+          h.id === 'studio'
+            ? {
+                ...h,
+                connection:
+                  state === 'online'
+                    ? ({ state: 'online', peer: true } as const)
+                    : ({ state: 'offline' } as const),
+              }
+            : h,
+        ),
+      },
+    }))
+  })
+}
+
+it('keeps an open comment draft when the Bot host disconnects and sends once back online', async () => {
+  const queued = vi.fn(async () => ({ itemId: 'q1' }))
+  const { agents } = window.kettu
+  Object.assign(window.kettu, { agents: { request: queued } })
+  useBotsStore.setState((s) => ({ homes: { ...s.homes, [BOT_ID]: 'studio' } }))
+  try {
+    await open('plan.md', 'Ship the beta on Friday.\n')
+    await select('beta on Friday')
+    fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+    fireEvent.change(box, { target: { value: 'Check rollout notes' } })
+
+    setRemoteHostState('offline')
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })).toBe(box)
+    expect(box.value).toBe('Check rollout notes')
+    const sendButton = screen.getByRole<HTMLButtonElement>('button', { name: /^Comment/ })
+    expect(sendButton.disabled).toBe(true)
+    expect(screen.getByRole('status').textContent).toMatch(/Studio is offline/i)
+    fireEvent.keyDown(box, { key: 'Enter', metaKey: true, ctrlKey: true })
+    expect(queued).not.toHaveBeenCalled()
+
+    setRemoteHostState('online')
+    expect(box.value).toBe('Check rollout notes')
+    expect(sendButton.disabled).toBe(false)
+    expect(screen.queryByRole('status')).toBeNull()
+    await act(async () => void fireEvent.click(sendButton))
+    await waitFor(() => expect(queued).toHaveBeenCalled())
+    expect(JSON.stringify(queued.mock.calls)).toContain('Check rollout notes')
+  } finally {
+    Object.assign(window.kettu, { agents })
+    act(() => useBotsStore.setState({ homes: {} }))
+  }
+})
+
+it('hides the selection toolbar when the Bot host disconnects before commenting', async () => {
+  useBotsStore.setState((s) => ({ homes: { ...s.homes, [BOT_ID]: 'studio' } }))
+  try {
+    await open('plan.md', 'Ship the beta on Friday.\n')
+    await select('beta on Friday')
+    expect(screen.getByRole('toolbar', { name: /selected/i })).toBeTruthy()
+    setRemoteHostState('offline')
+    expect(screen.queryByRole('toolbar', { name: /selected/i })).toBeNull()
+  } finally {
+    act(() => useBotsStore.setState({ homes: {} }))
+  }
+})
+
+it.each(['paused', 'archived'] as const)(
+  'keeps an open comment draft and disables sending while the Bot chat is %s',
+  async (reason) => {
+    const queued = vi.fn(async () => ({ itemId: 'q1' }))
+    const { agents } = window.kettu
+    Object.assign(window.kettu, { agents: { request: queued } })
+    try {
+      await open('plan.md', 'Ship the beta on Friday.\n')
+      await select('beta on Friday')
+      fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+      fireEvent.change(box, { target: { value: 'Hold until ready' } })
+
+      if (reason === 'paused') {
+        act(() =>
+          useBotsStore.setState((s) => ({
+            byId: { ...s.byId, [BOT_ID]: { ...s.byId[BOT_ID]!, paused: true } },
+          })),
+        )
+      } else {
+        act(() =>
+          useSessionsStore.setState((s) => ({
+            byId: {
+              ...s.byId,
+              'bot-main': { ...s.byId['bot-main']!, archivedAt: Date.now() },
+            },
+          })),
+        )
+      }
+
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })).toBe(box)
+      expect(box.value).toBe('Hold until ready')
+      const sendButton = screen.getByRole<HTMLButtonElement>('button', { name: /^Comment/ })
+      expect(sendButton.disabled).toBe(true)
+      expect(screen.getByRole('status').textContent).toBeTruthy()
+      fireEvent.keyDown(box, { key: 'Enter', metaKey: true, ctrlKey: true })
+      expect(queued).not.toHaveBeenCalled()
+
+      if (reason === 'paused') {
+        act(() =>
+          useBotsStore.setState((s) => ({
+            byId: { ...s.byId, [BOT_ID]: { ...s.byId[BOT_ID]!, paused: false } },
+          })),
+        )
+      } else {
+        act(() =>
+          useSessionsStore.setState((s) => ({
+            byId: {
+              ...s.byId,
+              'bot-main': { ...s.byId['bot-main']!, archivedAt: null },
+            },
+          })),
+        )
+      }
+
+      expect(box.value).toBe('Hold until ready')
+      expect(sendButton.disabled).toBe(false)
+      await act(async () => void fireEvent.click(sendButton))
+      await waitFor(() => expect(queued).toHaveBeenCalled())
+      expect(JSON.stringify(queued.mock.calls)).toContain('Hold until ready')
+    } finally {
+      Object.assign(window.kettu, { agents })
+    }
+  },
+)
+
+it('keeps selection actions mounted only while writing when commenting and asking are unavailable', () => {
+  expect(
+    shouldShowSelectionActions({
+      hasSelection: true,
+      canComment: false,
+      hasAgent: false,
+      writing: true,
+    }),
+  ).toBe(true)
+  expect(
+    shouldShowSelectionActions({
+      hasSelection: true,
+      canComment: false,
+      hasAgent: false,
+      writing: false,
+    }),
+  ).toBe(false)
+  expect(
+    shouldShowSelectionActions({
+      hasSelection: false,
+      canComment: true,
+      hasAgent: true,
+      writing: true,
+    }),
+  ).toBe(false)
 })
