@@ -19,16 +19,22 @@ export interface EarlierHistory {
   artifacts: readonly EarlierArtifact[]
 }
 
-/** A successful truncate started inside the loaded window. Only reloaded writes can be lost. */
-export function afterTruncate(
+/** Reconcile released writes once after joining a snapshot or applying a truncate. */
+export function reconcileEarlierArtifacts(
   earlier: EarlierHistory | undefined,
-  before: ThreadState,
-  after: ThreadState,
+  { state, older, gap }: Pick<Replica, 'older' | 'gap'> & { state: ThreadState },
+  before?: ThreadState,
 ): EarlierHistory | undefined {
   if (!earlier?.artifacts.length) return earlier
-  const artifacts = earlier.artifacts.filter(
-    ({ entryId }) => !(entryId in before.byId) || entryId in after.byId,
-  )
+  const start = older ?? 0
+  const artifacts = earlier.artifacts.filter(({ entryId, position }) => {
+    if (entryId in state.byId) return true
+    if (before && entryId in before.byId) return false
+    // A rewind can take back an entire gap. Check missing writes only in the now
+    // continuous range. Holes can underestimate a position and leave a stale row,
+    // but cannot move an older surviving write into the range.
+    return position < start || (gap !== null && position >= gap.from)
+  })
   return artifacts.length === earlier.artifacts.length ? earlier : { ...earlier, artifacts }
 }
 

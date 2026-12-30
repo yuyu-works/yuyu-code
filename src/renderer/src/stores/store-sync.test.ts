@@ -9191,6 +9191,36 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(lists().paths.size).toBe(2)
       })
 
+      it.each(['live', 'reconnect'])(
+        'drops an artifact in a gap taken back on %s but keeps earlier writes',
+        async (mode) => {
+          const host = farHost()
+          const view = await stream(host, edit, [
+            [4, artifact],
+            [142, { ...artifact, id: 'second', artifactId: 'plot' }],
+          ])
+          const lists = await sessionLists(view)
+          await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'u20' }))
+          expect(view.replica()).toMatchObject({ older: 20, gap: { from: 80 } })
+          expect(view.order()).not.toContain('second')
+          expect(lists().artifacts).toHaveLength(2)
+
+          if (mode === 'live') {
+            host.rewind('S', 'u60')
+            view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u60' }])
+          } else {
+            host.disconnect()
+            // The new last page starts at u60, overlapping the page we jumped to.
+            host.rewind('S', 'u120')
+            host.connect()
+            await view.reconnect()
+          }
+          expect(view.replica()).toMatchObject({ older: 20, gap: null })
+          expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+          expect(lists().paths.size).toBe(2)
+        },
+      )
+
       it('keeps earlier lists across a reconnect gap', async () => {
         const host = farHost()
         const view = await stream(host, edit, [[4, artifact]])

@@ -99,7 +99,7 @@ import {
 import { createThreadPrefetcher } from './thread-prefetch'
 import type { HistoryGap, HistoryGapDirection, JumpLoadResult, Replica } from './thread-replica'
 import { LIVE_HISTORY_LIMIT, trimLiveHistory } from './live-history'
-import { afterTruncate } from './thread-earlier'
+import { reconcileEarlierArtifacts } from './thread-earlier'
 import { trimBackgroundReplica } from './thread-trim'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
@@ -540,7 +540,10 @@ function receiveSnapshot(
   let { state, older, gap } = joined
   const { unsure, page } = joined
   // Keep released metadata for as long as the joined prefix, even across an unverified gap.
-  let earlier = page && previous?.epoch === snapshot.epoch ? previous?.earlier : undefined
+  let earlier =
+    page && previous?.epoch === snapshot.epoch
+      ? reconcileEarlierArtifacts(previous?.earlier, joined)
+      : undefined
   let unverifiedWaiting: ReadonlySet<string> | undefined =
     joined.waiting.size > 0 ? new Set(joined.waiting) : undefined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
@@ -573,12 +576,14 @@ function receiveSnapshot(
       rereads.delete(sessionId)
       older = null
       gap = null
-    } else if (batch.patches.some((patch) => patch.op === 'thread.truncate')) {
-      earlier = afterTruncate(earlier, prevState, state)
-    }
-    if (gap && !(gap.beforeEntryId in state.byId)) {
-      gap = gapAfter(gap, prevState, state)
-      overflowed = true
+    } else {
+      if (gap && !(gap.beforeEntryId in state.byId)) {
+        gap = gapAfter(gap, prevState, state)
+        overflowed = true
+      }
+      if (batch.patches.some((patch) => patch.op === 'thread.truncate')) {
+        earlier = reconcileEarlierArtifacts(earlier, { state, older, gap }, prevState)
+      }
     }
     activity = advanceWritingActivity(activity, prevState, state, batch.patches, now)
     seq = batch.seq
@@ -883,7 +888,11 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         earlier: resets
           ? undefined
           : truncates
-            ? afterTruncate(replica.earlier, prevState, state)
+            ? reconcileEarlierArtifacts(
+                replica.earlier,
+                { state, older: nextOlder, gap: nextGap },
+                prevState,
+              )
             : replica.earlier,
         gap: nextGap,
         writingStalled,
