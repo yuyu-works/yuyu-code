@@ -20,6 +20,7 @@ import {
 } from '@shared/teams'
 import { TASK_PERMISSIONS } from '@shared/teams/task-payloads'
 import type { TeamToolConfirmationDecision } from '@shared/team-isolation'
+import { isUsableCidr, isUsableOrigin } from './model-origins'
 import { fail } from './failures'
 import type { TeamRemovals } from './removals'
 import type { TeamTaskRunner } from './runner'
@@ -202,6 +203,23 @@ export const TEAM_TASK_INPUTS: {
   }),
   stop: record({ ...ref, attemptId: newId }),
   localResult: record({ ...ref, attemptId: newId, myAccountId: id, retrySave: optional(flag) }),
+  modelPolicy: record({
+    teamId: id,
+    myAccountId: id,
+    replace: optional(
+      record({
+        policyVersion: integer(1),
+        modelOrigins: listOf(
+          record({
+            origin: when<string>(isUsableOrigin),
+            cidrs: optional(listOf(when<string>(isUsableCidr), 32)),
+          }),
+          32,
+        ),
+      }),
+    ),
+  }),
+  inspectOrigin: record({ teamId: id, myAccountId: id, origin: text(2048, 1) }),
   recoveryCopies: record({ ...project, myAccountId: id }),
   inspectWorktree: record(run),
   openWorktree: record(run),
@@ -244,6 +262,8 @@ export function teamTaskCalls(
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
     localResult: (input) => runner.localResult(input),
+    modelPolicy: (input) => tasks.modelPolicy(input),
+    inspectOrigin: (input) => tasks.inspectOrigin(input),
     recoveryCopies: (input) => runner.recoveryCopies(input),
     inspectWorktree: (input) => runner.inspectWorktree(input),
     openWorktree: (input) => runner.openWorktree(input),

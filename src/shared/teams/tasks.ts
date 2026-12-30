@@ -828,7 +828,26 @@ export interface AnswerTeamTaskConfirmationInput {
 // ---------------------------------------------------------------------------------------------
 
 /** Read again what is on the page. Also sent when a project opens or closes to this computer. */
+export interface ModelMember {
+  teamId: string
+  myAccountId: string
+}
+
+export interface ModelAddress {
+  origin: string
+  cidrs?: string[]
+}
+export interface ModelPolicy {
+  policyVersion: number
+  modelOrigins: ModelAddress[]
+}
+export interface OriginCheck {
+  state: 'local' | 'private' | 'public' | 'unknown'
+  suggested: string[]
+}
+
 export interface TeamTasksChange {
+  policyChanged?: boolean
   teamId: string
   projectId: string
   /** Null when any task of the project may have changed. */
@@ -872,6 +891,10 @@ export interface TeamRemovalReceipt {
  * with the task as it stands after it.
  */
 export interface TeamTasksApi {
+  modelPolicy(
+    input: ModelMember & { replace?: ModelPolicy },
+  ): Promise<TeamTaskResult<ModelPolicy & { conflict?: true }>>
+  inspectOrigin(input: ModelMember & { origin: string }): Promise<TeamTaskResult<OriginCheck>>
   /** Answers with what this computer has when the server cannot be reached. */
   list(input: TeamTaskListInput): Promise<TeamTaskResult<TeamTaskList>>
   get(input: TeamTaskRef): Promise<TeamTaskResult<TeamTaskDetail>>
@@ -965,6 +988,8 @@ export const TEAM_TASK_CHANNELS = {
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',
+  modelPolicy: 'team-tasks:model-policy',
+  inspectOrigin: 'team-tasks:inspect-origin',
   localResult: 'team-tasks:local-result',
   recoveryCopies: 'team-tasks:recovery-copies',
   openWorktree: 'team-tasks:open-worktree',

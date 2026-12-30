@@ -7,6 +7,7 @@ import {
 } from 'react'
 import type { IconSvgElement } from '@hugeicons/react'
 import {
+  CpuIcon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   SecurityCheckIcon,
@@ -44,6 +45,7 @@ import {
   openMarketplace,
   openTeamDevices,
   openTeamMembers,
+  openTeamModels,
   openTeamResources,
   openTeamTasks,
   useViewStore,
@@ -366,6 +368,8 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     const teamId = activeTeam.summary.teamId
     const membersLabel = tw('teamWorkspace.nav.members')
     const resourcesLabel = tw('teamWorkspace.nav.resources')
+    const modelsLabel =
+      tasksNav && window.kettu?.teamTasks ? tw('teamWorkspace.models.title') : null
     const devicesLabel = tw('teamWorkspace.nav.devices')
     const pendingApprovals = activeTeam.summary.pendingApprovalsCount
     const deviceAttention = teamDevicesAttentionCount(activeTeam)
@@ -381,6 +385,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
               end: pendingApprovals > 0 ? <OverviewBadge waiting={pendingApprovals} /> : undefined,
             },
             { label: resourcesLabel, icon: StackStarIcon },
+            ...(modelsLabel ? [{ label: modelsLabel, icon: CpuIcon }] : []),
           ]),
       {
         label: devicesLabel,
@@ -393,11 +398,13 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         ? membersLabel
         : mainKind === 'team-resources'
           ? resourcesLabel
-          : mainKind === 'team-devices'
-            ? devicesLabel
-            : mainKind === 'team-tasks'
-              ? tasksNav?.label
-              : undefined
+          : mainKind === 'team-models'
+            ? (modelsLabel ?? undefined)
+            : mainKind === 'team-devices'
+              ? devicesLabel
+              : mainKind === 'team-tasks'
+                ? tasksNav?.label
+                : undefined
     return {
       nav: teamNav,
       active: teamActive,
@@ -405,6 +412,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
         if (label === tasksNav?.label) return openTeamTasks(teamId)
         if (label === membersLabel) return openTeamMembers(teamId)
         if (label === resourcesLabel) return openTeamResources(teamId)
+        if (label === modelsLabel) return openTeamModels(teamId)
         if (label === devicesLabel) return openTeamDevices(teamId)
       },
     }

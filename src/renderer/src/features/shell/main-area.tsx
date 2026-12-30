@@ -73,6 +73,7 @@ const TeamCreatePage = lazyPart(() => import('@renderer/features/team/team-creat
 const TeamMembersPage = lazyPart(() => import('@renderer/features/team/team-members-page'))
 const TeamProjectPage = lazyPart(() => import('@renderer/features/team/team-project-page'))
 const TeamResourcesPage = lazyPart(() => import('@renderer/features/team/team-resources-page'))
+const TeamModelsPage = lazyPart(() => import('@renderer/features/team/team-models-page'))
 const TeamDevicesPage = lazyPart(() => import('@renderer/features/team/team-devices-page'))
 const TeamTasksPage = lazyPart(() => import('@renderer/features/team/tasks/tasks-page'))
 
@@ -121,6 +122,8 @@ function mainResetKey(main: MainView): string {
       return `team-project:${main.teamId}:${main.projectId ?? 'new'}`
     case 'team-resources':
       return `team-resources:${main.teamId}:${main.projectId ?? 'team'}`
+    case 'team-models':
+      return `team-models:${main.teamId}`
     case 'team-devices':
       return `team-devices:${main.teamId}`
     case 'team-tasks':
@@ -576,6 +579,15 @@ function MainAreaContent() {
             teamId={main.teamId}
             initialProjectId={main.projectId}
           />
+        </PartBoundary>
+      </PageSheet>
+    )
+  }
+  if (TEAM_TASKS && main.kind === 'team-models') {
+    return (
+      <PageSheet>
+        <PartBoundary>
+          <TeamModelsPage key={main.teamId} teamId={main.teamId} />
         </PartBoundary>
       </PageSheet>
     )

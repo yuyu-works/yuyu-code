@@ -140,6 +140,21 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...ref, attemptId: id(), myAccountId: id() },
     { ...ref, attemptId: id(), myAccountId: id(), retrySave: true },
   ],
+  modelPolicy: [
+    { teamId: id(), myAccountId: id() },
+    {
+      teamId: id(),
+      myAccountId: id(),
+      replace: {
+        policyVersion: 1,
+        modelOrigins: [{ origin: 'https://models.example', cidrs: ['10.1.0.0/16'] }],
+      },
+    },
+  ],
+  inspectOrigin: [
+    { teamId: id(), myAccountId: id(), origin: 'https://models.example' },
+    { teamId: id(), myAccountId: id(), origin: 'https://models.example' },
+  ],
   recoveryCopies: [
     { ...project, myAccountId: id() },
     { ...project, myAccountId: id() },

@@ -317,6 +317,7 @@ type PageView =
   // Full-page team & project plain-text resources publisher, preview, diff, and withdrawal.
   | { kind: 'team-resources'; teamId: string; projectId?: string | null }
   // Full-page team devices, QR/SAS enrollment, rotation, recovery, and owner transfer.
+  | { kind: 'team-models'; teamId: string }
   | { kind: 'team-devices'; teamId: string }
   // A project's tasks, one of them, or with `page` a new one, a change of one or its result.
   | ({ kind: 'team-tasks'; teamId: string } & TeamTasksPlace)
@@ -3678,6 +3679,16 @@ export function openTeamResources(teamId: string, projectId?: string | null): vo
   )
 }
 
+export function openTeamModels(teamId: string): void {
+  if (!TEAM_INSTANCES || !TEAM_TASKS) return
+  const before = useViewStore.getState().main
+  const main = { kind: 'team-models' as const, teamId }
+  guardViewChange(
+    () => useViewStore.setState((s) => ({ main, settings: { ...s.settings, open: false } })),
+    { leavesMain: before.kind !== 'team-models' || before.teamId !== teamId },
+  )
+}
+
 /** Opens the team devices, enrollment, recovery, and ownership transfer page. */
 export function openTeamDevices(teamId: string): void {
   const before = useViewStore.getState()
@@ -5947,6 +5958,8 @@ export function viewKey(view: HistoryView): string {
       return `team-project:${view.teamId}:${view.projectId ?? 'new'}`
     case 'team-resources':
       return `team-resources:${view.teamId}:${view.projectId ?? 'team'}`
+    case 'team-models':
+      return `team-models:${view.teamId}`
     case 'team-devices':
       return `team-devices:${view.teamId}`
     case 'team-tasks':

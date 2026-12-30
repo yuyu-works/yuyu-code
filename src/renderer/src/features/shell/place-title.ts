@@ -89,6 +89,8 @@ export function placeTitle(place: HistoryPlace): string {
         : teamWorkspaceText('teamWorkspace.project.titleFallback')
     case 'team-resources':
       return teamWorkspaceText('teamWorkspace.resources.title')
+    case 'team-models':
+      return teamWorkspaceText('teamWorkspace.models.title')
     case 'team-devices':
       return teamWorkspaceText('teamWorkspace.devices.title')
     case 'team-tasks':

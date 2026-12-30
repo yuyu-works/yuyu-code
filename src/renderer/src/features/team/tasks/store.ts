@@ -534,6 +534,17 @@ function watch(key: string, concerns: Watched['concerns'], readAgain: Watched['r
   }
 }
 
+export function watchPolicy(teamId: string, projectId: string, taskId: string, check: () => void) {
+  return watch(
+    'policy:' + taskId,
+    (change) =>
+      !!change.policyChanged && change.teamId === teamId && change.projectId === projectId,
+    (change) => {
+      if (change) check()
+    },
+  )
+}
+
 export function useOpenTasks(teamId: string, projectId: string | null): Reading<TeamTaskList> {
   useEffect(() => {
     if (!projectId) return

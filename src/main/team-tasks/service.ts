@@ -63,6 +63,8 @@ import {
   type ServerTask,
 } from './http'
 import { currentMember, sameMember, taskMember } from './member'
+import { modelPolicy, inspectOrigin, mayManage } from './model-policy'
+import type { ModelMember, ModelPolicy, OriginCheck } from '@shared/teams'
 import { Once } from './once'
 import {
   planAssign,
@@ -253,6 +255,19 @@ export class TeamTasks {
   // -------------------------------------------------------------------------------------------
   // Reading
   // -------------------------------------------------------------------------------------------
+
+  modelPolicy(input: ModelMember & { replace?: ModelPolicy }) {
+    return this.guarded(() => modelPolicy(this.options, input, input.replace))
+  }
+  inspectOrigin(input: ModelMember & { origin: string }) {
+    return this.guarded<OriginCheck>(async () => {
+      const member = taskMember(this.options, input)
+      if (!member.ok) return member
+      if (!mayManage(this.options, input)) return fail('not_allowed')
+      const data = await inspectOrigin(input.origin)
+      return currentMember(this.options, member.data) ? { ok: true, data } : fail('account_changed')
+    })
+  }
 
   list(input: TeamTaskListInput): Promise<TeamTaskResult<TeamTaskList>> {
     return this.guarded(async () => {

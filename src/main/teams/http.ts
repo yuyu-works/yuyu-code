@@ -13,6 +13,7 @@ export interface TeamHttpError {
   errorCode: string
   /** False when nothing answered, or a gateway, sign-in or maintenance page did. */
   fromServer: boolean
+  retryAfterMs?: number
   projectIds?: string[]
   message?: string
   /** The whole answer of the server, for what only some routes say with an error. */
@@ -324,6 +325,9 @@ export class TeamHttpClient {
         ok: false,
         status: res.status,
         errorCode: serverCode,
+        ...(res.status === 429 && Number(res.headers.get('retry-after')) > 0
+          ? { retryAfterMs: Math.ceil(Number(res.headers.get('retry-after')) * 1000) }
+          : {}),
         fromServer: true,
         projectIds: Array.isArray(parsed?.projectIds)
           ? parsed.projectIds.filter((id): id is string => typeof id === 'string')
@@ -371,6 +375,16 @@ export class TeamHttpClient {
 
   postSecurityAlarm(teamId: string, alarm: WireSecurityAlarm): Promise<TeamHttpResult<unknown>> {
     return this.request('POST', `/api/v1/teams/${teamId}/security-alarms`, alarm)
+  }
+
+  replaceModelOrigins(
+    teamId: string,
+    body: { modelOrigins: WireModelOrigin[]; policyVersion: number },
+  ): Promise<TeamHttpResult<typeof body>> {
+    return this.request('PUT', `/api/v1/teams/${teamId}/model-origins`, body, {
+      lists: ['modelOrigins'],
+      fields: ['policyVersion'],
+    })
   }
 
   getModelOrigins(

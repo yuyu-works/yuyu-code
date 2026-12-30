@@ -48,7 +48,7 @@ function covers([address, prefix]: Range, family: Family, other: string): boolea
 const isNever = (range: Range, family: Family) =>
   NEVER[family].some((never) => covers(never, family, range[0]) || covers(range, family, never[0]))
 
-function isUsableCidr(cidr: unknown): cidr is string {
+export function isUsableCidr(cidr: unknown): cidr is string {
   if (typeof cidr !== 'string') return false
   const [address = '', bits = '', ...rest] = cidr.split('/')
   const family = familyOf(address)
@@ -57,7 +57,7 @@ function isUsableCidr(cidr: unknown): cidr is string {
   return prefix <= (family === 4 ? 32 : 128) && !isNever([address, prefix], family)
 }
 
-function isUsableOrigin(origin: unknown): origin is string {
+export function isUsableOrigin(origin: unknown): origin is string {
   if (typeof origin !== 'string' || !URL.canParse(origin)) return false
   const url = new URL(origin)
   if (url.protocol !== 'https:' || url.origin !== origin) return false
