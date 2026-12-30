@@ -52,16 +52,19 @@ import Testing
     var files: [ChangedFile] = []
 
     // Opened while reconnecting: first read begins and stays in flight.
-    let first = try #require(tracker.begin(connected: false))
+    let firstAttempt = tracker.begin(connected: false)
+    let first = try #require(firstAttempt)
     #expect(tracker.state == .loading)
 
     // Host connects before the first read settles: the replacement task takes over.
-    let second = try #require(tracker.begin(connected: true))
+    let secondAttempt = tracker.begin(connected: true)
+    let second = try #require(secondAttempt)
     #expect(second != first)
     #expect(tracker.state == .loading)
 
     // Cancelled first attempt unwinds with CancellationError (nil failure words): ignored.
-    #expect(!tracker.finishFailure(attempt: first, words: nil))
+    let cancelledAccepted = tracker.finishFailure(attempt: first, words: nil)
+    #expect(!cancelledAccepted)
     #expect(tracker.state == .loading)
     #expect(tracker.failure == nil)
 
@@ -74,35 +77,48 @@ import Testing
     #expect(files == expected)
 
     // Subsequent connection flips do not reload an already loaded commit.
-    #expect(tracker.begin(connected: false) == nil)
-    #expect(tracker.begin(connected: true) == nil)
-    #expect(tracker.begin(connected: true, force: true) == nil)
+    let reloadOffline = tracker.begin(connected: false)
+    #expect(reloadOffline == nil)
+    let reloadOnline = tracker.begin(connected: true)
+    #expect(reloadOnline == nil)
+    let reloadForced = tracker.begin(connected: true, force: true)
+    #expect(reloadForced == nil)
   }
 
   @Test func commitLoadRecoversAfterEarlyCancellationOrFailureOnReconnect() throws {
     // Earlier attempt unwinds with CancellationError before the reconnect task starts.
     var cancelledFirst = CommitLoadTracker()
-    let first = try #require(cancelledFirst.begin(connected: false))
-    #expect(cancelledFirst.finishFailure(attempt: first, words: nil))
+    let firstAttempt = cancelledFirst.begin(connected: false)
+    let first = try #require(firstAttempt)
+    let cancelledApplied = cancelledFirst.finishFailure(attempt: first, words: nil)
+    #expect(cancelledApplied)
     #expect(cancelledFirst.state == .idle)
     #expect(cancelledFirst.failure == nil)
-    let second = try #require(cancelledFirst.begin(connected: true))
-    #expect(cancelledFirst.finishSuccess(attempt: second))
+    let secondAttempt = cancelledFirst.begin(connected: true)
+    let second = try #require(secondAttempt)
+    let recovered = cancelledFirst.finishSuccess(attempt: second)
+    #expect(recovered)
     #expect(cancelledFirst.state == .ready)
 
     // Failed attempt stays failed while offline, then retries on reconnect and ignores stale replies.
     var failedFirst = CommitLoadTracker()
-    let attempt1 = try #require(failedFirst.begin(connected: false))
-    #expect(failedFirst.finishFailure(attempt: attempt1, words: "Offline"))
+    let initialAttempt = failedFirst.begin(connected: false)
+    let attempt1 = try #require(initialAttempt)
+    let failureApplied = failedFirst.finishFailure(attempt: attempt1, words: "Offline")
+    #expect(failureApplied)
     #expect(failedFirst.state == .failed)
     #expect(failedFirst.failure == "Offline")
-    #expect(failedFirst.begin(connected: false) == nil)
+    let offlineRetry = failedFirst.begin(connected: false)
+    #expect(offlineRetry == nil)
 
-    let attempt2 = try #require(failedFirst.begin(connected: true))
+    let reconnectAttempt = failedFirst.begin(connected: true)
+    let attempt2 = try #require(reconnectAttempt)
     #expect(failedFirst.state == .loading)
     #expect(failedFirst.failure == nil)
-    #expect(!failedFirst.finishSuccess(attempt: attempt1))
-    #expect(failedFirst.finishSuccess(attempt: attempt2))
+    let staleAccepted = failedFirst.finishSuccess(attempt: attempt1)
+    #expect(!staleAccepted)
+    let retryAccepted = failedFirst.finishSuccess(attempt: attempt2)
+    #expect(retryAccepted)
     #expect(failedFirst.state == .ready)
   }
 
