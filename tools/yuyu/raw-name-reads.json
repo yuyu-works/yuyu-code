@@ -631,6 +631,13 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/WorkflowVersionReview.ts": {
+      "reads": {
+        "tools.mcp": 10,
+        "tools.skills": 10
+      },
+      "reason": "Diff comparison only; displayed names pass through displayWorkflowServerName and displayWorkflowSkillName (YuyuBrand.ts)."
+    },
     "apps/harmonyos/yuyu_kit/src/main/ets/protocol/RelayMeasureScheduler.ts": {
       "reads": {
         "entry.target": 1

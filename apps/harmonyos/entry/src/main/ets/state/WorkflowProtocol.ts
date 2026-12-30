@@ -14,6 +14,8 @@ import type {
   BranchRemote,
   HandedDocument,
   HeldPick,
+  PendingWorkflowRead,
+  PendingWorkflowVersion,
   PickedBy,
   PlanStep,
   PullRequestRef,
@@ -324,9 +326,23 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     };
     const hint = optStr(s.hint);
     if (hint !== undefined) step.hint = hint;
+    const role = optStr(s.role);
+    if (role !== undefined) step.role = role;
+    const host = optStr(s.host);
+    if (host !== undefined) step.host = host;
+    const project = optStr(s.project);
+    if (project !== undefined) step.project = project;
+    const permission = optStr(s.permission);
+    if (permission !== undefined) step.permission = permission;
+    if (Array.isArray(s.allowedPaths)) step.allowedPaths = strArray(s.allowedPaths);
+    if (typeof s.interactive === 'boolean') step.interactive = s.interactive;
+    const mode = optStr(s.mode);
+    if (mode !== undefined) step.mode = mode;
+    const output = optStr(s.output);
+    if (output !== undefined) step.output = output;
     steps.push(step);
   }
-  return {
+  const def: WorkflowDefinition = {
     format: Math.max(1, Math.round(num(raw.format, 1))),
     name: str(raw.name),
     description: str(raw.description),
@@ -336,6 +352,9 @@ export function parseWorkflowDefinition(value: unknown): WorkflowDefinition | un
     maxDurationMinutes: positiveLimit(optNum(raw.maxDurationMinutes)),
     steps,
   };
+  const parallel = positiveLimit(optNum(raw.parallel));
+  if (parallel !== undefined) def.parallel = parallel;
+  return def;
 }
 
 function parseWorkflowOrigin(value: unknown): WorkflowOrigin | undefined {
@@ -355,6 +374,28 @@ function parseWorkflowOrigin(value: unknown): WorkflowOrigin | undefined {
     };
   }
   return { kind: 'unknown' };
+}
+
+export function parsePendingWorkflowVersion(value: unknown): PendingWorkflowVersion | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const hash = optStr(raw.hash);
+  if (hash === undefined) return undefined;
+  if (raw.version !== undefined && raw.version !== null && typeof raw.version !== 'string') return undefined;
+  if (raw.at !== undefined && raw.at !== null && (typeof raw.at !== 'number' || !Number.isFinite(raw.at))) {
+    return undefined;
+  }
+  if (raw.edited !== undefined && raw.edited !== null && typeof raw.edited !== 'boolean') return undefined;
+  if (raw.keepable !== undefined && raw.keepable !== null && typeof raw.keepable !== 'boolean') return undefined;
+  const pending: PendingWorkflowVersion = { hash };
+  const version = optStr(raw.version);
+  if (version !== undefined) pending.version = version;
+  const at = optNum(raw.at);
+  if (at !== undefined) pending.at = at;
+  if (typeof raw.edited === 'boolean') pending.edited = raw.edited;
+  if (typeof raw.keepable === 'boolean') pending.keepable = raw.keepable;
+  return pending;
 }
 
 export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntry | undefined {
@@ -384,6 +425,8 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   const addedAt = optNum(raw.addedAt);
   const approvedAt = optNum(raw.approvedAt);
   const changedAt = optNum(raw.changedAt);
+  const pending = parsePendingWorkflowVersion(raw.pending);
+  const replacedCopy = optStr(raw.replacedCopy);
   if (workflow !== undefined) entry.workflow = workflow;
   if (origin !== undefined) entry.origin = origin;
   if (file !== undefined) entry.file = file;
@@ -391,6 +434,9 @@ export function parseWorkflowEntry(value: unknown, hostId: string): WorkflowEntr
   if (approvedAt !== undefined) entry.approvedAt = approvedAt;
   if (changedAt !== undefined) entry.changedAt = changedAt;
   if (typeof raw.enabled === 'boolean') entry.enabled = raw.enabled;
+  if (typeof raw.edited === 'boolean') entry.edited = raw.edited;
+  if (pending !== undefined) entry.pending = pending;
+  if (replacedCopy !== undefined) entry.replacedCopy = replacedCopy;
   return entry;
 }
 
@@ -411,6 +457,21 @@ function validWorkflowStep(step: WireObj): boolean {
   return true;
 }
 
+function validWorkflowDefinition(wf: WireObj | undefined): boolean {
+  if (wf === undefined || typeof wf.name !== 'string' || !Number.isInteger(wf.format) ||
+    typeof wf.description !== 'string' || asObj(wf.locales) === undefined ||
+    positiveLimit(optNum(wf.sendBackLimit)) === undefined ||
+    (wf.parallel != null && positiveLimit(optNum(wf.parallel)) === undefined) ||
+    (wf.maxRounds != null && positiveLimit(optNum(wf.maxRounds)) === undefined) ||
+    (wf.maxDurationMinutes != null && positiveLimit(optNum(wf.maxDurationMinutes)) === undefined) ||
+    !Array.isArray(wf.steps) || wf.steps.length === 0) return false;
+  for (const item of wf.steps) {
+    const step = asObj(item);
+    if (step === undefined || !validWorkflowStep(step)) return false;
+  }
+  return true;
+}
+
 function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEntry | undefined {
   if (raw === undefined || str(raw.id).trim().length === 0 || typeof raw.name !== 'string' ||
     typeof raw.source !== 'string' || typeof raw.hash !== 'string' || typeof raw.approval !== 'string' ||
@@ -421,21 +482,57 @@ function parseLibraryEntry(raw: WireObj | undefined, hostId: string): WorkflowEn
     if (p === undefined || typeof p.at !== 'string' || typeof p.message !== 'string') return undefined;
   }
   if (raw.workflow != null) {
-    const wf = asObj(raw.workflow);
-    if (wf === undefined || typeof wf.name !== 'string' || !Number.isInteger(wf.format) ||
-      typeof wf.description !== 'string' || asObj(wf.locales) === undefined ||
-      positiveLimit(optNum(wf.sendBackLimit)) === undefined ||
-      (wf.maxRounds != null && positiveLimit(optNum(wf.maxRounds)) === undefined) ||
-      (wf.maxDurationMinutes != null && positiveLimit(optNum(wf.maxDurationMinutes)) === undefined) ||
-      !Array.isArray(wf.steps) || wf.steps.length === 0) return undefined;
-    for (const item of wf.steps) {
-      const step = asObj(item);
-      if (step === undefined || !validWorkflowStep(step)) return undefined;
-    }
+    if (!validWorkflowDefinition(asObj(raw.workflow))) return undefined;
   } else if (raw.problems.length === 0) {
     return undefined;
   }
   return parseWorkflowEntry(raw, hostId);
+}
+
+export function parsePendingWorkflowRead(value: unknown): PendingWorkflowRead | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = asObj(value);
+  if (raw === undefined) return undefined;
+  const meta = parsePendingWorkflowVersion(raw);
+  if (meta === undefined) return undefined;
+  if (typeof raw.text !== 'string') return undefined;
+  let unreadablePayload = false;
+  let workflow: WorkflowDefinition | undefined = undefined;
+  if (raw.workflow !== undefined && raw.workflow !== null) {
+    const wfObj = asObj(raw.workflow);
+    if (validWorkflowDefinition(wfObj)) {
+      workflow = parseWorkflowDefinition(wfObj);
+    } else {
+      unreadablePayload = true;
+    }
+  }
+  const problems: WorkflowProblem[] = [];
+  if (raw.problems !== undefined && raw.problems !== null) {
+    if (!Array.isArray(raw.problems)) {
+      unreadablePayload = true;
+    } else {
+      for (const item of raw.problems) {
+        const p = asObj(item);
+        if (p === undefined || typeof p.at !== 'string' || typeof p.message !== 'string') {
+          unreadablePayload = true;
+          continue;
+        }
+        problems.push({ at: p.at, message: p.message, hostMessage: hostMessage(p.code, p.params) });
+      }
+    }
+  }
+  const read: PendingWorkflowRead = {
+    hash: meta.hash,
+    text: raw.text,
+    problems,
+  };
+  if (meta.version !== undefined) read.version = meta.version;
+  if (meta.at !== undefined) read.at = meta.at;
+  if (meta.edited !== undefined) read.edited = meta.edited;
+  if (meta.keepable !== undefined) read.keepable = meta.keepable;
+  if (workflow !== undefined) read.workflow = workflow;
+  if (unreadablePayload) read.unreadablePayload = true;
+  return read;
 }
 
 export function parseWorkflowList(value: unknown, hostId: string, unreadable: UnreadableWorkflow[] = []): WorkflowEntry[] {
@@ -499,6 +596,8 @@ export function parseWorkflowFile(value: unknown, hostId: string): WorkflowFile 
   if (typeof raw.text === 'string') file.text = raw.text;
   const approved = parseApprovedWorkflow(raw.approved);
   if (approved !== undefined) file.approved = approved;
+  const pending = parsePendingWorkflowRead(raw.pending);
+  if (pending !== undefined) file.pending = pending;
   return file;
 }
 

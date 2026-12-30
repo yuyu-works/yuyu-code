@@ -2906,6 +2906,12 @@ export class LiveSessions {
   approveWorkflow(workflowId: string, hash: string): LiveSessionRequest {
     return this.request('workflows.approve', { workflowId: identifier(workflowId), hash });
   }
+  keepMyWorkflow(workflowId: string, hash: string): LiveSessionRequest {
+    return this.request('workflows.keepMine', { workflowId: identifier(workflowId), hash: identifier(hash) });
+  }
+  undoWorkflowApprove(workflowId: string, copyId: string): LiveSessionRequest {
+    return this.request('workflows.undoApprove', { workflowId: identifier(workflowId), copyId: identifier(copyId) });
+  }
   removeWorkflow(workflowId: string): LiveSessionRequest {
     return this.request('workflows.remove', { workflowId: identifier(workflowId) });
   }
@@ -5884,6 +5890,7 @@ export class LiveSessions {
       return workflowFile !== undefined ? { workflowFile } : {};
     }
     if (request.method === 'workflows.add' || request.method === 'workflows.approve' ||
+      request.method === 'workflows.keepMine' || request.method === 'workflows.undoApprove' ||
       request.method === 'workflows.pin') {
       const workflowEntry = parseWorkflowEntry(result, this.hostId);
       return workflowEntry !== undefined ? { workflowEntry } : {};

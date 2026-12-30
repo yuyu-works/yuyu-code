@@ -115,6 +115,7 @@ export * from './model/SessionSubagents';
 export * from './model/RoutineModels';
 export * from './model/RoutinePromptEdit';
 export * from './model/WorkflowModels';
+export * from './model/WorkflowVersionReview';
 export * from './model/TaskFlowLayout';
 export * from './model/WorktreeBranch';
 export * from './model/WorktreeRemoval';
