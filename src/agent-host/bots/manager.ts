@@ -533,10 +533,9 @@ import {
 import { BotTargets, stillAway } from './bot-targets'
 import { handoffCard } from './handoff-card'
 import {
+  applyAndPersistHandoffDismissal,
   buildActiveHandoffView,
-  dismissFailedHandoffs,
   listHandoffViewsFor,
-  restoreDismissedHandoffs,
 } from './handoff-dismissals'
 import type { RemoteStops } from '../sessions/remote-cascade'
 import { ChannelInbound } from './channel-inbound'
@@ -4957,6 +4956,32 @@ export class BotManager {
       limit: BOT_HANDOFF_VIEW_MAX,
       projectActive: (record) => this.handoffView(record),
       hasOriginalPrompt: (id) => this.endedHandoffPrompts.has(id),
+    })
+  }
+
+  private async emitChangedBots(botIds: Iterable<string>): Promise<void> {
+    for (const id of botIds) {
+      const bot = this.bots.get(id)
+      if (bot) await this.emitBotChanged(bot)
+    }
+  }
+
+  private finishHandoffDismissal(
+    mode: 'dismiss' | 'restore',
+    handoffIds: readonly string[],
+    now: number,
+    requestAffectedBots: ReadonlySet<string>,
+  ): Promise<BotHandoffView[]> {
+    return applyAndPersistHandoffDismissal({
+      mode,
+      handoffIds,
+      now,
+      requestAffectedBots,
+      currentHistory: () => this.handoffHistory,
+      hasOriginalPrompt: (id) => this.endedHandoffPrompts.has(id),
+      isActive: (id) => this.handoffs.has(id) || this.settlingHandoffs.has(id),
+      persistHandoffs: () => this.persistHandoffs(),
+      notifyBots: (botIds) => this.emitChangedBots(botIds),
     })
   }
 
@@ -16090,24 +16115,8 @@ export class BotManager {
         await this.reconcileHandoffsForRequest(req, { allowSettle: true })
       }
     }
-    const handoffResult = dismissFailedHandoffs(
-      this.handoffHistory,
-      handoffIds,
-      now,
-      (id) => this.endedHandoffPrompts.has(id),
-      (id) => this.handoffs.has(id) || this.settlingHandoffs.has(id),
-    )
-    if (handoffResult.updated.length > 0) {
-      await this.persistHandoffs()
-      for (const botId of handoffResult.affectedBots) affectedBots.add(botId)
-    }
-    for (const botId of affectedBots) {
-      const bot = this.bots.get(botId)
-      if (bot) await this.emitBotChanged(bot)
-    }
-    return handoffIds.length > 0
-      ? { requests: updated, handoffs: handoffResult.updated }
-      : { requests: updated }
+    const handoffs = await this.finishHandoffDismissal('dismiss', handoffIds, now, affectedBots)
+    return handoffIds.length > 0 ? { requests: updated, handoffs } : { requests: updated }
   }
 
   /**
@@ -16253,10 +16262,7 @@ export class BotManager {
     if (updated.length > 0) {
       await this.persistRequests()
       if (clearedChildOutcomes) await this.persistHandoffs()
-      for (const botId of affectedBots) {
-        const bot = this.bots.get(botId)
-        if (bot) await this.emitBotChanged(bot)
-      }
+      await this.emitChangedBots(affectedBots)
       for (const req of updated) {
         this.drainAfter(req)
       }
@@ -16288,23 +16294,8 @@ export class BotManager {
       this.emitRequest(req)
     }
     if (updated.length > 0) await this.persistRequests()
-    const handoffResult = restoreDismissedHandoffs(
-      this.handoffHistory,
-      handoffIds,
-      (id) => this.endedHandoffPrompts.has(id),
-      (id) => this.handoffs.has(id) || this.settlingHandoffs.has(id),
-    )
-    if (handoffResult.updated.length > 0) {
-      await this.persistHandoffs()
-      for (const botId of handoffResult.affectedBots) affectedBots.add(botId)
-    }
-    for (const botId of affectedBots) {
-      const bot = this.bots.get(botId)
-      if (bot) await this.emitBotChanged(bot)
-    }
-    return handoffIds.length > 0
-      ? { requests: updated, handoffs: handoffResult.updated }
-      : { requests: updated }
+    const handoffs = await this.finishHandoffDismissal('restore', handoffIds, now, affectedBots)
+    return handoffIds.length > 0 ? { requests: updated, handoffs } : { requests: updated }
   }
 
   /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */

@@ -7,6 +7,31 @@ import type { BotHandoffRecord } from './storage'
 export interface HandoffDismissalResult {
   updated: BotHandoffView[]
   affectedBots: Set<string>
+  /** Reverts only unchanged entries modified by this call; skips deleted or reassigned ones. */
+  rollback: (currentHistory?: readonly HandoffHistoryEntry[]) => void
+}
+
+interface DismissedChange {
+  entry: HandoffHistoryEntry
+  previousDismissedAt: number | undefined
+  writtenDismissedAt: number | undefined
+}
+
+function makeRollback(
+  initialHistory: readonly HandoffHistoryEntry[],
+  changes: DismissedChange[],
+): (currentHistory?: readonly HandoffHistoryEntry[]) => void {
+  return (currentHistory = initialHistory) => {
+    if (changes.length === 0) return
+    const live = new Set(currentHistory)
+    for (const { entry, previousDismissedAt, writtenDismissedAt } of changes.splice(0)) {
+      if (!live.has(entry)) continue
+      if (entry.status !== 'failed' || entry.reassignedTo !== undefined) continue
+      if (entry.dismissedAt !== writtenDismissedAt) continue
+      if (previousDismissedAt === undefined) delete entry.dismissedAt
+      else entry.dismissedAt = previousDismissedAt
+    }
+  }
 }
 
 /** Projects an active hand-off record into the view shown by Tasks and Collaboration. */
@@ -69,7 +94,9 @@ export function dismissFailedHandoffs(
 ): HandoffDismissalResult {
   const updated: BotHandoffView[] = []
   const affectedBots = new Set<string>()
-  if (handoffIds.length === 0) return { updated, affectedBots }
+  const changes: DismissedChange[] = []
+  const rollback = makeRollback(history, changes)
+  if (handoffIds.length === 0) return { updated, affectedBots, rollback }
   const byId = new Map<string, HandoffHistoryEntry>()
   for (const entry of history) byId.set(entry.id, entry)
   const seen = new Set<string>()
@@ -79,11 +106,12 @@ export function dismissFailedHandoffs(
     if (isActive(id)) continue
     const entry = byId.get(id)
     if (!entry || entry.status !== 'failed' || entry.dismissedAt !== undefined) continue
+    changes.push({ entry, previousDismissedAt: entry.dismissedAt, writtenDismissedAt: now })
     entry.dismissedAt = now
     updated.push(toReturnedView(entry, hasOriginalPrompt))
     for (const botId of handoffInvolvedBotIds(entry)) affectedBots.add(botId)
   }
-  return { updated, affectedBots }
+  return { updated, affectedBots, rollback }
 }
 
 /**
@@ -98,7 +126,9 @@ export function restoreDismissedHandoffs(
 ): HandoffDismissalResult {
   const updated: BotHandoffView[] = []
   const affectedBots = new Set<string>()
-  if (handoffIds.length === 0) return { updated, affectedBots }
+  const changes: DismissedChange[] = []
+  const rollback = makeRollback(history, changes)
+  if (handoffIds.length === 0) return { updated, affectedBots, rollback }
   const byId = new Map<string, HandoffHistoryEntry>()
   for (const entry of history) byId.set(entry.id, entry)
   const seen = new Set<string>()
@@ -108,11 +138,83 @@ export function restoreDismissedHandoffs(
     if (isActive(id)) continue
     const entry = byId.get(id)
     if (!entry || entry.status !== 'failed' || entry.dismissedAt === undefined) continue
+    changes.push({ entry, previousDismissedAt: entry.dismissedAt, writtenDismissedAt: undefined })
     delete entry.dismissedAt
     updated.push(toReturnedView(entry, hasOriginalPrompt))
     for (const botId of handoffInvolvedBotIds(entry)) affectedBots.add(botId)
   }
-  return { updated, affectedBots }
+  return { updated, affectedBots, rollback }
+}
+
+/**
+ * Persists handoff dismissal/restoration edits, rolling back only this call's in-memory changes
+ * if persistence fails while still notifying Bots whose requests were already persisted.
+ */
+export async function persistAndNotifyHandoffDismissal(params: {
+  result: HandoffDismissalResult
+  requestAffectedBots: ReadonlySet<string>
+  currentHistory: () => readonly HandoffHistoryEntry[]
+  persistHandoffs: () => Promise<void>
+  notifyBots: (botIds: Iterable<string>) => Promise<void>
+}): Promise<void> {
+  const { result, requestAffectedBots, currentHistory, persistHandoffs, notifyBots } = params
+  if (result.updated.length === 0) {
+    if (requestAffectedBots.size > 0) await notifyBots(requestAffectedBots)
+    return
+  }
+  try {
+    await persistHandoffs()
+  } catch (error) {
+    result.rollback(currentHistory())
+    if (requestAffectedBots.size > 0) {
+      try {
+        await notifyBots(requestAffectedBots)
+      } catch {
+        // Keep the original persistence failure as the rejected error.
+      }
+    }
+    throw error
+  }
+  const allAffected = new Set<string>(requestAffectedBots)
+  for (const botId of result.affectedBots) allAffected.add(botId)
+  await notifyBots(allAffected)
+}
+
+/** Runs dismissal or restoration, persists with rollback on failure, and notifies affected Bots. */
+export async function applyAndPersistHandoffDismissal(params: {
+  mode: 'dismiss' | 'restore'
+  handoffIds: readonly string[]
+  now: number
+  requestAffectedBots: ReadonlySet<string>
+  currentHistory: () => readonly HandoffHistoryEntry[]
+  hasOriginalPrompt: (id: string) => boolean
+  isActive: (id: string) => boolean
+  persistHandoffs: () => Promise<void>
+  notifyBots: (botIds: Iterable<string>) => Promise<void>
+}): Promise<BotHandoffView[]> {
+  const {
+    mode,
+    handoffIds,
+    now,
+    requestAffectedBots,
+    currentHistory,
+    hasOriginalPrompt,
+    isActive,
+    persistHandoffs,
+    notifyBots,
+  } = params
+  const result =
+    mode === 'dismiss'
+      ? dismissFailedHandoffs(currentHistory(), handoffIds, now, hasOriginalPrompt, isActive)
+      : restoreDismissedHandoffs(currentHistory(), handoffIds, hasOriginalPrompt, isActive)
+  await persistAndNotifyHandoffDismissal({
+    result,
+    requestAffectedBots,
+    currentHistory,
+    persistHandoffs,
+    notifyBots,
+  })
+  return result.updated
 }
 
 /** Lists handoffs along a chain `botId` is on, active or ended since `since`, newest first. */

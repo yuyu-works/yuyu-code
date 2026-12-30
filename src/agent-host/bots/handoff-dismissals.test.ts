@@ -6,6 +6,8 @@ import type { AgentId } from '@shared/agents'
 import { DEFAULT_BOT_LIMITS, type BotHandoffView, type BotWorkSessionState } from '@shared/bots'
 import type { ModeRank } from '@shared/permission-modes'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { dismissFailedHandoffs, restoreDismissedHandoffs } from './handoff-dismissals'
+import type { HandoffHistoryEntry } from './handoff-ledger'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import { BotStorage } from './storage'
@@ -434,5 +436,207 @@ describe('Dismissing and restoring failed Bot handoffs (#2425)', () => {
     expect(byId.get('h-bad-neg')?.dismissedAt).toBeUndefined()
     expect(byId.get('h-bad-bool')?.dismissedAt).toBeUndefined()
     expect(byId.get('h-completed-bad')?.dismissedAt).toBeUndefined()
+  })
+
+  it('rolls back memory on persistHandoffs failure so retrying dismiss succeeds and emits bot.changed', async () => {
+    const manager = makeManager()
+    await loadAndRecover(manager)
+    const assistant = await createBot(manager, 'Assistant', 'assistant')
+    const ops = await createBot(manager, 'Ops', 'ops')
+
+    const hFail = await manager.handoff({
+      botId: ops.id,
+      sessionId: assistant.mainSessionId,
+      text: 'Deploy canary',
+      title: 'Deploy canary',
+    })
+    await settleWork(manager, hFail.botSessionId!, 'failed', 'Canary failed')
+    const failedId = (await manager.get(assistant.id)).handoffs?.find(
+      (h) => h.title === 'Deploy canary',
+    )?.id
+    expect(failedId).toBeDefined()
+
+    botChangedEvents = []
+    const saveSpy = vi
+      .spyOn(BotStorage.prototype, 'saveHandoffs')
+      .mockRejectedValueOnce(new Error('Disk full'))
+
+    clock += 2_000
+    await expect(manager.archiveRequests([], [failedId!])).rejects.toThrow('Disk full')
+    expect(botChangedEvents).toHaveLength(0)
+    expect(
+      (await manager.get(assistant.id)).handoffs?.find((h) => h.id === failedId)?.dismissedAt,
+    ).toBeUndefined()
+
+    // Second attempt succeeds once disk recovers.
+    clock += 3_000
+    const retryAt = clock
+    const retried = await manager.archiveRequests([], [failedId!])
+    saveSpy.mockRestore()
+
+    expect(retried.handoffs).toHaveLength(1)
+    expect(retried.handoffs?.[0]).toMatchObject({ id: failedId, dismissedAt: retryAt })
+    const notified = new Set(botChangedEvents.map((e) => e.botId))
+    expect(notified.has(assistant.id)).toBe(true)
+    expect(notified.has(ops.id)).toBe(true)
+    const persisted = JSON.parse(
+      await readFile(path.join(tmpDir, 'state', 'bots-handoffs.json'), 'utf8'),
+    ) as { history?: Array<Record<string, unknown>> }
+    expect(persisted.history?.find((h) => h.id === failedId)?.dismissedAt).toBe(retryAt)
+  })
+
+  it('rolls back memory on persistHandoffs failure so retrying undo succeeds and persists', async () => {
+    const manager = makeManager()
+    await loadAndRecover(manager)
+    const assistant = await createBot(manager, 'Assistant', 'assistant')
+    const ops = await createBot(manager, 'Ops', 'ops')
+
+    const hFail = await manager.handoff({
+      botId: ops.id,
+      sessionId: assistant.mainSessionId,
+      text: 'Sync billing',
+      title: 'Sync billing',
+    })
+    await settleWork(manager, hFail.botSessionId!, 'failed', 'Timeout')
+    const failedId = (await manager.get(assistant.id)).handoffs?.find(
+      (h) => h.title === 'Sync billing',
+    )?.id
+    expect(failedId).toBeDefined()
+
+    clock += 2_000
+    const dismissedAt = clock
+    await manager.archiveRequests([], [failedId!])
+
+    botChangedEvents = []
+    const saveSpy = vi
+      .spyOn(BotStorage.prototype, 'saveHandoffs')
+      .mockRejectedValueOnce(new Error('Read-only fs'))
+
+    await expect(manager.unarchiveRequests([], [failedId!])).rejects.toThrow('Read-only fs')
+    expect(botChangedEvents).toHaveLength(0)
+    expect(
+      (await manager.get(assistant.id)).handoffs?.find((h) => h.id === failedId)?.dismissedAt,
+    ).toBe(dismissedAt)
+
+    // Retry undo succeeds and clears dismissedAt in memory and on disk.
+    const retried = await manager.unarchiveRequests([], [failedId!])
+    saveSpy.mockRestore()
+
+    expect(retried.handoffs).toHaveLength(1)
+    expect(retried.handoffs?.[0]?.dismissedAt).toBeUndefined()
+    const notified = new Set(botChangedEvents.map((e) => e.botId))
+    expect(notified.has(assistant.id)).toBe(true)
+    expect(notified.has(ops.id)).toBe(true)
+    const persisted = JSON.parse(
+      await readFile(path.join(tmpDir, 'state', 'bots-handoffs.json'), 'utf8'),
+    ) as { history?: Array<Record<string, unknown>> }
+    expect(persisted.history?.find((h) => h.id === failedId)?.dismissedAt).toBeUndefined()
+  })
+
+  it('still emits bot.changed for persisted requests when mixed handoff persistence fails', async () => {
+    const manager = makeManager()
+    await loadAndRecover(manager)
+    const assistant = await createBot(manager, 'Assistant', 'assistant')
+    const ops = await createBot(manager, 'Ops', 'ops')
+
+    const hFail = await manager.handoff({
+      botId: ops.id,
+      sessionId: assistant.mainSessionId,
+      text: 'Mixed handoff',
+      title: 'Mixed handoff',
+    })
+    await settleWork(manager, hFail.botSessionId!, 'failed', 'Failed')
+    const failedId = (await manager.get(assistant.id)).handoffs?.find(
+      (h) => h.title === 'Mixed handoff',
+    )?.id
+    expect(failedId).toBeDefined()
+
+    const ownReq = await manager.dispatch({
+      botId: assistant.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Mixed request',
+      prompt: 'Run check',
+    })
+    await settleWork(manager, ownReq.sessionId!, 'failed', 'Check failed')
+
+    botChangedEvents = []
+    const saveSpy = vi
+      .spyOn(BotStorage.prototype, 'saveHandoffs')
+      .mockRejectedValueOnce(new Error('Disk full'))
+
+    await expect(manager.archiveRequests([ownReq.id], [failedId!])).rejects.toThrow('Disk full')
+    saveSpy.mockRestore()
+
+    // Request was already persisted, so assistant still received bot.changed with rolled-back handoff.
+    expect(botChangedEvents.some((e) => e.botId === assistant.id)).toBe(true)
+    expect(botChangedEvents.some((e) => e.botId === ops.id)).toBe(false)
+    expect(
+      (await manager.workOf(assistant.id)).find((r) => r.id === ownReq.id)?.archivedAt,
+    ).not.toBeNull()
+    expect(
+      (await manager.get(assistant.id)).handoffs?.find((h) => h.id === failedId)?.dismissedAt,
+    ).toBeUndefined()
+
+    // Follow-up handoff dismiss still succeeds.
+    const retried = await manager.archiveRequests([], [failedId!])
+    expect(retried.handoffs?.map((h) => h.id)).toEqual([failedId])
+  })
+
+  it('rollback only reverts unchanged entries and skips deleted, reassigned, or concurrently updated ones', () => {
+    const makeEntry = (id: string, dismissedAt?: number): HandoffHistoryEntry => ({
+      id,
+      fromBotId: 'bot-a',
+      toBotId: 'bot-b',
+      fromSessionId: 'main-a',
+      title: id,
+      chain: ['bot-a', 'bot-b'],
+      status: 'failed',
+      createdAt: 1_000,
+      endedAt: 2_000,
+      ...(dismissedAt !== undefined ? { dismissedAt } : {}),
+    })
+
+    // Dismiss rollback skips deleted, reassigned, and concurrently updated entries.
+    const plain = makeEntry('h-plain')
+    const removed = makeEntry('h-removed')
+    const reassigned = makeEntry('h-reassigned')
+    const concurrent = makeEntry('h-concurrent')
+    const history = [plain, removed, reassigned, concurrent]
+    const dismissed = dismissFailedHandoffs(
+      history,
+      history.map((h) => h.id),
+      5_000,
+      () => true,
+      () => false,
+    )
+    reassigned.reassignedTo = { kind: 'bot', botId: 'bot-c', at: 5_100 }
+    concurrent.dismissedAt = 6_000
+    const liveAfter = [plain, reassigned, concurrent]
+    dismissed.rollback(liveAfter)
+
+    expect(plain.dismissedAt).toBeUndefined()
+    expect(removed.dismissedAt).toBe(5_000)
+    expect(reassigned.dismissedAt).toBe(5_000)
+    expect(concurrent.dismissedAt).toBe(6_000)
+
+    // Restore rollback skips concurrently re-dismissed and reassigned entries.
+    const undoPlain = makeEntry('u-plain', 4_000)
+    const undoRedismissed = makeEntry('u-redismissed', 4_000)
+    const undoReassigned = makeEntry('u-reassigned', 4_000)
+    const undoHistory = [undoPlain, undoRedismissed, undoReassigned]
+    const restored = restoreDismissedHandoffs(
+      undoHistory,
+      undoHistory.map((h) => h.id),
+      () => true,
+      () => false,
+    )
+    undoRedismissed.dismissedAt = 7_000
+    undoReassigned.reassignedTo = { kind: 'self', botId: 'bot-a', at: 7_100 }
+    restored.rollback(undoHistory)
+
+    expect(undoPlain.dismissedAt).toBe(4_000)
+    expect(undoRedismissed.dismissedAt).toBe(7_000)
+    expect(undoReassigned.dismissedAt).toBeUndefined()
   })
 })
