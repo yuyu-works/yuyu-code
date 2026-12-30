@@ -3509,6 +3509,7 @@ export class ConfigSyncManager {
    */
   private unsyncedKeyOwners(state: PersistedSyncState, local: LocalRead): ReadonlySet<string> {
     const owners = new Set<string>()
+    for (const id of local.localMcpInputs.keys()) owners.add(itemKey('mcp', `server:${id}`))
     const check = (domain: CollectionDomain, itemId: string, keyId: string): void => {
       const key = exportedItem(local.exported, 'secrets', keyId)
       if (key === undefined && !local.gaps.has('secrets', keyId)) return
