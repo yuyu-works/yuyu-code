@@ -2091,6 +2091,8 @@ export function errorMessage(error: unknown): string {
   if (errorCode(error) === 'host_unknown') return i18n.t('errors.hostUnknown')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')
+  if (errorCode(error) === 'unknown_method' && !(error as { localized?: boolean } | null)?.localized)
+    return i18n.t('errors.hostTooOldGeneric')
   const raw = rawErrorMessage(error)
   if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
   return refusalWords(raw, error)
@@ -2123,7 +2125,11 @@ export function errorLogSummary(error: unknown): string {
       typeof (error as { message: unknown }).message === 'string') ||
     (code !== null && TRANSLATED_PORT_ERROR_CODES.has(code))
 
-  const compact = hasDisplayableMessage ? errorMessage(error).replace(/\s+/g, ' ').trim() : ''
+  const compact = hasDisplayableMessage
+    ? (code === 'unknown_method' ? rawErrorMessage(error) : errorMessage(error))
+        .replace(/\s+/g, ' ')
+        .trim()
+    : ''
   let reason: string | null = null
   if (compact !== '' && compact !== '[object Object]') {
     const chars = Array.from(compact)

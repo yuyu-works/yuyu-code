@@ -46,7 +46,7 @@ import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
 import { useIsShownDiff } from '../shown-diff'
-import { projectRelative } from '../sync'
+import { projectRelative, useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
 import { retryCommit, useCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitPeople } from './commit-authors-model'
@@ -108,6 +108,8 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
   const [fileMenu, setFileMenu] = useState<{ file: ChangedFile; anchor: PointAnchor } | null>(null)
   const [fileMenuOpen, setFileMenuOpen] = useState(false)
   const repoRoot = status?.repo?.root ?? projectPath
+  const supportsWorkingTreeDiff = useCanScopeGitWrite(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
   const ownerFolder = panelProjectPath ?? projectPath
 
   // Owns its own nested `.kg-list` hover glide so file rows glide independently and hovering
@@ -351,6 +353,8 @@ export const HistoryCommitDetails = memo(function HistoryCommitDetails({
           </DropdownMenuItem>
           {status?.repo && (
             <DropdownMenuItem
+              disabled={!supportsWorkingTreeDiff}
+              title={!supportsWorkingTreeDiff ? olderHostReason : undefined}
               onClick={() => handleOpenFile(fileMenu.file, { preview: false, toWorkingTree: true })}
             >
               <Glyph icon={ArrowLeftRightIcon} size={14} />

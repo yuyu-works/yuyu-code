@@ -5,12 +5,30 @@ import { pullRequestTargetOf, type GitStatus, type GitTools, type PushTarget } f
 import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import { hostVersionOf } from '@renderer/lib/workflow-host-save'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import {
+  olderHostMessageForPath,
+  useHostKnownSince,
+  useOlderHostMessage,
+} from '@renderer/lib/older-host'
 import type { FailedOperation, GitOperationRequest } from '@renderer/stores/git'
 
 // Older hosts can ignore the selection and write every change.
 export function canScopeGitWrite(projectPath: string): boolean {
   const version = hostVersionOf(hostOfPath(projectPath))
   return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
+}
+
+/** Reactive counterpart of `canScopeGitWrite` for Git UI controls. */
+export function useCanScopeGitWrite(projectPath: string): boolean {
+  return useHostKnownSince(hostOfPath(projectPath), SINCE_KETTU_0_1_109)
+}
+
+export function gitOlderHostReason(projectPath: string): string {
+  return olderHostMessageForPath(projectPath)
+}
+
+export function useGitOlderHostReason(projectPath: string): string {
+  return useOlderHostMessage(hostOfPath(projectPath))
 }
 
 export type OperationKind = 'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo'

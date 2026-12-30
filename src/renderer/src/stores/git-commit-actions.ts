@@ -10,6 +10,7 @@ import type {
 } from '@shared/git'
 import { toast } from '@renderer/components/ui/toast'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
+import { canScopeGitWrite, gitOlderHostReason } from '@renderer/features/git/sync'
 import { i18n } from '@renderer/lib/i18n'
 import { openGitDialog, receiveGitStatus, useGitStore, type GitOperationKind } from './git'
 
@@ -69,6 +70,14 @@ async function runTracked<T extends { status: GitStatus }>(
   work: () => Promise<T>,
   recordFailure = true,
 ): Promise<CommitActionCallResult<T>> {
+  if (!canScopeGitWrite(projectPath)) {
+    return {
+      ok: false,
+      error: new Error(gitOlderHostReason(projectPath)),
+      busy: false,
+      failure: null,
+    }
+  }
   if (useGitStore.getState().running[projectPath]) {
     return {
       ok: false,

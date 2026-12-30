@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { ExternalQuotaSnapshot } from '@shared/external-quotas'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 
 const RING_SOURCES_KEY = 'kettu:external-quota:ring-sources:v1'
 const COLLAPSED_SOURCES_KEY = 'kettu:external-quota:collapsed:v1'
@@ -117,7 +117,11 @@ export async function loadExternalQuotas(hostId: string | null): Promise<Externa
   } catch (error) {
     const message = errorMessage(error)
     // Older remote hosts may not implement usage.externalQuotas yet; treat as empty cleanly.
-    const unsupported = /unknown method|not implemented|method not found/i.test(message)
+    const code = errorCode(error)
+    const unsupported =
+      code === 'unknown_method' ||
+      code === 'not_implemented' ||
+      /unknown method|not implemented|method not found/i.test(message)
     if (isLatestSeq(key, seq)) {
       useExternalQuotasStore.setState((s) => ({
         byHost: {
@@ -177,8 +181,12 @@ export async function refreshExternalQuotas(
     }
     return snapshot
   } catch (error) {
+    const code = errorCode(error)
     const message = errorMessage(error)
-    const unsupported = /unknown method|not implemented|method not found/i.test(message)
+    const unsupported =
+      code === 'unknown_method' ||
+      code === 'not_implemented' ||
+      /unknown method|not implemented|method not found/i.test(message)
     if (isLatestSeq(key, seq)) {
       useExternalQuotasStore.setState((s) => ({
         byHost: {

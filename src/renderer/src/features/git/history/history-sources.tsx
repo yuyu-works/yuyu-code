@@ -32,6 +32,7 @@ import { GitRowMain } from '../parts/list'
 import { gitRowsGlide } from '../parts/list-rows'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { runStep } from '../steps'
+import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
 import { historySourceKey, historySourceLabel, type HistorySource } from './history-sources-model'
 
 interface RemoteOnlyItem {
@@ -103,6 +104,8 @@ export function HistorySourcesList({
   const { t } = useTranslation('git')
   const running = useGitStore((s) => s.running[status.projectPath] ?? null)
   const blocked = !!status.operation || status.changes.conflicted > 0
+  const canFilterBranch = useCanScopeGitWrite(status.projectPath)
+  const olderHostReason = useGitOlderHostReason(status.projectPath)
   const selectedKey = historySourceKey(selected)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
 
@@ -166,12 +169,23 @@ export function HistorySourcesList({
     return { allRow, localRows, remoteRows, tagRows, stashRows, flat }
   }, [branchList, remoteOnly, stashes, status.head.branch, t, tags])
 
+  const isRowDisabled = useCallback(
+    (row: SourceRowDescriptor): boolean =>
+      !canFilterBranch && row.source.kind !== 'all' && row.source.kind !== 'stash',
+    [canFilterBranch],
+  )
+
+  const selectableRows = useMemo(
+    () => sections.flat.filter((row) => !isRowDisabled(row)),
+    [isRowDisabled, sections.flat],
+  )
+
   const activeKey = useMemo(
     () =>
-      sections.flat.some((row) => row.key === selectedKey)
+      selectableRows.some((row) => row.key === selectedKey)
         ? selectedKey
-        : (sections.flat[0]?.key ?? 'all'),
-    [sections.flat, selectedKey],
+        : (selectableRows[0]?.key ?? 'all'),
+    [selectableRows, selectedKey],
   )
 
   const registerRow = useCallback((key: string, el: HTMLButtonElement | null) => {
@@ -191,15 +205,15 @@ export function HistorySourcesList({
       ) {
         return
       }
-      const index = sections.flat.findIndex((row) => row.key === activeKey)
+      const index = selectableRows.findIndex((row) => row.key === activeKey)
       let nextIndex = index
-      if (event.key === 'ArrowDown') nextIndex = Math.min(sections.flat.length - 1, index + 1)
+      if (event.key === 'ArrowDown') nextIndex = Math.min(selectableRows.length - 1, index + 1)
       else if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - 1)
       else if (event.key === 'Home') nextIndex = 0
-      else if (event.key === 'End') nextIndex = sections.flat.length - 1
-      if (nextIndex === index || nextIndex < 0 || nextIndex >= sections.flat.length) return
+      else if (event.key === 'End') nextIndex = selectableRows.length - 1
+      if (nextIndex === index || nextIndex < 0 || nextIndex >= selectableRows.length) return
       event.preventDefault()
-      const target = sections.flat[nextIndex]!
+      const target = selectableRows[nextIndex]!
       onSelect(target.source)
       requestAnimationFrame(() => {
         const el = rowRefs.current.get(target.key)
@@ -207,17 +221,19 @@ export function HistorySourcesList({
         el?.scrollIntoView({ block: 'nearest' })
       })
     },
-    [activeKey, onSelect, sections.flat],
+    [activeKey, onSelect, selectableRows],
   )
 
   const renderRow = (row: SourceRowDescriptor) => {
     const isSelected = row.key === activeKey
+    const rowDisabled = isRowDisabled(row)
     const hasContextMenu = row.source.kind !== 'all'
     return (
       <div
         key={row.key}
         data-source-key={row.key}
         data-selected={isSelected || undefined}
+        data-disabled={rowDisabled || undefined}
         onContextMenu={
           hasContextMenu
             ? (event) => {
@@ -230,15 +246,19 @@ export function HistorySourcesList({
               }
             : undefined
         }
-        className="kg-row kg-src__row"
+        className={cn('kg-row kg-src__row', rowDisabled && 'opacity-55')}
       >
         <GitRowMain
           ref={(el) => registerRow(row.key, el)}
           role="option"
           tabIndex={isSelected ? 0 : -1}
           aria-selected={isSelected}
-          title={row.title}
-          onClick={() => onSelect(row.source)}
+          aria-disabled={rowDisabled || undefined}
+          disabled={rowDisabled}
+          title={rowDisabled ? olderHostReason : row.title}
+          onClick={() => {
+            if (!rowDisabled) onSelect(row.source)
+          }}
         >
           <Glyph
             icon={row.icon}

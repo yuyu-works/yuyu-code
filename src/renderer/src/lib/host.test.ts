@@ -62,7 +62,8 @@ import {
 } from './host'
 import { onHost } from './host-paths'
 import { launchTarget } from '@renderer/app/restore'
-import { applyLanguage, currentLocale } from './i18n'
+import { applyLanguage, currentLocale, i18n } from './i18n'
+import { tooOldForTask } from './older-host'
 import {
   agentName,
   agentsOn,
@@ -6207,4 +6208,41 @@ describe('Personal Agent remote-host qualification and deliverables decoding (#4
       forgetHostSessions(HOST_B)
     }
   })
+})
+
+describe('errorMessage for unknown_method', () => {
+  it.each(['en', 'zh-CN'] as const)(
+    'translates unknown_method without leaking the method name while keeping raw logs (%s)',
+    async (locale) => {
+      const prev = currentLocale()
+      await applyLanguage(locale)
+      try {
+        const raw = 'Unknown method "git.cherryPick"'
+        const rpcError = new PortRequestError(raw, 'unknown_method')
+        const expected = i18n.t('common:errors.hostTooOldGeneric')
+
+        expect(errorMessage(rpcError)).toBe(expected)
+        expect(errorMessage(rpcError)).not.toContain('git.cherryPick')
+        expect(errorMessage(rpcError)).not.toContain('Unknown method')
+
+        // Plain structured RPC error objects translate identically.
+        expect(
+          errorMessage({ code: 'unknown_method', message: 'Unknown method "artifacts.writeDiagram"' }),
+        ).toBe(expected)
+
+        // Logs preserve the original method name and error code for diagnostics.
+        const logText = errorLogSummary(rpcError)
+        expect(logText).toContain('unknown_method')
+        expect(logText).toContain(raw)
+
+        // Task-specific localized errors keep their own wording.
+        expect(errorMessage(tooOldForTask(rpcError))).toBe(i18n.t('tasks:hostTooOld'))
+
+        // Non-unknown_method errors keep their original message.
+        expect(errorMessage(new PortRequestError('Disk full', 'internal_error'))).toBe('Disk full')
+      } finally {
+        await applyLanguage(prev)
+      }
+    },
+  )
 })

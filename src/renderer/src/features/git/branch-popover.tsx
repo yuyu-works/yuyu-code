@@ -97,7 +97,15 @@ import {
 import { PopoverCommitRail, PopoverLoadingRows, PopoverSplitButton } from './popover-sections'
 import { ErrorRow } from './rows'
 import { pushFromPopover, pushNow, runStep } from './steps'
-import { lastLine, planSync, projectRelative, PUSHING, stepOf } from './sync'
+import {
+  lastLine,
+  planSync,
+  projectRelative,
+  PUSHING,
+  stepOf,
+  useCanScopeGitWrite,
+  useGitOlderHostReason,
+} from './sync'
 import { useChanges, useIncoming } from './use-git-data'
 import { useMergeState, type MergeState } from './use-merge-state'
 
@@ -1119,6 +1127,8 @@ function ContinueSection({ status }: { status: GitStatus }) {
   const { t } = useTranslation('git')
   const [copied, copy] = useCopied()
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const supportsResumable = useCanScopeGitWrite(status.projectPath)
+  const olderHostReason = useGitOlderHostReason(status.projectPath)
   const command = continueCommand(status)
   if (!command || !status.operation) return null
   const op = status.operation.kind
@@ -1133,8 +1143,8 @@ function ContinueSection({ status }: { status: GitStatus }) {
             inRow
             label={t('pane.operation.abort')}
             busy={running === 'abortOperation'}
-            disabled={running !== null && running !== 'abortOperation'}
-            reason={t('sync.waiting')}
+            disabled={!supportsResumable || (running !== null && running !== 'abortOperation')}
+            reason={!supportsResumable ? olderHostReason : t('sync.waiting')}
             onClick={() => void executeAbortOperation(status, op)}
           />
           <GitButton
@@ -1142,8 +1152,8 @@ function ContinueSection({ status }: { status: GitStatus }) {
             primary
             label={t('pane.operation.continue')}
             busy={running === 'continueOperation'}
-            disabled={running !== null && running !== 'continueOperation'}
-            reason={t('sync.waiting')}
+            disabled={!supportsResumable || (running !== null && running !== 'continueOperation')}
+            reason={!supportsResumable ? olderHostReason : t('sync.waiting')}
             onClick={() => void executeContinueOperation(status, op)}
           />
         </div>

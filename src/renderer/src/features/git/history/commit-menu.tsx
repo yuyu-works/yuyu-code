@@ -20,6 +20,7 @@ import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/o
 import { Glyph } from '@renderer/features/shell/glyph'
 import { formatShortcut } from '@renderer/lib/platform'
 import type { GitOperationKind } from '@renderer/stores/git'
+import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
 import { resolveCommitActionAvailability } from './commit-menu-model'
 
 /**
@@ -60,10 +61,13 @@ export function CommitContextMenuItems({
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
   const primary = commits[0]
+  const hostSupported = useCanScopeGitWrite(status.projectPath)
+  const olderHostReason = useGitOlderHostReason(status.projectPath)
   const availability = resolveCommitActionAvailability(commits, status, {
     scope,
     headAncestors,
     running,
+    hostSupported,
   })
   if (!primary) return null
 
@@ -87,12 +91,18 @@ export function CommitContextMenuItems({
     ? t('pane.history.menu.copyIds', { count })
     : t('pane.history.menu.copyId')
 
-  const cherryPickReason = availability.cherryPick.reason
-    ? t(`pane.history.menu.cherryPickReason.${availability.cherryPick.reason}`)
-    : null
-  const revertReason = availability.revert.reason
-    ? t(`pane.history.menu.revertReason.${availability.revert.reason}`)
-    : null
+  const cherryPickReason =
+    availability.cherryPick.reason === 'olderHost'
+      ? olderHostReason
+      : availability.cherryPick.reason
+        ? t(`pane.history.menu.cherryPickReason.${availability.cherryPick.reason}`)
+        : null
+  const revertReason =
+    availability.revert.reason === 'olderHost'
+      ? olderHostReason
+      : availability.revert.reason
+        ? t(`pane.history.menu.revertReason.${availability.revert.reason}`)
+        : null
   const branchReason =
     availability.createBranch.reason && availability.createBranch.reason !== 'singleOnly'
       ? t(`pane.history.menu.actionReason.${availability.createBranch.reason}`)
@@ -100,16 +110,27 @@ export function CommitContextMenuItems({
   const branchTitle =
     availability.createBranch.reason === 'singleOnly' ? singleOnlyTip : (branchReason ?? undefined)
   const tagTitle =
-    availability.createTag.reason === 'singleOnly'
-      ? singleOnlyTip
-      : availability.createTag.reason
-        ? t(`pane.history.menu.actionReason.${availability.createTag.reason}`)
+    availability.createTag.reason === 'olderHost'
+      ? olderHostReason
+      : availability.createTag.reason === 'singleOnly'
+        ? singleOnlyTip
+        : availability.createTag.reason
+          ? t(`pane.history.menu.actionReason.${availability.createTag.reason}`)
+          : undefined
+  const compareWorkingTreeTitle =
+    availability.compareWorkingTree.reason === 'olderHost'
+      ? olderHostReason
+      : availability.compareWorkingTree.reason === 'singleOnly'
+        ? singleOnlyTip
         : undefined
+  const compareRangeDisabled = isMulti && !availability.compareFirstAndLast.enabled
 
   return (
     <>
       <DropdownMenuItem
         data-commit-action={isMulti ? 'compare-range' : 'open-diff'}
+        disabled={compareRangeDisabled}
+        title={compareRangeDisabled ? olderHostReason : undefined}
         onClick={() => (isMulti ? onCompareFirstAndLast(commits) : onOpenDiff(primary))}
       >
         <Glyph icon={GitCompareIcon} size={14} />
@@ -119,8 +140,9 @@ export function CommitContextMenuItems({
         <DropdownMenuShortcut>↩</DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuItem
+        data-commit-action="compare-working-tree"
         disabled={!availability.compareWorkingTree.enabled}
-        title={!availability.compareWorkingTree.enabled ? singleOnlyTip : undefined}
+        title={compareWorkingTreeTitle}
         onClick={() => onCompareWorkingTree(primary)}
       >
         <Glyph icon={ArrowLeftRightIcon} size={14} />
@@ -142,6 +164,7 @@ export function CommitContextMenuItems({
         </span>
       </DropdownMenuItem>
       <DropdownMenuItem
+        data-commit-action="create-tag"
         disabled={!availability.createTag.enabled}
         title={tagTitle}
         onClick={() => onCreateTag(primary)}

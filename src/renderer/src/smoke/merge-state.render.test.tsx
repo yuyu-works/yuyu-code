@@ -1,11 +1,14 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { GitStatus, MergeBlocker, MergeOptions, PullRequest } from '@shared/git'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
+import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
 import GitPane from '@renderer/features/git/pane/git-pane'
-import { i18n } from '@renderer/lib/i18n'
+import { onHost } from '@renderer/lib/host-paths'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const APP = '/Users/me/code/app'
@@ -227,5 +230,168 @@ describe.each(['github', 'gitlab'] as const)('a merge on %s', (provider) => {
   ])('is ready nowhere when the pull request shows %s', async (answer, change) => {
     blocker = answer
     expect(await readyIn(status(provider), pullRequest(provider, change))).toEqual(NOWHERE)
+  })
+})
+
+describe('PR merge deleteBranch gating on older computers', () => {
+  const REMOTE_HOST_ID = 'a'.repeat(32)
+  const REMOTE_APP = onHost(REMOTE_HOST_ID, '/work/app')
+
+  it('disables Delete branch after merge on 0.2.17 without sending deleteBranch, and keeps it working on local and 0.2.18', async () => {
+    await applyLanguage('en')
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const mergeRequests: Array<{ host: string; params: Record<string, unknown> }> = []
+
+    const answerMergeRpc = (hostTag: string, method: string, params?: Record<string, unknown>) => {
+      if (method === 'git.mergeOptions') {
+        return Promise.resolve<MergeOptions>({
+          url: String(params?.url ?? ''),
+          headOid: HEAD,
+          base: 'main',
+          methods: ['squash'],
+          defaultMethod: 'squash',
+          blocker: null,
+        })
+      }
+      if (method === 'git.mergePullRequest') {
+        mergeRequests.push({ host: hostTag, params: { ...(params ?? {}) } })
+        return Promise.resolve({ merged: true, state: 'merged', sha: HEAD })
+      }
+      if (method === 'git.status') return Promise.resolve(status('github'))
+      return new Promise(() => {})
+    }
+
+    Object.defineProperty(window.kettu, 'agents', {
+      value: {
+        ...originalAgents,
+        request: (method: string, params?: Record<string, unknown>) =>
+          answerMergeRpc('local', method, params),
+      },
+      configurable: true,
+    })
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: {
+        ...originalHosts,
+        request: (hostId: string, method: string, params?: Record<string, unknown>) =>
+          answerMergeRpc(hostId, method, params),
+      },
+      configurable: true,
+    })
+
+    const runScenario = async (projectPath: string, remoteVersion?: string) => {
+      seedStores()
+      if (remoteVersion) {
+        const hostStatus = useHostsStore.getState().status!
+        useHostsStore.setState({
+          status: {
+            ...hostStatus,
+            hosts: [
+              ...hostStatus.hosts,
+              {
+                id: REMOTE_HOST_ID,
+                publicKey: 'key-remote',
+                name: 'Studio',
+                platform: 'linux',
+                version: remoteVersion,
+                addresses: [],
+                deviceName: 'Studio',
+                addedAt: 1,
+                lastOnlineAt: 1,
+                removed: false,
+                connection: { state: 'online', peer: true },
+              },
+            ],
+          },
+        })
+      }
+      const repoStatus: GitStatus = {
+        ...status('github'),
+        projectPath,
+        repo: { root: projectPath, gitDir: `${projectPath}/.git` },
+      }
+      const pr = pullRequest('github', { crossRepository: false })
+      useGitStore.setState({
+        status: { [projectPath]: repoStatus },
+        currentPr: { [projectPath]: pr },
+        merges: {},
+        dialogs: {},
+      })
+      setGitPaneTab('panel-pr-older', 'pr')
+      const guard = mountGuard()
+      try {
+        const view = render(
+          <TooltipProvider delay={0}>
+            <GitPane projectPath={projectPath} panel="panel-pr-older" />
+            <GitDialogsHost />
+          </TooltipProvider>,
+          guard.rootOptions,
+        )
+        await settle()
+
+        const menuTrigger = view.container.querySelector<HTMLButtonElement>('.kg-pr-split__menu')
+        expect(menuTrigger).not.toBeNull()
+        fireEvent.click(menuTrigger!)
+        await settle()
+
+        const deleteItem = document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')
+        expect(deleteItem).not.toBeNull()
+        const isOlder = remoteVersion === '0.2.17'
+        if (isOlder) {
+          expect(deleteItem!.getAttribute('aria-disabled')).toBe('true')
+          expect(deleteItem!.getAttribute('title')).toContain(
+            i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
+          )
+        } else {
+          expect(deleteItem!.getAttribute('aria-disabled')).not.toBe('true')
+          fireEvent.click(deleteItem!)
+          await settle()
+        }
+
+        const mergeBtn = view.container.querySelector<HTMLButtonElement>('.kg-pr-split__main')
+        expect(mergeBtn).not.toBeNull()
+        fireEvent.click(mergeBtn!)
+        await settle()
+
+        const dialog = document.querySelector('[role="alertdialog"]')
+        expect(dialog).not.toBeNull()
+        if (isOlder) {
+          expect(dialog!.textContent).not.toContain('delete the branch')
+        } else {
+          expect(dialog!.textContent).toContain('delete the branch')
+        }
+
+        const confirmBtn = [...dialog!.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === i18n.t('git:merge.action'),
+        )
+        expect(confirmBtn).not.toBeUndefined()
+        fireEvent.click(confirmBtn!)
+        await settle()
+        guard.expectNoCrash(`PR merge ${remoteVersion ?? 'local'}`)
+        view.unmount()
+      } finally {
+        guard.restore()
+      }
+    }
+
+    try {
+      await runScenario(REMOTE_APP, '0.2.17')
+      expect(mergeRequests).toHaveLength(1)
+      expect(mergeRequests[0]!.host).toBe(REMOTE_HOST_ID)
+      expect(mergeRequests[0]!.params.deleteBranch).toBeUndefined()
+
+      await runScenario(APP)
+      expect(mergeRequests).toHaveLength(2)
+      expect(mergeRequests[1]!.host).toBe('local')
+      expect(mergeRequests[1]!.params.deleteBranch).toBe(true)
+
+      await runScenario(REMOTE_APP, '0.2.18')
+      expect(mergeRequests).toHaveLength(3)
+      expect(mergeRequests[2]!.host).toBe(REMOTE_HOST_ID)
+      expect(mergeRequests[2]!.params.deleteBranch).toBe(true)
+    } finally {
+      Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+      Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+    }
   })
 })

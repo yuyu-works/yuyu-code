@@ -100,7 +100,14 @@ import { GIT_MENU_CLASS } from './parts/menu'
 import { runMerge, runStep } from './steps'
 import { BranchSwitcherPopover } from './switcher'
 import { isBranchName } from './switcher-model'
-import { canScopeGitWrite, failureOf, lastLine, parseConflictFiles, pushTargetOf } from './sync'
+import {
+  canScopeGitWrite,
+  failureOf,
+  lastLine,
+  parseConflictFiles,
+  pushTargetOf,
+  useCanScopeGitWrite,
+} from './sync'
 import { Glyph } from '@renderer/features/shell/glyph'
 
 type ReturnFocus = () => HTMLElement | true
@@ -170,7 +177,9 @@ function InitGitDialog({
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction
+            disabled={!canScopeGitWrite(status.projectPath)}
             onClick={() => {
+              if (!canScopeGitWrite(status.projectPath)) return
               onClose()
               void runStep(status.projectPath, { kind: 'init' })
             }}
@@ -718,6 +727,7 @@ function MergeDialog({
 }) {
   const { t } = useTranslation(['git', 'common'])
   const merge = dialog?.kind === 'merge' ? dialog : null
+  const supportsDeleteBranch = useCanScopeGitWrite(status.projectPath)
   const number = merge ? `${pullRequestNumberPrefix(merge.pr)}${merge.pr.number}` : ''
   return (
     <AlertDialog
@@ -734,7 +744,7 @@ function MergeDialog({
           <AlertDialogDescription>
             {merge &&
               t(
-                merge.request.deleteBranch
+                merge.request.deleteBranch && supportsDeleteBranch
                   ? 'merge.confirm.descriptionDeleteBranch'
                   : 'merge.confirm.description',
                 {
@@ -750,7 +760,10 @@ function MergeDialog({
             onClick={() => {
               if (!merge) return
               onClose()
-              void runMerge(status.projectPath, merge.pr, merge.request)
+              const { deleteBranch, ...baseRequest } = merge.request
+              const nextRequest =
+                deleteBranch && supportsDeleteBranch ? { ...baseRequest, deleteBranch } : baseRequest
+              void runMerge(status.projectPath, merge.pr, nextRequest)
             }}
           >
             {t('merge.action')}

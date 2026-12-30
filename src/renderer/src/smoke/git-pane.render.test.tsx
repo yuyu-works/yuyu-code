@@ -1,9 +1,22 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
-import type { BranchGraphCommit, ChangedFile, GitStatus } from '@shared/git'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { BranchGraphCommit, ChangedFile, CommitDetails, GitStatus } from '@shared/git'
+import { SESSION_EXISTING_WORKTREE_FEATURE } from '@shared/remote/protocol'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from '@renderer/components/ui/dropdown-menu'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { BranchPopover } from '@renderer/features/git/branch-popover'
+import { BranchTrayLink } from '@renderer/features/git/git-status'
+import { CommitContextMenuItems } from '@renderer/features/git/history/commit-menu'
+import { HistoryDetailsPanel } from '@renderer/features/git/history/history-details-panel'
 import GitPane from '@renderer/features/git/pane/git-pane'
+import { BranchSwitcherPanel } from '@renderer/features/git/switcher/branch-switcher-view'
+import { onHost } from '@renderer/lib/host-paths'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { setGitPaneTab, useGitStore } from '@renderer/stores/git'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { mountGuard, seedStores, settle } from './fixtures'
 
 const FILES: ChangedFile[] = [
@@ -261,4 +274,500 @@ it('filters commits through one token search field and clears empty results', as
   } finally {
     guard.restore()
   }
+})
+
+describe('older computer (0.2.17) Git history and Git operations gating', () => {
+  const REMOTE_HOST_ID = 'b'.repeat(32)
+  const REMOTE_APP = onHost(REMOTE_HOST_ID, '/work/app')
+  const OID_1 = '1'.repeat(40)
+  const OID_2 = '2'.repeat(40)
+  const OID_0 = '0'.repeat(40)
+
+  const MULTI_COMMITS: BranchGraphCommit[] = [
+    {
+      oid: OID_1,
+      shortOid: '1111111',
+      parents: [OID_2],
+      subject: 'second touch',
+      authorName: 'Mia Zhou',
+      authorEmail: 'mia@example.com',
+      authoredAt: 1_735_000_200_000,
+      refs: [{ name: 'main', kind: 'head', current: true }],
+      onRemote: true,
+    },
+    {
+      oid: OID_2,
+      shortOid: '2222222',
+      parents: [OID_0],
+      subject: 'first touch',
+      authorName: 'Mia Zhou',
+      authorEmail: 'mia@example.com',
+      authoredAt: 1_735_000_100_000,
+      refs: [],
+      onRemote: true,
+    },
+  ]
+
+  function seedRemoteVersion(version: string) {
+    const hostStatus = useHostsStore.getState().status!
+    useHostsStore.setState({
+      status: {
+        ...hostStatus,
+        hosts: [
+          ...hostStatus.hosts.filter((h) => h.id !== REMOTE_HOST_ID),
+          {
+            id: REMOTE_HOST_ID,
+            publicKey: 'key-old',
+            name: 'OldBox',
+            platform: 'linux',
+            version,
+            addresses: [],
+            deviceName: 'OldBox',
+            addedAt: 1,
+            lastOnlineAt: 1,
+            removed: false,
+            connection: { state: 'online', peer: true, features: [SESSION_EXISTING_WORKTREE_FEATURE] },
+          },
+        ],
+      },
+    })
+  }
+
+  function patchGitRpc() {
+    const originalAgents = window.kettu.agents
+    const originalHosts = window.kettu.hosts
+    const calls: Array<{ host: string; method: string; params: Record<string, unknown> }> = []
+
+    const answer = (hostTag: string, method: string, params?: Record<string, unknown>) => {
+      calls.push({ host: hostTag, method, params: { ...(params ?? {}) } })
+      if (method === 'git.changes') return Promise.resolve(FILES)
+      if (method === 'git.branches') {
+        return Promise.resolve({
+          branches: [
+            { name: 'main', current: true, oid: OID_1, upstream: null, ahead: 0, behind: 0 },
+            { name: 'feat', current: false, oid: OID_2, upstream: null, ahead: 0, behind: 0 },
+          ],
+          remoteBranches: [],
+          remotes: ['origin'],
+          worktrees: [],
+        })
+      }
+      if (method === 'git.tags') return Promise.resolve([])
+      if (method === 'git.stashes') return Promise.resolve([])
+      if (method === 'git.graph') {
+        return Promise.resolve({
+          commits: MULTI_COMMITS,
+          headOid: OID_1,
+          currentBranch: 'main',
+          detached: false,
+          hasMore: false,
+          nextSkip: MULTI_COMMITS.length,
+          remotes: ['origin'],
+        })
+      }
+      if (method === 'git.commit') {
+        const oid = String(params?.oid ?? OID_1)
+        const details: CommitDetails = {
+          oid,
+          parents: oid === OID_1 ? [OID_2] : [OID_0],
+          subject: oid === OID_1 ? 'second touch' : 'first touch',
+          body: '',
+          authorName: 'Mia Zhou',
+          authorEmail: 'mia@example.com',
+          authoredAt: 1_735_000_200_000,
+          files: [{ path: 'shared.ts', oldPath: null, status: 'modified', insertions: 2, deletions: 1 }],
+        }
+        return Promise.resolve(details)
+      }
+      if (method === 'git.fileDiff') {
+        return Promise.resolve({
+          path: 'shared.ts',
+          oldPath: null,
+          status: 'modified',
+          binary: false,
+          tooLarge: false,
+          oldText: 'before\n',
+          newText: 'after\n',
+          hunks: [],
+        })
+      }
+      if (method === 'paths.places') return Promise.resolve({ home: '/home/me' })
+      return new Promise(() => {})
+    }
+
+    Object.defineProperty(window.kettu, 'agents', {
+      value: {
+        ...originalAgents,
+        request: (method: string, params?: Record<string, unknown>) =>
+          answer('local', method, params),
+      },
+      configurable: true,
+    })
+    Object.defineProperty(window.kettu, 'hosts', {
+      value: {
+        ...originalHosts,
+        request: (hostId: string, method: string, params?: Record<string, unknown>) =>
+          answer(hostId, method, params),
+      },
+      configurable: true,
+    })
+
+    return {
+      calls,
+      restore: () => {
+        Object.defineProperty(window.kettu, 'agents', { value: originalAgents, configurable: true })
+        Object.defineProperty(window.kettu, 'hosts', { value: originalHosts, configurable: true })
+      },
+    }
+  }
+
+  it('disables history filter, scope, branch sources, and multi-commit baseRef diff on 0.2.17 while keeping local and 0.2.18 enabled', async () => {
+    await applyLanguage('en')
+    const rpc = patchGitRpc()
+    const expectedOldReason = i18n.t('common:errors.hostTooOld', { host: 'OldBox' })
+
+    try {
+      for (const scenario of [
+        { label: '0.2.17', projectPath: REMOTE_APP, version: '0.2.17', older: true },
+        { label: 'local', projectPath: APP, version: null, older: false },
+        { label: '0.2.18', projectPath: REMOTE_APP, version: '0.2.18', older: false },
+      ] as const) {
+        rpc.calls.length = 0
+        seedStores()
+        if (scenario.version) seedRemoteVersion(scenario.version)
+        const repoStatus: GitStatus = {
+          ...status(scenario.projectPath),
+          head: { branch: 'main', oid: OID_1, detached: false },
+        }
+        useGitStore.setState({ status: { [scenario.projectPath]: repoStatus } })
+        setGitPaneTab(`hist-${scenario.label}`, 'history')
+        const guard = mountGuard()
+
+        try {
+          // 1. Narrow Git pane history controls (search button + scope picker).
+          const narrow = render(
+            <TooltipProvider delay={0}>
+              <GitPane projectPath={scenario.projectPath} panel={`hist-${scenario.label}`} />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+
+          const searchBtn = narrow.container.querySelector<HTMLButtonElement>(
+            '[data-history-search-open]',
+          )
+          const scopeBtn = narrow.container.querySelector<HTMLButtonElement>('[data-history-scope]')
+          expect(searchBtn, scenario.label).not.toBeNull()
+          expect(scopeBtn, scenario.label).not.toBeNull()
+          expect(searchBtn!.disabled, `${scenario.label} search`).toBe(scenario.older)
+          expect(scopeBtn!.disabled, `${scenario.label} scope`).toBe(scenario.older)
+          if (scenario.older) {
+            expect(scopeBtn!.getAttribute('data-history-scope')).toBe('all')
+            expect(scopeBtn!.getAttribute('title')).toContain(expectedOldReason)
+            const graphCalls = rpc.calls.filter((c) => c.method === 'git.graph')
+            expect(graphCalls.length).toBeGreaterThan(0)
+            for (const c of graphCalls) {
+              expect(c.params.filter).toBeUndefined()
+              expect(c.params.head).toBeUndefined()
+              expect(c.params.ref).toBeUndefined()
+            }
+          }
+          narrow.unmount()
+
+          // 2. Maximized Git pane: filter input hidden/disabled button + left branch sources disabled.
+          const max = render(
+            <TooltipProvider delay={0}>
+              <GitPane
+                projectPath={scenario.projectPath}
+                panel={`hist-${scenario.label}`}
+                maximized
+              />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+
+          const filterInput = max.container.querySelector('[data-git-history-filter]')
+          if (scenario.older) {
+            expect(filterInput).toBeNull()
+            const maxSearchBtn = max.container.querySelector<HTMLButtonElement>(
+              '[data-history-search-open]',
+            )
+            expect(maxSearchBtn?.disabled).toBe(true)
+          } else {
+            expect(filterInput).not.toBeNull()
+          }
+          const localBranchRow = max.container.querySelector<HTMLButtonElement>(
+            '[data-history-source="local:main"]',
+          )
+          const allRow = max.container.querySelector<HTMLButtonElement>(
+            '[data-history-source="all"]',
+          )
+          expect(allRow?.disabled).toBe(false)
+          if (localBranchRow) {
+            expect(localBranchRow.disabled, `${scenario.label} branch source`).toBe(scenario.older)
+            if (scenario.older) {
+              expect(localBranchRow.getAttribute('title')).toContain(expectedOldReason)
+            }
+          }
+          max.unmount()
+
+          // 3. Multi-commit details preview with baseRef: never sends git.fileDiff with baseRef on 0.2.17.
+          rpc.calls.length = 0
+          const detailsView = render(
+            <TooltipProvider delay={0}>
+              <HistoryDetailsPanel
+                projectPath={scenario.projectPath}
+                status={repoStatus}
+                commit={MULTI_COMMITS[0]!}
+                selectedCommits={MULTI_COMMITS}
+                layout="side"
+              />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          if (scenario.older) {
+            await waitFor(() => {
+              const notice = detailsView.container.querySelector('[data-history-range-older-host]')
+              expect(notice).not.toBeNull()
+              expect(notice!.textContent).toContain(expectedOldReason)
+            })
+            expect(
+              rpc.calls.filter((c) => c.method === 'git.fileDiff' && Boolean(c.params.baseRef)),
+            ).toEqual([])
+          } else {
+            await waitFor(() => {
+              expect(
+                rpc.calls.filter((c) => c.method === 'git.fileDiff' && Boolean(c.params.baseRef))
+                  .length,
+              ).toBeGreaterThan(0)
+            })
+            expect(detailsView.container.querySelector('[data-history-range-older-host]')).toBeNull()
+          }
+          detailsView.unmount()
+          guard.expectNoCrash(`Git history ${scenario.label}`)
+        } finally {
+          guard.restore()
+        }
+      }
+    } finally {
+      rpc.restore()
+    }
+  })
+
+  it('disables all 10 older-host Git operations on 0.2.17 and keeps them enabled on local and 0.2.18', async () => {
+    await applyLanguage('en')
+    const rpc = patchGitRpc()
+    const expectedOldReason = i18n.t('common:errors.hostTooOld', { host: 'OldBox' })
+
+    try {
+      for (const scenario of [
+        { label: '0.2.17', projectPath: REMOTE_APP, version: '0.2.17', older: true },
+        { label: 'local', projectPath: APP, version: null, older: false },
+        { label: '0.2.18', projectPath: REMOTE_APP, version: '0.2.18', older: false },
+      ] as const) {
+        rpc.calls.length = 0
+        seedStores()
+        if (scenario.version) seedRemoteVersion(scenario.version)
+        const baseStatus: GitStatus = {
+          ...status(scenario.projectPath),
+          head: { branch: 'main', oid: OID_1, detached: false },
+          commits: [
+            { oid: OID_1, subject: 'recent', authoredAt: 1, pushed: false },
+          ],
+        }
+        useGitStore.setState({ status: { [scenario.projectPath]: baseStatus } })
+        setGitPaneTab(`ops-${scenario.label}`, 'changes')
+        const guard = mountGuard()
+
+        try {
+          // A. git.createBranchWorktree (new branch worktree checkbox in BranchSwitcherPanel)
+          const switcher = render(
+            <TooltipProvider delay={0}>
+              <BranchSwitcherPanel
+                status={baseStatus}
+                open
+                initialMode={{ kind: 'create' }}
+                onClose={() => {}}
+              />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+          const wtCheckbox = switcher.getByRole('checkbox', {
+            name: i18n.t('git:switcher.putInNewWorktree'),
+          })
+          const wtDisabled =
+            wtCheckbox.hasAttribute('disabled') ||
+            wtCheckbox.getAttribute('aria-disabled') === 'true' ||
+            wtCheckbox.hasAttribute('data-disabled')
+          expect(wtDisabled, `${scenario.label} worktree checkbox`).toBe(scenario.older)
+          switcher.unmount()
+
+          // B. git.amendCommit (Amend menu item in CommitBox split button)
+          const changesPane = render(
+            <TooltipProvider delay={0}>
+              <GitPane projectPath={scenario.projectPath} panel={`ops-${scenario.label}`} />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+          const commitMenuBtn = changesPane.container.querySelector<HTMLButtonElement>(
+            '[data-git-commit-box] [aria-haspopup="menu"]',
+          )
+          expect(commitMenuBtn, `${scenario.label} commit split menu`).not.toBeNull()
+          fireEvent.click(commitMenuBtn!)
+          await settle()
+          const amendItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+            (el) => el.textContent?.includes(i18n.t('git:pane.commit.amend')),
+          )
+          expect(amendItem, `${scenario.label} amend item`).not.toBeUndefined()
+          if (scenario.older) {
+            expect(amendItem!.getAttribute('aria-disabled')).toBe('true')
+            expect(amendItem!.textContent).toContain(expectedOldReason)
+          } else {
+            expect(amendItem!.getAttribute('aria-disabled')).not.toBe('true')
+          }
+          changesPane.unmount()
+
+          // C. git.init (BranchTrayLink when folder is not a Git repository)
+          const nonRepoStatus: GitStatus = { ...baseStatus, repo: null }
+          useGitStore.setState({ status: { [scenario.projectPath]: nonRepoStatus } })
+          const initView = render(
+            <TooltipProvider delay={0}>
+              <BranchTrayLink projectPath={scenario.projectPath} sessionId="running" />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+          const initBtn = initView.container.querySelector<HTMLButtonElement>('.kettu-branch--init')
+          expect(initBtn, `${scenario.label} init git`).not.toBeNull()
+          expect(initBtn!.disabled, `${scenario.label} init git`).toBe(scenario.older)
+          initView.unmount()
+
+          // D. git.cherryPick, git.revert, git.createTag, git.compareWorkingTree, git.compareCommits
+          useGitStore.setState({ status: { [scenario.projectPath]: baseStatus } })
+          const noop = () => {}
+          const singleMenu = render(
+            <TooltipProvider delay={0}>
+              <DropdownMenu open>
+                <DropdownMenuContent>
+                  <CommitContextMenuItems
+                    commits={[MULTI_COMMITS[1]!]}
+                    status={baseStatus}
+                    scope="all"
+                    headAncestors={new Set([OID_1])}
+                    running={null}
+                    onOpenDiff={noop}
+                    onCompareFirstAndLast={noop}
+                    onCompareWorkingTree={noop}
+                    onCreateBranch={noop}
+                    onCreateTag={noop}
+                    onCherryPick={noop}
+                    onRevert={noop}
+                    onCopyIds={noop}
+                  />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+          for (const action of [
+            'compare-working-tree',
+            'create-tag',
+            'cherry-pick',
+            'revert',
+          ] as const) {
+            const item = document.querySelector<HTMLElement>(`[data-commit-action="${action}"]`)
+            expect(item, `${scenario.label} ${action}`).not.toBeNull()
+            if (scenario.older) {
+              expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).toBe('true')
+            } else {
+              expect(item!.getAttribute('aria-disabled'), `${scenario.label} ${action}`).not.toBe(
+                'true',
+              )
+            }
+          }
+          singleMenu.unmount()
+
+          const multiMenu = render(
+            <TooltipProvider delay={0}>
+              <DropdownMenu open>
+                <DropdownMenuContent>
+                  <CommitContextMenuItems
+                    commits={MULTI_COMMITS}
+                    status={baseStatus}
+                    scope="all"
+                    headAncestors={new Set([OID_1, OID_2])}
+                    running={null}
+                    onOpenDiff={noop}
+                    onCompareFirstAndLast={noop}
+                    onCompareWorkingTree={noop}
+                    onCreateBranch={noop}
+                    onCreateTag={noop}
+                    onCherryPick={noop}
+                    onRevert={noop}
+                    onCopyIds={noop}
+                  />
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+          const compareRange = document.querySelector<HTMLElement>(
+            '[data-commit-action="compare-range"]',
+          )
+          expect(compareRange, `${scenario.label} compare-range`).not.toBeNull()
+          if (scenario.older) {
+            expect(compareRange!.getAttribute('aria-disabled')).toBe('true')
+            expect(compareRange!.getAttribute('title')).toContain(expectedOldReason)
+          } else {
+            expect(compareRange!.getAttribute('aria-disabled')).not.toBe('true')
+          }
+          multiMenu.unmount()
+
+          // E. git.continueOperation & git.abortOperation (BranchPopover when cherry-pick is in progress)
+          const cherryPickStatus: GitStatus = {
+            ...baseStatus,
+            changes: { ...baseStatus.changes, conflicted: 0 },
+            operation: { kind: 'cherry-pick', branch: 'main' },
+          }
+          useGitStore.setState({ status: { [scenario.projectPath]: cherryPickStatus } })
+          const popover = render(
+            <TooltipProvider delay={0}>
+              <BranchPopover
+                status={cherryPickStatus}
+                pr={null}
+                onClose={noop}
+                onSwitch={noop}
+                onHandOff={noop}
+                onOpenPane={noop}
+              />
+            </TooltipProvider>,
+            guard.rootOptions,
+          )
+          await settle()
+          const continueBtn = [...popover.container.querySelectorAll('button')].find((b) =>
+            b.textContent?.includes(i18n.t('git:pane.operation.continue')),
+          )
+          const abortBtn = [...popover.container.querySelectorAll('button')].find((b) =>
+            b.textContent?.includes(i18n.t('git:pane.operation.abort')),
+          )
+          expect(continueBtn, `${scenario.label} continue`).not.toBeUndefined()
+          expect(abortBtn, `${scenario.label} abort`).not.toBeUndefined()
+          expect(continueBtn!.disabled, `${scenario.label} continue`).toBe(scenario.older)
+          expect(abortBtn!.disabled, `${scenario.label} abort`).toBe(scenario.older)
+          popover.unmount()
+
+          guard.expectNoCrash(`Git ops ${scenario.label}`)
+        } finally {
+          guard.restore()
+        }
+      }
+    } finally {
+      rpc.restore()
+    }
+  })
 })

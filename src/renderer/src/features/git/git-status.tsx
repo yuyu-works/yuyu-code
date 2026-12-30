@@ -38,7 +38,7 @@ import { useDialogReturn } from './dialog-focus'
 import { openGitPane, type OpenGitPane } from './pane/open-pane'
 import { LineCounts } from './parts/counts'
 import { branchName, isLinkedWorktree, popoverKeys } from './popover-keys'
-import { PUSHING } from './sync'
+import { PUSHING, useCanScopeGitWrite, useGitOlderHostReason } from './sync'
 
 const BranchPopover = lazySoon(() =>
   import('./branch-popover').then((module) => ({ default: module.BranchPopover })),
@@ -89,6 +89,8 @@ export function BranchTrayLink({
   const [open, setOpen] = useState<'branch' | 'switch' | 'create' | null>(null)
   const popup = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
+  const supportsInit = useCanScopeGitWrite(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
   useDialogReturn(projectPath, trigger)
   // After a hand-off the focus belongs to the composer, not to the chip the popover opened from.
   const handedOff = useRef(false)
@@ -105,7 +107,7 @@ export function BranchTrayLink({
             <button
               ref={trigger}
               type="button"
-              disabled={initializing}
+              disabled={initializing || !supportsInit}
               aria-busy={initializing || undefined}
               className="ui-as-tray-link kettu-branch kettu-branch--init"
               aria-label={t('status.initGit')}
@@ -120,7 +122,7 @@ export function BranchTrayLink({
           )}
           <span className="kettu-branch__name">{t('status.initGit')}</span>
         </TooltipTrigger>
-        <TooltipContent>{t('status.initGitHint')}</TooltipContent>
+        <TooltipContent>{!supportsInit ? olderHostReason : t('status.initGitHint')}</TooltipContent>
       </Tooltip>
     )
   }

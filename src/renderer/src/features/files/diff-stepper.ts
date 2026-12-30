@@ -18,6 +18,7 @@ import { usePullRequestFilesByUrl } from '@renderer/features/git/pane/pr-data'
 import { buildGitFileTree, flattenGitFileTree } from '@renderer/features/git/parts/file-tree-model'
 import { useChanges, useCommit } from '@renderer/features/git/use-git-data'
 import { host } from '@renderer/lib/host'
+import { canScopeGitWrite } from '@renderer/features/git/sync'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { platform } from '@renderer/lib/platform'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
@@ -92,6 +93,7 @@ export function useDiffFiles(
 
   useEffect(() => {
     if (!ref || (!comparingWorkingTree && !comparingCommits)) return
+    if (!canScopeGitWrite(repository)) return
     let live = true
     const load = comparingWorkingTree
       ? host('git.compareWorkingTree', { projectPath: repository, oid: ref })

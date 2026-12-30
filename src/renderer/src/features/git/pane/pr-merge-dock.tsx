@@ -27,6 +27,7 @@ import { GitButton } from '../parts/button'
 import { gitButtonClass } from '../parts/button-class'
 import { GIT_MENU_CLASS } from '../parts/menu'
 import { runStep } from '../steps'
+import { useCanScopeGitWrite, useGitOlderHostReason } from '../sync'
 import type { MergeState } from '../use-merge-state'
 
 /**
@@ -47,6 +48,8 @@ export function PrMergeDock({
 }) {
   const { t } = useTranslation('git')
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
+  const supportsDeleteBranch = useCanScopeGitWrite(status.projectPath)
+  const olderHostReason = useGitOlderHostReason(status.projectPath)
   const [chosenMethod, setChosenMethod] = useState<{ url: string; method: MergeMethod } | null>(
     null,
   )
@@ -92,6 +95,7 @@ export function PrMergeDock({
   const { methods, method, headOid, busy } = offer
   const deleteKey = JSON.stringify([status.projectPath, pr.url, pr.head, headOid])
   const canDeleteBranch =
+    supportsDeleteBranch &&
     pr.crossRepository === false &&
     !!status.defaultBranch &&
     !!headOid &&
@@ -112,7 +116,7 @@ export function PrMergeDock({
         headOid,
         base: options.base,
         method,
-        deleteBranch: effectiveDelete,
+        ...(effectiveDelete ? { deleteBranch: true } : {}),
       },
     })
   }
@@ -169,7 +173,13 @@ export function PrMergeDock({
             <DropdownMenuCheckboxItem
               checked={effectiveDelete}
               disabled={!canDeleteBranch}
-              title={!canDeleteBranch ? t('merge.deleteBranchForkHint') : undefined}
+              title={
+                !supportsDeleteBranch
+                  ? olderHostReason
+                  : !canDeleteBranch
+                    ? t('merge.deleteBranchForkHint')
+                    : undefined
+              }
               onCheckedChange={(checked) => {
                 setDeleteFor(checked === true ? deleteKey : null)
               }}

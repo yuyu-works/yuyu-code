@@ -41,7 +41,7 @@ import { paneProjectPath, panelOf, sessionsShown, useViewStore } from '@renderer
 import { openGitPane } from './pane/open-pane'
 import { branchName } from './popover-keys'
 import { pushNow, runStep } from './steps'
-import { planSync } from './sync'
+import { canScopeGitWrite, planSync } from './sync'
 
 export interface FrontGitTarget {
   /** Active repository root (or non-repo folder) whose status lives in `useGitStore.status`. */
@@ -197,7 +197,13 @@ export function computeGitMenuSnapshot(options?: { ignoreSearch?: boolean }): Gi
 
   if (!status.repo) {
     const gitFound = tools?.git.found ?? true
-    const init = !target.scratch && !status.stale && gitFound && !target.hasSubRepos && !busy
+    const init =
+      !target.scratch &&
+      !status.stale &&
+      gitFound &&
+      !target.hasSubRepos &&
+      !busy &&
+      canScopeGitWrite(target.repoRoot)
     return {
       state: { ...DISABLED_GIT_MENU_STATE, init },
       target,

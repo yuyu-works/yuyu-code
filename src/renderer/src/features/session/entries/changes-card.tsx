@@ -51,6 +51,7 @@ import {
 import { useLocalWslDistroForPath } from '@renderer/features/files/wsl-local'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { commitActionLabel } from '@renderer/features/git/parts/commit-action-meta'
+import { useCanScopeGitWrite } from '@renderer/features/git/sync'
 import { CommitSplitButton } from '@renderer/features/git/parts/commit-split-button'
 import { LineCounts } from '@renderer/features/git/parts/counts'
 import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targets'
@@ -727,10 +728,12 @@ function ThemedSingleChanges({
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const glab = useGitStore((s) => glabStateOf(s, hostId, status?.remote?.gitlab))
   const remembered = useCommitAction(commitRepoPath)
-  const plan = useMemo(
-    () => planCommitActions({ status, pr, gh, glab, remembered }),
-    [status, pr, gh, glab, remembered],
-  )
+  const supportsAmend = useCanScopeGitWrite(commitRepoPath)
+  const plan = useMemo(() => {
+    const base = planCommitActions({ status, pr, gh, glab, remembered })
+    if (supportsAmend || base.active !== 'amend') return base
+    return { ...base, active: 'commit' as CommitAction }
+  }, [status, pr, gh, glab, remembered, supportsAmend])
   return (
     <ThemedChanges
       {...drawn}
