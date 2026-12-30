@@ -62,7 +62,8 @@ export async function sendMessage({
         onRequest?.(sessionId, requestId)
         emitAppEvent({ kind: 'message-sent', sessionId, content })
         // A retry may already be in the thread. A staged switch changes the receiving agent.
-        if (optimistic && !again && !switching) pending.placeholder = showSending(sessionId, content)
+        if (optimistic && !again && !switching)
+          pending.placeholder = showSending(sessionId, content)
         else pending.release = suppressSuggestion(sessionId)
       },
     })

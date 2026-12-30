@@ -168,7 +168,7 @@ export async function generateCommitMessage(
       if (reconciled.reconciledPaths.length === 0) throw failure
       const retryPartialFiles = collectPartialFileCommits(projectPath, retryPaths)
       if (retryPartialFiles.length && !canScopeGitWrite(projectPath)) {
-        throw new Error(gitOlderHostReason(projectPath))
+        throw new Error(gitOlderHostReason(projectPath), { cause: failure })
       }
       written = await host('git.commitMessage', {
         projectPath,

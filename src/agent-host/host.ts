@@ -4370,7 +4370,17 @@ export class AgentHost {
             : []
         },
         directTools: (sessionId) => this.artifactService.directToolsForSession(sessionId),
-        library: async (sessionId, record, connection, transports, taken, project, aside, ver, pick) => {
+        library: async (
+          sessionId,
+          record,
+          connection,
+          transports,
+          taken,
+          project,
+          aside,
+          ver,
+          pick,
+        ) => {
           const handed = new Map<string, McpHanded>()
           if (!aside) {
             this.mcpProblems.start(sessionId)

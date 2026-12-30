@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { inboxTabDot, parseExternalDeepLink } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { botChatForSessionId, inboxTabDot, parseExternalDeepLink, rawSessionIdOf } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { externalPage } from '../main/ets/yuyu/parity/YuyuShellModel.ts';
 import { needWords } from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
@@ -11,6 +11,7 @@ function fixture(route) {
   const backSteps = new BackSteps();
   let inbox, work;
   const bindings = {
+    ...load('state/ThreadRefDirectory.ets', { botChatForSessionId, rawSessionIdOf }),
     $detail: '', backSteps, ShellNav, inboxTabDot, needWords, scaledFont: size => size,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     YuyuNeedRoute(args) { inbox = args; },
@@ -43,6 +44,25 @@ test('an external visit selects a specific item, back clears just the detail and
   assert.equal(f.read().targetHostId, 'other');
   f.read().onSelectTarget('', '');
   assert.equal(f.backSteps.back(), false);
+});
+
+test('returning from overview opens the owning Bot chat or the ordinary session', () => {
+  const f = fixture({ kind: 'overview' });
+  const opened = [];
+  const session = { id: 'mac/chat', hostId: 'mac', bot: { botId: 'bot', role: 'main' } };
+  Object.assign(f.page.store, {
+    findSession: id => id === session.id ? session : undefined,
+    resolveBotHomeHost: () => 'home',
+    hasPairedHost: id => id === 'home',
+    botById: (host, bot) => host === 'home' && bot === 'bot' ? { mainSessionId: 'chat' } : undefined,
+  });
+  f.page.nav.openBotChat = (...args) => opened.push(['bot_chat', ...args]);
+  f.page.nav.openSession = (...args) => opened.push(['session', ...args]);
+  f.read().onOpenSession(session.id);
+  assert.deepEqual(opened, [['bot_chat', 'home', 'bot', 'main']]);
+  session.bot = undefined;
+  f.read().onOpenSession(session.id);
+  assert.deepEqual(opened[1], ['session', 'mac', 'mac/chat']);
 });
 
 test('opening the source of a retired notification preserves the entry only for its own request', () => {

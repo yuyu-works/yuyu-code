@@ -34,10 +34,7 @@ import {
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
-import {
-  resetInboxRequestsStore,
-  useInboxRequests,
-} from '@renderer/features/inbox/use-requests'
+import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
 import { WorkflowToolCard } from '@renderer/features/session/entries/workflow-cards'
 import { onHost } from '@renderer/lib/host-paths'
 import { useHostsStore } from '@renderer/stores/hosts'

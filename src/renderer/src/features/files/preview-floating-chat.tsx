@@ -252,13 +252,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     if (!hasContent) return null
     const text = buildPreviewChatMessage(contexts, draft)
     return text
-      ? sentMessageKey(
-          'preview-chat',
-          sessionId,
-          [{ type: 'text', text }],
-          revision,
-          method,
-        )
+      ? sentMessageKey('preview-chat', sessionId, [{ type: 'text', text }], revision, method)
       : null
   }, [contexts, draft, hasContent, revision, sessionId, method])
   const inFlight = useSendInFlight(activeKey)

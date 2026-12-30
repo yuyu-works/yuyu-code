@@ -27,7 +27,11 @@ import type {
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ChatWaitingRow } from '@renderer/features/bots/bot-task-rows'
 import { botTaskLists, botTodayCount } from '@renderer/features/bots/bot-tasks'
-import { entryToInboxItem, isEntryWaiting, type InboxRequestItem } from '@renderer/features/inbox/requests-model'
+import {
+  entryToInboxItem,
+  isEntryWaiting,
+  type InboxRequestItem,
+} from '@renderer/features/inbox/requests-model'
 import {
   inboxHostOpened,
   isCurrentRequest,

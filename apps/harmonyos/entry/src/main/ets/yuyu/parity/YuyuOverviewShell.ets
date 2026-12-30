@@ -3,6 +3,7 @@ import { needWords } from './YuyuNeedText';
 import { BackArrow } from '../../components/BackStep';
 import type { AppStore } from '../../state/AppStore';
 import { backSteps } from '../../state/BackSteps';
+import { resolveThreadRefBotChat } from '../../state/ThreadRefDirectory';
 import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
@@ -86,6 +87,14 @@ export struct YuyuOverviewShell {
     const slash = id.indexOf('/');
     if (slash <= 0 || slash === id.length - 1) return;
     const host = id.substring(0, slash);
+    if (!this.inbox) {
+      const session = this.store.findSession(id);
+      const chat = session === undefined ? undefined : resolveThreadRefBotChat(this.store, session);
+      if (chat !== undefined) {
+        this.nav.openBotChat(chat.hostId, chat.botId, chat.chatId);
+        return;
+      }
+    }
     if (this.inbox && this.route.entryId && this.route.hostId === host && this.route.targetId === this.detail &&
       this.detail.startsWith(id + '::')) {
       this.nav.openSession(host, id, this.route.entryId);

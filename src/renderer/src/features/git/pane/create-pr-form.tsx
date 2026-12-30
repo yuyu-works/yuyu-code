@@ -364,7 +364,7 @@ function CreatePullRequestForm({
         if (retry.reconciled.reconciledPaths.length === 0) throw failure
         const retryPartial = collectPartialFileCommits(projectPath, retry.check.paths)
         if (retryPartial.length && !canScopeGitWrite(projectPath)) {
-          throw new Error(i18n.t('tasks:hostTooOld'))
+          throw new Error(i18n.t('tasks:hostTooOld'), { cause: failure })
         }
         written = await host('git.commitMessage', {
           projectPath,

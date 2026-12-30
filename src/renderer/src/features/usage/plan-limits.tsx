@@ -492,10 +492,10 @@ function AccountRing({
   onRead: () => void
 }) {
   const { t } = useTranslation('usage')
-  const { card, windows } = model
+  const { card, main } = model
   const blocked =
     model.attention === 'stopped' || model.attention === 'login' ? model.attention : null
-  const circles = useMemo(() => accountCircles(windows), [windows])
+  const circles = useMemo(() => accountCircles(main), [main])
   return (
     <span
       className="k-u-ring"
