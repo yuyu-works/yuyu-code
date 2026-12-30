@@ -1,0 +1,2429 @@
+{
+ "about": "套餐额度页的分组、大字、柱子和小卡。时间是离现在多少毫秒。由 board-cases.mjs 生成，别手改。",
+ "cases": [
+  {
+   "name": "都够用",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "b",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 24,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 10800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 38,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 345600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 49,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "b",
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "b",
+      "fill": 38,
+      "tone": "ok"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "b": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 38,
+      "others": [
+       [
+        "5 小时",
+        24
+       ]
+      ],
+      "more": 0
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "一个都没有",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": []
+   },
+   "want": {
+    "title": {
+     "kind": "none"
+    },
+    "sub": null,
+    "groups": [],
+    "columns": [],
+    "cards": {}
+   }
+  },
+  {
+   "name": "剩余：数和柱子都反过来",
+   "input": {
+    "sort": "risk",
+    "left": true,
+    "accounts": [
+     {
+      "id": "b",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 24,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 10800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 38,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 345600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 51,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "b",
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "b",
+      "fill": 62,
+      "tone": "ok"
+     },
+     {
+      "id": "a",
+      "fill": 51,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "b": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 62,
+      "others": [
+       [
+        "5 小时",
+        76
+       ]
+      ],
+      "more": 0
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 51,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "两个用完：先恢复的排前面，不管传进来的先后",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "late",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 115200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "soon",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "b",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 24,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 10800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 38,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 345600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "usable",
+     "count": 2
+    },
+    "sub": {
+     "kind": "back",
+     "count": 2,
+     "at": 32400000
+    },
+    "groups": [
+     {
+      "id": "used",
+      "ids": [
+       "soon",
+       "late"
+      ]
+     },
+     {
+      "id": "usable",
+      "ids": [
+       "a",
+       "b"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "soon",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "late",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     },
+     {
+      "id": "b",
+      "fill": 38,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "late": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 115200000,
+      "others": []
+     },
+     "soon": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 32400000,
+      "others": []
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     },
+     "b": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 38,
+      "others": [
+       [
+        "5 小时",
+        24
+       ]
+      ],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "用完但不知道什么时候恢复的排最后",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "x",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": null,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "soon",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "usable",
+     "count": 1
+    },
+    "sub": {
+     "kind": "back",
+     "count": 2,
+     "at": 32400000
+    },
+    "groups": [
+     {
+      "id": "used",
+      "ids": [
+       "soon",
+       "x"
+      ]
+     },
+     {
+      "id": "usable",
+      "ids": [
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "soon",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "x",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "x": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": null,
+      "others": []
+     },
+     "soon": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 32400000,
+      "others": []
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "两个窗口都用完：等晚的那个",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "both",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 7200000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 144000000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "one",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "usable",
+     "count": 1
+    },
+    "sub": {
+     "kind": "back",
+     "count": 2,
+     "at": 32400000
+    },
+    "groups": [
+     {
+      "id": "used",
+      "ids": [
+       "one",
+       "both"
+      ]
+     },
+     {
+      "id": "usable",
+      "ids": [
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "one",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "both",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "both": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 144000000,
+      "others": []
+     },
+     "one": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 32400000,
+      "others": []
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "全用完",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "late",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 115200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "soon",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "allUsed"
+    },
+    "sub": {
+     "kind": "back",
+     "count": 0,
+     "at": 32400000
+    },
+    "groups": [
+     {
+      "id": "used",
+      "ids": [
+       "soon",
+       "late"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "soon",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "late",
+      "fill": 100,
+      "tone": "bad"
+     }
+    ],
+    "cards": {
+     "late": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 115200000,
+      "others": []
+     },
+     "soon": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 32400000,
+      "others": []
+     }
+    }
+   }
+  },
+  {
+   "name": "全用完，都不知道什么时候恢复",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "x",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": null,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "allUsed"
+    },
+    "sub": {
+     "kind": "back",
+     "count": 0,
+     "at": null
+    },
+    "groups": [
+     {
+      "id": "used",
+      "ids": [
+       "x"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "x",
+      "fill": 100,
+      "tone": "bad"
+     }
+    ],
+    "cards": {
+     "x": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": null,
+      "others": []
+     }
+    }
+   }
+  },
+  {
+   "name": "会提前用完",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "w",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 74,
+          "tone": "warn",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": 108000000
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "usable",
+     "count": 2
+    },
+    "sub": {
+     "kind": "early",
+     "count": 1,
+     "at": 108000000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "w",
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "w",
+      "fill": 74,
+      "tone": "warn"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "w": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 74,
+      "others": [],
+      "more": 0
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "用积分接着跑的不算用完",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "c",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "warn",
+          "reached": true,
+          "covered": true,
+          "money": false,
+          "resetsAt": 172800000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 100,
+     "at": 172800000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "c",
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "c",
+      "fill": 100,
+      "tone": "warn"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "c": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 100,
+      "others": [],
+      "more": 0
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "一组用完另一组还有：看第一组",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "g",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "models",
+        "name": "Gemini",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 47,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 172800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "5 小时",
+          "percent": 61,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 3600000,
+          "runsOutAt": null
+         }
+        ]
+       },
+       {
+        "kind": "models",
+        "name": "Claude and GPT",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 172800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "5 小时",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 3600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 61,
+     "at": 3600000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "g",
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "g",
+      "fill": 61,
+      "tone": "ok"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "g": {
+      "wide": true,
+      "halves": [
+       {
+        "name": "Gemini",
+        "big": "5 小时",
+        "percent": 61,
+        "others": [
+         [
+          "7 天",
+          47
+         ]
+        ]
+       },
+       {
+        "name": "Claude and GPT",
+        "big": "7 天",
+        "percent": 100,
+        "others": [
+         [
+          "5 小时",
+          100
+         ]
+        ]
+       }
+      ]
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "第一组用完：算用完，另一组还剩多少也写在那一行",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "g",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "models",
+        "name": "Gemini",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 172800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "5 小时",
+          "percent": 30,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 3600000,
+          "runsOutAt": null
+         }
+        ]
+       },
+       {
+        "kind": "models",
+        "name": "Claude and GPT",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 12,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 172800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "5 小时",
+          "percent": 4,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 3600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "usable",
+     "count": 1
+    },
+    "sub": {
+     "kind": "back",
+     "count": 1,
+     "at": 172800000
+    },
+    "groups": [
+     {
+      "id": "used",
+      "ids": [
+       "g"
+      ]
+     },
+     {
+      "id": "usable",
+      "ids": [
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "g",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "g": {
+      "row": true,
+      "group": "Gemini",
+      "window": "7 天",
+      "at": 172800000,
+      "others": [
+       [
+        "Claude and GPT",
+        12
+       ]
+      ]
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "只有一个窗口的第二组写成一个数",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "m",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 41,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 7200000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 74,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       },
+       {
+        "kind": "models",
+        "name": "Fable",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 18,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 74,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "m"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "m",
+      "fill": 74,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "m": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 74,
+      "others": [
+       [
+        "5 小时",
+        41
+       ],
+       [
+        "Fable",
+        18
+       ]
+      ],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "别的数超过两个：写两个，记还有几个",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "m",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 41,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 7200000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 74,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       },
+       {
+        "kind": "models",
+        "name": "Fable",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 18,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       },
+       {
+        "kind": "models",
+        "name": "Opus",
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 9,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 74,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "m"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "m",
+      "fill": 74,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "m": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 74,
+      "others": [
+       [
+        "5 小时",
+        41
+       ],
+       [
+        "Fable",
+        18
+       ]
+      ],
+      "more": 1
+     }
+    }
+   }
+  },
+  {
+   "name": "额外用量是钱，不当百分比",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "e",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 20,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       },
+       {
+        "kind": "extra",
+        "name": null,
+        "windows": [
+         {
+          "name": "月",
+          "percent": 90,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": true,
+          "resetsAt": 777600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 20,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "e"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "e",
+      "fill": 20,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "e": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 20,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "只有额外用量：没有大数，也不算用完",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "e",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "extra",
+        "name": null,
+        "windows": [
+         {
+          "name": "月",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": true,
+          "resetsAt": 777600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 49,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "e",
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "e",
+      "fill": null,
+      "tone": null
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "e": {
+      "wide": false,
+      "big": null
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "还没报告过的：柱子空着，排在能用里",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "n",
+      "risk": "other",
+      "groups": []
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 49,
+     "at": 259200000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "a",
+       "n"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     },
+     {
+      "id": "n",
+      "fill": null,
+      "tone": null
+     }
+    ],
+    "cards": {
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     },
+     "n": {
+      "wide": false,
+      "big": null
+     }
+    }
+   }
+  },
+  {
+   "name": "要处理的三种",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "stop",
+      "risk": "stopped",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 11,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 86400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "login",
+      "risk": "login",
+      "groups": []
+     },
+     {
+      "id": "soon",
+      "risk": "soon",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 16,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 86400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "u",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "need",
+     "count": 3
+    },
+    "sub": {
+     "kind": "need",
+     "stopped": 1,
+     "login": 1,
+     "soon": 1
+    },
+    "groups": [
+     {
+      "id": "need",
+      "ids": [
+       "stop",
+       "login",
+       "soon"
+      ]
+     },
+     {
+      "id": "used",
+      "ids": [
+       "u"
+      ]
+     },
+     {
+      "id": "usable",
+      "ids": [
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "stop",
+      "fill": null,
+      "tone": null
+     },
+     {
+      "id": "login",
+      "fill": null,
+      "tone": null
+     },
+     {
+      "id": "soon",
+      "fill": 16,
+      "tone": "ok"
+     },
+     {
+      "id": "u",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "stop": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 11,
+      "others": [],
+      "more": 0
+     },
+     "login": {
+      "wide": false,
+      "big": null
+     },
+     "soon": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 16,
+      "others": [],
+      "more": 0
+     },
+     "u": {
+      "row": true,
+      "group": null,
+      "window": "7 天",
+      "at": 32400000,
+      "others": []
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "快到期又用完了：只算要处理",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "soon",
+      "risk": "soon",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "need",
+     "count": 1
+    },
+    "sub": {
+     "kind": "need",
+     "stopped": 0,
+     "login": 0,
+     "soon": 1
+    },
+    "groups": [
+     {
+      "id": "need",
+      "ids": [
+       "soon"
+      ]
+     },
+     {
+      "id": "usable",
+      "ids": [
+       "a"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "soon",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "soon": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 100,
+      "others": [],
+      "more": 0
+     },
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "不按风险排：不分组，照传进来的先后",
+   "input": {
+    "sort": "name",
+    "left": false,
+    "accounts": [
+     {
+      "id": "a",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 49,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 259200000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "u",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "7 天",
+          "percent": 100,
+          "tone": "bad",
+          "reached": true,
+          "covered": false,
+          "money": false,
+          "resetsAt": 32400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "id": "stop",
+      "risk": "stopped",
+      "groups": []
+     },
+     {
+      "id": "b",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 24,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 10800000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 38,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 345600000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "need",
+     "count": 1
+    },
+    "sub": {
+     "kind": "need",
+     "stopped": 1,
+     "login": 0,
+     "soon": 0
+    },
+    "groups": [
+     {
+      "id": "all",
+      "ids": [
+       "a",
+       "u",
+       "stop",
+       "b"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "a",
+      "fill": 49,
+      "tone": "ok"
+     },
+     {
+      "id": "u",
+      "fill": 100,
+      "tone": "bad"
+     },
+     {
+      "id": "stop",
+      "fill": null,
+      "tone": null
+     },
+     {
+      "id": "b",
+      "fill": 38,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "a": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 49,
+      "others": [],
+      "more": 0
+     },
+     "u": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 100,
+      "others": [],
+      "more": 0
+     },
+     "stop": {
+      "wide": false,
+      "big": null
+     },
+     "b": {
+      "wide": false,
+      "big": "7 天",
+      "percent": 38,
+      "others": [
+       [
+        "5 小时",
+        24
+       ]
+      ],
+      "more": 0
+     }
+    }
+   }
+  },
+  {
+   "name": "大数一样时用排在前面的窗口",
+   "input": {
+    "sort": "risk",
+    "left": false,
+    "accounts": [
+     {
+      "id": "t",
+      "risk": "other",
+      "groups": [
+       {
+        "kind": "plan",
+        "name": null,
+        "windows": [
+         {
+          "name": "5 小时",
+          "percent": 30,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 3600000,
+          "runsOutAt": null
+         },
+         {
+          "name": "7 天",
+          "percent": 30,
+          "tone": "ok",
+          "reached": false,
+          "covered": false,
+          "money": false,
+          "resetsAt": 86400000,
+          "runsOutAt": null
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "want": {
+    "title": {
+     "kind": "fine"
+    },
+    "sub": {
+     "kind": "tightest",
+     "percent": 30,
+     "at": 3600000
+    },
+    "groups": [
+     {
+      "id": "usable",
+      "ids": [
+       "t"
+      ]
+     }
+    ],
+    "columns": [
+     {
+      "id": "t",
+      "fill": 30,
+      "tone": "ok"
+     }
+    ],
+    "cards": {
+     "t": {
+      "wide": false,
+      "big": "5 小时",
+      "percent": 30,
+      "others": [
+       [
+        "7 天",
+        30
+       ]
+      ],
+      "more": 0
+     }
+    }
+   }
+  }
+ ]
+}
