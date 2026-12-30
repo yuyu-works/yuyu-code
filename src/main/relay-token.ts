@@ -408,7 +408,8 @@ export class RelayToken {
     this.deniedAccess = token ?? this.access ?? this.refusedAccess
     this.refusedAccess = this.deniedAccess
     this.suspended = false
-    this.relay = this.ordinary = this.ordinaryDue = null
+    this.relay = this.ordinary = null
+    if (!this.unsupported) this.ordinaryDue = null
     this.send(null)
   }
 
@@ -576,6 +577,11 @@ export class RelayToken {
         // Give a short grant to Remote Desktop without waiting for the ordinary exchange.
         this.prune(this.now())
         this.send(access.token)
+        // A failed capability probe must not turn into a one-minute renewal loop.
+        if (this.unsupported) {
+          const now = this.now()
+          this.ordinaryDue = relayDeadline(now + PROBE_INTERVAL, now)
+        }
         try {
           const grant = await this.options.ordinary(access.token, isCurrent, invalidate)
           if (!isCurrent()) return
@@ -630,7 +636,9 @@ export class RelayToken {
             this.rateLimitedUntil = performance.now() + delay
           }
           const now = this.now()
-          this.ordinaryDue = relayDeadline(now + (delay ?? RETRY_MS), now)
+          const probeWait =
+            this.unsupported && this.ordinaryDue ? relayRemaining(this.ordinaryDue, now) : 0
+          this.ordinaryDue = relayDeadline(now + Math.max(probeWait, delay ?? RETRY_MS), now)
         }
       }
       this.reading = null

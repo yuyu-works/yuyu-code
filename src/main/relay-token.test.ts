@@ -54,6 +54,11 @@ describe('the tokens the remote host holds', () => {
     const api = new AccountApi('https://accounts.example.test', async (url) => {
       const rd = String(url).includes('?rd=1')
       paths.push(rd ? 'rd' : 'ordinary')
+      if (!rd && hours !== 12 && Date.now() >= 6 * HOUR) {
+        if (hours === 1)
+          return new Response(null, { status: 429, headers: { 'retry-after': '25200' } })
+        return new Response(null, { status: 503 })
+      }
       const expiresAt = Date.now() + HOUR
       return Response.json({
         token: rd ? 'short' : 'ordinary',
@@ -81,6 +86,15 @@ describe('the tokens the remote host holds', () => {
     await vi.advanceTimersByTimeAsync(2 * HOUR)
     expect(paths.filter((p) => p === 'rd')).toHaveLength(8)
     expect(paths.filter((p) => p === 'ordinary')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(paths.filter((p) => p === 'ordinary')).toHaveLength(2)
+    if (hours !== 12) {
+      const next = (hours === 1 ? 13 : 12) * HOUR
+      await vi.advanceTimersByTimeAsync(next - Date.now() - 1)
+      expect(paths.filter((p) => p === 'ordinary')).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(paths.filter((p) => p === 'ordinary')).toHaveLength(3)
+    }
     tokens.stop()
   })
 
