@@ -45,6 +45,11 @@ function stepPermissionOf(
 }
 
 export class StepPermissions {
+  private readonly checked = new WeakSet<RoundRecord>()
+  private readonly checking = new WeakMap<
+    RoundRecord,
+    { key: string; read: Promise<HostBridgeAnswer> }
+  >()
   private readonly lowering = new WeakMap<RoundRecord, Promise<void>>()
 
   constructor(
@@ -114,8 +119,49 @@ export class StepPermissions {
     return changed
   }
 
+  /** Share the first read until the lock admits each waiting input in arrival order.
+   * Never hold the task lock across either remote call. */
+  async sendAfterLegacyCheck(
+    round: RoundRecord,
+    hostId: string,
+    sessionId: string,
+    input: {
+      locked(run: () => void): Promise<void>
+      active(): boolean
+      save(): void
+      send(): Promise<HostBridgeAnswer> | undefined
+    },
+  ): Promise<HostBridgeAnswer | undefined> {
+    let check = this.checking.get(round)
+    if (!check && (!round.legacyLevel || this.checked.has(round))) return input.send()
+    const key = remoteSessionKey(hostId, sessionId)
+    if (check?.key !== key) {
+      check = { key, read: this.call({ kind: 'inspect_session', hostId, sessionId }) }
+      this.checking.set(round, check)
+    }
+    const answer = await check.read
+    let result: Promise<HostBridgeAnswer> | HostBridgeAnswer | undefined
+    await input.locked(() => {
+      if (this.checking.get(round) === check) this.checking.delete(round)
+      if (!input.active()) return
+      if (!answer.ok) {
+        result = answer
+        return
+      }
+      const inspect = answer.data as RemoteSessionInspect | null
+      if (inspect?.summary?.id !== sessionId) {
+        result = { ok: false, code: 'failed', message: 'Could not verify the remote session.' }
+        return
+      }
+      if (this.reconcileLegacyLevel(round, inspect)) input.save()
+      result = input.send()
+    })
+    return result
+  }
+
   /** A pre-upgrade task edit could leave the paired session wider than our estimate. */
   reconcileLegacyLevel(round: RoundRecord, inspect: RemoteSessionInspect): boolean {
+    this.checked.add(round)
     const { by, legacyLevel } = round
     if (!legacyLevel || !by || !inspect.mode?.id || inspect.summary.agentId !== by.agentId)
       return false

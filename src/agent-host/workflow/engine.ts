@@ -5873,33 +5873,48 @@ export class TaskEngine implements TaskSessionHooks {
     const found = this.roundOf(taskId, roundId)
     if (!found) return
     const { task, round } = found
-    // Each inspection checks the runtime identity again under the lock. Retire
-    // its snapshot on input, even if the queue drains before file or document
-    // checks finish. A new turn can signal completion immediately.
-    const current = this.remoteRuntime.get(roundId)
-    if (current?.inspecting) {
-      this.remoteRuntime.set(roundId, { ...current, inspecting: false })
+    const active = () =>
+      !this.closed &&
+      this.roundOf(taskId, roundId)?.round === round &&
+      task.status === 'running' &&
+      !task.circuitBreaker?.tripped &&
+      !round.pausedByCircuitBreaker &&
+      (round.state === 'working' || round.state === 'picking') &&
+      round.hostId === hostId &&
+      round.sessionId === sessionId
+    // A report being inspected on input or during the read cannot settle the new turn.
+    const retire = () => {
+      const current = this.remoteRuntime.get(roundId)
+      if (current?.inspecting) this.remoteRuntime.set(roundId, { ...current, inspecting: false })
     }
-    if (round.remoteMessages?.length || this.permissions.ceiling(task, round)) {
-      this.remoteMessages.enqueue(task, round, text, !!options?.onlyOnNotFound)
-      return
-    }
-    const from = task.outside ? { from: this.remoteStepFrom(task) } : {}
-    const answer = await this.callRemote(
-      { kind: 'send_session', hostId, sessionId, text, ...from },
-      this.remoteCallTimeoutMs(),
-    )
-    if (this.closed || answer.ok) return
+    retire()
+    let sent = false
+    const answer = await this.permissions.sendAfterLegacyCheck(round, hostId, sessionId, {
+      locked: (run) => this.locked(run),
+      active: () =>
+        active() &&
+        (options?.sendToken === undefined ||
+          this.remoteRuntime.get(roundId)?.sendToken === options.sendToken),
+      save: () => this.write(task),
+      send: () => {
+        retire()
+        if (round.remoteMessages?.length || this.permissions.ceiling(task, round)) {
+          this.remoteMessages.enqueue(task, round, text, !!options?.onlyOnNotFound)
+          return
+        }
+        sent = true
+        const from = task.outside ? { from: this.remoteStepFrom(task) } : {}
+        return this.callRemote(
+          { kind: 'send_session', hostId, sessionId, text, ...from },
+          this.remoteCallTimeoutMs(),
+        )
+      },
+    })
+    if (this.closed || !answer || answer.ok) return
     this.deps.log('warn', `Could not message remote step session ${sessionId}: ${answer.message}`)
     if (options?.onlyOnNotFound && answer.code !== 'not_found') return
     await this.locked(() => {
-      if (this.closed) return
-      const found = this.roundOf(taskId, roundId)
-      if (!found || found.task.status !== 'running') return
-      const { task, round } = found
-      if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
-      if (round.state !== 'working' && round.state !== 'picking') return
-      if (round.hostId !== hostId || round.sessionId !== sessionId) return
+      if (!active()) return
       if (answer.code === 'not_found' && isRecordDamaged(answer.data)) {
         // Its agent never got the message, so a reminder is still owed once the session reads.
         round.reminded = false
@@ -5913,7 +5928,12 @@ export class TaskEngine implements TaskSessionHooks {
         const rt = this.remoteRuntime.get(round.id)
         if (options?.sendToken !== undefined && rt?.sendToken !== options.sendToken) return
         // An RPC timeout can lose the ack after the remote session already began executing.
-        if (answer.code === 'offline' && rt && ((rt.sawActive && !round.asking) || rt.inspecting)) {
+        if (
+          sent &&
+          answer.code === 'offline' &&
+          rt &&
+          ((rt.sawActive && !round.asking) || rt.inspecting)
+        ) {
           return
         }
         this.interruptedRemoteOnBoot.delete(round.id)

@@ -12161,6 +12161,7 @@ steps:
         h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
       },
       note: (text = 'Check undo') => h.engine.note(id, text),
+      retry: (text: string) => h.engine.retry(id, 'inspect', text),
       view: () => h.engine.get(id),
       record: () => h.store.get(id)!,
       savedGrant: () => h.store.get(id)?.rounds[0]?.remoteGrant,
@@ -12253,6 +12254,161 @@ steps:
         expect(round).not.toHaveProperty('remoteModeBefore')
       }
     }
+
+    async function failedLegacyStep(higher: boolean) {
+      const h = await remoteReview({ start: 'auto' })
+      h.peer.oldPeer = true
+      h.peer.running = false
+      await h.restart((record) => {
+        as017(record)
+        if (higher) record.permission = { source: 'explicit', level: 'ask' }
+        const round = record.rounds[0]!
+        round.state = 'stuck'
+        round.stuck = { reason: 'no_report', detail: 'Interrupted' }
+      })
+      expect(h.record().rounds[0]?.sessionId).toBe(h.sessionId)
+      expect(h.calls).toEqual([])
+      return h
+    }
+
+    it.each([true, false])('checks a legacy retry (higher mode: %s)', async (higher) => {
+      const h = await failedLegacyStep(higher)
+      const text = 'Retry the interrupted review'
+      try {
+        await h.retry(text)
+        await settle()
+        expect(h.calls[0]?.kind).toBe('inspect_session')
+        if (!higher) {
+          expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session', 'send_session'])
+          expect(h.calls[1]).toMatchObject({
+            sessionId: h.sessionId,
+            text: expect.stringContaining(text),
+          })
+          expect(h.calls[1]).not.toHaveProperty('stepCeiling')
+          return
+        }
+        expect(h.sentModes).toEqual([])
+        expect(h.record().rounds[0]?.remoteMessages?.[0]).toMatchObject({
+          waiting: 'confirmation',
+          text: expect.stringContaining(text),
+        })
+        h.peer.oldPeer = false
+        h.online()
+        await settle()
+        const launches = h.calls.filter((c) => c.kind === 'create_session')
+        expect(launches).toHaveLength(1)
+        expect(launches[0]?.params.permissionMode).toBe('ask')
+        expect(JSON.stringify(launches[0]?.params.prompt).split(text)).toHaveLength(2)
+        expect(h.sentModes).toEqual([])
+      } finally {
+        h.close()
+      }
+    })
+
+    it('keeps the corrected legacy grant on cold restart without a mode', async () => {
+      const h = await failedLegacyStep(true)
+      try {
+        await h.retry('Check the migrated policy')
+        await settle()
+        h.peer.mode = undefined
+        h.peer.running = true
+        h.calls.length = 0
+        await h.restart()
+        expect(h.calls.some((c) => c.kind === 'inspect_session')).toBe(true)
+        expect(h.savedGrant()).toBe('full-access')
+        expect(h.record().rounds[0]?.legacyLevel).toBeUndefined()
+        await h.note()
+        await settle()
+        expect(h.sentModes).toEqual([])
+        expect(h.record().rounds[0]?.remoteMessages).toHaveLength(2)
+      } finally {
+        h.close()
+      }
+    })
+
+    it.each([true, false])('shares a legacy note check (cancel: %s)', async (cancel) => {
+      const h = await remoteReview({ start: 'auto' })
+      const gate = Promise.withResolvers<void>()
+      try {
+        h.peer.beforeInspect = () => gate.promise
+        await h.restart(as017)
+        expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session'])
+        h.calls.length = 0
+        await h.note('First note')
+        await h.note('Second note')
+        await settle()
+        expect(h.calls.map((c) => c.kind)).toEqual(['inspect_session'])
+        if (cancel) await h.cancel()
+        gate.resolve()
+        await settle()
+        const sends = () => h.calls.filter((c) => c.kind === 'send_session').map((c) => c.text)
+        if (cancel) {
+          expect(sends()).toEqual([])
+          return
+        }
+        expect(sends()).toEqual([
+          expect.stringContaining('First note'),
+          expect.stringContaining('Second note'),
+        ])
+        await h.note('Third note')
+        await settle()
+        expect(sends()).toHaveLength(3)
+        expect(h.calls.filter((c) => c.kind === 'inspect_session')).toHaveLength(1)
+      } finally {
+        gate.resolve()
+        h.close()
+      }
+    })
+
+    it('rechecks a legacy retry after an offline inspection', async () => {
+      const h = await failedLegacyStep(false)
+      try {
+        h.peer.online = false
+        await h.retry('Try while offline')
+        await settle()
+        expect(h.record().rounds[0]?.stuck?.reason).toBe('no_report')
+        expect(h.sentModes).toEqual([])
+        h.peer.online = true
+        await h.retry('Try again')
+        await settle()
+        expect(h.calls.map((c) => c.kind)).toEqual([
+          'inspect_session',
+          'inspect_session',
+          'send_session',
+        ])
+      } finally {
+        h.close()
+      }
+    })
+
+    it('checks queued legacy notes after an accepted launch receipt', async () => {
+      const h = await remoteReview({ start: 'auto' })
+      try {
+        h.peer.oldPeer = true
+        await h.restart((record) => {
+          as017(record)
+          record.permission = { source: 'explicit', level: 'ask' }
+          const round = record.rounds[0]!
+          round.state = 'starting'
+          round.launch = {
+            requestId: 'accepted',
+            hostId: round.hostId!,
+            sessionId: h.sessionId,
+            baseLastTurnAt: null,
+            note: null,
+            pendingNotes: ['Check after launch'],
+          }
+        })
+        expect(h.calls.some((c) => c.kind === 'step_receipt')).toBe(true)
+        expect(h.sentModes).toEqual([])
+        expect(h.record().rounds[0]?.remoteMessages?.[0]).toMatchObject({
+          waiting: 'confirmation',
+          text: expect.stringContaining('Check after launch'),
+        })
+      } finally {
+        h.close()
+      }
+    })
 
     // A decision after the remote step leaves it completed and available for repinning.
     const workflow = `format: 1

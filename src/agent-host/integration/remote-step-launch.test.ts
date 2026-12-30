@@ -106,6 +106,7 @@ async function setup(options?: {
   let beforeAnswer: Promise<void> | undefined
   let arrived = 0
   let inspected = 0
+  let beforeInspect: Promise<void> | undefined
   // The fake agent writes no report of its own.
   let report: object = { outcome: 'Built', note: 'Did it.' }
 
@@ -135,6 +136,7 @@ async function setup(options?: {
     const result = await far.request(method as HostMethod, params as HostParams<HostMethod>)
     if (method !== 'sessions.toolInspect') return result
     inspected++
+    if (beforeInspect) await beforeInspect
     const lastReply = '```kettu-step-report\n' + JSON.stringify(report) + '\n```'
     const inspect = { ...(result as RemoteSessionInspect), lastReply }
     if (options?.oldPeer) delete inspect.remoteStartedBy
@@ -248,6 +250,9 @@ async function setup(options?: {
       report = next
     },
     inspected: () => inspected,
+    delayInspect: (until: Promise<void>) => {
+      beforeInspect = until
+    },
     arrived: (count: number) => vi.waitFor(() => expect(arrived).toBe(count), WAIT),
     sessions: () => far.request('sessions.list', {}),
     /** Count across sessions so an unexpected replacement cannot hide duplicate work. */
@@ -370,6 +375,65 @@ describe('remote step ceilings', () => {
     expect(prompts).toHaveLength(2)
     expect(prompts.find((prompt) => prompt.includes(note))).toContain(text)
   })
+
+  it.each([true, false])(
+    'checks a legacy note during startup (higher mode: %s)',
+    async (higher) => {
+      const peer = { oldPeer: true, legacyRecord: true, running: true }
+      const h = await setup(peer)
+      const taskId = await h.start()
+      await vi.waitFor(async () => {
+        expect((await h.sessions())[0]?.status).toBe('running')
+        expect((await h.view(taskId)).rounds[0]?.state).toBe('working')
+      }, WAIT)
+      const sessionId = (await h.sessions())[0]!.id
+      if (higher) await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+      const gate = Promise.withResolvers<void>()
+      const text = 'Check the startup race'
+      const before = h.inspected()
+      h.delayInspect(gate.promise)
+      try {
+        await h.restart()
+        await vi.waitFor(() => expect(h.inspected()).toBeGreaterThan(before), WAIT)
+        await h.request().request('tasks.note', { taskId, text })
+        expect(h.launches).toHaveLength(1)
+      } finally {
+        gate.resolve()
+      }
+      if (!higher) {
+        await h.arrived(2)
+        expect(h.launches).toHaveLength(2)
+        expect(h.launches[1]).toMatchObject({
+          kind: 'send_session',
+          sessionId,
+          text: expect.stringContaining(text),
+        })
+        expect(h.launches[1]).not.toHaveProperty('stepCeiling')
+        return
+      }
+      const held = () =>
+        vi.waitFor(async () => {
+          expect((await h.view(taskId)).needs).toMatchObject([
+            { kind: 'blocked', reason: { kind: 'host_confirmation' } },
+          ])
+          expect(h.record(taskId).rounds[0]?.remoteMessages?.[0]?.text).toContain(text)
+          expect(h.launches).toHaveLength(1)
+        }, WAIT)
+      await held()
+      await h.restart()
+      await held()
+      peer.oldPeer = false
+      h.online()
+      await vi.waitFor(async () => {
+        expect((await h.prompts()).join(' ').split(text)).toHaveLength(2)
+      }, WAIT)
+      expect(h.launches).toHaveLength(2)
+      expect(h.launches[1]).toMatchObject({
+        kind: 'create_session',
+        params: { permissionMode: 'ask' },
+      })
+    },
+  )
 
   it.each([true, false])(
     'holds a legacy note across recovery (lowered before upgrade: %s)',

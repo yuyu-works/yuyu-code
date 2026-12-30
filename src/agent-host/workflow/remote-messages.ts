@@ -172,6 +172,7 @@ export class RemoteMessages {
         if (!active()) return
         if (!inspect.ok || !inspect.data) return this.defer(task, round)
         const data = inspect.data as RemoteSessionInspect
+        this.deps.permissions.reconcileLegacyLevel(round, data)
         const requestId = (message.requestId = randomUUID())
         await this.deps.save(task)
         if (!active()) return
