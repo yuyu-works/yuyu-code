@@ -139,5 +139,137 @@ class WorkflowVersionGuardTest {
         assertTrue("Compare new version" in bannerBlock)
         assertTrue("WorkflowFileSheetTarget.PendingVersion" in bannerBlock)
         assertFalse("approveWorkflow(" in bannerBlock)
+
+        // Both disabled offline retry buttons must display a clear reconnect hint, and all read sites check readGeneration.
+        assertTrue(detail.split("workflowOfflineRetryHint(").size - 1 >= 3)
+        assertTrue("snapshot.isCurrentRead(readToken)" in detail)
+        assertTrue("val readToken = currentReadGeneration()" in detail)
+        assertTrue("current.entry.hash == targetHash" in detail)
+    }
+
+    @Test
+    fun `late stale reads cannot overwrite newer state after approve and undo`() {
+        val entryA = WorkflowEntry(
+            id = "ship",
+            name = "Ship",
+            workflow = sampleWorkflow("Ship A"),
+            approval = WorkflowApproval.APPROVED,
+            hash = "hash-a",
+            file = "/workflows/ship.yaml",
+            pending = WorkflowEntry.PendingVersion(hash = "hash-b", version = "2.0.0", edited = true, keepable = true),
+        )
+        val fileA = WorkflowFile(entry = entryA, text = "name: Ship A\n")
+        val initial = WorkflowDetailSnapshot().onReadSucceeded(fileA)
+
+        // 1. Slow read for A starts at generation 0.
+        val slowReadAToken = initial.readGeneration
+
+        // 2. Approve B arrives (advancing generation to 1), and a follow-up read for B starts at generation 1.
+        val entryB = entryA.copy(
+            workflow = sampleWorkflow("Ship B"),
+            approval = WorkflowApproval.APPROVED,
+            hash = "hash-b",
+            pending = null,
+            replacedCopy = "copy-42",
+        )
+        val afterApproveB = initial.onApprovedPending(
+            approved = entryB,
+            shownHash = "hash-b",
+            reviewedText = "name: Ship B\n",
+        )
+        assertTrue(afterApproveB.readGeneration > slowReadAToken)
+        val lateReadBToken = afterApproveB.readGeneration
+
+        // 3. Undo restores changed A (advancing generation to 2) and waits for a matching read.
+        val restoredChangedA = entryA.copy(
+            approval = WorkflowApproval.CHANGED,
+            hash = "hash-a",
+            pending = null,
+        )
+        val afterUndo = afterApproveB.onUndoneApprove(restoredChangedA)
+        assertTrue(afterUndo.readGeneration > lateReadBToken)
+        assertTrue(afterUndo.awaitingMatchingRead)
+        assertNull(afterUndo.file?.text)
+
+        // 4. Late read for B arrives after undo -> dropped wholesale (page must NOT show B again or clear awaitingMatchingRead).
+        val fileB = WorkflowFile(entry = entryB.copy(replacedCopy = null), text = "name: Ship B\n")
+        val afterLateB = afterUndo.onReadSucceeded(fileB, lateReadBToken)
+        assertEquals("hash-a", afterLateB.file?.entry?.hash)
+        assertNull(afterLateB.file?.text)
+        assertTrue(afterLateB.awaitingMatchingRead)
+        assertNull(afterLateB.currentApprovalHash(isOnline = true))
+
+        // 5. Even older slow read for A arrives -> also dropped, awaitingMatchingRead stays true.
+        val afterSlowA = afterLateB.onReadSucceeded(fileA, slowReadAToken)
+        assertEquals("hash-a", afterSlowA.file?.entry?.hash)
+        assertNull(afterSlowA.file?.text)
+        assertTrue(afterSlowA.awaitingMatchingRead)
+
+        // 6. Fresh read started after undo succeeds and clears awaitingMatchingRead.
+        val freshReadToken = afterSlowA.readGeneration
+        val reloadedA = WorkflowFile(entry = restoredChangedA, text = "name: Ship A\n")
+        val afterFreshA = afterSlowA.onReadSucceeded(reloadedA, freshReadToken)
+        assertFalse(afterFreshA.awaitingMatchingRead)
+        assertEquals("name: Ship A\n", afterFreshA.file?.text)
+        assertEquals("hash-a", afterFreshA.currentApprovalHash(isOnline = true))
+
+        // 7. Keep-mine and entry updates also advance readGeneration so older reads are dropped.
+        val beforeKeepToken = afterFreshA.readGeneration
+        val afterKeep = afterFreshA.onKeptMine(entryA.copy(pending = null))
+        assertTrue(afterKeep.readGeneration > beforeKeepToken)
+        assertEquals(afterKeep, afterKeep.onReadSucceeded(fileB, beforeKeepToken))
+
+        val beforeUpdateToken = afterKeep.readGeneration
+        val afterUpdate = afterKeep.onEntryUpdated(entryB)
+        assertTrue(afterUpdate.readGeneration > beforeUpdateToken)
+        assertEquals(afterUpdate, afterUpdate.onReadSucceeded(fileA, beforeUpdateToken))
+    }
+
+    @Test
+    fun `approving current A does not pair cached B text when snapshot switched to B mid-flight`() {
+        val entryB = WorkflowEntry(
+            id = "ship",
+            name = "Ship",
+            workflow = sampleWorkflow("Ship B"),
+            approval = WorkflowApproval.CHANGED,
+            hash = "hash-b",
+            file = "/workflows/ship.yaml",
+        )
+        val snapshotB = WorkflowDetailSnapshot().onReadSucceeded(
+            WorkflowFile(entry = entryB, text = "name: Ship B\n"),
+        )
+        val approvedEntryA = entryB.copy(
+            workflow = sampleWorkflow("Ship A"),
+            approval = WorkflowApproval.APPROVED,
+            hash = "hash-a",
+        )
+
+        val result = snapshotB.onApprovedCurrent(approved = approvedEntryA, targetHash = "hash-a")
+        assertEquals("hash-a", result.file?.entry?.hash)
+        assertNull(result.file?.text)
+        assertNull(result.file?.approved)
+        assertNull(result.file?.pending)
+        assertTrue(result.awaitingMatchingRead)
+        assertFalse(result.canReuseForCurrentSheet(approvedEntryA))
+        assertTrue(result.readGeneration > snapshotB.readGeneration)
+
+        // When cached entry hash matches targetHash, onApprovedCurrent still preserves its matching text.
+        val entryA = entryB.copy(workflow = sampleWorkflow("Ship A"), hash = "hash-a")
+        val snapshotA = WorkflowDetailSnapshot().onReadSucceeded(
+            WorkflowFile(entry = entryA, text = "name: Ship A\n"),
+        )
+        val matched = snapshotA.onApprovedCurrent(approved = approvedEntryA, targetHash = "hash-a")
+        assertEquals("name: Ship A\n", matched.file?.text)
+        assertFalse(matched.awaitingMatchingRead)
+        assertTrue(matched.canReuseForCurrentSheet(approvedEntryA))
+    }
+
+    @Test
+    fun `offline retry hint names the host or falls back to generic computer copy`() {
+        val named = workflowOfflineRetryHint("Mac Studio")
+        assertTrue(named.contains("Mac Studio"))
+        val generic = workflowOfflineRetryHint("   ")
+        assertTrue(generic.isNotBlank())
+        assertFalse(generic.contains("%@"))
     }
 }

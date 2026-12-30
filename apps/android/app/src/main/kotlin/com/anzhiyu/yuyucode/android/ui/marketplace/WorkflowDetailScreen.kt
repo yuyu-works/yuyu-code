@@ -137,6 +137,7 @@ fun WorkflowDetailScreen(
     val clipboard = LocalClipboardManager.current
 
     var snapshot by remember(host.id, workflowId) { mutableStateOf(WorkflowDetailSnapshot()) }
+    val latestReloadSeq = remember(host.id, workflowId) { longArrayOf(0L) }
     val file = snapshot.file
     var marketSettings by remember { mutableStateOf<MarketSettings?>(null) }
     var connections by remember { mutableStateOf<Map<String, MarketConnection>>(emptyMap()) }
@@ -151,21 +152,38 @@ fun WorkflowDetailScreen(
     val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
 
     suspend fun reload(preserveError: Boolean = false) {
+        val readToken = snapshot.readGeneration
+        val reloadSeq = ++latestReloadSeq[0]
         loading = true
         if (!preserveError) error = null
-        runCatching {
-            val loaded = host.client.workflow(workflowId)
-            snapshot = snapshot.onReadSucceeded(loaded)
-            if (!preserveError) error = null
-            val baseline = loaded.entry.settledCommunityVersion
-            val remembered = communityUpdateVersion
-            if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
-                communityUpdateVersion = null
+        try {
+            runCatching {
+                val loaded = host.client.workflow(workflowId)
+                if (snapshot.isCurrentRead(readToken)) {
+                    snapshot = snapshot.onReadSucceeded(loaded, readToken)
+                    if (!preserveError) error = null
+                    val baseline = loaded.entry.settledCommunityVersion
+                    val remembered = communityUpdateVersion
+                    if (baseline != null && remembered != null && MarketVersion.compare(remembered, baseline) <= 0) {
+                        communityUpdateVersion = null
+                    }
+                    val fetchedMarket = runCatching { host.client.marketplace() }.getOrNull()
+                    val fetchedConnections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
+                    if (snapshot.isCurrentRead(readToken)) {
+                        marketSettings = fetchedMarket
+                        connections = fetchedConnections
+                    }
+                }
+            }.onFailure {
+                if (snapshot.isCurrentRead(readToken) && (!preserveError || error == null)) {
+                    error = it.message ?: YuyuStrings.t("Could not load workflow")
+                }
             }
-            marketSettings = runCatching { host.client.marketplace() }.getOrNull()
-            connections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
-        }.onFailure { if (!preserveError || error == null) error = it.message ?: YuyuStrings.t("Could not load workflow") }
-        loading = false
+        } finally {
+            if (reloadSeq == latestReloadSeq[0]) {
+                loading = false
+            }
+        }
     }
 
     LaunchedEffect(host.id, workflowId) { reload() }
@@ -222,9 +240,12 @@ fun WorkflowDetailScreen(
                                                 communityOrigin != null -> {
                                                     val ci = host.client.communityInstalled(refresh = true)
                                                     host.marketplaceState.update { it.copy(communityInstalledState = ci) }
+                                                    val readToken = snapshot.readGeneration
                                                     val latestFile = runCatching { host.client.workflow(workflowId) }.getOrNull()
-                                                    if (latestFile != null) snapshot = snapshot.onReadSucceeded(latestFile)
-                                                    val baseline = (latestFile?.entry ?: entry).settledCommunityVersion
+                                                    if (latestFile != null) {
+                                                        snapshot = snapshot.onReadSucceeded(latestFile, readToken)
+                                                    }
+                                                    val baseline = (snapshot.file?.entry ?: entry).settledCommunityVersion
                                                         ?: communityOrigin.version
                                                     val nextVer = ci.standings[communityOrigin.listingId]
                                                         ?.updateFrom(baseline)
@@ -286,6 +307,14 @@ fun WorkflowDetailScreen(
                                 style = YuyuType.facts,
                                 color = colors.dangerStrong,
                             )
+                            if (!isOnline) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = workflowOfflineRetryHint(hostUi.name),
+                                    style = YuyuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
                             Spacer(Modifier.height(8.dp))
                             YuyuButton(
                                 text = YuyuStrings.t("Try again"),
@@ -341,6 +370,7 @@ fun WorkflowDetailScreen(
                                                     beforeVersion = communityOrigin.version,
                                                     after = updated,
                                                 )
+                                                snapshot = snapshot.onEntryUpdated(updated)
                                                 host.marketplaceState.markInstalledDirty()
                                                 communityUpdateVersion = null
                                                 reload()
@@ -518,6 +548,14 @@ fun WorkflowDetailScreen(
                                     WorkflowChangedTimesRow(
                                         approvedAt = effectiveApprovedAt,
                                         changedAt = effectiveChangedAt,
+                                    )
+                                }
+                                if (snapshot.awaitingMatchingRead && !loading && !isOnline) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = workflowOfflineRetryHint(hostUi.name),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
                                     )
                                 }
                                 Spacer(Modifier.height(10.dp))
@@ -959,9 +997,12 @@ fun WorkflowDetailScreen(
             entry = entry,
             initialSnapshot = snapshot,
             reviewPendingHash = (activeSheetTarget as? WorkflowFileSheetTarget.PendingVersion)?.hash,
-            onLoaded = { loaded ->
-                snapshot = snapshot.onReadSucceeded(loaded)
-                error = null
+            readGeneration = { snapshot.readGeneration },
+            onLoaded = { loaded, readToken ->
+                if (snapshot.isCurrentRead(readToken)) {
+                    snapshot = snapshot.onReadSucceeded(loaded, readToken)
+                    error = null
+                }
             },
             onCopy = { text ->
                 clipboard.setText(AnnotatedString(text))
@@ -1034,6 +1075,15 @@ fun WorkflowDetailScreen(
     }
 }
 
+internal fun workflowOfflineRetryHint(hostName: String): String {
+    val trimmed = hostName.trim()
+    return if (trimmed.isNotEmpty()) {
+        YuyuStrings.tf("%@ isn't connected. Try again once it's back.", trimmed)
+    } else {
+        YuyuStrings.t("The computer isn't connected. Try again once it's back.")
+    }
+}
+
 internal data class WorkflowDetailSnapshot(
     val file: WorkflowFile? = null,
     /**
@@ -1042,9 +1092,22 @@ internal data class WorkflowDetailSnapshot(
      * baseline, and pending reads are cleared and current approval stays disabled until reload.
      */
     val awaitingMatchingRead: Boolean = false,
+    /** Bumped on every mutation receipt so late reads started beforehand are dropped wholesale. */
+    val readGeneration: Long = 0L,
 ) {
-    fun onReadSucceeded(loaded: WorkflowFile): WorkflowDetailSnapshot =
-        WorkflowDetailSnapshot(file = loaded, awaitingMatchingRead = false)
+    fun isCurrentRead(readToken: Long): Boolean = readToken == readGeneration
+
+    fun onReadSucceeded(
+        loaded: WorkflowFile,
+        readToken: Long = readGeneration,
+    ): WorkflowDetailSnapshot {
+        if (readToken != readGeneration) return this
+        return WorkflowDetailSnapshot(
+            file = loaded,
+            awaitingMatchingRead = false,
+            readGeneration = readGeneration,
+        )
+    }
 
     fun onApprovedPending(
         approved: WorkflowEntry,
@@ -1063,6 +1126,7 @@ internal data class WorkflowDetailSnapshot(
                 pending = null,
             ),
             awaitingMatchingRead = !textMatches,
+            readGeneration = readGeneration + 1,
         )
     }
 
@@ -1072,7 +1136,8 @@ internal data class WorkflowDetailSnapshot(
         val sameActive = !awaitingMatchingRead &&
             current != null &&
             cleanEntry.hash.isNotEmpty() &&
-            cleanEntry.hash == targetHash
+            cleanEntry.hash == targetHash &&
+            current.entry.hash == targetHash
         val currentPending = current?.pending
         val samePending = sameActive &&
             currentPending != null &&
@@ -1085,6 +1150,7 @@ internal data class WorkflowDetailSnapshot(
                 pending = if (samePending) currentPending else null,
             ),
             awaitingMatchingRead = !sameActive,
+            readGeneration = readGeneration + 1,
         )
     }
 
@@ -1097,6 +1163,7 @@ internal data class WorkflowDetailSnapshot(
                 pending = null,
             ),
             awaitingMatchingRead = true,
+            readGeneration = readGeneration + 1,
         )
 
     fun onKeptMine(kept: WorkflowEntry): WorkflowDetailSnapshot {
@@ -1114,6 +1181,7 @@ internal data class WorkflowDetailSnapshot(
                 pending = null,
             ),
             awaitingMatchingRead = !sameActive,
+            readGeneration = readGeneration + 1,
         )
     }
 
@@ -1136,6 +1204,7 @@ internal data class WorkflowDetailSnapshot(
                 pending = if (samePending) currentPending else null,
             ),
             awaitingMatchingRead = !sameActive,
+            readGeneration = readGeneration + 1,
         )
     }
 
@@ -1234,7 +1303,8 @@ private fun WorkflowFileSheet(
     entry: WorkflowEntry,
     initialSnapshot: WorkflowDetailSnapshot,
     reviewPendingHash: String? = null,
-    onLoaded: ((WorkflowFile) -> Unit)? = null,
+    readGeneration: () -> Long = { 0L },
+    onLoaded: ((WorkflowFile, Long) -> Unit)? = null,
     onCopy: (String) -> Unit,
     onApprovedPending: ((WorkflowEntry, String, String) -> Unit)? = null,
     onKeptMine: ((WorkflowEntry) -> Unit)? = null,
@@ -1277,8 +1347,12 @@ private fun WorkflowFileSheet(
         isPaused = false
     }
 
+    val currentReadGeneration by rememberUpdatedState(readGeneration)
+    val currentOnLoaded by rememberUpdatedState(onLoaded)
+
     LaunchedEffect(entry.id, entry.hash, entry.approval, reviewPendingHash, attempt) {
         if (!isVersionReview && attempt == 0 && loaded != null) return@LaunchedEffect
+        val readToken = currentReadGeneration()
         loading = true
         failure = null
         if (isVersionReview) {
@@ -1288,7 +1362,7 @@ private fun WorkflowFileSheet(
         runCatchingActive { host.client.workflow(entry.id) }
             .onSuccess { fetched ->
                 loaded = fetched
-                onLoaded?.invoke(fetched)
+                currentOnLoaded?.invoke(fetched, readToken)
                 if (isVersionReview) {
                     val fetchedPending = fetched.pending
                     if (fetchedPending != null && fetchedPending.hash == fetched.entry.pending?.hash) {
