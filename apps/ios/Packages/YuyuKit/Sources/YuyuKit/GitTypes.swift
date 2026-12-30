@@ -272,6 +272,18 @@ public struct ChangedFile: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// Identifies the visible diff even when a refresh keeps the same path.
+public struct DiffLoadKey: Equatable, Sendable {
+  public let path: String
+  public let generation: UInt64
+
+  public init?(file: ChangedFile?, generation: UInt64) {
+    guard let file else { return nil }
+    path = file.path
+    self.generation = generation
+  }
+}
+
 /// Why a large file diff could not provide a bounded unified patch preview.
 public enum FileDiffTooLargeReason: String, Codable, Hashable, Sendable {
   case fileTooLarge = "file-too-large"
