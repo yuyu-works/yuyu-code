@@ -3277,7 +3277,8 @@ export class BotTools {
         throw new Refusal('threadId must be at most 200 characters without control characters.')
       }
     }
-    const strippedBody = typeof o.body === 'string' ? stripExternalChannelLinks(o.body).trim() : ''
+    const body = typeof o.body === 'string' ? o.body.trim() : ''
+    const strippedBody = stripExternalChannelLinks(body).trim()
     if (!strippedBody) {
       throw new Refusal(
         `body must be a non-empty string (1-${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters).`,
@@ -3286,7 +3287,6 @@ export class BotTools {
     if (strippedBody.length > BOT_CHANNEL_SEND_MAX_BODY_CHARS) {
       throw new Refusal(`body must be at most ${BOT_CHANNEL_SEND_MAX_BODY_CHARS} characters.`)
     }
-    const body = o.body.trim()
     let title: string | undefined
     if (o.title !== undefined) {
       if (typeof o.title !== 'string') throw new Refusal('title must be a string.')
