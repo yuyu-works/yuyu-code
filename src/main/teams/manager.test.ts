@@ -6386,6 +6386,19 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         const summary = summaryOf(peer, teamId)
         if (code === 'unauthorized') expect(summary?.connection).toBe('signed-out')
         else expect(summary?.deviceNotAllowed).toBe(true)
+        drop = null
+        sent.length = 0
+        clock += 120_000
+        await peer.credentialsRestored('another-instance')
+        expect(sent).toHaveLength(0)
+        await Promise.all([
+          peer.credentialsRestored(server.instanceId),
+          peer.credentialsRestored(server.instanceId),
+        ])
+        if (code === 'unauthorized') {
+          expect(summaryOf(peer, teamId)?.connection).toBe('online')
+          expect(sent.filter((s) => s.startsWith('POST') && path.test(s))).toHaveLength(1)
+        } else expect(sent).toHaveLength(0)
       },
     )
 

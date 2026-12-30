@@ -41,7 +41,7 @@ import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
-import { allowsPagePublishing, createInstanceEgressFetch } from '@shared/instances'
+import { allowsPagePublishing, createInstanceEgressFetch, OFFICIAL_INSTANCE_ID } from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
@@ -709,6 +709,7 @@ async function start(): Promise<void> {
       if (TEAM_INSTANCES) sharingRef?.kettuChanged()
       teams?.accountsChanged()
     },
+    credentialsRestored: (id) => void teams?.credentialsRestored(id),
     invalidateTeamInstance: (key) => teams?.invalidateInstance(key),
     signInFailed: (failed) => broadcast('instances:sign-in-failed', failed),
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
@@ -2146,6 +2147,7 @@ async function start(): Promise<void> {
   const account = await Account.load({
     file: accountFile(userDataPath),
     daemonLoginChanged: () => remoteHostRef?.accountChanged(),
+    credentialsRestored: () => void teams?.credentialsRestored(OFFICIAL_INSTANCE_ID),
     api: new AccountApi(accountBase, accountFetch),
     cipher: identityCipher,
     clientInfo: async () => {

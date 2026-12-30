@@ -105,6 +105,7 @@ export interface AccountOptions {
   cloud: () => boolean
   changed: (status: AccountStatus) => void
   daemonLoginChanged?: () => void
+  credentialsRestored?: () => void
   log: Logger
   timeoutMs?: number
   now?: () => number
@@ -1198,6 +1199,7 @@ export class Account {
       return this.generation
     })
     if (generation === null) throw new SignedOut()
+    this.options.credentialsRestored?.()
     return generation
   }
 
@@ -1689,9 +1691,8 @@ export class Account {
       }
       return tokens.accessToken
     })
-    if (scheduleRetry) {
-      this.schedulePendingPersistRetry()
-    }
+    if (scheduleRetry) this.schedulePendingPersistRetry()
+    this.options.credentialsRestored?.()
     return accessToken
   }
 

@@ -865,6 +865,7 @@ export class TeamManager {
   /** Why the alarms that stand were raised, by team and project. */
   private readonly alarms = new Map<string, Set<string | undefined>>()
   private details = new Map<string, TeamDetailSnapshot>()
+  private readonly awaitingSignIn = new Set<string>()
   private readonly deferredLists = new Set<string>()
   private teamLists = new Map<string, 'read' | 'failed'>()
   /** Maps teamId -> owning instanceId for quick command routing. */
@@ -1732,6 +1733,22 @@ export class TeamManager {
   async invalidateInstance(storageKey: string): Promise<void> {
     await this.syncs.invalidate(storageKey)
     this.departures.forgetInstance(storageKey)
+  }
+
+  /** An in-place login or token renewal need not change the account list. */
+  async credentialsRestored(instanceId: string): Promise<void> {
+    if (!this.awaitingSignIn.size) return
+    const account = this.syncs.find(instanceId)
+    if (!account || account.access !== 'open') return
+    const scope = this.syncs.capture(account)
+    const checks: Promise<unknown>[] = []
+    for (const teamId of this.awaitingSignIn) {
+      const summary = this.details.get(teamId)?.summary
+      if (!summary || !sameMembership(summary, account)) continue
+      this.awaitingSignIn.delete(teamId)
+      checks.push(this.exclusive(teamId, () => this.syncTeam(instanceId, teamId, undefined, undefined, scope)))
+    }
+    await Promise.all(checks)
   }
 
   /** Syncs again when an account was added, left, or signed in or out since the last call. */
@@ -2763,6 +2780,11 @@ export class TeamManager {
     // This is evidence from the current response. Never put it in the offline cache.
     const visible = applyLocks(detail, localState)
     visible.summary.membersCurrent = membersRes.ok
+    if (currentSync()) {
+      if (keyWork.failure?.code === 'reauth_required' && !visible.summary.deviceNotAllowed)
+        this.awaitingSignIn.add(teamId)
+      else this.awaitingSignIn.delete(teamId)
+    }
     const failure = keyWork.failure
     if (failure?.code === 'reauth_required') visible.summary.connection = 'signed-out'
     if (failure?.code === 'device_not_allowed') {
@@ -2840,6 +2862,7 @@ export class TeamManager {
   }
 
   private forgetTeam(teamId: string): void {
+    this.awaitingSignIn.delete(teamId)
     this.handoffs.forget(teamId)
     this.restoreRetryAt.delete(teamId)
     this.details.delete(teamId)
@@ -7348,6 +7371,7 @@ export class TeamManager {
 
   stop(): void {
     this.handoffs.stop()
+    this.awaitingSignIn.clear()
     this.deferredLists.clear()
     if (this.retry) clearTimeout(this.retry)
     this.retry = null

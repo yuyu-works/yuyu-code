@@ -183,6 +183,7 @@ export interface InstanceManagerOptions {
   onPolicyOrInstanceChanged?: () => void
   /** Changes to the signed-in company's relay grant, including its expiry. */
   onRelayPolicyChanged?: () => void
+  credentialsRestored?: (id: string) => void
   log: Logger
   now?: () => number
   /** Milliseconds of a clock the user cannot set. */
@@ -277,6 +278,7 @@ export class InstanceManager {
       renewed: (id, accessToken, lifetimeMs) => {
         if (this.stopped) return
         this.setMemoryToken(id, accessToken, this.now() + lifetimeMs)
+        this.options.credentialsRestored?.(id)
         void this.refreshRelayPolicy(id)
         const current = this.accounts.get(id)
         if (current) this.accounts.set(id, { ...current, lastConnectedAt: this.now() })
@@ -1870,6 +1872,7 @@ export class InstanceManager {
       })
       this.options.bringToFront()
       this.emit()
+      this.options.credentialsRestored?.(instance.id)
       if (before) {
         this.endReplaced(instance, before, before.accountId === accountId ? REPLACED_SIGN_IN_MS : 0)
       }
