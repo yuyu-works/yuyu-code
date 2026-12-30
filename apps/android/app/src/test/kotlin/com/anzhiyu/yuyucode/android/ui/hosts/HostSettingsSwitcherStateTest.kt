@@ -332,7 +332,12 @@ class HostSettingsSwitcherStateTest {
         assertEquals("flash", updated.savedModel)
         assertTrue(updated.canSave)
         assertFalse(updated.selectAgent("gemini").canSave)
-        assertEquals(updated, updated.onSettingsChanged(HostSettings.LightModel.Session))
+        val onSession = updated.onSettingsChanged(HostSettings.LightModel.Session)
+        assertEquals("codex", onSession.agentId)
+        assertEquals("part", onSession.modelDraft)
+        assertEquals("gemini", onSession.savedAgentId)
+        assertEquals("flash", onSession.savedModel)
+        assertTrue(onSession.selectAgent("gemini").canSave)
 
         val echoed = updated.onSettingsChanged(HostSettings.LightModel.Pinned("codex", "part"), saving = true)
         assertEquals("part", echoed.modelDraft)
@@ -391,5 +396,73 @@ class HostSettingsSwitcherStateTest {
         assertEquals("claude-sonnet-4-5", afterTypingCommit.modelDraft)
         assertEquals("claude-haiku-4-5", afterTypingCommit.savedModelForSelectedAgent)
         assertEquals("claude-sonnet-4-5", afterTypingCommit.effectiveModelToSave)
+    }
+
+    @Test
+    fun returningToSavedAgentAfterHostLeavesPinnedAllowsSavingPlainAndProviderModels() {
+        val models = listOf(
+            "gpt-5-mini",
+            AgentProviderRouting.encodeProviderModelChoice("p1", "gpt-5-mini"),
+        )
+        for (model in models) {
+            val loaded = PinnedLightModelDraft().withHostLightModel(HostSettings.LightModel.Pinned("codex", model))
+            assertFalse(loaded.canSave)
+
+            val onOtherAgent = loaded.selectAgent("claude-code")
+            assertEquals("", onOtherAgent.effectiveModelToSave)
+            assertFalse(onOtherAgent.canSave)
+
+            val onSmall = onOtherAgent
+                .committed(HostSettings.LightModel.Small)
+                .onSettingsChanged(HostSettings.LightModel.Small)
+            assertEquals("codex", onSmall.savedAgentId)
+            assertEquals(model, onSmall.savedModel)
+            assertFalse(onSmall.canSave)
+
+            // Re-entering Pinned while still on claude-code with an empty draft does not save;
+            // tapping back to codex restores the remembered model and enables Save.
+            val backOnCodex = onSmall.selectAgent("codex")
+            assertEquals(model, backOnCodex.effectiveModelToSave)
+            assertEquals(PinnedLightModelDraft.draftForSavedModel(model), backOnCodex.modelDraft)
+            assertTrue(backOnCodex.canSave)
+
+            val saved = backOnCodex.committed(HostSettings.LightModel.Pinned("codex", model))
+            assertFalse(saved.canSave)
+
+            val reloadedAsSession = saved.withHostLightModel(HostSettings.LightModel.Session)
+            assertEquals(model, reloadedAsSession.effectiveModelToSave)
+            assertTrue(reloadedAsSession.canSave)
+            assertFalse(reloadedAsSession.onSettingsChanged(HostSettings.LightModel.Pinned("codex", model)).canSave)
+        }
+    }
+
+    @Test
+    fun pendingPinnedSaveKeepsDraftWhenRemotePushArrivesBeforeReply() {
+        val restoring = PinnedLightModelDraft()
+            .withSaved("codex", "gpt-5-mini")
+            .committed(HostSettings.LightModel.Small)
+        assertTrue(restoring.canSave)
+
+        val afterPinnedPush = restoring.onSettingsChanged(
+            HostSettings.LightModel.Pinned("gemini", "flash"),
+            saving = true,
+        )
+        assertEquals("codex", afterPinnedPush.agentId)
+        assertEquals("gpt-5-mini", afterPinnedPush.modelDraft)
+        assertEquals("gemini", afterPinnedPush.savedAgentId)
+        assertEquals("flash", afterPinnedPush.savedModel)
+        assertTrue(afterPinnedPush.canSave)
+
+        val afterSmallPush = restoring.onSettingsChanged(HostSettings.LightModel.Small, saving = true)
+        assertEquals("codex", afterSmallPush.agentId)
+        assertEquals("gpt-5-mini", afterSmallPush.modelDraft)
+        assertTrue(afterSmallPush.canSave)
+
+        val committed = afterPinnedPush.committed(HostSettings.LightModel.Pinned("codex", "gpt-5-mini"))
+        assertEquals("codex", committed.agentId)
+        assertEquals("gpt-5-mini", committed.modelDraft)
+        assertEquals("codex", committed.savedAgentId)
+        assertEquals("gpt-5-mini", committed.savedModel)
+        assertFalse(committed.canSave)
     }
 }

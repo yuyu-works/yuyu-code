@@ -177,6 +177,7 @@ internal data class PinnedLightModelDraft(
     val savedAgentId: String = "",
     val savedModel: String = "",
     val modelDraft: String = "",
+    val hostPinned: Boolean = false,
 ) {
     /** Saved model only applies while the chip for the saved agent is selected. */
     val savedModelForSelectedAgent: String
@@ -188,10 +189,10 @@ internal data class PinnedLightModelDraft(
 
     val canSave: Boolean
         get() = agentId.isNotBlank() && effectiveModelToSave.isNotEmpty() &&
-            effectiveModelToSave != savedModelForSelectedAgent
+            (!hostPinned || effectiveModelToSave != savedModelForSelectedAgent)
 
     fun onSettingsChanged(lightModel: HostSettings.LightModel?, saving: Boolean = false): PinnedLightModelDraft {
-        if (lightModel !is HostSettings.LightModel.Pinned) return this
+        if (lightModel !is HostSettings.LightModel.Pinned) return copy(hostPinned = false)
         // A save can be broadcast before its reply, after the user has resumed editing.
         val untouched = agentId == savedAgentId && modelDraft == draftForSavedModel(savedModel)
         return if (untouched && !saving) {
@@ -201,11 +202,20 @@ internal data class PinnedLightModelDraft(
         }
     }
 
+    /** Updates draft state from a full host settings read while keeping the last pinned values when unpinned. */
+    fun withHostLightModel(lightModel: HostSettings.LightModel?): PinnedLightModelDraft =
+        if (lightModel is HostSettings.LightModel.Pinned) {
+            withSaved(lightModel.agentId, lightModel.model)
+        } else {
+            copy(hostPinned = false)
+        }
+
     fun withSaved(agentId: String, model: String): PinnedLightModelDraft = PinnedLightModelDraft(
         agentId = agentId,
         savedAgentId = agentId,
         savedModel = model,
         modelDraft = draftForSavedModel(model),
+        hostPinned = true,
     )
 
     fun selectAgent(nextAgentId: String): PinnedLightModelDraft {
@@ -218,7 +228,15 @@ internal data class PinnedLightModelDraft(
 
     /** Records a confirmed save without clobbering any newer chip selection or draft edits. */
     fun committed(agentId: String, model: String): PinnedLightModelDraft =
-        copy(savedAgentId = agentId, savedModel = model)
+        copy(savedAgentId = agentId, savedModel = model, hostPinned = true)
+
+    /** Records a confirmed light-model save, clearing [hostPinned] when the host leaves Pinned mode. */
+    fun committed(lightModel: HostSettings.LightModel?): PinnedLightModelDraft =
+        if (lightModel is HostSettings.LightModel.Pinned) {
+            committed(lightModel.agentId, lightModel.model)
+        } else {
+            copy(hostPinned = false)
+        }
 
     companion object {
         internal fun draftForSavedModel(model: String): String =
