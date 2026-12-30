@@ -2914,24 +2914,7 @@ fun NewRoutineScreen(
         scope.launch {
             runCatching { host.client.createRoutine(draft) }
                 .onSuccess { created ->
-                    var stillOn = false
-                    if (draft.enabled == false && created.enabled) {
-                        val disabled = runCatching {
-                            host.client.updateRoutine(created.id, listOf(RoutineChange.Enabled(false)))
-                        }.getOrNull()
-                        stillOn = disabled == null || disabled.enabled
-                    }
-                    app.showToast(
-                        if (stillOn) {
-                            tr(
-                                isZh,
-                                "The copy may still be on. Check the routines list and turn it off.",
-                                "副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。",
-                            )
-                        } else {
-                            tr(isZh, "Routine created", "定时任务已创建")
-                        },
-                    )
+                    app.showToast(tr(isZh, "Routine created", "定时任务已创建"))
                     onBack()
                     onNavigate(AppRoute.RoutineDetail(host.id, created.id))
                 }

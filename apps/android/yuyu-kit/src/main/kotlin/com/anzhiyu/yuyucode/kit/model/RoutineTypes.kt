@@ -1094,7 +1094,7 @@ data class Routine(
         }
 
     /**
-     * Builds a safe off copy draft preserving Bot ownership, time zone, folders, and settings,
+     * Builds a copy draft preserving Bot ownership, time zone, folders, and settings,
      * never carrying full access and never widening a held routine.
      */
     fun duplicateDraft(formatName: (String) -> String): RoutineDraft {
@@ -1163,7 +1163,6 @@ data class Routine(
             reportPolicy = copiedReportPolicy,
             keptRunSessions = copiedKept,
             keepAllRunSessions = copiedKeepAll,
-            enabled = false,
         )
     }
 
@@ -1306,7 +1305,6 @@ data class RoutineDraft(
     val reportPolicy: String? = null,
     val keptRunSessions: Int? = null,
     val keepAllRunSessions: Boolean? = null,
-    val enabled: Boolean? = null,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("name", name)
@@ -1336,7 +1334,6 @@ data class RoutineDraft(
             put("keptRunSessions", it)
         }
         if (keepAllRunSessions == true) put("keepAllRunSessions", true)
-        enabled?.let { put("enabled", it) }
     }
 
     companion object {
@@ -1412,7 +1409,6 @@ data class RoutineDraft(
                 reportPolicy = keptReportPolicy,
                 keptRunSessions = keptRuns,
                 keepAllRunSessions = keptKeepAll,
-                enabled = stagedDraft?.enabled,
             )
         }
     }

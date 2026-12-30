@@ -64,7 +64,7 @@ class RoutineDuplicateDraftTest {
         )
         val json = submitted.toJson()
 
-        assertEquals(false, json["enabled"]?.jsonPrimitive?.booleanOrNull)
+        assertNull(json["enabled"])
         assertEquals("bot-1", json["botId"]?.jsonPrimitive?.content)
         assertEquals(true, json["inheritBotAgent"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(JsonArray(listOf(JsonPrimitive("/docs"), JsonPrimitive("/notes"))), json["readRoots"])
@@ -98,7 +98,7 @@ class RoutineDuplicateDraftTest {
         assertNull(crossHost["inheritBotAgent"])
         assertNull(crossHost["reportPolicy"])
         assertNull(crossHost["readRoots"])
-        assertEquals(false, crossHost["enabled"]?.jsonPrimitive?.booleanOrNull)
+        assertNull(crossHost["enabled"])
     }
 
     @Test
@@ -243,7 +243,7 @@ class RoutineDuplicateDraftTest {
         )
         val plainJson = plain.duplicateDraft { "$it (copy)" }.toJson()
         assertEquals("Plain (copy)", plainJson["name"]?.jsonPrimitive?.content)
-        assertEquals(false, plainJson["enabled"]?.jsonPrimitive?.booleanOrNull)
+        assertNull(plainJson["enabled"])
         assertNull(plainJson["botId"])
         assertNull(plainJson["inheritBotAgent"])
         assertNull(plainJson["readRoots"])

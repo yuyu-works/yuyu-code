@@ -513,7 +513,6 @@ export function resolveNewRoutineSubmitDraft(
   } else if (baseCopy.keptRunSessions !== undefined && ROUTINE_KEPT_RUN_CHOICES.includes(baseCopy.keptRunSessions)) {
     draft.keptRunSessions = baseCopy.keptRunSessions;
   }
-  if (baseCopy.enabled !== undefined) draft.enabled = baseCopy.enabled;
   return draft;
 }
 
