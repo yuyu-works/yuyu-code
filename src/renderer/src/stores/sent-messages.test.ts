@@ -652,6 +652,19 @@ describe('messages over a connection that loses answers', () => {
     expect(next.arrived).toHaveBeenCalledTimes(1)
   })
 
+  it('notifies both original and retried onArrived callbacks when a retry also times out', async () => {
+    const session = await open()
+    const first = session.send(text('same'), false)
+    await first.fail()
+    const retry = session.send(text('same'), false)
+    expect(retry.requestId).toBe(first.requestId)
+    await retry.fail()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(first.arrived).toHaveBeenCalledTimes(1)
+    expect(retry.arrived).toHaveBeenCalledTimes(1)
+  })
+
   it('puts back a message the host refused without checking for a receipt', async () => {
     const session = await open()
     const message = session.send()
