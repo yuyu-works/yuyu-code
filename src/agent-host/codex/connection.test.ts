@@ -13287,3 +13287,124 @@ describe('Codex built-in tool and MCP server display branding (#2227)', () => {
     }
   })
 })
+
+describe('Codex subscription lifetime', () => {
+  it('releases nested subscriptions and waits for a running child even after unregister', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    const spawn = (threadId: string, agentThreadId: string) =>
+      server.notify('item/completed', {
+        threadId,
+        turnId: 't',
+        item: { type: 'subAgentActivity', kind: 'started', id: agentThreadId, agentThreadId },
+      })
+    spawn('thread-1', 'worker')
+    spawn('worker', 'leaf')
+    server.notify('turn/started', { threadId: 'worker', turn: turn('busy') })
+    await until(() =>
+      root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'running'),
+    )
+    connection.unregister('worker')
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1')
+    const unsubscribed = () =>
+      server
+        .sent('thread/unsubscribe')
+        .map((p) => p.threadId)
+        .sort()
+    expect(unsubscribed()).toEqual(['leaf', 'thread-1'])
+    expect(connection.isIdle()).toBe(false)
+    server.notify('turn/completed', { threadId: 'worker', turn: turn('busy', 'completed') })
+    await until(() => unsubscribed().length === 3)
+    expect(unsubscribed()).toEqual(['leaf', 'thread-1', 'worker'])
+  })
+
+  it('waits for a starting child and releases a grandchild spawned after the parent closed', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    const spawn = (threadId: string, child: string) =>
+      server.notify('item/completed', {
+        threadId,
+        turnId: 't',
+        item: {
+          type: 'collabAgentToolCall',
+          id: child,
+          tool: 'spawnAgent',
+          status: 'completed',
+          senderThreadId: threadId,
+          receiverThreadIds: [child],
+          agentsStates: { [child]: { status: 'pendingInit' } },
+        },
+      })
+    spawn('thread-1', 'worker')
+    await until(() => root.effects.some((e) => e.kind === 'subagent'))
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1')
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+    server.notify('thread/closed', { threadId: 'thread-1' })
+    server.notify('turn/started', { threadId: 'worker', turn: turn('w') })
+    spawn('worker', 'leaf')
+    server.notify('turn/completed', { threadId: 'worker', turn: turn('w', 'completed') })
+    await until(() => server.sent('thread/unsubscribe').length === 2)
+    expect(server.sent('thread/unsubscribe')[1]).toEqual({ threadId: 'worker' })
+    server.notify('turn/started', { threadId: 'leaf', turn: turn('l') })
+    server.notify('turn/completed', { threadId: 'leaf', turn: turn('l', 'completed') })
+    await until(() => server.sent('thread/unsubscribe').length === 3)
+    expect(server.sent('thread/unsubscribe')[2]).toEqual({ threadId: 'leaf' })
+  })
+
+  it('cancels a deferred release when the parent is resumed', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const root = threadTarget()
+    connection.register('thread-1', root.target)
+    server.notify('item/completed', {
+      threadId: 'thread-1',
+      turnId: 't',
+      item: { type: 'subAgentActivity', kind: 'started', id: 'a', agentThreadId: 'child' },
+    })
+    server.notify('turn/started', { threadId: 'child', turn: turn('busy') })
+    await until(() =>
+      root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'running'),
+    )
+    connection.unregister('thread-1')
+    await connection.closeSession('thread-1')
+    connection.reopen('thread-1')
+    await connection.resumeSession('thread-1', '/project')
+    connection.register('thread-1', root.target)
+    server.notify('turn/completed', { threadId: 'child', turn: turn('busy', 'completed') })
+    await until(() => root.effects.some((e) => e.kind === 'subagent' && e.state?.kind === 'idle'))
+    expect(server.sent('thread/unsubscribe')).toEqual([{ threadId: 'thread-1' }])
+  })
+
+  it('requires confirmed old unsubscriptions on every page and no background work', async () => {
+    const { server, connection } = await connect()
+    let second = 'other'
+    let commands: string[] = []
+    server.on('thread/loaded/list', (p) =>
+      p.cursor ? { data: [second], nextCursor: null } : { data: ['old'], nextCursor: 'more' },
+    )
+    server.on('thread/backgroundTerminals/list', () => ({ data: commands }))
+    await connection.closeSession('old')
+    await connection.closeSession('second')
+    expect(await connection.canStopIdle()).toBe(false)
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 301_000)
+    try {
+      expect(await connection.canStopIdle()).toBe(false)
+      second = 'second'
+      commands = ['running']
+      expect(await connection.canStopIdle()).toBe(false)
+      commands = []
+      expect(await connection.canStopIdle()).toBe(true)
+      connection.reopen('old')
+      expect(await connection.canStopIdle()).toBe(false)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})

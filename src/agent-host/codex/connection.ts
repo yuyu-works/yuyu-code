@@ -19,6 +19,9 @@ import {
   type ProgramOptions,
   type ProgramRun,
 } from '../adapter-install'
+import type { ProcessId } from '../process-tree'
+import { hasIdleResources } from './idle-usage'
+import { ThreadSubscriptions } from './subscriptions'
 import type { LaunchSpec } from '../catalog'
 import {
   AgentRequestError,
@@ -274,6 +277,7 @@ import { sandboxMode, extractConfiguredPermissionConfig } from './permission-con
 
 /** What the driver knows of the launch, for the sign-in and sign-out Codex runs in a terminal. */
 export interface CodexLaunch {
+  process?: ProcessId
   spec: LaunchSpec
   env: Env
   platform: Platform
@@ -520,6 +524,13 @@ export class CodexConnection implements AgentConnection {
   /** Requests holding up settings updates, per thread. */
   private readonly openApprovals = new Map<string, Set<Approval>>()
   private readonly activeThreads = new ActiveThreads()
+  private readonly resuming = new Map<string, number>()
+  private readonly localMcpCommands = new Set<string>()
+  private readonly subscriptions = new ThreadSubscriptions(
+    (threadId) => this.call('thread/unsubscribe', { threadId }),
+    (id) => this.activeThreads.state(id) === 'active' || this.openApprovals.has(id),
+    (id) => this.hooks.log('warn', `Could not unsubscribe Codex subagent ${id}`),
+  )
   /** Who waits for `thread/closed`, by thread. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
   private readonly lifecycle = new ThreadLifecycle(this.lifecycleHost())
@@ -1290,10 +1301,17 @@ export class CodexConnection implements AgentConnection {
     ) {
       throw new AgentRequestError('agent_error', t('codex.unknownError'))
     }
+    for (const server of options.mcpServers ?? []) {
+      if (server.type === 'stdio') this.localMcpCommands.add(server.command)
+    }
+    const mcp = response && extractConfiguredMcp(response, options.projectTrusted === true)
+    for (const name of mcp?.enabled ?? []) {
+      const transport = mcp?.transports.get(name)
+      if (transport && 'command' in transport) this.localMcpCommands.add(transport.command)
+    }
     if (!readMcp) return { mcp: null, response }
     const cacheKey = `${options.projectTrusted === true ? '1' : '0'}:${cwd}`
-    if (response) {
-      const mcp = extractConfiguredMcp(response, options.projectTrusted === true)
+    if (mcp) {
       this.lastConfiguredMcp.delete(cacheKey)
       this.lastConfiguredMcp.set(cacheKey, mcp)
       if (this.lastConfiguredMcp.size > 32) {
@@ -1704,6 +1722,22 @@ export class CodexConnection implements AgentConnection {
     cwd: string,
     options: SessionOptions,
   ): Promise<{ record: ThreadRecord; thread: Thread }> {
+    this.subscriptions.reopen(threadId)
+    this.resuming.set(threadId, (this.resuming.get(threadId) ?? 0) + 1)
+    try {
+      return await this.resumeSessionThread(threadId, cwd, options)
+    } finally {
+      const remaining = this.resuming.get(threadId)! - 1
+      if (remaining) this.resuming.set(threadId, remaining)
+      else this.resuming.delete(threadId)
+    }
+  }
+
+  private async resumeSessionThread(
+    threadId: string,
+    cwd: string,
+    options: SessionOptions,
+  ): Promise<{ record: ThreadRecord; thread: Thread }> {
     const codexProvider = options.providerLaunch?.codexThreadConfig
     const explicitProvider = explicitCodexModelProvider(options)
     if (!codexProvider && !isCustomModelProvider(explicitProvider)) await this.requireSignIn()
@@ -1934,6 +1968,12 @@ export class CodexConnection implements AgentConnection {
       get isClosed() {
         return closed()
       },
+      canLoadTemporarily: (id) =>
+        !this.targets.has(id) &&
+        !this.threads.get(id)?.known &&
+        !this.resuming.has(id) &&
+        this.activeThreads.state(id) !== 'active',
+      releaseTemporary: (id) => this.subscriptions.release(id),
       call: async <T>(method: string, params?: unknown, signal?: AbortSignal) => {
         if (method === 'thread/resume' && isRecord(params) && typeof params.threadId === 'string') {
           const record = this.threads.get(params.threadId)
@@ -2883,11 +2923,37 @@ export class CodexConnection implements AgentConnection {
     }
   }
 
+  isIdle(): boolean {
+    return (
+      !this.isClosed &&
+      !this.rpc.busy &&
+      !this.activeThreads.busy &&
+      !this.subscriptions.busy &&
+      !this.targets.size &&
+      !this.resuming.size &&
+      !this.openApprovals.size &&
+      !this.collectors.size &&
+      ![...this.threads.values()].some((record) => this.hasActiveTurn(record))
+    )
+  }
+
+  async canStopIdle(): Promise<boolean> {
+    if (!this.isIdle() || !(await this.subscriptions.idle(this.rpc)) || !this.isIdle()) return false
+    const launch = this.launch
+    if (!launch?.process) return true
+    const reclaim = await hasIdleResources(launch.platform, launch.process, this.localMcpCommands)
+    return reclaim && this.isIdle()
+  }
+
   async closeSession(sessionId: string): Promise<void> {
     const before = this.threads.get(sessionId)
     if (this.unregistered.has(sessionId)) this.unregistered.set(sessionId, 'none')
     try {
-      await this.call('thread/unsubscribe', { threadId: sessionId })
+      const closing = this.subscriptions.release(sessionId)
+      for (const child of this.descendantsOf(sessionId)) {
+        if (this.settledParents.has(child)) this.subscriptions.releaseChild(sessionId, child)
+      }
+      await closing
     } finally {
       if (before && this.threads.get(sessionId) === before) this.dropThread(sessionId)
       this.windows.closed(sessionId)
@@ -2977,6 +3043,7 @@ export class CodexConnection implements AgentConnection {
   // Routing.
 
   register(sessionId: string, target: SessionTarget): void {
+    this.subscriptions.reopen(sessionId)
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
     if (!this.parents.has(sessionId)) {
@@ -3035,6 +3102,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   reopen(sessionId: string): void {
+    this.subscriptions.reopen(sessionId)
     this.unregistered.delete(sessionId)
   }
 
@@ -3809,6 +3877,7 @@ export class CodexConnection implements AgentConnection {
         break
       case 'thread/status/changed':
         this.activeThreads.note(threadId, p.status as ThreadStatus)
+        this.subscriptions.flush(threadId)
         this.threads.get(threadId)?.watch?.(this.activeThreads.state(threadId))
         break
       case 'thread/settings/updated': {
@@ -3838,6 +3907,8 @@ export class CodexConnection implements AgentConnection {
         break
       }
       case 'thread/closed': {
+        this.activeThreads.note(threadId, undefined)
+        this.subscriptions.closed(threadId)
         const waiters = this.closedWaiters.get(threadId)
         const awaited = (waiters?.size ?? 0) > 0
         for (const done of [...(waiters ?? [])]) done()
@@ -3865,6 +3936,19 @@ export class CodexConnection implements AgentConnection {
       case 'item/completed': {
         const item = p.item as ThreadItem
         learnedChildren = this.learnItemChildren(item, threadId)
+        if (item.type === 'collabAgentToolCall' && item.tool === 'spawnAgent') {
+          for (const child of learnedChildren) {
+            const status = item.agentsStates?.[child]?.status
+            const starting = status === 'pendingInit' || status === 'running'
+            this.subscriptions.spawned(
+              threadId,
+              child,
+              starting && !this.threads.get(child)?.lastCompletedTurnId,
+            )
+          }
+        } else if (item.type === 'subAgentActivity' && item.kind === 'started') {
+          for (const child of learnedChildren) this.subscriptions.spawned(threadId, child, false)
+        }
         if (method === 'item/completed') {
           if (item.type === 'plan') this.thread(threadId).plan = item.id
           completed = item
@@ -3930,6 +4014,7 @@ export class CodexConnection implements AgentConnection {
     }
     if (method === 'turn/completed') {
       this.turnCompleted(threadId, p.turn as Turn)
+      this.subscriptions.completed(threadId, (p.turn as Turn).id)
       this.scheduleContextSync(threadId)
     }
   }
@@ -4035,6 +4120,7 @@ export class CodexConnection implements AgentConnection {
     const record = this.thread(threadId)
     const rootTurnId = turn.rootTurnId ?? turn.id
     if (record.abandonedTurnIds.has(rootTurnId) || record.abandonedTurnIds.has(turn.id)) return
+    this.subscriptions.started(threadId, turn.id)
     if (record.running === null && (turn.rootTurnId === undefined || turn.rootTurnId === turn.id)) {
       this.resetCodexSuggestion(threadId)
       this.loopGuard.reset(threadId)
@@ -4671,6 +4757,7 @@ export class CodexConnection implements AgentConnection {
     } finally {
       pending.delete(approval)
       if (pending.size === 0) this.openApprovals.delete(threadId)
+      this.subscriptions.flush(threadId)
     }
     settleApproval(target, record.mapper, approval, answer, ctx !== original)
     if (answer !== 'cancelled' && 'answers' in answer && approval.answerQuestions) {

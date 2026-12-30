@@ -503,6 +503,10 @@ export class RpcPeer {
     return this.ended
   }
 
+  get busy(): boolean {
+    return this.pending.size > 0 || this.served.size > 0
+  }
+
   get receivedCount(): number {
     return this.received
   }

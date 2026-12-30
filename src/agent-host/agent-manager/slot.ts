@@ -512,6 +512,8 @@ export class Slot {
   /** It refused its account as one of its `movedAccounts`, until a sign-in or session succeeds. */
   accountRefused = false
   idleTimer: ReturnType<typeof setTimeout> | null = null
+  /** Invalidates an idle check when a caller takes the runtime before opening its session. */
+  runtimeUses = 0
   progressTimer: ReturnType<typeof setTimeout> | null = null
   lastStatus = ''
 

@@ -2806,6 +2806,15 @@ export class SessionManager {
       activeSessions: (agentId) => this.connectedCount(agentId, false),
       attachedSessions: (agentId) => this.attachedCount(agentId),
       busySessions: (agentId) => this.busyCount(agentId),
+      hasQueuedPrompts: (agentId) => {
+        for (const run of this.sideRuns.values()) if (run.agentId === agentId) return true
+        for (const live of this.live.values()) {
+          if (live.record.agentId !== agentId) continue
+          if (live.thread.session.queue.length || live.pendingInterSession.length) return true
+          if (live.promptSubmitHolds > 0 || this.workOpen(live, true, true)) return true
+        }
+        return false
+      },
       activeTurnSessions: (agentId) => this.activeTurnCount(agentId),
       agentExited: (agentId, info) => this.agentExited(agentId, info),
       signedIn: (agentId) => this.agentSignedIn(agentId),

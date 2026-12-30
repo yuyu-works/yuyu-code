@@ -254,6 +254,8 @@ export interface AgentSessionHooks {
    * active background work (background commands, timers, or subagents).
    */
   busySessions?(agentId: AgentId): number
+  /** Messages pending dispatch, even while no session has a connection. */
+  hasQueuedPrompts?(agentId: AgentId): boolean
   /**
    * Sessions of `agentId` with an active/unfinished ACP conversation or turn activity (including
    * `waitingBackground`, running non-schedule background tasks, and working subagents), excluding

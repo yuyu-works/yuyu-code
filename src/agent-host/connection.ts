@@ -1457,4 +1457,8 @@ export interface AgentConnection {
    * requests. Returns `true` when alive (or already closed) and `false` when the probe timed out.
    */
   probeLiveness?(timeoutMs?: number): Promise<boolean>
+  /** Whether an idle process should exit after checking what it still has loaded. */
+  canStopIdle?(): Promise<boolean>
+  /** Rechecks local activity synchronously just before an idle stop. */
+  isIdle?(): boolean
 }

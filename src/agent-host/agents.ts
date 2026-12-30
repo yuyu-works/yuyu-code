@@ -439,6 +439,7 @@ import {
 } from './agent-manager/limits-owner'
 import { Subscriptions } from './agent-manager/subscriptions'
 import { CodexSignIns } from './agent-manager/codex-sign-in'
+import { clearIdleTimer, scheduleIdleStop } from './agent-manager/idle-stop'
 import {
   activeSessionCount,
   busySessionCount,
@@ -460,6 +461,7 @@ export class AgentManager {
   private readonly slots = new Map<AgentId, Slot>()
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
   private readonly givenUp = new Map<AgentRun, Slot>()
+  private readonly gracefulStops = new WeakSet<AgentRun>()
   private readonly timings: AgentTimings
   private detected: Promise<void> | null = null
   /** The sign-in commands each agent's last status named. */
@@ -1569,8 +1571,10 @@ export class AgentManager {
         await this.stopProcess(slot)
       } else if (slot.runtime && this.configWatch.shouldRecycleProxyBeforeReuse(slot)) {
         await this.configWatch.reconcileProxyRuntime(slot)
-      } else if (slot.runtime) return slot.runtime
-      else if (slot.starting) return slot.starting
+      } else if (slot.runtime) {
+        slot.runtimeUses++
+        return slot.runtime
+      } else if (slot.starting) return slot.starting
       else if (detected || slot.state === 'failed') {
         return this.start(slot, startSpec(slot, this.stopped))
       } else {
@@ -5432,20 +5436,16 @@ export class AgentManager {
     if (slot.def.id === 'antigravity' && !this.stopped) {
       this.flushPendingAntigravityOptions(slot)
     }
-    if (live > 0 || !slot.runtime || slot.def.external?.keepRunning()) {
-      if (slot.idleTimer) {
-        clearTimeout(slot.idleTimer)
-        slot.idleTimer = null
-      }
-      return
-    }
-    slot.idleTimer ??= setTimeout(() => {
-      slot.idleTimer = null
-      if (liveSessionCount(slot, this.hooks) === 0 && !slot.signInAbort) {
+    scheduleIdleStop(
+      slot,
+      this.hooks,
+      this.timings.idleMs,
+      () => this.stopped,
+      (guard) => {
         this.deps.diagnostics.event(agentId, 'idle stop')
-        void this.stop(agentId)
-      }
-    }, this.timings.idleMs)
+        return this.stopProcess(slot, guard, !!guard)
+      },
+    )
   }
 
   /**
@@ -5511,10 +5511,7 @@ export class AgentManager {
 
   private scheduleUnhealthyPendingFlush(slot: Slot): void {
     if (slot.unhealthyIdleFlush || this.stopped) return
-    if (slot.idleTimer) {
-      clearTimeout(slot.idleTimer)
-      slot.idleTimer = null
-    }
+    clearIdleTimer(slot)
     slot.unhealthyIdleFlush = (async () => {
       try {
         if (this.stopped || !slot.unhealthyRestartPending) return
@@ -5624,7 +5621,7 @@ export class AgentManager {
   }
 
   /** On quit, stop a launched process immediately even if initialization is still pending. */
-  private async stopProcess(slot: Slot, stillRemoving?: () => boolean): Promise<void> {
+  private async stopProcess(slot: Slot, canStop?: () => boolean, idle = false): Promise<void> {
     for (const timer of [slot.idleTimer, slot.progressTimer]) {
       if (timer) clearTimeout(timer)
     }
@@ -5633,25 +5630,26 @@ export class AgentManager {
     slot.unhealthyRestartPending = false
     slot.launchAbort?.abort()
     if (slot.stopping) await slot.stopping
-    if (stillRemoving?.() === false) return
+    if (canStop?.() === false) return
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
-    if (stillRemoving?.() === false) return
+    if (canStop?.() === false) return
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
     if (slot.optionsRemoval) await settledWithin(slot.optionsRemoval, REMOVAL_WAIT_MS)
-    if (stillRemoving?.() === false) return
+    if (canStop?.() === false) return
     const launched = slot.launched
     if (!launched) return
     slot.intentionalStop = true
     slot.state = 'stopping'
-    this.emit(slot)
-    slot.stopping = this.noteTree(launched)
-      .then(() => launched.stop(this.tools()))
+    if (idle) this.gracefulStops.add(launched)
+    slot.stopping = (idle ? Promise.resolve() : this.noteTree(launched))
+      .then(() => launched.stop(idle ? { ...this.tools(), graceful: true } : this.tools()))
       .then((info) => {
         if (!launched.hasExited) this.letGo(slot, launched, info)
         return this.reapTree(slot, launched)
       })
     try {
+      this.emit(slot)
       await slot.stopping
     } finally {
       slot.stopping = null
@@ -5669,6 +5667,7 @@ export class AgentManager {
    * stays listed for main until it exits, and its tree is stopped once more now and at quit.
    */
   private clearReleasedRuntime(slot: Slot): string | null {
+    clearIdleTimer(slot)
     slot.launched = null
     slot.runtime = null
     this.deps.diagnostics.releaseAgent(slot.id)
@@ -5737,6 +5736,10 @@ export class AgentManager {
     if (!trees || pid === null) return Promise.resolve()
     const root = treeRoot(slot.id, { pid, startedAt })
     if (slot.def.plugin) this.pluginTrees?.forget(slot.id, String(root.pid))
+    if (!this.stopped && this.gracefulStops.has(launched)) {
+      if (launched.hasExited) trees.forget(root)
+      return Promise.resolve()
+    }
     return trees.reap(root, slot.name, this.tools())
   }
 

@@ -5,7 +5,8 @@ import { stat } from 'node:fs/promises'
 import { AgentRequestError, type UpstreamSync } from '../connection'
 import { t } from '../i18n'
 import { findCodexRollout } from '../model-requests/codex'
-import type { ThreadReadResponse, ThreadResponse } from './protocol'
+import { extractConfiguredMcp, isRecord, localCommands } from './configured-mcp'
+import type { ConfigReadResponse, ThreadReadResponse, ThreadResponse } from './protocol'
 
 export const METHOD_NOT_FOUND = -32601
 // A thread Kettu let go of a moment ago and app-server still unloads, until `thread/closed`.
@@ -59,6 +60,8 @@ export interface ThreadLifecycleHost {
   /** Settles when Codex says it closed the thread, after `ms`, or when `signal` aborts. */
   closedOrAfter(threadId: string, ms: number, signal?: AbortSignal): Promise<void>
   noteHeld?(threadId: string, error: unknown): void
+  canLoadTemporarily(threadId: string): boolean
+  releaseTemporary(threadId: string): Promise<void>
   codexHome(): string | null
   log(message: string): void
 }
@@ -242,35 +245,75 @@ export class ThreadLifecycle {
     let refused = await this.attempt(method, threadId)
     if (!refused) return
     const until = Date.now() + RETRIES_WITHIN_MS
-    let loaded = false
-    for (let tries = 0; ; tries++) {
-      const place = await this.place(threadId, until)
-      if (method === 'thread/archive' && place === 'archived') return
-      if (method === 'thread/unarchive' && place === 'active') return
-      const gone = place === 'missing' || (place === 'unknown' && NO_ROLLOUT.test(refused.message))
-      const wait = gone ? MISSING_WAIT_MS : RETRY_WAITS_MS[tries]
-      const spent =
-        tries >= RETRY_WAITS_MS.length || wait === undefined || Date.now() + wait >= until
-      if (spent || this.host.isClosed) {
-        // Nothing listens to a thread loaded only for this.
-        if (loaded && !this.host.isClosed) {
-          void this.host.call('thread/unsubscribe', { threadId }).catch(() => {})
-        }
-        this.host.log(
-          `Codex ${method} did not find thread ${threadId} (${place}, ${tries} retries): ${refused.message}`,
+    let release: (() => void) | undefined
+    try {
+      for (let tries = 0; ; tries++) {
+        const read = await within(
+          until,
+          this.call<ThreadReadResponse>('thread/read', threadId, undefined, until),
         )
-        if (gone) return 'missing'
-        // Without the code of an unknown session, which callers take as nothing left to do.
-        throw new AgentRequestError('agent_error', t('codex.threadNotFound'))
+        const thread = read?.thread
+        const place = await this.place(threadId, thread?.path)
+        if (method === 'thread/archive' && place === 'archived') return
+        if (method === 'thread/unarchive' && place === 'active') return
+        const gone =
+          place === 'missing' || (place === 'unknown' && NO_ROLLOUT.test(refused.message))
+        const wait = gone ? MISSING_WAIT_MS : RETRY_WAITS_MS[tries]
+        const spent =
+          tries >= RETRY_WAITS_MS.length || wait === undefined || Date.now() + wait >= until
+        if (spent || this.host.isClosed) {
+          this.host.log(
+            `Codex ${method} did not find thread ${threadId} (${place}, ${tries} retries): ${refused.message}`,
+          )
+          if (gone) return 'missing'
+          // Without the code of an unknown session, which callers take as nothing left to do.
+          throw new AgentRequestError('agent_error', t('codex.threadNotFound'))
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait))
+        if (!release && place === 'active' && thread?.status?.type !== 'active') {
+          release = await this.loadTemporarily(threadId, thread?.cwd, until)
+        }
+        // A stalled retry must not keep a temporary subscription alive past the deadline.
+        const signal = release ? AbortSignal.timeout(Math.max(0, until - Date.now())) : undefined
+        refused = await this.attempt(method, threadId, until, signal)
+        if (!refused) return
       }
-      await new Promise((resolve) => setTimeout(resolve, wait))
-      if (place === 'active') {
-        const load = this.host.call('thread/resume', { threadId, excludeTurns: true })
-        if ((await within(until, load)) !== null) loaded = true
-      }
-      refused = await this.attempt(method, threadId, until)
-      if (!refused) return
+    } finally {
+      release?.()
     }
+  }
+
+  /** A retry needs no tools. A real session may take over while either request is in flight. */
+  private async loadTemporarily(
+    threadId: string,
+    cwd: string | undefined,
+    until: number,
+  ): Promise<(() => void) | undefined> {
+    const available = (): boolean => !this.host.isClosed && this.host.canLoadTemporarily(threadId)
+    if (!available()) return
+    const read = await within(
+      until,
+      this.host.call<ConfigReadResponse>('config/read', { includeLayers: true, cwd }),
+    )
+    if (!read || !isRecord(read.config) || !available() || Date.now() >= until) return
+    const configured = extractConfiguredMcp(read, true)
+    const entries = localCommands(configured).map((name) => [
+      name,
+      { ...configured.transports.get(name), enabled: false },
+    ])
+    const config = { mcp_servers: Object.fromEntries(entries), thread_unload_delay_secs: 0 }
+    const load = this.host.call('thread/resume', {
+      threadId,
+      excludeTurns: true,
+      ...(entries.length ? { config } : {}),
+    })
+    const release = (): void => {
+      if (available()) void this.host.releaseTemporary(threadId).catch(() => {})
+    }
+    if ((await within(until, load)) !== null) return release
+    // A timeout leaves the RPC in flight. Its subscription may land after the first release.
+    release()
+    void load.then(release, () => {})
   }
 
   /** The refusal of a thread Codex did not find; null once it did as asked. */
@@ -278,9 +321,10 @@ export class ThreadLifecycle {
     method: LifecycleMethod,
     threadId: string,
     until?: number,
+    signal?: AbortSignal,
   ): Promise<AgentRequestError | null> {
     try {
-      await this.call(method, threadId, undefined, until)
+      await this.call(method, threadId, undefined, until, signal)
       return null
     } catch (error) {
       if (
@@ -296,12 +340,7 @@ export class ThreadLifecycle {
   }
 
   /** Where Codex keeps the thread: its answer, checked against the rollout files on this disk. */
-  private async place(threadId: string, until: number): Promise<ThreadPlace> {
-    const read = await within(
-      until,
-      this.call<ThreadReadResponse>('thread/read', threadId, undefined, until),
-    )
-    const told = read?.thread?.path ?? null
+  private async place(threadId: string, told?: string | null): Promise<ThreadPlace> {
     // Codex names the file of a thread it has not written yet, so the file has to be there.
     if (told && (await stat(told).catch(() => null))) return placeOf(told)
     const home = this.host.codexHome()

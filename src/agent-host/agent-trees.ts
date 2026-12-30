@@ -92,6 +92,15 @@ export class AgentTrees {
     this.save()
   }
 
+  /** Retire a process that exited on EOF without signaling its descendants. */
+  forget(root: ProcessId): void {
+    const key = keyOf(root)
+    if (!this.running.delete(key)) return
+    this.talking.delete(key)
+    this.resetWin32Backoff()
+    this.save()
+  }
+
   /**
    * The agent talked: whatever it started meanwhile is listed a while later. On macOS and Linux,
    * descendants that explicitly detached into their own process group or session (such as shared
