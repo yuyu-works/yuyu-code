@@ -139,6 +139,8 @@ export class UsageManager {
   private progress: ScanProgress | null = null
   private activeReaders: LogReader[] = []
   private readonly readerById = new Map<AgentId, LogReader>()
+  /** Added accounts read by a single base reader, such as Antigravity. */
+  private readonly accountsByReader = new Map<AgentId, AgentId[]>()
   private readonly logs = new Map<AgentId, LogState>()
   private stats: SourceStats[] = []
   private unavailable = false
@@ -202,7 +204,18 @@ export class UsageManager {
         nextReaders.push(base)
         nextById.set(base.agentId, base)
       }
-      if (!base.forAgent) continue
+      if (!base.forAgent) {
+        const accounts = addedAgents.filter(
+          (id) => id !== base.agentId && harnessOf(id) === base.agentId,
+        )
+        const previous = this.accountsByReader.get(base.agentId)
+        if (previous?.some((id) => !accounts.includes(id))) {
+          // A queued reimport still names the account that just left the group.
+          void this.deps.store?.cancel([base.agentId]).catch(() => {})
+        }
+        this.accountsByReader.set(base.agentId, accounts)
+        continue
+      }
       for (const id of addedAgents) {
         if (id === base.agentId || harnessOf(id) !== base.agentId || seen.has(id)) continue
         seen.add(id)
@@ -309,13 +322,7 @@ export class UsageManager {
       const id = reader.agentId
       if (this.disabledLogAgents.has(id) || this.sharedWith.has(id)) continue
       if (!(id in this.envs) && id.includes('~')) continue
-      const locations = reader.locations(
-        this.envs[id] ?? {},
-        this.deps.home,
-        this.deps.platform,
-        this.customLogPaths[id],
-        this.excludePathsFor(id),
-      )
+      const locations = this.locationsFor(reader)
       if (locations.length > 0) targets.set(id, locations)
     }
     if (targets.size === 0) {
@@ -344,6 +351,7 @@ export class UsageManager {
     for (const reader of this.activeReaders) {
       if (reader.agentId === agentId || harnessOf(reader.agentId) !== agentId) continue
       if (!(reader.agentId in this.envs)) continue
+      if (agentId === 'codex' && this.disabledLogAgents.has(reader.agentId)) continue
       excluded.push(
         ...reader.locations(
           this.envs[reader.agentId] ?? {},
@@ -743,11 +751,13 @@ export class UsageManager {
         }
         const sharesFormat = scanned.some((id) => LOG_FORMAT_PEERS[harnessOf(id)])
         const ignoreCursors = scanned.filter((id) => this.pendingFullScan.has(id))
+        const codexRoots = scanned.some((id) => harnessOf(id) === 'codex') ? this.codexRoots() : []
         const scanDedupeGen = this.dedupeGen
         const outcome = await store.scan({
           agents: scanned,
           envs,
           extraPaths,
+          ...(codexRoots.length ? { codexRoots } : {}),
           ...(Object.keys(excludePaths).length > 0 ? { excludePaths } : {}),
           ...(Object.keys(peerPaths).length > 0 ? { peerPaths } : {}),
           ...(sharesFormat
@@ -757,6 +767,7 @@ export class UsageManager {
           home: this.deps.home,
           platform: this.deps.platform,
         })
+        if (!this.fromComputer || this.stopped) return null
         if (!outcome.cancelled && this.dedupeGen === scanDedupeGen) {
           for (const result of outcome.results) {
             if (result.error === null) this.pendingFullScan.delete(result.agentId)
@@ -806,6 +817,17 @@ export class UsageManager {
     return this.recomputeDeduplication()
   }
 
+  private locationsFor(reader: LogReader) {
+    const id = reader.agentId
+    return reader.locations(
+      this.envs[id] ?? {},
+      this.deps.home,
+      this.deps.platform,
+      this.customLogPaths[id],
+      this.excludePathsFor(id),
+    )
+  }
+
   private async recomputeDeduplication(): Promise<DedupeDiff> {
     const gen = ++this.dedupeGen
     // Exclude disabled instances so they never claim a shared folder and block enabled siblings.
@@ -813,13 +835,7 @@ export class UsageManager {
       .filter((reader) => !this.disabledLogAgents.has(reader.agentId))
       .map((reader) => ({
         agentId: reader.agentId,
-        locations: reader.locations(
-          this.envs[reader.agentId] ?? {},
-          this.deps.home,
-          this.deps.platform,
-          this.customLogPaths[reader.agentId],
-          this.excludePathsFor(reader.agentId),
-        ),
+        locations: this.locationsFor(reader),
       }))
     const result = await deduplicateReaderLocations(
       entries,
@@ -888,18 +904,61 @@ export class UsageManager {
     }
   }
 
-  private canReimport(agentId: AgentId): LogReader | null {
-    if (
-      !this.deps.store ||
-      !this.fromComputer ||
-      this.stopped ||
-      this.unavailable ||
-      this.sharedWith.has(agentId) ||
-      this.disabledLogAgents.has(agentId)
-    ) {
-      return null
+  private canReimport(agentId: AgentId): boolean {
+    return (
+      this.fromComputer &&
+      !this.stopped &&
+      !this.unavailable &&
+      !this.sharedWith.has(agentId) &&
+      !this.disabledLogAgents.has(agentId) &&
+      this.readerById.has(agentId)
+    )
+  }
+
+  private codexRoots() {
+    const active = [...this.canonicalKeys].filter(
+      ([id]) => harnessOf(id) === 'codex' && !this.sharedWith.has(id),
+    )
+    if (active.length < 2) return []
+    // A targeted scan also needs the claims of accounts that are not being scanned.
+    const roots = active.flatMap(([agentId, keys]) =>
+      keys.map((root, i) => ({ agentId, root, primary: i < 2 })),
+    )
+    return roots.sort(
+      (a, b) => Number(b.primary) - Number(a.primary) || b.root.length - a.root.length,
+    )
+  }
+
+  // Only a sibling that could take over the whole reader needs its matching cursors reset.
+  // Include disabled readers here: re-enabling one can hand the logs back before the next scan.
+  private async codexPeers(agentId: AgentId): Promise<AgentId[]> {
+    const readers = this.activeReaders.filter((r) => harnessOf(r.agentId) === 'codex')
+    if (readers.length < 2) return []
+    if (readers.some((r) => !(r.agentId in this.envs))) await this.readEnvs([agentId])
+    const { home, platform, realpath } = this.deps
+    const { canonicalKeys } = await deduplicateReaderLocations(
+      readers.map((reader) => ({
+        agentId: reader.agentId,
+        locations: this.locationsFor(reader),
+      })),
+      home,
+      platform,
+      realpath,
+    )
+    const own = canonicalKeys.get(agentId) ?? []
+    const peers: AgentId[] = []
+    let earlier = true
+    for (const [id, keys] of canonicalKeys) {
+      if (id === agentId) {
+        earlier = false
+        continue
+      }
+      // The earlier reader wins only if it covers every location of the later one.
+      const winner = earlier ? keys : own
+      const other = earlier ? own : keys
+      if (other.length > 0 && other.every((key) => winner.includes(key))) peers.push(id)
     }
-    return this.readerById.get(agentId) ?? null
+    return peers
   }
 
   /** Forgets an agent's imported history and reads its logs again. */
@@ -910,12 +969,20 @@ export class UsageManager {
       await this.scanning
       if (!this.canReimport(agentId)) return
     }
-    const reader = this.canReimport(agentId)
-    if (!reader) return
-    // Harnesses without per-instance readers (e.g. antigravity) scan added instances in the base
-    // reader, so reimporting the base reader also clears its added instances' logs.
-    const includeAdded = !agentId.includes('~') && !reader.forAgent
-    const removed = await store.removeLogs(agentId, includeAdded)
+    const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
+    const reader = this.readerById.get(agentId)
+    const directories = await reader?.readableDirectories?.({
+      env: await this.deps.env(agentId),
+      home: this.deps.home,
+      platform: this.deps.platform,
+      extraPaths: this.customLogPaths[agentId],
+    })
+    if (!this.canReimport(agentId)) return
+    const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])].filter(
+      (id) => !directories || directories.has(id),
+    )
+    if (accounts.length === 0) return
+    const removed = await store.removeLogs(agentId, { accounts, codexPeers, directories })
     if (removed === false || this.stopped || !this.logs.has(agentId)) return
     this.logs.set(agentId, { found: null, syncedAt: null, error: null })
     await this.refreshStats()
@@ -994,29 +1061,22 @@ export class UsageManager {
     const base = harnessOf(agentId)
     if (base === agentId) return false
     if (this.disabledLogAgents.has(base)) return false
-    const baseReader = this.readerById.get(base)
-    if (!baseReader) return false
-    // Removed dynamic instances keep counting previously imported logs regardless of default logs.
-    if (baseReader.forAgent) return this.hasLogRows(agentId)
-    // Shared-reader added accounts (e.g. antigravity~*) count from logs while the base reader is active.
-    const baseState = this.logs.get(base)
-    if (!baseState || baseState.found === false) return false
+    if (!this.readerById.has(base)) return false
+    // Active accounts follow their shared reader so the same turn cannot count twice.
+    // A removed account has only its own history, even if the reader now finds no folder.
+    if (this.accountsByReader.get(base)?.includes(agentId)) return this.countsLogs(base)
     return this.hasLogRows(agentId)
   }
 
-  private hasLogRows(agentId: AgentId): boolean {
-    const harness = harnessOf(agentId)
-    const reader = this.readerById.get(agentId) ?? this.readerById.get(harness)
-    // A reader shared by a harness's accounts files each row under the account it belongs to, so
-    // any account's rows show the logs are read, and a turn Kettu ran under another account
-    // already has its row there.
-    const shared = reader !== undefined && !reader.forAgent
-    return this.stats.some(
-      (s) =>
-        s.source === 'log' &&
-        s.rows > 0 &&
-        (s.agentId === agentId || (shared && harnessOf(s.agentId) === harness)),
+  private logStats(agentId: AgentId): SourceStats[] {
+    const accounts = this.accountsByReader.get(agentId)
+    return this.stats.filter(
+      (s) => s.source === 'log' && (s.agentId === agentId || accounts?.includes(s.agentId)),
     )
+  }
+
+  private hasLogRows(agentId: AgentId): boolean {
+    return this.logStats(agentId).some((s) => s.rows > 0)
   }
 
   async summary(
@@ -1169,27 +1229,16 @@ export class UsageManager {
       const sharedWith = this.sharedWith.get(reader.agentId)
       const disabled = this.disabledLogAgents.has(reader.agentId)
       const state = sharedWith ? undefined : this.logs.get(reader.agentId)
-      const stats = sharedWith
-        ? undefined
-        : this.stats.find((s) => s.agentId === reader.agentId && s.source === 'log')
+      const stats = sharedWith ? [] : this.logStats(reader.agentId)
       const hasEnv = reader.agentId in this.envs
-      const locations =
-        !hasEnv && reader.agentId.includes('~')
-          ? []
-          : reader.locations(
-              this.envs[reader.agentId] ?? {},
-              this.deps.home,
-              this.deps.platform,
-              this.customLogPaths[reader.agentId],
-              this.excludePathsFor(reader.agentId),
-            )
+      const locations = !hasEnv && reader.agentId.includes('~') ? [] : this.locationsFor(reader)
       return {
         agentId: reader.agentId,
         locations,
         found: state?.found ?? null,
-        rows: stats?.rows ?? 0,
-        first: stats?.first ?? null,
-        last: stats?.last ?? null,
+        rows: stats.reduce((sum, s) => sum + s.rows, 0),
+        first: stats.length ? Math.min(...stats.map((s) => s.first)) : null,
+        last: stats.length ? Math.max(...stats.map((s) => s.last)) : null,
         syncedAt: state?.syncedAt ?? null,
         error: state?.error ?? null,
         ...(sharedWith ? { sharedWith } : {}),

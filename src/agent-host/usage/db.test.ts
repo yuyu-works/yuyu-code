@@ -1329,6 +1329,7 @@ describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
     const manager = new UsageManager({
       store,
       readers: [fakeReader],
+      addedAgents: ['antigravity~work'],
       fromComputer: true,
       platform: 'darwin',
       home: '/home/u',
@@ -1357,7 +1358,7 @@ describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
         cacheRead: 1_000,
       })
 
-      // reimport 主账号应一并清除 antigravity~* 的 log 记录后重扫。
+      // Reimporting the base reader also refreshes its configured account.
       await manager.reimport('antigravity')
       expect(manager.sources('computer')['antigravity~work']).toBe('log')
     } finally {
