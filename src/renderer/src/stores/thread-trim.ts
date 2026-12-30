@@ -1,5 +1,6 @@
 import { replacePrefixBefore, type ThreadEntry, type ThreadState } from '@shared/thread'
 import type { Replica } from './thread-replica'
+import { carryEarlierHistory } from './thread-earlier'
 
 export interface PageBoundary {
   entryId: string
@@ -22,11 +23,13 @@ export function trimBackgroundReplica(
   if (!state) return null
   if (replica.gap && replica.gap.beforeEntryId in state.byId) {
     const keptState = replacePrefixBefore(state, replica.gap.beforeEntryId, [])
+    const dropped = state.order.slice(0, state.order.indexOf(replica.gap.beforeEntryId))
     pageBoundaries.delete(sessionId)
     bumpWindowEpoch(sessionId)
     return {
       ...replica,
       state: keptState,
+      earlier: carryEarlierHistory(replica.earlier, state, dropped),
       older: replica.gap.before,
       loadingOlder: false,
       olderFailure: null,
@@ -80,6 +83,7 @@ export function trimBackgroundReplica(
   return {
     ...replica,
     state: trimmedState,
+    earlier: carryEarlierHistory(replica.earlier, state, order.slice(0, chosen.cutIndex)),
     older: chosen.older,
     olderFailure: null,
     plan: trimmedPlan,

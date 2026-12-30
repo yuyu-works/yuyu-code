@@ -533,6 +533,8 @@ function receiveSnapshot(
   const joined = joinLatestPage(replace ? undefined : previous, snapshot, unread)
   let { state, older, gap } = joined
   const { unsure, page } = joined
+  // Only a shared boundary proves that the released prefix still belongs to this thread.
+  let earlier = page && !gap && previous?.epoch === snapshot.epoch ? previous?.earlier : undefined
   let unverifiedWaiting: ReadonlySet<string> | undefined =
     joined.waiting.size > 0 ? new Set(joined.waiting) : undefined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
@@ -560,6 +562,11 @@ function receiveSnapshot(
       break
     }
     unverifiedWaiting = updateUnverifiedWaitingFromPatches(unverifiedWaiting, batch.patches, state)
+    if (
+      batch.patches.some((patch) => patch.op === 'thread.reset' || patch.op === 'thread.truncate')
+    ) {
+      earlier = undefined
+    }
     if (batch.patches.some((patch) => patch.op === 'thread.reset')) {
       rereads.delete(sessionId)
       older = null
@@ -593,6 +600,7 @@ function receiveSnapshot(
     olderFailure: null,
     gap,
     plan: snapshot.plan,
+    earlier,
     writingStalled,
     clockOffset: clockOffsetOf(snapshot),
     ...(overflowed ? { stale: true as const } : {}),
@@ -783,6 +791,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
       const prevState = replica.state
       const live = prevState.session.status !== 'starting'
       const resets = batch.patches.some((patch) => patch.op === 'thread.reset')
+      const truncates = batch.patches.some((patch) => patch.op === 'thread.truncate')
       if (sending.has(batch.sessionId) || suggestionHolds.has(batch.sessionId)) {
         markSupersededFromPatches(batch.sessionId, batch.patches)
       }
@@ -801,10 +810,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         if (hadSending) state = settleSending(batch.sessionId, state)
         if (suggestionHolds.has(batch.sessionId)) state = withClearedSuggestion(state)
       } else {
-        if (
-          pageBoundaries.has(batch.sessionId) &&
-          batch.patches.some((patch) => patch.op === 'thread.truncate')
-        ) {
+        if (pageBoundaries.has(batch.sessionId) && truncates) {
           const kept = pageBoundaries
             .get(batch.sessionId)!
             .filter((boundary) => boundary.entryId in state.byId)
@@ -869,6 +875,7 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         state,
         seq: batch.seq,
         older: nextOlder,
+        earlier: resets || truncates ? undefined : replica.earlier,
         gap: nextGap,
         writingStalled,
         unverifiedWaiting,

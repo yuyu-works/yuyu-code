@@ -1,9 +1,7 @@
 import {
-  isDiffContentItem,
   isOptimisticSendingId,
   isValidEntryId,
   replacePrefixBefore,
-  toolContentItems,
   type PageWindow,
   type ThreadEntry,
 } from '@shared/thread'
@@ -11,7 +9,7 @@ import { isEntryWaiting } from '@shared/thread-waiting'
 import { canTrimHistory } from '@renderer/features/session/live-history-guard'
 import { releaseHistoryCaches } from '@renderer/features/session/markdown/history-cache'
 import { signatureOf } from '@renderer/features/session/thread-items'
-import { mayChange } from './thread-refresh'
+import { carryEarlierHistory } from './thread-earlier'
 import type { Replica } from './thread-replica'
 
 const PAGE = 500
@@ -19,15 +17,31 @@ const KEEP = 3 * PAGE
 export const LIVE_HISTORY_LIMIT = KEEP + PAGE
 const checking = new Set<string>()
 
+const ACTIVE = new Set<string>([
+  'pending',
+  'in_progress',
+  'running',
+  'waiting',
+  'received',
+  'queued',
+  'waiting_host',
+  'waiting_user',
+  'approval_timeout',
+  'publishing',
+  'unlisting',
+  'deleting',
+])
+
 function protectedEntry(entry: ThreadEntry): boolean {
-  // Turn usage can arrive late, but is read back with the turn. Artifact lists, in contrast,
-  // are built from loaded entries, including deletion records.
-  if (entry.kind === 'turn_end') return false
-  if (entry.kind === 'artifact' || isEntryWaiting(entry) || mayChange(entry)) return true
+  if (isEntryWaiting(entry)) return true
+  if (entry.kind === 'tool' && entry.drawing?.state === 'drawing') return true
+  if (entry.kind === 'ssh_exec') return entry.outcome === null
+  if (entry.kind === 'bot_handoff') return entry.status === 'sent'
+  if (entry.kind === 'bot_receipt') return entry.jobs.some((job) => ACTIVE.has(job.status))
   return (
-    entry.kind === 'tool' &&
-    (entry.drawing?.state === 'drawing' ||
-      (!entry.undone && toolContentItems(entry).some(isDiffContentItem)))
+    ('streaming' in entry && entry.streaming) ||
+    ('status' in entry && ACTIVE.has(entry.status)) ||
+    ('state' in entry && typeof entry.state === 'string' && ACTIVE.has(entry.state))
   )
 }
 
@@ -111,7 +125,8 @@ export async function trimLiveHistory(
     if (!next || next.dropped.size !== cut.dropped.size) return
     for (const id of next.dropped) if (!cut.dropped.has(id)) return
     const state = replacePrefixBefore(next.state, cut.entryId, [])
-    commit({ ...latest, state, older, plan: next.plan }, next.dropped)
+    const earlier = carryEarlierHistory(latest.earlier, next.state, next.dropped)
+    commit({ ...latest, state, older, plan: next.plan, earlier }, next.dropped)
     releaseHistoryCaches(sessionId, next.dropped)
   } finally {
     checking.delete(sessionId)

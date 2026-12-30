@@ -18,7 +18,11 @@ import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { FILES_ICON } from '@renderer/features/files/files-icon'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
-import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
+import {
+  artifactDetails,
+  threadArtifacts,
+  type BoardArtifact,
+} from '@renderer/features/board/board-model'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
 import { effectiveBrowserPanelEngine } from '@shared/browser'
@@ -258,16 +262,13 @@ export interface ArtifactChoice {
 export function useArtifactChoices(panel: string): ArtifactChoice[] {
   const sessionId = panelSession(panel)
   const written = useThreadsStore((s) => {
-    const state = sessionId ? s.replicas[sessionId]?.state : undefined
-    return state ? threadArtifacts(state) : NO_ARTIFACTS
+    const replica = sessionId ? s.replicas[sessionId] : undefined
+    return replica?.state ? threadArtifacts(replica.state, replica.earlier) : NO_ARTIFACTS
   })
   const titles = useThreadsStore(
     useShallow((s) => {
-      const byId = sessionId ? s.replicas[sessionId]?.state?.byId : undefined
-      return written.map(({ entryId }) => {
-        const entry = byId?.[entryId]
-        return entry?.kind === 'artifact' ? entry.title : ''
-      })
+      const replica = sessionId ? s.replicas[sessionId] : undefined
+      return written.map(({ entryId }) => artifactDetails(replica, entryId)?.title ?? '')
     }),
   )
   const sessionSummaryHost = useSessionsStore((s) => {

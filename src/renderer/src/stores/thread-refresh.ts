@@ -232,7 +232,7 @@ const OPEN: ReadonlySet<unknown> = new Set([
 ])
 
 /** Whether more may come to the entry: it still streams, runs or waits, or can be asked anew. */
-export function mayChange(entry: ThreadEntry): boolean {
+function mayChange(entry: ThreadEntry): boolean {
   if (entry.kind === 'artifact') return entry.action !== 'delete'
   if (entry.kind === 'turn_end') return entry.usage === undefined
   if (

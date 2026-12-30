@@ -1,4 +1,5 @@
 import type { PlanEntry, ThreadState } from '@shared/thread'
+import type { EarlierHistory } from './thread-earlier'
 
 export type HistoryGapDirection = 'after' | 'before'
 
@@ -48,6 +49,8 @@ export interface Replica {
   gap: HistoryGap | null
   /** The latest plan when it lies before the loaded pages. */
   plan: PlanEntry | null
+  /** List metadata from released pages. No message bodies or diff contents. */
+  earlier?: EarlierHistory
   /**
    * True when the active streaming reply has gone silent without new prose (>= 6 s) or was
    * interleaved by a `plan` update, so the UI smoothly yields the turn mark to `TurnStatus`.
