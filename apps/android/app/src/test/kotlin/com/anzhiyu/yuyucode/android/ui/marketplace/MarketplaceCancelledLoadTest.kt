@@ -176,7 +176,10 @@ class MarketplaceCancelledLoadTest {
         val first = launch(start = CoroutineStart.UNDISPATCHED) {
             holder.loadInstalled(host, old) { finishOld.await() }
         }
-        val waiting = launch(start = CoroutineStart.UNDISPATCHED) { holder.loadInstalled(host, old) {} }
+        var waitingRefreshRan = false
+        val waiting = launch(start = CoroutineStart.UNDISPATCHED) {
+            holder.loadInstalled(host, old) { waitingRefreshRan = true }
+        }
         holder.keepFor(current)
         channel.respondJson("settings.get", bothInstalled)
         withTimeout(1_000) { holder.loadInstalled(host, current) {} }
@@ -185,7 +188,7 @@ class MarketplaceCancelledLoadTest {
         finishOld.complete(Unit)
         first.join()
         waiting.join()
-        assertEquals(2, channel.recorded.count { it.method == "settings.get" })
+        assertFalse(waitingRefreshRan)
         assertEquals(2, holder.state.value.settings.skills.size)
     }
 
