@@ -11,20 +11,21 @@ public enum ModelPickerNoModelsNotice: Equatable, Sendable {
 
   /// Resolves whether to show a no-models explanation and which copy to use.
   /// Never shows while loading, offline, signed out, when official sources are turned off,
-  /// or when selectable models exist. Only shows the update prompt for OpenClaw harnesses
-  /// on a host explicitly known to be older than 0.2.19 (unknown and `0.0.0` dev builds
-  /// use the ordinary message).
+  /// when the list or session failed to load, or when selectable models exist. Only shows
+  /// the update prompt for OpenClaw harnesses on a host explicitly known to be older than
+  /// 0.2.19 (unknown and `0.0.0` dev builds use the ordinary message).
   public static func resolve(
     hasModels: Bool,
     loading: Bool = false,
     online: Bool = true,
     signedOut: Bool = false,
     officialDisabled: Bool = false,
+    loadFailed: Bool = false,
     agentId: String,
     harnessId: String? = nil,
     hostVersion: String?
   ) -> ModelPickerNoModelsNotice {
-    guard !hasModels, !loading, online, !signedOut, !officialDisabled else { return .none }
+    guard !hasModels, !loading, online, !signedOut, !officialDisabled, !loadFailed else { return .none }
     let rawHarness = harnessId?.trimmingCharacters(in: .whitespacesAndNewlines)
     let resolvedHarness = AgentProviderRouting.harnessId(
       of: rawHarness?.isEmpty == false ? rawHarness! : agentId

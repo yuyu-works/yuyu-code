@@ -23311,6 +23311,23 @@
           }
         }
       }
+    },
+    "Could not refresh models. Reopen to retry.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not refresh models. Reopen to retry."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新模型失败，重新打开菜单可重试。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

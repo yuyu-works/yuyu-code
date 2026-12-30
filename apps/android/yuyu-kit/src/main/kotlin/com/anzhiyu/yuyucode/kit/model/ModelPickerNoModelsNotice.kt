@@ -26,7 +26,7 @@ fun isHostVersionKnownOlderThan(hostVersion: String?, floor: String): Boolean {
 /**
  * Resolves whether the model picker should show an explanation when no models are listed.
  * Never shows while loading, offline, signed out, when official sources are turned off,
- * or when selectable models exist.
+ * when loading the list or session failed, or when selectable models exist.
  */
 fun resolveModelPickerNoModelsNotice(
     hasModels: Boolean,
@@ -34,11 +34,12 @@ fun resolveModelPickerNoModelsNotice(
     isOnline: Boolean = true,
     signedOut: Boolean = false,
     officialDisabled: Boolean = false,
+    loadFailed: Boolean = false,
     agentId: String,
     harnessId: String? = null,
     hostVersion: String?,
 ): ModelPickerNoModelsNotice {
-    if (hasModels || loading || !isOnline || signedOut || officialDisabled) {
+    if (hasModels || loading || !isOnline || signedOut || officialDisabled || loadFailed) {
         return ModelPickerNoModelsNotice.NONE
     }
     val rawHarness = harnessId?.trim()?.takeIf { it.isNotEmpty() } ?: agentId

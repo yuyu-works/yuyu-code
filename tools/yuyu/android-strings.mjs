@@ -1646,6 +1646,11 @@ function brandTable(source) {
       'Update Yuyu Code on this computer to pick a model here.',
       '把这台电脑上的鱼鱼 Code 更新一下，就能在这里选模型。',
     ],
+    [
+      'Could not refresh models. Reopen to retry.',
+      'Could not refresh models. Reopen to retry.',
+      '刷新模型失败，重新打开菜单可重试。',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

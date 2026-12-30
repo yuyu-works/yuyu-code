@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '@yuyu/kit';
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as modelMenuText from '../main/ets/yuyu/YuyuModelMenuText.ts';
+import { modelRefreshFailedText } from '../main/ets/yuyu/YuyuSessionText.ts';
 import { openApp } from './app-store.mjs';
 
 function loadModelMenuCard() {
@@ -143,6 +144,25 @@ test('resolveModelPickerNoModelsNotice handles OpenClaw version gate, harnesses,
     kit.resolveModelPickerNoModelsNotice({ hasModels: false, officialDisabled: true, agentId: 'openclaw', hostVersion: '0.2.18' }),
     'none',
   );
+
+  // Load failure suppresses both notices across every agent and host version; loaded empty still shows them.
+  for (const [agentId, hostVersion, expectedLoaded] of [
+    ['claude-code', '0.2.19', 'agent_managed'],
+    ['codex', '0.2.19', 'agent_managed'],
+    ['openclaw', '0.2.19', 'agent_managed'],
+    ['openclaw', '0.2.18', 'update_host'],
+  ]) {
+    assert.equal(
+      kit.resolveModelPickerNoModelsNotice({ hasModels: false, loadFailed: true, agentId, hostVersion }),
+      'none',
+      `loadFailed=true agent=${agentId} version=${hostVersion}`,
+    );
+    assert.equal(
+      kit.resolveModelPickerNoModelsNotice({ hasModels: false, loadFailed: false, agentId, hostVersion }),
+      expectedLoaded,
+      `loadFailed=false agent=${agentId} version=${hostVersion}`,
+    );
+  }
 });
 
 test('ModelMenuCard shows ordinary notice with effort when no models are listed', () => {
@@ -230,7 +250,7 @@ function pageWithMethods(pageName, names) {
   return new Function(stripTypeScriptTypes('class Page {\n' + methods.join('\n') + '\n}') + '\nreturn new Page();')();
 }
 
-test('SessionDetailPage shows loading while opening on an online host and offline when disconnected', () => {
+test('SessionDetailPage shows loading while opening, session error on failure, and offline when disconnected', () => {
   const { store } = openApp();
   const sessionId = 'h1/s1';
   store.sessions = [{ id: sessionId, hostId: 'h1', agentId: 'openclaw', status: 'ready' }];
@@ -243,18 +263,25 @@ test('SessionDetailPage shows loading while opening on an online host and offlin
   store.threadError = null;
 
   const page = Object.assign(
-    pageWithMethods('SessionDetailPage', ['resolvedHostId', 'sessionModelOnline', 'sessionModelLoading']),
-    { store, sessionId },
+    pageWithMethods('SessionDetailPage', [
+      'resolvedHostId', 'sessionModelOnline', 'sessionModelLoading', 'sessionModelLoadError',
+    ]),
+    {
+      store,
+      sessionId,
+      strings: { language: 'zh-CN', chatFailed: '打开会话失败，请重试。' },
+    },
   );
   const Card = loadModelMenuCard();
-  const renderCard = () => textOn(open(Card, {
+  const renderCard = (agentId = 'openclaw', hostVersion = '0.2.19') => textOn(open(Card, {
     options: [],
-    agents: [{ id: 'openclaw', name: 'OpenClaw' }],
-    agentId: 'openclaw',
+    agents: [{ id: agentId, name: agentId }],
+    agentId,
     hostName: 'Mac',
-    hostVersion: '0.2.19',
+    hostVersion,
     online: page.sessionModelOnline(),
     loading: page.sessionModelLoading(),
+    refreshError: page.sessionModelLoadError(),
     palette: {},
     strings: makeStrings('zh-CN'),
   }));
@@ -267,15 +294,31 @@ test('SessionDetailPage shows loading while opening on an online host and offlin
   assert.doesNotMatch(openingText, /电脑已离线/);
   assert.doesNotMatch(openingText, /没有可选的模型/);
 
-  // Load failed while host stays online: must stop spinning.
+  // Session open failed while host stays online: shows session error ONLY, never no-models/update/reopen copy.
   store.threadError = sessionId;
   assert.equal(page.sessionModelLoading(), false);
+  for (const [agentId, hostVersion] of [['claude-code', '0.2.19'], ['openclaw', '0.2.18']]) {
+    const failedText = renderCard(agentId, hostVersion);
+    assert.match(failedText, /打开会话失败，请重试。/);
+    assert.doesNotMatch(failedText, /没有可选的模型/);
+    assert.doesNotMatch(failedText, /把这台电脑上的鱼鱼 Code 更新一下/);
+    assert.doesNotMatch(failedText, /重新打开菜单可重试/);
+  }
+
+  // Resync failure uses the sync-failed message instead of reopen-to-retry.
+  store.resyncSeq = 3;
+  const syncFailedText = renderCard('codex', '0.2.19');
+  assert.match(syncFailedText, /同步失败。当前会话内容可能不是最新的。/);
+  assert.doesNotMatch(syncFailedText, /没有可选的模型/);
+  assert.doesNotMatch(syncFailedText, /重新打开菜单可重试/);
+  store.resyncSeq = null;
 
   // Snapshot arrives and session is ready: settles to no-models notice.
   store.threadError = null;
   store.readySession = sessionId;
   store.activeThread = { sessionId, entries: [], queuedMessages: [], status: 'ready' };
   assert.equal(page.sessionModelLoading(), false);
+  assert.equal(page.sessionModelLoadError(), '');
   const readyText = renderCard();
   assert.match(readyText, /没有可选的模型，用的是它自己设好的那个。/);
   assert.doesNotMatch(readyText, /正在加载…/);
@@ -292,7 +335,7 @@ test('SessionDetailPage shows loading while opening on an online host and offlin
   }
 });
 
-test('NewSubSessionPage shows loading until agent options settle and terminates on failure, empty result, or disconnect', async () => {
+test('NewSubSessionPage shows loading, refresh error on failure, and no-models notice only once loaded', async () => {
   const { store } = openApp();
   let rejectRefresh;
   const pending = () => new Promise((_resolve, reject) => { rejectRefresh = reject; });
@@ -300,19 +343,20 @@ test('NewSubSessionPage shows loading until agent options settle and terminates 
 
   const page = Object.assign(
     pageWithMethods('NewSubSessionPage', [
-      'hostId', 'loadAgentOptions', 'subSessionModelOnline', 'subSessionModelLoading',
+      'hostId', 'loadAgentOptions', 'subSessionModelOnline', 'subSessionModelLoading', 'subSessionModelRefreshFailed',
     ]),
-    { store, parentId: 'h1/parent', optionsLoading: false, optionsLoadSeq: 0 },
+    { store, parentId: 'h1/parent', optionsLoading: false, optionsFailed: false, optionsLoadSeq: 0 },
   );
   const Card = loadModelMenuCard();
-  const renderCard = () => textOn(open(Card, {
+  const renderCard = (agentId = 'openclaw', hostVersion = '0.2.19') => textOn(open(Card, {
     options: [],
-    agents: [{ id: 'openclaw', name: 'OpenClaw' }],
-    agentId: 'openclaw',
+    agents: [{ id: agentId, name: agentId }],
+    agentId,
     hostName: 'Mac',
-    hostVersion: '0.2.19',
+    hostVersion,
     online: page.subSessionModelOnline(),
     loading: page.subSessionModelLoading(),
+    refreshError: page.subSessionModelRefreshFailed() ? modelRefreshFailedText('zh-CN') : '',
     palette: {},
     strings: makeStrings('zh-CN'),
   }));
@@ -321,25 +365,97 @@ test('NewSubSessionPage shows loading until agent options settle and terminates 
   const firstRun = page.loadAgentOptions('h1');
   assert.equal(page.subSessionModelOnline(), true);
   assert.equal(page.subSessionModelLoading(), true);
-  assert.match(renderCard(), /正在加载…/);
+  assert.equal(page.subSessionModelRefreshFailed(), false);
+  assert.match(renderCard('codex', '0.2.19'), /正在加载…/);
 
-  // 2) List read fails -> agentOptionsByHost stays undefined, loading MUST stop.
+  // 2) List read fails -> stops spinning and renders ONLY refresh error, never no-models/update notice.
   rejectRefresh(new Error('boom'));
   await firstRun;
   assert.equal(store.agentOptionsByHost.h1, undefined);
   assert.equal(page.subSessionModelLoading(), false);
+  assert.equal(page.subSessionModelRefreshFailed(), true);
+  for (const [agentId, hostVersion] of [['claude-code', '0.2.19'], ['openclaw', '0.2.18']]) {
+    const failedText = renderCard(agentId, hostVersion);
+    assert.match(failedText, /刷新模型失败，重新打开菜单可重试。/);
+    assert.doesNotMatch(failedText, /没有可选的模型/);
+    assert.doesNotMatch(failedText, /把这台电脑上的鱼鱼 Code 更新一下/);
+  }
 
-  // 3) List read succeeds with empty list (agent never ran) -> stops loading and shows notice.
+  // 3) List read succeeds with empty list (agent never ran) -> clears error and shows no-models notice.
   store.clients.get('h1').call = async () => ({ agentStartOptions: [] });
   await page.loadAgentOptions('h1');
   assert.deepEqual(store.agentOptionsByHost.h1, []);
   assert.equal(page.subSessionModelLoading(), false);
-  assert.match(renderCard(), /没有可选的模型，用的是它自己设好的那个。/);
+  assert.equal(page.subSessionModelRefreshFailed(), false);
+  const loadedText = renderCard('openclaw', '0.2.19');
+  assert.match(loadedText, /没有可选的模型，用的是它自己设好的那个。/);
+  assert.doesNotMatch(loadedText, /刷新模型失败/);
 
   // 4) Host disconnects -> shows offline notice, never spins.
   store.hosts = [{ id: 'h1', name: 'Mac', connection: 'offline', signal: 'offline' }];
   assert.equal(page.subSessionModelOnline(), false);
+  assert.equal(page.subSessionModelRefreshFailed(), false);
   const offlineText = renderCard();
   assert.match(offlineText, /电脑已离线/);
   assert.doesNotMatch(offlineText, /正在加载…/);
+});
+
+test('NewSessionPage keeps loading until agentOptions arrive and shows refresh error on failure', async () => {
+  const { store } = openApp();
+  let rejectRefresh;
+  const pending = () => new Promise((_resolve, reject) => { rejectRefresh = reject; });
+  store.clients.get('h1').call = () => pending();
+
+  const page = Object.assign(
+    pageWithMethods('NewSessionPage', [
+      'loadHostAgentOptions', 'newSessionModelLoading', 'newSessionModelRefreshFailed',
+    ]),
+    {
+      store,
+      hostId: 'h1',
+      loading: false,
+      failed: false,
+      optionsReady: true,
+      agentOptionsLoading: false,
+      agentOptionsFailed: false,
+      agentOptionsSeq: 0,
+      host() { return store.hostOnline(this.hostId) ? store.hosts[0] : undefined; },
+    },
+  );
+  const Card = loadModelMenuCard();
+  const renderCard = (agentId = 'codex', hostVersion = '0.2.19') => textOn(open(Card, {
+    options: [],
+    agents: [{ id: agentId, name: agentId }],
+    agentId,
+    hostName: 'Mac',
+    hostVersion,
+    online: page.host() !== undefined,
+    loading: page.newSessionModelLoading(),
+    refreshError: page.newSessionModelRefreshFailed() ? modelRefreshFailedText('zh-CN') : '',
+    palette: {},
+    strings: makeStrings('zh-CN'),
+  }));
+
+  // Even after finishHostLoad() (loading=false, optionsReady=true), still loading while agentOptions is pending.
+  const pendingLoad = page.loadHostAgentOptions('h1');
+  assert.equal(page.newSessionModelLoading(), true);
+  assert.match(renderCard('codex', '0.2.19'), /正在加载…/);
+
+  // Refresh fails -> red refresh error only, no no-models notice.
+  rejectRefresh(new Error('timeout'));
+  await pendingLoad;
+  assert.equal(page.newSessionModelLoading(), false);
+  assert.equal(page.newSessionModelRefreshFailed(), true);
+  const failedText = renderCard('openclaw', '0.2.18');
+  assert.match(failedText, /刷新模型失败，重新打开菜单可重试。/);
+  assert.doesNotMatch(failedText, /没有可选的模型/);
+  assert.doesNotMatch(failedText, /把这台电脑上的鱼鱼 Code 更新一下/);
+
+  // Reopen retry succeeds with empty options -> clears error and shows notice.
+  store.clients.get('h1').call = async () => ({ agentStartOptions: [] });
+  await page.loadHostAgentOptions('h1');
+  assert.equal(page.newSessionModelRefreshFailed(), false);
+  const loadedText = renderCard('openclaw', '0.2.19');
+  assert.match(loadedText, /没有可选的模型，用的是它自己设好的那个。/);
+  assert.doesNotMatch(loadedText, /刷新模型失败/);
 });

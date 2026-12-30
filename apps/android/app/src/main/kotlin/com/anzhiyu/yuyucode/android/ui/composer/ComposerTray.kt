@@ -500,12 +500,15 @@ fun ComposerTray(
             AgentProviderRouting.displayModelName(ap.model, entry?.name)
         }
     }
-    var loadingSwitchOptions by remember(switchTargetId, isOnline) {
+    var loadingSwitchOptions by remember(host.id, switchTargetId, isOnline) {
         mutableStateOf(
             switchTargetId != null &&
                 isOnline &&
                 hostState.agentOptions.none { it.agentId == switchTargetId },
         )
+    }
+    var switchOptionsLoadFailed by remember(host.id, switchTargetId, isOnline) {
+        mutableStateOf(false)
     }
     val pendingSwitchConfig = remember(
         stagedAgentId,
@@ -920,21 +923,55 @@ fun ComposerTray(
         }
     }
 
+    fun openModelPicker() {
+        showModelPicker = true
+        val targetId = switchTargetId
+        if (targetId != null &&
+            switchOptionsLoadFailed &&
+            isOnline &&
+            !loadingSwitchOptions &&
+            hostState.agentOptions.none { it.agentId == targetId }
+        ) {
+            loadingSwitchOptions = true
+            switchOptionsLoadFailed = false
+            scope.launch {
+                var failed = false
+                try {
+                    failed = host.refreshAgentOptions().isFailure
+                } finally {
+                    loadingSwitchOptions = false
+                    switchOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == targetId }
+                }
+            }
+        }
+    }
+
     // 待切换智能体时若本地尚未缓存目标智能体的启动配置，在线拉取一次以供模型/推理强度选择与限额池匹配
-    LaunchedEffect(switchTargetId, isOnline, hostState.agentOptions) {
+    LaunchedEffect(host.id, switchTargetId, isOnline, hostState.agentOptions) {
         val targetId = switchTargetId ?: run {
             loadingSwitchOptions = false
+            switchOptionsLoadFailed = false
             return@LaunchedEffect
         }
         if (isOnline && hostState.agentOptions.none { it.agentId == targetId }) {
             loadingSwitchOptions = true
+            switchOptionsLoadFailed = false
+            var failed = false
             try {
-                host.refreshAgentOptions()
+                failed = host.refreshAgentOptions().isFailure
             } finally {
-                if (isActive) loadingSwitchOptions = false
+                if (isActive) {
+                    loadingSwitchOptions = false
+                    switchOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == targetId }
+                }
             }
         } else {
             loadingSwitchOptions = false
+            switchOptionsLoadFailed = false
         }
     }
     val usage = sessionState.sessionUsage
@@ -1091,7 +1128,7 @@ fun ComposerTray(
                     summarize = sessionState.summarizeBeforeSwitch,
                     onPickModel = {
                         haptics.contextClick()
-                        showModelPicker = true
+                        openModelPicker()
                     },
                     onToggleSummarize = { sessionModel.setSummarizeBeforeSwitch(it) },
                     onCancel = { sessionModel.cancelAgentSwitch() },
@@ -1661,7 +1698,7 @@ fun ComposerTray(
                             online = isOnline,
                             open = showModelPicker,
                             enabled = !sessionState.switchTaken,
-                            onClick = { showModelPicker = true },
+                            onClick = { openModelPicker() },
                         )
                     },
                 )
@@ -1715,6 +1752,17 @@ fun ComposerTray(
                 sessionState.loading ||
                     (view == null && sessionState.error == null) ||
                     view?.status == SessionStatus.STARTING
+            },
+            loadError = if (switchTargetId != null) {
+                if (switchOptionsLoadFailed && hostState.agentOptions.none { it.agentId == switchTargetId }) {
+                    YuyuStrings.t("Could not refresh models. Reopen to retry.")
+                } else {
+                    null
+                }
+            } else if (view == null) {
+                sessionState.error
+            } else {
+                null
             },
             activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
             activeProvider = activeProvider,

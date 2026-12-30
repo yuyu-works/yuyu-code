@@ -111,4 +111,30 @@ import Testing
       ) == .none
     )
   }
+
+  @Test func loadFailureSuppressesNoticeForEveryAgentAndHostVersion() {
+    for (agentId, version, expectedWhenLoaded) in [
+      ("claude-code", "0.2.19", ModelPickerNoModelsNotice.agentManaged),
+      ("codex", "0.2.19", ModelPickerNoModelsNotice.agentManaged),
+      ("openclaw", "0.2.19", ModelPickerNoModelsNotice.agentManaged),
+      ("openclaw", "0.2.18", ModelPickerNoModelsNotice.updateHost),
+    ] {
+      #expect(
+        ModelPickerNoModelsNotice.resolve(
+          hasModels: false,
+          loadFailed: true,
+          agentId: agentId,
+          hostVersion: version
+        ) == .none
+      )
+      #expect(
+        ModelPickerNoModelsNotice.resolve(
+          hasModels: false,
+          loadFailed: false,
+          agentId: agentId,
+          hostVersion: version
+        ) == expectedWhenLoaded
+      )
+    }
+  }
 }

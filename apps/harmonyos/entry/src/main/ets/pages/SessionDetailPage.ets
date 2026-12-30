@@ -470,6 +470,15 @@ export struct SessionDetailPage {
       this.store.activeThread.status === 'starting';
   }
 
+  private sessionModelLoadError(): string {
+    if (this.store.threadError !== this.sessionId) return '';
+    return !this.store.sessionSyncPending
+      ? this.strings.chatFailed
+      : (this.strings.language === 'zh-CN'
+        ? '同步失败。当前会话内容可能不是最新的。'
+        : 'Sync failed. This conversation may be out of date.');
+  }
+
   private resolvedFolder(): string {
     const summary = this.store.activeSummary;
     const wt = summary?.worktree;
@@ -4145,6 +4154,7 @@ export struct SessionDetailPage {
         hasTurns: this.sessionHasTurns(),
         commands: this.composerCommands(),
         modelRefreshFailed: this.modelRefreshFailed,
+        modelLoadError: this.sessionModelLoadError(),
         modelOnline: this.sessionModelOnline(),
         modelLoading: this.sessionModelLoading(),
         modelSignedOut: this.store.activeThread.status === 'auth_required' ||

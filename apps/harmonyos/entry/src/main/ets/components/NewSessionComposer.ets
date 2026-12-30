@@ -767,6 +767,7 @@ export struct ComposerMenuLayer {
   @Prop officialDisabled: boolean = false;
   @Prop hasTurns: boolean = false;
   @Prop modelRefreshFailed: boolean = false;
+  @Prop modelLoadError: string = '';
   @Prop modelOnline: boolean = true;
   @Prop modelLoading: boolean = false;
   @Prop modelSignedOut: boolean = false;
@@ -914,7 +915,9 @@ export struct ComposerMenuLayer {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
         ModelMenuCard({
-          refreshError: this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : '',
+          refreshError: this.modelLoadError.length > 0
+            ? this.modelLoadError
+            : (this.modelRefreshFailed ? modelRefreshFailedText(this.strings.language) : ''),
           options: this.config,
           agents: this.agents,
           agentId: this.agentId,

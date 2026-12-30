@@ -389,6 +389,7 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
     isOnline: Boolean = true,
     loading: Boolean = false,
+    loadError: String? = null,
     footerNote: String? = null,
     activeSwitchSourceAgentId: String? = null,
     switchAgentFooterNote: String? = null,
@@ -766,12 +767,14 @@ fun ModelPickerSheet(
                         val activeSignedOut = activeAgent?.signIn == "required" &&
                             boundProviders.isEmpty() &&
                             !officialDisabled
+                        val hasLoadError = !loadError.isNullOrBlank()
                         val noModelsNotice = resolveModelPickerNoModelsNotice(
                             hasModels = hasMainModels,
                             loading = loading,
                             isOnline = isOnline,
                             signedOut = activeSignedOut,
                             officialDisabled = noModelSources,
+                            loadFailed = hasLoadError,
                             agentId = agentId,
                             harnessId = activeAgent?.harnessId,
                             hostVersion = hostState.effectiveVersion,
@@ -853,11 +856,16 @@ fun ModelPickerSheet(
                                             text = when {
                                                 !isOnline -> YuyuStrings.t("Computer is offline")
                                                 activeSignedOut -> YuyuStrings.t("Sign in to list its models here.")
+                                                hasLoadError -> loadError.orEmpty()
                                                 else -> noModelsText
                                                     ?: YuyuStrings.t("No models to pick here. It uses the one set in the agent itself.")
                                             },
                                             style = YuyuType.body.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
+                                            color = if (isOnline && !activeSignedOut && hasLoadError) {
+                                                colors.dangerStrong
+                                            } else {
+                                                colors.ink
+                                            },
                                             textAlign = TextAlign.Center,
                                         )
                                         if (!isOnline) {
@@ -894,6 +902,15 @@ fun ModelPickerSheet(
                                         text = YuyuStrings.t("Sign in to list its models here."),
                                         style = YuyuType.facts,
                                         color = colors.ink3,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                } else if (hasLoadError && isOnline) {
+                                    Text(
+                                        text = loadError.orEmpty(),
+                                        style = YuyuType.facts,
+                                        color = colors.dangerStrong,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1160,7 +1177,12 @@ fun ModelPickerSheet(
                                 onSwitchAgent != null
                             val hasModelArea = hasMainModels ||
                                 noModelSources ||
-                                (hasControls && ((loading && isOnline) || (activeSignedOut && isOnline) || noModelsText != null))
+                                (hasControls && (
+                                    (loading && isOnline) ||
+                                        (activeSignedOut && isOnline) ||
+                                        (hasLoadError && isOnline) ||
+                                        noModelsText != null
+                                    ))
                             if (hasModelArea && hasSettingsSection) {
                                 HorizontalDivider(
                                     color = colors.lineSubtle,

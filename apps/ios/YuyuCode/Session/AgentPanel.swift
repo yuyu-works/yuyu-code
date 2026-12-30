@@ -15,6 +15,9 @@ struct AgentPanel: View {
   var running = false
   /// The session is still opening or agent options have not arrived yet.
   var loading = false
+  /// True when the active agent reads from host agent options (new session / sub-session / Bot
+  /// pre-session / staged switch) rather than an already-loaded session snapshot.
+  var usesAgentOptions = true
   var activeProvider: SessionProviderView?
   /// The provider the session itself recorded; `activeProvider` when nil.
   var baseProvider: SessionProviderView?
@@ -44,6 +47,8 @@ struct AgentPanel: View {
   @State private var hint: String?
   /// What was chosen for agents only looked at, by agent.
   @State private var picks: [String: [String: ConfigValue]] = [:]
+  @State private var refreshingOptions = true
+  @State private var optionsRefreshFailed = false
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
   @ScaledMetric(relativeTo: .callout) private var height: CGFloat = 494
@@ -95,7 +100,19 @@ struct AgentPanel: View {
     }
     .drawerHeight(.half(height), fill: Palette.panel)
     .sensoryFeedback(.selection, trigger: place)
-    .task { await host.refreshAgentOptions() }
+    .task(id: host.state.isConnected) {
+      guard host.state.isConnected else {
+        refreshingOptions = false
+        optionsRefreshFailed = false
+        return
+      }
+      refreshingOptions = true
+      optionsRefreshFailed = false
+      let ok = await host.refreshAgentOptions()
+      guard !Task.isCancelled else { return }
+      refreshingOptions = false
+      optionsRefreshFailed = !ok
+    }
   }
 
   // MARK: The rail
@@ -177,13 +194,22 @@ struct AgentPanel: View {
     let short = sources.short(all)
     let total = all.reduce(0) { $0 + $1.entries.count }
     let online = host.state.isConnected
-    let isLoading = id == agentId ? loading : (host.readingLists && !host.known.contains(.agentOptions))
+    let usesList = id != agentId || usesAgentOptions
+    let hasCachedOptions = host.agentOptions.contains { $0.agentId == id }
+    let listLoading =
+      usesList && online && !hasCachedOptions
+      && ((host.readingLists && !host.known.contains(.agentOptions)) || refreshingOptions)
+    let isLoading = (id == agentId && loading) || listLoading
+    let loadFailed =
+      usesList && online && !isLoading && optionsRefreshFailed
+      && !host.known.contains(.agentOptions) && !hasCachedOptions
     let noModelsNotice = ModelPickerNoModelsNotice.resolve(
       hasModels: !all.isEmpty,
       loading: isLoading,
       online: online,
       signedOut: signedOut,
       officialDisabled: sources.officialDisabled && all.isEmpty,
+      loadFailed: loadFailed,
       agentId: id,
       harnessId: item?.harnessId,
       hostVersion: host.info.version
@@ -212,6 +238,20 @@ struct AgentPanel: View {
           Text("Loading…").font(Typography.facts).foregroundStyle(Palette.ink3)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if loadFailed, all.isEmpty {
+        notice(
+          id,
+          title: Text(verbatim: host.agentName(id)),
+          line: Text("Could not refresh models. Reopen to retry.", tableName: "Yuyu")
+        ) {
+          if id != agentId {
+            Button("Use \(host.agentName(id))") {
+              choose?(id, picks[id] ?? [:], nil)
+              putAway()
+            }
+            .disabled(running || choose == nil)
+          }
+        }
       } else if all.isEmpty, id != agentId {
         let line: Text =
           noModelsNotice == .updateHost

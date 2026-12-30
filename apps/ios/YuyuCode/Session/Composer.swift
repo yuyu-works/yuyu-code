@@ -733,6 +733,7 @@ struct ComposerArea: View {
         AgentPanel(
           host: model.host, agentId: agentId, options: options, running: running,
           loading: !switchingOtherAgent && (model.session == nil || model.session?.status == .starting),
+          usesAgentOptions: switchingOtherAgent,
           activeProvider: activeProvider,
           baseProvider: switchingOtherAgent ? activeProvider : model.baseProvider,
           hasTurns: switchingOtherAgent ? false : model.hasTurns, set: setOption,

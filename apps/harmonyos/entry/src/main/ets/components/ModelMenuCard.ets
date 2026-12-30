@@ -530,6 +530,7 @@ export struct ModelMenuCard {
       online: this.online,
       signedOut: this.signedOut,
       officialDisabled: this.isEmptySourcesState(),
+      loadFailed: this.refreshError.length > 0,
       agentId: this.agentId,
       harnessId: agent?.harnessId,
       hostVersion: this.hostVersion,
@@ -604,7 +605,7 @@ export struct ModelMenuCard {
             this.QuietModelNotice(this.strings.loadingModels ?? 'Loading…');
           } else if (!this.online) {
             this.QuietModelNotice(this.strings.offlineNotice ?? modelMenuOfflineText('en'));
-          } else if (this.noModelsNotice() !== 'none') {
+          } else if (this.refreshError.length === 0 && this.noModelsNotice() !== 'none') {
             this.QuietModelNotice(this.noModelsNoticeText(this.noModelsNotice()));
           }
           this.SettingsRows();

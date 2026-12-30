@@ -13,6 +13,7 @@ export interface ModelPickerNoModelsInput {
   online?: boolean;
   signedOut?: boolean;
   officialDisabled?: boolean;
+  loadFailed?: boolean;
   agentId: string;
   harnessId?: string;
   hostVersion?: string;
@@ -33,7 +34,7 @@ export function isHostVersionKnownOlderThan(hostVersion: string | undefined, flo
 /**
  * Resolves whether to display a no-models explanation and which copy to use.
  * Never shows while loading, offline, signed out, when official sources are disabled,
- * or when selectable models exist.
+ * when loading the list or session failed, or when selectable models exist.
  */
 export function resolveModelPickerNoModelsNotice(input: ModelPickerNoModelsInput): ModelPickerNoModelsNotice {
   if (
@@ -41,7 +42,8 @@ export function resolveModelPickerNoModelsNotice(input: ModelPickerNoModelsInput
     input.loading === true ||
     input.online === false ||
     input.signedOut === true ||
-    input.officialDisabled === true
+    input.officialDisabled === true ||
+    input.loadFailed === true
   ) {
     return 'none';
   }

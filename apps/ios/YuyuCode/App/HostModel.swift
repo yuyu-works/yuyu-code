@@ -1735,10 +1735,12 @@ final class HostModel: Identifiable {
   }
 
   /// Refreshes cached start options for every agent on this host.
-  func refreshAgentOptions() async {
-    guard state.isConnected, let options = try? await client.agentOptions() else { return }
+  @discardableResult
+  func refreshAgentOptions() async -> Bool {
+    guard state.isConnected, let options = try? await client.agentOptions() else { return false }
     for item in options { cache.apply(.agentOptions(item)) }
     saveLists()
+    return true
   }
 
   /// 主动拉取主机最新智能体列表并写入缓存，作为重命名等管理操作后事件广播的兜底同步。

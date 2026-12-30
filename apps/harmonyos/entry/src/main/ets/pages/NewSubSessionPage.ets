@@ -40,6 +40,7 @@ export struct NewSubSessionPage {
   @State private card: ComposerCardKind = 'none';
   @State private geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
   @State private optionsLoading: boolean = false;
+  @State private optionsFailed: boolean = false;
   private optionsLoadSeq: number = 0;
   private draft?: AttachmentDraft;
   private visible: boolean = false;
@@ -151,14 +152,19 @@ export struct NewSubSessionPage {
 
   private async loadAgentOptions(hostId: string): Promise<void> {
     const seq = ++this.optionsLoadSeq;
+    this.optionsFailed = false;
     if (this.store.agentOptionsByHost[hostId] === undefined && this.store.hostOnline(hostId)) {
       this.optionsLoading = true;
     }
+    let ok = false;
     try {
-      await this.store.refreshAgentOptions(hostId);
+      ok = await this.store.refreshAgentOptions(hostId);
     } finally {
       if (this.optionsLoadSeq === seq) {
         this.optionsLoading = false;
+        this.optionsFailed = !ok &&
+          this.store.agentOptionsByHost[hostId] === undefined &&
+          this.store.hostOnline(hostId);
       }
     }
   }
@@ -169,6 +175,12 @@ export struct NewSubSessionPage {
 
   private subSessionModelLoading(): boolean {
     return this.optionsLoading && this.store.agentOptionsByHost[this.hostId()] === undefined;
+  }
+
+  private subSessionModelRefreshFailed(): boolean {
+    return this.optionsFailed &&
+      this.store.agentOptionsByHost[this.hostId()] === undefined &&
+      this.subSessionModelOnline();
   }
 
   aboutToAppear(): void {
@@ -340,6 +352,7 @@ export struct NewSubSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
+        modelRefreshFailed: this.subSessionModelRefreshFailed(),
         modelOnline: this.subSessionModelOnline(),
         modelLoading: this.subSessionModelLoading(),
         modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&

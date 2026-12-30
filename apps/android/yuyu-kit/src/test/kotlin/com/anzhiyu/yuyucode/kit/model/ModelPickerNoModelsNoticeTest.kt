@@ -130,4 +130,36 @@ class ModelPickerNoModelsNoticeTest {
             ),
         )
     }
+
+    @Test
+    fun `load failure suppresses notice for every agent and host version`() {
+        val cases = listOf(
+            Triple("claude-code", "0.2.19", ModelPickerNoModelsNotice.AGENT_MANAGED),
+            Triple("codex", "0.2.19", ModelPickerNoModelsNotice.AGENT_MANAGED),
+            Triple("openclaw", "0.2.19", ModelPickerNoModelsNotice.AGENT_MANAGED),
+            Triple("openclaw", "0.2.18", ModelPickerNoModelsNotice.UPDATE_HOST),
+        )
+        for ((agentId, version, expectedWhenLoaded) in cases) {
+            assertEquals(
+                ModelPickerNoModelsNotice.NONE,
+                resolveModelPickerNoModelsNotice(
+                    hasModels = false,
+                    loadFailed = true,
+                    agentId = agentId,
+                    hostVersion = version,
+                ),
+                "loadFailed=true agent=$agentId version=$version",
+            )
+            assertEquals(
+                expectedWhenLoaded,
+                resolveModelPickerNoModelsNotice(
+                    hasModels = false,
+                    loadFailed = false,
+                    agentId = agentId,
+                    hostVersion = version,
+                ),
+                "loadFailed=false agent=$agentId version=$version",
+            )
+        }
+    }
 }
