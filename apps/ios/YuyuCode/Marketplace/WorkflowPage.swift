@@ -641,7 +641,8 @@ struct WorkflowPage: View {
 
   /// Pins a step for every task of the workflow, or sends it back to Auto with nil.
   private func pin(_ pick: StepPick?, step: WorkflowStep, entry: WorkflowEntry) {
-    if let pick, !StepAgents.canDoSteps(pick.agentId) {
+    let sent = phoneStepPick(pick, own: (library.entry(entry.id) ?? entry).pins[step.id])
+    if let sent, !StepAgents.canDoSteps(sent.agentId) {
       failure = String(localized: "Only Claude Code and Codex agents can do a step.")
       return
     }
@@ -649,7 +650,7 @@ struct WorkflowPage: View {
     Task {
       defer { pinning.remove(step.id) }
       do {
-        library.keep(try await host.client.pinWorkflowStep(workflowId: entry.id, stepId: step.id, pick: pick))
+        library.keep(try await host.client.pinWorkflowStep(workflowId: entry.id, stepId: step.id, pick: sent))
       } catch {
         failure = error.localizedDescription
       }

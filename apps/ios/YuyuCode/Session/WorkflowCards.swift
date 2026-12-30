@@ -329,7 +329,7 @@ private struct SuggestionPending: View {
       autoNote: String(localized: "Picked by the agent that hands off to it, when it starts"),
       reviews: choice.step.reviewOf.map(workflow.shownName)
     ) { pick in
-      pins[choice.step.id] = pick
+      pins[choice.step.id] = phoneStepPick(pick, own: nil, workflow: chosen?.pins[choice.step.id])
     }
   }
 
