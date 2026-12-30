@@ -6,7 +6,7 @@ import { parseDeviceActivityList } from './HostAdminProtocol';
 import { buildSessionsSnapshotParams } from './SwarmProtocol';
 import {
   activeWorkflow, canStopWorkflowImmediately, retargetPendingShareAfterSend, sameShareImportSnapshot,
-  workflowNoteSession,
+  clearAllGenUiDrafts, clearGenUiDraftsForHost, clearGenUiDraftsForSession, workflowNoteSession,
 } from '@yuyu/kit';
 import type { ShareImportSnapshot } from '@yuyu/kit';
 import { marketControls, marketLinkNotice, yuyuPluginUpdateChanged, yuyuPluginUpdateOnComputer } from '../yuyu/YuyuMarketText';
@@ -13085,6 +13085,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.attachmentDrafts.delete(fullSessionId);
     }
     this.sendCoordinator.discardSession(fullSessionId);
+    clearGenUiDraftsForSession(fullSessionId);
     for (let i = 0; i < draft.held.length; i++) {
       this.coordHeldMeta.delete(draft.held[i].id);
     }
@@ -13116,6 +13117,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.roleDrafts.delete(hostId);
     const prefix = hostId + '/';
     this.sendCoordinator.discardHost(hostId);
+    clearGenUiDraftsForHost(hostId);
     // Release live state here. The storage queue also removes chats and backups never opened.
     for (const id of Array.from(this.knownDraftIds)) {
       if (id.startsWith(prefix)) this.discardSessionDraft(id, true);
@@ -14248,6 +14250,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * swaps to the new instance's DeviceCache, and restores the new instance's isolated paired hosts.
    */
   handleInstanceSwitched(nextCache: DeviceCache | null): Promise<void> {
+    clearAllGenUiDrafts();
     this.subscriptionInbox?.forget(undefined, this.hosts.map(h => h.id));
     if (IOS_PARITY_UI && !this.demoOnly) forgetHomeModes();
     this.refreshFileDraftOwner();

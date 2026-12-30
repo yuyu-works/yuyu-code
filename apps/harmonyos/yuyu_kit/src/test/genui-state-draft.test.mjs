@@ -4,10 +4,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearAllGenUiDrafts,
+  clearGenUiDraftsForHost,
+  clearGenUiDraftsForSession,
   createGenUiStateCoordinator,
   GENUI_HTML_STATE_SAVE_DEBOUNCE_MS,
   GENUI_MAX_TRACKED_CARDS,
   GENUI_STATE_SAVE_DEBOUNCE_MS,
+  genUiDraftKey,
+  sharedGenUiStateCoordinator,
+  stableGenUiStateJson,
 } from '../main/ets/index.ts';
 
 function deferred() {
@@ -242,12 +248,14 @@ test('suppresses trailing debounced flushes after submit or dismiss, while recov
   await flushMicrotasks();
   assert.equal(saved.length, 0);
 
-  // Submit fails: draft stays intact, cancelled timer does not spuriously fire, future edits work.
+  // Submit fails while online: draft stays intact and backs up once immediately.
   session.endTerminalAction(false);
   assert.deepEqual(session.currentDraft(), { answer: 'yes' });
+  await flushMicrotasks();
+  assert.deepEqual(saved, [{ answer: 'yes' }]);
   t.mock.timers.tick(GENUI_STATE_SAVE_DEBOUNCE_MS * 2);
   await flushMicrotasks();
-  assert.equal(saved.length, 0);
+  assert.equal(saved.length, 1);
 
   // Submit succeeds: draft cleared and no trailing save even on reconnect/dispose.
   session.editField('answer', 'yes, confirmed');
@@ -258,7 +266,7 @@ test('suppresses trailing debounced flushes after submit or dismiss, while recov
   session.dispose();
   t.mock.timers.tick(GENUI_STATE_SAVE_DEBOUNCE_MS * 2);
   await flushMicrotasks();
-  assert.equal(saved.length, 0);
+  assert.equal(saved.length, 1);
   assert.equal(coordinator.hasOwedSave('s1:terminal'), false);
 
   const reopened = coordinator.open({
@@ -802,4 +810,325 @@ test('disposing while the latest save is still in flight does not send a duplica
   await flushMicrotasks();
   assert.deepEqual(saved, [{ first: 'alpha' }]);
   assert.equal(coordinator.hasOwedSave('s1:no-dup-dispose'), false);
+});
+
+test('clearSession, clearHost, and clearAll discard matching owed and pending drafts without touching siblings', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const coordinator = createGenUiStateCoordinator();
+  const saved = [];
+  const inFlightGate = deferred();
+
+  // h1/s1 has a pending 350ms edit; h1/s10 shares prefix without separator; h1/s2 has an owed draft; h2/s1 is another host.
+  const h1s1 = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    save: async (state) => { saved.push(['h1/s1', state]); return true; },
+  });
+  const h1s1InFlight = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'e2'),
+    initialState: {},
+    status: 'waiting',
+    save: async (state) => {
+      saved.push(['h1/s1:e2', state]);
+      await inFlightGate.promise;
+      return false;
+    },
+  });
+  const h1s10 = coordinator.open({
+    key: genUiDraftKey('h1/s10', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    save: async (state) => { saved.push(['h1/s10', state]); return true; },
+  });
+  const h10s1 = coordinator.open({
+    key: genUiDraftKey('h10/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    save: async (state) => { saved.push(['h10/s1', state]); return true; },
+  });
+  const h2s1 = coordinator.open({
+    key: genUiDraftKey('h2/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    save: async (state) => { saved.push(['h2/s1', state]); return true; },
+  });
+  h1s1.attach();
+  h1s1InFlight.attach();
+  h1s10.attach();
+  h10s1.attach();
+  h2s1.attach();
+
+  h1s1.editField('text', 'pending-s1');
+  h1s1InFlight.editField('text', 'inflight-s1');
+  h1s10.editField('text', 'keep-s10');
+  h10s1.editField('text', 'keep-h10');
+  h2s1.editField('text', 'keep-h2');
+
+  // Fire in-flight save on h1/s1:e2, keep h1/s1:e1 still inside debounce window.
+  const inFlightPromise = h1s1InFlight.flushIfScheduled();
+  await flushMicrotasks();
+  assert.deepEqual(saved, [['h1/s1:e2', { text: 'inflight-s1' }]]);
+
+  // clearSession('h1/s1') cancels h1/s1:e1 timer and drops h1/s1:e2 without touching h1/s10, h10/s1, or h2/s1.
+  coordinator.clearSession('h1/s1');
+  t.mock.timers.tick(GENUI_STATE_SAVE_DEBOUNCE_MS * 2);
+  inFlightGate.resolve();
+  await inFlightPromise;
+  await flushMicrotasks();
+  assert.equal(saved.length, 1);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s1', 'e1')), false);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s1', 'e2')), false);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s10', 'e1')), true);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h10/s1', 'e1')), true);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h2/s1', 'e1')), true);
+
+  // Disposing cleared handles does not flush or re-track them.
+  h1s1.dispose(true);
+  h1s1InFlight.dispose(true);
+  await flushMicrotasks();
+  assert.equal(saved.length, 1);
+
+  // clearHost('h1') clears h1/s10 but keeps h10/s1 and h2/s1 intact.
+  coordinator.clearHost('h1');
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s10', 'e1')), false);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h10/s1', 'e1')), true);
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h2/s1', 'e1')), true);
+
+  // clearAll() clears every remaining tracked card and allows clean re-open.
+  coordinator.clearAll();
+  assert.equal(coordinator.trackedCount(), 0);
+  const reopened = coordinator.open({
+    key: genUiDraftKey('h2/s1', 'e1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  assert.deepEqual(reopened.currentDraft(), {});
+  reopened.dispose(false);
+});
+
+test('shared coordinator cleanup helpers and stableGenUiStateJson stay aligned', () => {
+  clearAllGenUiDrafts();
+  const s1 = sharedGenUiStateCoordinator.open({
+    key: genUiDraftKey('hostA/sess1', 'card1'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  const s2 = sharedGenUiStateCoordinator.open({
+    key: genUiDraftKey('hostA/sess2', 'card2'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  const s3 = sharedGenUiStateCoordinator.open({
+    key: genUiDraftKey('hostB/sess1', 'card3'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+  });
+  s1.attach();
+  s2.attach();
+  s3.attach();
+  s1.editField('a', '1');
+  s2.editField('b', '2');
+  s3.editField('c', '3');
+  s1.dispose(false);
+  s2.dispose(false);
+  s3.dispose(false);
+
+  clearGenUiDraftsForSession('hostA/sess1');
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostA/sess1', 'card1')), false);
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostA/sess2', 'card2')), true);
+
+  clearGenUiDraftsForHost('hostA');
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostA/sess2', 'card2')), false);
+  assert.equal(sharedGenUiStateCoordinator.hasOwedSave(genUiDraftKey('hostB/sess1', 'card3')), true);
+
+  clearAllGenUiDrafts();
+  assert.equal(sharedGenUiStateCoordinator.trackedCount(), 0);
+  assert.equal(stableGenUiStateJson({ b: 2, a: 1 }), stableGenUiStateJson({ a: 1, b: 2 }));
+});
+
+test('terminal syncRemote resets unsent local draft even when remote state matches baseline', () => {
+  const coordinator = createGenUiStateCoordinator();
+  const seen = [];
+  const session = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'term-reset'),
+    initialState: {},
+    status: 'waiting',
+    online: false,
+    onChange: (draft) => { seen.push(draft); },
+  });
+  session.attach();
+  session.editField('note', 'unsent');
+  assert.deepEqual(session.currentDraft(), { note: 'unsent' });
+
+  const updated = session.syncRemote({}, 'dismissed');
+  assert.deepEqual(updated, {});
+  assert.deepEqual(session.currentDraft(), {});
+  assert.deepEqual(seen.at(-1), {});
+  assert.equal(coordinator.hasOwedSave(genUiDraftKey('h1/s1', 'term-reset')), false);
+  session.dispose(false);
+});
+
+
+test('isCleared reports cleared sessions and blocks late terminal settlements from touching reopened records', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const coordinator = createGenUiStateCoordinator();
+  const saved = [];
+  const key = genUiDraftKey('h1/s1', 'reopen-cleared');
+
+  const first = coordinator.open({
+    key,
+    initialState: { note: 'host-v1' },
+    status: 'waiting',
+    online: true,
+    save: async (state) => { saved.push(['first', state]); return true; },
+  });
+  first.attach();
+  assert.equal(first.isCleared(), false);
+  first.editField('note', 'stale-draft');
+  first.beginTerminalAction();
+
+  coordinator.clearHost('h1');
+  assert.equal(first.isCleared(), true);
+
+  // Reopen a clean record under the same key.
+  const second = coordinator.open({
+    key,
+    initialState: { note: 'host-v2' },
+    status: 'waiting',
+    online: true,
+    save: async (state) => { saved.push(['second', state]); return true; },
+  });
+  second.attach();
+  assert.equal(second.isCleared(), false);
+  assert.deepEqual(second.currentDraft(), { note: 'host-v2' });
+  second.editField('note', 'fresh-draft');
+
+  // Late terminal settlement or remote sync on the cleared handle must be no-ops.
+  first.endTerminalAction(true);
+  first.endTerminalAction(false);
+  assert.equal(first.syncRemote({ note: 'late-host' }, 'submitted'), null);
+  first.dispose(true);
+
+  assert.equal(second.isTerminalSettled(), false);
+  assert.deepEqual(second.currentDraft(), { note: 'fresh-draft' });
+  t.mock.timers.tick(GENUI_STATE_SAVE_DEBOUNCE_MS);
+  await flushMicrotasks();
+  assert.deepEqual(saved, [['second', { note: 'fresh-draft' }]]);
+  second.dispose(false);
+});
+
+test('endTerminalAction(false) backs up immediately online, flushPendingOrOwed retries owed once without offline false-success', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const coordinator = createGenUiStateCoordinator();
+  const key = genUiDraftKey('h1/s1', 'owed-backup');
+  const saved = [];
+  let saveGate = null;
+  let nextOk = false;
+
+  const session = coordinator.open({
+    key,
+    initialState: {},
+    status: 'waiting',
+    online: true,
+    save: async (state) => {
+      saved.push([state, nextOk]);
+      if (saveGate !== null) await saveGate.promise;
+      return nextOk;
+    },
+  });
+  session.attach();
+
+  // Edit inside 350ms window, submit fails online -> immediate backup attempt (which also fails).
+  session.editField('text', 'unsaved-1');
+  session.beginTerminalAction();
+  session.endTerminalAction(false);
+  await flushMicrotasks();
+  assert.deepEqual(saved, [[{ text: 'unsaved-1' }, false]]);
+  assert.equal(coordinator.hasOwedSave(key), true);
+
+  // Back-to-back flushPendingOrOwed while retry is in flight sends only once.
+  nextOk = true;
+  saveGate = deferred();
+  const p1 = session.flushPendingOrOwed();
+  const p2 = session.flushPendingOrOwed();
+  assert.equal(saved.length, 2);
+  saveGate.resolve();
+  saveGate = null;
+  await Promise.all([p1, p2]);
+  await flushMicrotasks();
+  assert.equal(coordinator.hasOwedSave(key), false);
+
+  // Offline flushPendingOrOwed does not save and does not clear owedSave.
+  session.editField('text', 'unsaved-2');
+  session.setOnline(false, false);
+  await session.flushPendingOrOwed();
+  assert.equal(saved.length, 2);
+  assert.equal(coordinator.hasOwedSave(key), true);
+
+  // Back online flushes once.
+  session.setOnline(true);
+  await flushMicrotasks();
+  assert.deepEqual(saved[2], [{ text: 'unsaved-2' }, true]);
+  assert.equal(coordinator.hasOwedSave(key), false);
+
+  // After successful terminal settlement, flushPendingOrOwed is a no-op.
+  session.editField('text', 'final');
+  session.beginTerminalAction();
+  session.endTerminalAction(true);
+  await session.flushPendingOrOwed();
+  await flushMicrotasks();
+  assert.equal(saved.length, 3);
+  session.dispose(false);
+});
+
+test('late non-terminal syncRemote after host terminal status or local settlement never unlocks or reverts draft', () => {
+  const coordinator = createGenUiStateCoordinator();
+
+  // Case 1: Host sent terminal status -> late waiting/active packet cannot unlock or overwrite.
+  const s1 = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'mono-host'),
+    initialState: { answer: 'v1' },
+    status: 'waiting',
+    online: false,
+  });
+  s1.attach();
+  assert.deepEqual(s1.syncRemote({ answer: 'final' }, 'submitted'), { answer: 'final' });
+  assert.equal(s1.isTerminalSettled(), true);
+
+  assert.equal(s1.syncRemote({ answer: 'stale-waiting' }, 'waiting'), null);
+  assert.equal(s1.syncRemote({ answer: 'stale-active' }, 'active'), null);
+  assert.equal(s1.isTerminalSettled(), true);
+  assert.deepEqual(s1.currentDraft(), { answer: 'final' });
+  assert.equal(s1.editField('answer', 'edited'), null);
+  s1.dispose(false);
+
+  // Case 2: Local endTerminalAction(true) -> late waiting packet cannot revert draft,
+  // while an authoritative host terminal packet still updates the final state.
+  const s2 = coordinator.open({
+    key: genUiDraftKey('h1/s1', 'mono-local'),
+    initialState: { answer: 'v1' },
+    status: 'waiting',
+    online: false,
+  });
+  s2.attach();
+  s2.editField('answer', 'submitted-locally');
+  s2.beginTerminalAction();
+  s2.endTerminalAction(true);
+
+  assert.equal(s2.syncRemote({ answer: 'stale-v1' }, 'waiting'), null);
+  assert.equal(s2.isTerminalSettled(), true);
+  assert.deepEqual(s2.currentDraft(), { answer: 'submitted-locally' });
+
+  assert.deepEqual(s2.syncRemote({ answer: 'host-final' }, 'submitted'), { answer: 'host-final' });
+  assert.equal(s2.isTerminalSettled(), true);
+  assert.deepEqual(s2.currentDraft(), { answer: 'host-final' });
+  s2.dispose(false);
 });
