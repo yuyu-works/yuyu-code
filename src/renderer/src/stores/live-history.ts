@@ -125,7 +125,7 @@ export async function trimLiveHistory(
     if (!next || next.dropped.size !== cut.dropped.size) return
     for (const id of next.dropped) if (!cut.dropped.has(id)) return
     const state = replacePrefixBefore(next.state, cut.entryId, [])
-    const earlier = carryEarlierHistory(latest.earlier, next.state, next.dropped)
+    const earlier = carryEarlierHistory(latest, next.state, next.dropped)
     commit({ ...latest, state, older, plan: next.plan, earlier }, next.dropped)
     releaseHistoryCaches(sessionId, next.dropped)
   } finally {

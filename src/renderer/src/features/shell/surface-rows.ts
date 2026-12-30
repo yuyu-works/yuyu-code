@@ -263,7 +263,7 @@ export function useArtifactChoices(panel: string): ArtifactChoice[] {
   const sessionId = panelSession(panel)
   const written = useThreadsStore((s) => {
     const replica = sessionId ? s.replicas[sessionId] : undefined
-    return replica?.state ? threadArtifacts(replica.state, replica.earlier) : NO_ARTIFACTS
+    return replica?.state ? threadArtifacts(replica.state, replica) : NO_ARTIFACTS
   })
   const titles = useThreadsStore(
     useShallow((s) => {

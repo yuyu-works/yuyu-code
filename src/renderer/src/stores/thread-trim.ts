@@ -29,7 +29,7 @@ export function trimBackgroundReplica(
     return {
       ...replica,
       state: keptState,
-      earlier: carryEarlierHistory(replica.earlier, state, dropped),
+      earlier: carryEarlierHistory(replica, state, dropped),
       older: replica.gap.before,
       loadingOlder: false,
       olderFailure: null,
@@ -83,7 +83,7 @@ export function trimBackgroundReplica(
   return {
     ...replica,
     state: trimmedState,
-    earlier: carryEarlierHistory(replica.earlier, state, order.slice(0, chosen.cutIndex)),
+    earlier: carryEarlierHistory(replica, state, order.slice(0, chosen.cutIndex)),
     older: chosen.older,
     olderFailure: null,
     plan: trimmedPlan,

@@ -194,12 +194,12 @@ export function artifactDetails(
 /** The artifacts the thread wrote and did not delete, the latest written first. */
 export function threadArtifacts(
   state: Pick<ThreadState, 'order' | 'byId'>,
-  earlier?: EarlierHistory,
+  replica?: Pick<Replica, 'earlier' | 'older' | 'gap'>,
 ): BoardArtifact[] {
-  const { written } = artifactIndex(earlier)
+  const { written } = artifactIndex(replica?.earlier)
   const cached = written.get(state.order)
   if (cached) return cached
-  const artifacts = mergeThreadArtifacts(earlier, state)
+  const artifacts = mergeThreadArtifacts(replica, state)
     .filter((entry) => !entry.deleted)
     .map(({ entryId, artifactId }) => ({ entryId, artifactId }))
     .reverse()

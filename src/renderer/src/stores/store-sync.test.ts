@@ -9149,6 +9149,113 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(view.replica().earlier).toBeUndefined()
       })
 
+      async function sessionLists(view: Awaited<ReturnType<typeof stream>>) {
+        const { collectSessionRepoPaths } =
+          await import('@renderer/features/git/pane/session-changes')
+        const { threadArtifacts } = await import('@renderer/features/board/board-model')
+        return () => {
+          const replica = view.replica()
+          return {
+            artifacts: threadArtifacts(replica.state!, replica),
+            paths: collectSessionRepoPaths(replica.state, '/repo', '/repo', replica.earlier),
+          }
+        }
+      }
+
+      it('keeps earlier lists when the last prompt is taken back without reading older pages', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        const lists = await sessionLists(view)
+        const before = lists()
+        expect(before.artifacts).toHaveLength(1)
+        expect(before.paths.size).toBe(2)
+        host.rewind('S', 'u2080')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u2080' }])
+        expect(view.order().at(-1)).toBe('end2060')
+        expect(lists()).toEqual(before)
+      })
+
+      it('removes only writes taken back inside a reloaded page', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [
+          [4, artifact],
+          [582, { ...artifact, id: 'second', artifactId: 'plot' }],
+        ])
+        const lists = await sessionLists(view)
+        await view.run(view.threads.loadOlder('S'))
+        expect(view.order()).toContain('second')
+        expect(view.order()).not.toContain('card')
+        host.rewind('S', 'u580')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u580' }])
+        expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+        expect(lists().paths.size).toBe(2)
+      })
+
+      it('keeps earlier lists across a reconnect gap', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        const lists = await sessionLists(view)
+        const before = lists()
+        host.disconnect()
+        host.add('S', texts('later', 0, 200))
+        host.connect()
+        await view.reconnect()
+        expect(view.replica().gap).not.toBeNull()
+        expect(lists()).toEqual(before)
+        await view.readAll('after')
+        expect(lists()).toEqual(before)
+      })
+
+      it('drops earlier lists when a reread rejects the kept prefix', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        expect(view.replica().earlier).toBeDefined()
+        host.disconnect()
+        host.rewind('S', 'u0')
+        host.add('S', texts('replacement', 0, 200))
+        host.connect()
+        await view.reconnect()
+        expect(host.asked.some((q) => q.method === 'sessions.entry')).toBe(true)
+        expect(view.order()).toEqual(host.ids('S').slice(-PAGE))
+        expect(view.replica().earlier).toBeUndefined()
+      })
+
+      it.each(['scroll', 'jump'])(
+        'orders writes before the first open page on %s',
+        async (action) => {
+          const host = farHost()
+          const old = texts('old', 0, 160)
+          old[0] = { ...artifact, id: 'original' }
+          old[1] = { ...artifact, id: 'draft', artifactId: 'plot' }
+          host.add('S', old)
+          const view = await stream(host, edit, [
+            [4, { ...artifact, id: 'deleted', action: 'delete', version: null }],
+            [
+              5,
+              {
+                ...artifact,
+                id: 'latest',
+                artifactId: 'plot',
+                action: 'update',
+                title: 'Latest',
+                version: 2,
+              },
+            ],
+          ])
+          const lists = await sessionLists(view)
+          const latest = [{ entryId: 'latest', artifactId: 'plot' }]
+          expect(lists().artifacts).toEqual(latest)
+          if (action === 'jump') {
+            await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'original' }))
+            expect(view.replica().gap).not.toBeNull()
+          } else {
+            await view.readAll('before')
+          }
+          expect(view.order()[0]).toBe('original')
+          expect(lists().artifacts).toEqual(latest)
+        },
+      )
+
       it('forgets earlier lists on reset', async () => {
         const host = farHost()
         const next = await stream(host, edit, [[4, artifact]])
@@ -9172,7 +9279,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await import('@renderer/features/board/board-model')
         const files = () =>
           collectSessionRepoPaths(view.replica().state, '/repo', '/repo', view.replica().earlier)
-        const written = () => threadArtifacts(view.replica().state!, view.replica().earlier)
+        const written = () => threadArtifacts(view.replica().state!, view.replica())
         const check = () => {
           expect(artifactDetails(view.replica(), 'card')).toMatchObject({
             title: 'Chart',
@@ -9206,6 +9313,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         check()
         await append(texts('again', 0, 1))
         check()
+        expect(view.replica().older).toBe(1131)
         expect(view.replica().earlier?.artifacts).toHaveLength(2)
         await append([{ ...artifact, id: 'delete', action: 'delete', version: null }])
         expect(written()).toEqual([{ entryId: 'second', artifactId: 'plot' }])

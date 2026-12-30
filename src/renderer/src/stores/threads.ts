@@ -77,6 +77,7 @@ import {
   gapAfter,
   joinLatestPage,
   markStaleReplicas,
+  pruneRereads,
   runRereadBatch,
   pruneUnverifiedWaiting,
   rereads,
@@ -98,6 +99,7 @@ import {
 import { createThreadPrefetcher } from './thread-prefetch'
 import type { HistoryGap, HistoryGapDirection, JumpLoadResult, Replica } from './thread-replica'
 import { LIVE_HISTORY_LIMIT, trimLiveHistory } from './live-history'
+import { afterTruncate } from './thread-earlier'
 import { trimBackgroundReplica } from './thread-trim'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
@@ -439,6 +441,10 @@ export function registerOpenFailed(heard: (sessionId: string, error: unknown) =>
 }
 
 function setReplica(sessionId: string, replica: Replica): void {
+  // Once the entire history is back, the loaded entries are authoritative for both lists.
+  if (replica.earlier && replica.older === null && !replica.gap) {
+    replica = { ...replica, earlier: undefined }
+  }
   useThreadsStore.setState((s) => ({ replicas: { ...s.replicas, [sessionId]: replica } }))
 }
 
@@ -533,8 +539,8 @@ function receiveSnapshot(
   const joined = joinLatestPage(replace ? undefined : previous, snapshot, unread)
   let { state, older, gap } = joined
   const { unsure, page } = joined
-  // Only a shared boundary proves that the released prefix still belongs to this thread.
-  let earlier = page && !gap && previous?.epoch === snapshot.epoch ? previous?.earlier : undefined
+  // Keep released metadata for as long as the joined prefix, even across an unverified gap.
+  let earlier = page && previous?.epoch === snapshot.epoch ? previous?.earlier : undefined
   let unverifiedWaiting: ReadonlySet<string> | undefined =
     joined.waiting.size > 0 ? new Set(joined.waiting) : undefined
   // Kept until each is read, so that a snapshot that comes before then does not vouch for them.
@@ -562,16 +568,15 @@ function receiveSnapshot(
       break
     }
     unverifiedWaiting = updateUnverifiedWaitingFromPatches(unverifiedWaiting, batch.patches, state)
-    if (
-      batch.patches.some((patch) => patch.op === 'thread.reset' || patch.op === 'thread.truncate')
-    ) {
-      earlier = undefined
-    }
     if (batch.patches.some((patch) => patch.op === 'thread.reset')) {
+      earlier = undefined
       rereads.delete(sessionId)
       older = null
       gap = null
-    } else if (gap && !(gap.beforeEntryId in state.byId)) {
+    } else if (batch.patches.some((patch) => patch.op === 'thread.truncate')) {
+      earlier = afterTruncate(earlier, prevState, state)
+    }
+    if (gap && !(gap.beforeEntryId in state.byId)) {
       gap = gapAfter(gap, prevState, state)
       overflowed = true
     }
@@ -645,7 +650,7 @@ function rereadKept(
     writeReplica: (replica) => setReplica(sessionId, replica),
     flushFrame: () => flushFrame(),
     onFailed: (error) => refreshFailed(sessionId, error),
-    onDropBefore: () => dropBefore(sessionId, page),
+    onDropBefore: () => dropBefore(sessionId, page, 'missing'),
     onRefetchWhole: () => {
       replaceOnSnapshot.add(sessionId)
       void fetchSnapshot(sessionId, 'sessions.snapshot')
@@ -875,7 +880,11 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         state,
         seq: batch.seq,
         older: nextOlder,
-        earlier: resets || truncates ? undefined : replica.earlier,
+        earlier: resets
+          ? undefined
+          : truncates
+            ? afterTruncate(replica.earlier, prevState, state)
+            : replica.earlier,
         gap: nextGap,
         writingStalled,
         unverifiedWaiting,
@@ -943,6 +952,7 @@ registerThreadFrameFlush(flush)
 function checkLiveHistory(id: string): void {
   const epoch = ensureWindowEpoch(id)
   const current = () => {
+    const queue = rereads.get(id)
     if (
       windowEpochs.get(id) !== epoch ||
       jumpTokens.has(id) ||
@@ -950,7 +960,8 @@ function checkLiveHistory(id: string): void {
       pagesInFlight.has(id) ||
       gapInFlight.has(id) ||
       currentSnapshotInFlight(id) ||
-      rereads.has(id) ||
+      queue?.running ||
+      queue?.waiting.size ||
       awaitingTurn.has(id) ||
       legacyPageWindowHosts.has(sessionHost(id) ?? '')
     )
@@ -964,6 +975,7 @@ function checkLiveHistory(id: string): void {
     else pageBoundaries.delete(id)
     const recent = fresh.get(id)
     if (recent) for (const key of dropped) recent.delete(key)
+    if (replica.state) pruneRereads(id, replica.state)
     setReplica(id, replica)
   })
 }
@@ -1534,19 +1546,19 @@ export function loadGap(
  */
 export function collapseHistoryGap(sessionId: string): void {
   const gap = useThreadsStore.getState().replicas[sessionId]?.gap
-  if (gap) dropBefore(sessionId, { entryId: gap.beforeEntryId, older: gap.before })
+  if (gap) dropBefore(sessionId, { entryId: gap.beforeEntryId, older: gap.before }, 'collapse')
 }
 
 /** Keeps a thread from an entry on; what comes before it loads again as the thread scrolls back. */
-function dropBefore(sessionId: string, { entryId, older }: PageBoundary): void {
+function dropBefore(
+  sessionId: string,
+  { entryId, older }: PageBoundary,
+  reason: 'missing' | 'collapse',
+): void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (!replica?.state || !(entryId in replica.state.byId)) return
   const nextState = replacePrefixBefore(replica.state, entryId, [])
-  const pending = rereads.get(sessionId)?.pending
-  if (pending) {
-    for (const id of pending) if (!(id in nextState.byId)) pending.delete(id)
-    if (!pending.size) rereads.delete(sessionId)
-  }
+  pruneRereads(sessionId, nextState)
   bumpWindowEpoch(sessionId)
   // A jump under way read what comes before an entry that may be dropped here.
   jumpTokens.delete(sessionId)
@@ -1554,6 +1566,7 @@ function dropBefore(sessionId: string, { entryId, older }: PageBoundary): void {
     ...replica,
     state: nextState,
     older,
+    earlier: reason === 'missing' ? undefined : replica.earlier,
     loadingOlder: false,
     olderFailure: null,
     gap: null,

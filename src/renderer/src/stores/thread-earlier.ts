@@ -1,6 +1,11 @@
 import { diffPathOf, toolContentItems, type ThreadEntry, type ThreadState } from '@shared/thread'
+import type { Replica } from './thread-replica'
+
+type HistoryWindow = Pick<Replica, 'earlier' | 'older' | 'gap'>
 
 export interface EarlierArtifact {
+  /** Ordering hint only. Rewinds can leave holes, so this is never a paging cursor. */
+  position: number
   entryId: string
   artifactId: string
   deleted: boolean
@@ -12,6 +17,19 @@ export interface EarlierArtifact {
 export interface EarlierHistory {
   paths: ReadonlySet<string>
   artifacts: readonly EarlierArtifact[]
+}
+
+/** A successful truncate started inside the loaded window. Only reloaded writes can be lost. */
+export function afterTruncate(
+  earlier: EarlierHistory | undefined,
+  before: ThreadState,
+  after: ThreadState,
+): EarlierHistory | undefined {
+  if (!earlier?.artifacts.length) return earlier
+  const artifacts = earlier.artifacts.filter(
+    ({ entryId }) => !(entryId in before.byId) || entryId in after.byId,
+  )
+  return artifacts.length === earlier.artifacts.length ? earlier : { ...earlier, artifacts }
 }
 
 const WRITE_TOOL_KINDS = new Set(['edit', 'delete', 'move'])
@@ -32,32 +50,44 @@ export function forEachTouchedPath(entry: ThreadEntry, add: (path: string) => vo
   }
 }
 
-function artifactOf(entry: Extract<ThreadEntry, { kind: 'artifact' }>): EarlierArtifact {
-  const { id, artifactId, title, version, action } = entry
-  return { entryId: id, artifactId, title, version, deleted: action === 'delete' }
-}
-
-/** Pages may have been read back or jumped to. Refresh a known write in its original place. */
+/** Older pages can predate even the first page we opened. A jump can leave a gap between
+ * those pages and the live tail. Start counting afresh at the known start of each span. */
 function artifactEntries(
-  earlier: EarlierHistory | undefined,
+  paging: HistoryWindow | undefined,
   byId: ThreadState['byId'],
   ids: Iterable<string>,
-): Map<string, EarlierArtifact> {
+): EarlierArtifact[] {
+  const earlier = paging?.earlier
   const entries = new Map(earlier?.artifacts.map((entry) => [entry.entryId, entry]))
+  let position = paging?.older ?? 0
   for (const id of ids) {
+    if (paging?.gap?.beforeEntryId === id) position = paging.gap.before
     const entry = byId[id]
-    if (entry?.kind === 'artifact') entries.set(id, artifactOf(entry))
+    if (entry?.kind === 'artifact') {
+      const { artifactId, title, version, action } = entry
+      entries.set(id, {
+        position,
+        entryId: id,
+        artifactId,
+        title,
+        version,
+        deleted: action === 'delete',
+      })
+    }
+    position++
   }
-  return entries
+  const ordered = [...entries.values()]
+  if (earlier?.artifacts.length) ordered.sort((a, b) => a.position - b.position)
+  return ordered
 }
 
 /** The latest action on each artifact, in chronological order, including deletions. */
 export function mergeThreadArtifacts(
-  earlier: EarlierHistory | undefined,
+  paging: HistoryWindow | undefined,
   state: Pick<ThreadState, 'order' | 'byId'>,
 ): EarlierArtifact[] {
   const last = new Map<string, EarlierArtifact>()
-  for (const entry of artifactEntries(earlier, state.byId, state.order).values()) {
+  for (const entry of artifactEntries(paging, state.byId, state.order)) {
     last.delete(entry.artifactId)
     last.set(entry.artifactId, entry)
   }
@@ -65,11 +95,11 @@ export function mergeThreadArtifacts(
 }
 
 export function carryEarlierHistory(
-  earlier: EarlierHistory | undefined,
+  paging: HistoryWindow,
   state: ThreadState,
   dropped: readonly string[] | ReadonlySet<string>,
 ): EarlierHistory | undefined {
-  const paths = new Set(earlier?.paths)
+  const paths = new Set(paging.earlier?.paths)
   const add = (path: string): void => {
     paths.add(path)
   }
@@ -77,6 +107,6 @@ export function carryEarlierHistory(
     const entry = state.byId[id]
     if (entry) forEachTouchedPath(entry, add)
   }
-  const artifacts = [...artifactEntries(earlier, state.byId, dropped).values()]
+  const artifacts = artifactEntries(paging, state.byId, dropped)
   return paths.size || artifacts.length ? { paths, artifacts } : undefined
 }

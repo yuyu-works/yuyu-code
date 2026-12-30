@@ -243,7 +243,7 @@ export function BoardContent({
   const tasks = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS)
   const written = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
-    return replica?.state ? threadArtifacts(replica.state, replica.earlier) : NO_ARTIFACTS
+    return replica?.state ? threadArtifacts(replica.state, replica) : NO_ARTIFACTS
   })
   const liveThreadRefs = useThreadsStore(
     useShallow((s) => {
