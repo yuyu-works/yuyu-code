@@ -99,7 +99,8 @@ export function CommitSplitButton({
   const items = supportsAmend
     ? basePlan.items
     : { ...basePlan.items, amend: { enabled: false, reason: null } }
-  const active: CommitAction = items[remembered].enabled ? remembered : 'commit'
+  const active: CommitAction =
+    !supportsAmend && basePlan.active === 'amend' ? 'commit' : basePlan.active
   const { prKind } = basePlan
 
   const activeAvailability = items[active]
