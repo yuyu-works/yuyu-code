@@ -36,6 +36,7 @@ struct NewSessionView: View {
   @AppStorage(ComposerPreferences.returnToSendKey) private var returnToSend = false
 
   @State private var prompt = ""
+  @State private var promptSaves = NewSessionPromptSaves()
   @State private var hostId: String?
   @State private var projectPath: String?
   /// No project: the session runs in a scratch folder of its own, as on a host with no projects yet.
@@ -518,6 +519,11 @@ struct NewSessionView: View {
       }
   }
 
+  private func savePrompt(_ text: String) {
+    attachments?.keepMentions(in: text)
+    keepDraft()
+  }
+
   private func follow2(_ page: some View) -> some View {
     page
       .onChange(of: workflowChoiceSyncKey) { reconcileWorkflowChoice() }
@@ -526,8 +532,7 @@ struct NewSessionView: View {
       .task { if app.star.shown(app) { await app.star.refresh(app) } }
       .onChange(of: prompt) {
         highlighted = 0
-        attachments?.keepMentions(in: prompt)
-        keepDraft()
+        promptSaves.changed(prompt, save: savePrompt)
       }
       .onChange(of: drafts?.saved.items) { keepDraft() }
       .onChange(of: choice) { if !isEmpty { keepDraft() } }
@@ -619,6 +624,7 @@ struct NewSessionView: View {
   }
 
   private func closed() {
+    voice.leavePage()
     releaseDeferredShare()
     guard app.waitingForNewSession, let store = openedStore, app.draftStore === store else { return }
     Task {
@@ -662,6 +668,7 @@ struct NewSessionView: View {
   /// Takes another computer: the same agent when it has one, else its first. What was attached
   /// on the computer the page leaves goes; what another one still holds stays there.
   private func switchHost(to next: HostModel) {
+    voice.leavePage()
     let harness = agent.map(AgentMark.harness)
     let keepShare =
       SessionDraft.keepOnHostSwitch(
@@ -794,7 +801,7 @@ struct NewSessionView: View {
         VoiceErrorBanner(
           issue: issue,
           onFallbackToSystem: {
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            startVoice(engine: .system)
           },
           onOpenVoiceSettings: {
             voice.dismissError()
@@ -806,17 +813,15 @@ struct NewSessionView: View {
         .padding(.bottom, 7)
       }
       ComposerTray {
-        if voice.phase.isActive {
+        if voice.phase.isActive, let recording = voice.recording {
           let hasAnyText =
             !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: voice,
             canSendDirectly: canStart(hasText: hasAnyText) && hasAnyText,
-            onCancel: { voice.cancel() },
+            onCancel: { voice.cancel(recording) },
             onDoneToDraft: {
-              Task { @MainActor in
-                let text = await voice.finish()
-                guard !text.isEmpty else { return }
+              voice.finishDraft(recording) { text in
                 let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
                 prompt = inserted.text
                 caret = inserted.caretUTF16Offset
@@ -825,13 +830,12 @@ struct NewSessionView: View {
               }
             },
             onDirectSend: {
-              Task { @MainActor in
-                let text = await voice.finish()
-                guard !text.isEmpty else { return }
+              voice.finishDraft(recording) { text in
                 let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
                 prompt = inserted.text
                 caret = inserted.caretUTF16Offset
                 if canStart {
+                  promptSaves.beforeSending(prompt, save: savePrompt)
                   start()
                 }
               }
@@ -871,7 +875,7 @@ struct NewSessionView: View {
       }
       .onDisappear {
         voice.onAutoFinish = nil
-        voice.cancel()
+        voice.leavePage()
       }
       .keyboardAway(while: choosingAgent || choosingProject || choosingWorktree, focused: $focused)
     }
@@ -967,7 +971,7 @@ struct NewSessionView: View {
       }
       VoiceMicButton(enabled: host != nil && !starting, compactHitArea: true) {
         focused = false
-        voice.start(appLanguage: app.language, isSample: app.isSample)
+        startVoice()
       }
       .layoutPriority(3)
       Button(action: start) {
@@ -1578,6 +1582,52 @@ struct NewSessionView: View {
     restored.addNewSessionShares(opening: nil)
   }
 
+  private func startVoice(engine: VoiceInputEngine? = nil) {
+    guard let store = openedStore, currentComposer else { return }
+    let revision = store.newSessionRevision
+    let recording = VoiceDraftRecording(
+      target: .newSession(target.id),
+      current: { currentComposer ? .newSession(target.id) : nil },
+      keep: { words in
+        guard openedStore === store, app.draftStore === store, openedAccount == app.account.signedInId.value else {
+          return
+        }
+        let active = currentComposer
+        let retained = active || app.paths.values.contains { $0.contains(.newSession(target)) }
+        promptSaves.interrupted(
+          words, in: prompt, caret: caret, retained: retained,
+          update: { inserted in
+            prompt = inserted.text
+            caret = inserted.caretUTF16Offset
+            moveCaret = inserted.caretUTF16Offset
+          },
+          save: { text in
+            if active {
+              savePrompt(text)
+            } else if ready, keeping != .sent, keeping != .separate {
+              let (draft, owner) = draftSnapshot(text: text)
+              _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, editor: target.id)
+            }
+          })
+      })
+    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+  }
+
+  private func draftSnapshot(text: String) -> (SessionDraft, String?) {
+    let items = drafts?.saved.items ?? []
+    let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
+    var draft = SessionDraft(
+      text: text, items: items, surfaces: documents, appliedShares: Array(appliedShares),
+      sharedFiles: drafts?.sharedFiles ?? [])
+    draft.newSessionAgent = explicitAgent
+    draft.newSessionAccountID = choice?.accountID
+    draft.newSessionProvider = draftProvider
+    let owner =
+      items.isEmpty && documents.isEmpty && draft.sharedFiles.isEmpty
+      ? (appliedShares.isEmpty && explicitAgent == nil ? nil : hostId) : drafts?.host?.id
+    return (draft, owner)
+  }
+
   private func keepDraft() {
     guard ready, currentComposer else { return }
     switch keeping {
@@ -1587,20 +1637,11 @@ struct NewSessionView: View {
       keeping = .on
     case .on: break
     }
-    let items = drafts?.saved.items ?? []
-    let documents = drafts?.saved.surfaces.filter { DraftAttachments.isDocument($0.ref) } ?? []
-    var draft = SessionDraft(
-      text: prompt, items: items, surfaces: documents, appliedShares: Array(appliedShares),
-      sharedFiles: drafts?.sharedFiles ?? [])
-    draft.newSessionAgent = explicitAgent
-    draft.newSessionAccountID = choice?.accountID
-    draft.newSessionProvider = draftProvider
-    let snapshot = draft
     let store = app.draftStore
-    let owner =
-      items.isEmpty && documents.isEmpty && snapshot.sharedFiles.isEmpty
-      ? (appliedShares.isEmpty && explicitAgent == nil ? nil : hostId) : drafts?.host?.id
-    store.saveNewSession(snapshot, on: owner)
+    let (snapshot, owner) = draftSnapshot(text: prompt)
+    let items = snapshot.items
+    let documents = snapshot.surfaces
+    store.saveNewSession(snapshot, on: owner, editor: target.id)
     guard let pending = awaitingPlacement, let place, owner == place.id,
       app.canPlace(pending, on: place), !snapshot.isEmpty
     else { return }
@@ -1620,7 +1661,7 @@ struct NewSessionView: View {
         app.draftStore === store,
         app.canPlace(pending, on: place), prompt == snapshot.text, (drafts?.saved.items ?? []) == items,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
-        await store.saveNewSessionAndFlush(snapshot, on: place.id, ifUnchanged: revision),
+        await store.saveNewSessionAndFlush(snapshot, on: place.id, ifUnchanged: revision, editor: target.id),
         !Task.isCancelled, currentComposer, awaitingPlacement == pending, self.place === place,
         app.canPlace(pending, on: place), prompt == snapshot.text,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),

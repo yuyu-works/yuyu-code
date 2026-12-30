@@ -128,6 +128,7 @@ vi.mock('./relay-net', () => ({
 }))
 
 const { startRemoteHost } = await import('./start')
+const { HostClient } = await import('./client')
 const { DiscoveryRequests } = await import('./discovery')
 const { DeviceNotifications } = await import('./notifications')
 const { RemoteServer } = await import('./server')
@@ -625,6 +626,75 @@ describe('two-way revocation on startup', () => {
       expect((await DeviceStore.load(dir, () => {})).withKey(linked.publicKey)?.twoWayHostId).toBe(
         hostId,
       )
+    }
+  })
+})
+
+describe('outbound host list recovery while serving', () => {
+  async function unreadableHosts() {
+    const { harness, initMessage } = await createHarness({ deferInit: true })
+    const store = await HostStore.load(initMessage.userDataPath, () => {})
+    const denied = Object.assign(new Error('Cannot read hosts.json'), { code: 'EACCES' })
+    const load = vi.spyOn(HostStore, 'load').mockRejectedValue(denied)
+    const start = vi.spyOn(HostClient.prototype, 'start').mockImplementation(() => {})
+    cleanups.push(() => {
+      start.mockRestore()
+      load.mockRestore()
+    })
+    harness.send({
+      ...initMessage,
+      device: { privateKey: randomBytes(32).toString('base64'), platform: 'macOS' },
+    })
+    await harness.waitForReady()
+    const failures = () =>
+      harness.messages.filter((m) => m.type === 'remote-host:hosts-read-failed')
+    const lists = () => harness.messages.filter((m) => m.type === 'remote-host:hosts')
+    expect(failures()).toHaveLength(1)
+    expect(lists()).toHaveLength(0)
+    return { harness, store, load, start, failures, lists }
+  }
+
+  it('reports repeated read failures and starts only one client when retry succeeds', async () => {
+    const { harness, store, load, start, failures, lists } = await unreadableHosts()
+    const retry = { type: 'remote-host:resume', retry: true } as const
+    harness.send(retry)
+    await expect.poll(failures).toHaveLength(2)
+    expect(lists()).toHaveLength(0)
+    expect(start).not.toHaveBeenCalled()
+    await store.add({
+      publicKey: randomBytes(32).toString('base64'),
+      name: 'Studio',
+      platform: 'darwin',
+      version: '1.0.0',
+      addresses: [],
+      deviceName: 'Laptop',
+    })
+    const read = Promise.withResolvers<HostStore>()
+    load.mockReturnValue(read.promise)
+    harness.send(retry)
+    harness.send(retry)
+    await expect.poll(() => load.mock.calls.length).toBe(3)
+    read.resolve(store)
+    await expect.poll(lists).toMatchObject([{ hosts: [{ name: 'Studio' }] }])
+    expect(load).toHaveBeenCalledTimes(3)
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a client if shutdown overtakes the retry', async () => {
+    const { harness, store, load, start, lists } = await unreadableHosts()
+    const read = Promise.withResolvers<HostStore>()
+    load.mockReturnValue(read.promise)
+    harness.send({ type: 'remote-host:resume', retry: true })
+    await expect.poll(() => load.mock.calls.length).toBe(2)
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+    try {
+      harness.send({ type: 'remote-host:shutdown', reason: 'remote_off' })
+      read.resolve(store)
+      await expect.poll(() => exit.mock.calls.length).toBe(1)
+      expect(start).not.toHaveBeenCalled()
+      expect(lists()).toHaveLength(0)
+    } finally {
+      exit.mockRestore()
     }
   })
 })
