@@ -438,6 +438,48 @@ public struct FilePreviewDiffTarget: Equatable, Sendable {
     return path
   }
 
+  /// Returns `true` when an initial `git.fileDiff(path, oldPath: nil)` response lacks a previous
+  /// side (renamed file, missing repo-root path in a subdirectory project, or newly added file)
+  /// and warrants resolving the repo-relative path / rename `oldPath` via `git.status` + `git.changes`.
+  public static func needsFallback(for diff: FileDiff?) -> Bool {
+    guard let diff, !diff.binary else { return false }
+    if diff.oldText != nil { return false }
+    if diff.tooLarge {
+      if let patch = diff.patch, !patch.isEmpty { return false }
+      return diff.tooLargeReason != .diffTooLarge && diff.tooLargeReason != .longLines
+    }
+    return true
+  }
+
+  /// Loads an inline preview diff with a single `git.fileDiff` round-trip on the common path.
+  /// Uses `knownChange` directly when already supplied (e.g. from the Files tab); otherwise sends
+  /// `fileDiff(path, oldPath: nil)` first and queries `git.status` / `git.changes` only when the
+  /// initial response lacks an old side, retrying `fileDiff` only if the resolved target differs.
+  public static func loadDiff(
+    isolation: isolated (any Actor)? = #isolation,
+    projectRelativePath: String,
+    knownChange: ChangedFile? = nil,
+    fetchDiff: (FilePreviewDiffTarget) async -> FileDiff?,
+    fetchStatus: () async -> GitStatus?,
+    fetchChanges: () async -> [ChangedFile]
+  ) async -> FileDiff? {
+    if let knownChange {
+      return await fetchDiff(FilePreviewDiffTarget(path: knownChange.path, oldPath: knownChange.oldPath))
+    }
+    let initialTarget = FilePreviewDiffTarget(
+      path: String(projectRelativePath.drop(while: { $0 == "/" })),
+      oldPath: nil
+    )
+    let initial = await fetchDiff(initialTarget)
+    guard needsFallback(for: initial) else { return initial }
+    let status = await fetchStatus()
+    if status != nil && status?.repo == nil { return initial }
+    let changes = await fetchChanges()
+    let resolvedTarget = resolve(projectRelativePath: projectRelativePath, status: status, changes: changes)
+    guard resolvedTarget != initialTarget else { return initial }
+    return await fetchDiff(resolvedTarget) ?? initial
+  }
+
   private static func projectRelative(_ path: String, root: String, project: String) -> String? {
     if root == project { return path }
     let full = root + "/" + path

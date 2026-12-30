@@ -558,23 +558,19 @@ struct FilePreview: View {
     let path = target.path
     var diff: FileDiff?
     if change == nil || change?.isNew == false {
-      let diffTarget: FilePreviewDiffTarget?
-      if let changedFile {
-        diffTarget = FilePreviewDiffTarget(path: changedFile.path, oldPath: changedFile.oldPath)
-      } else if change == .renamed || change == nil {
-        let status = try? await host.client.gitStatus(projectPath)
-        if status != nil && status?.repo == nil {
-          diffTarget = nil
-        } else {
-          let list = (try? await host.client.gitChanges(projectPath)) ?? []
-          diffTarget = FilePreviewDiffTarget.resolve(projectRelativePath: path, status: status, changes: list)
+      diff = await FilePreviewDiffTarget.loadDiff(
+        projectRelativePath: path,
+        knownChange: changedFile,
+        fetchDiff: { diffTarget in
+          try? await host.client.fileDiff(projectPath, path: diffTarget.path, oldPath: diffTarget.oldPath)
+        },
+        fetchStatus: {
+          try? await host.client.gitStatus(projectPath)
+        },
+        fetchChanges: {
+          (try? await host.client.gitChanges(projectPath)) ?? []
         }
-      } else {
-        diffTarget = FilePreviewDiffTarget(path: path, oldPath: nil)
-      }
-      if let diffTarget {
-        diff = try? await host.client.fileDiff(projectPath, path: diffTarget.path, oldPath: diffTarget.oldPath)
-      }
+      )
     }
     let old = diff?.oldText
     let patch = diff?.tooLarge == true ? diff?.patch : nil

@@ -7,6 +7,8 @@ import com.anzhiyu.yuyucode.android.ui.common.DISABLE_WEBRTC_INLINE_SCRIPT
 import com.anzhiyu.yuyucode.android.ui.common.injectSandboxedHtmlHead
 import com.anzhiyu.yuyucode.android.ui.common.sandboxSecurityHeaders
 import com.anzhiyu.yuyucode.kit.model.ChangedFile
+import com.anzhiyu.yuyucode.kit.model.FileDiff
+import com.anzhiyu.yuyucode.kit.model.FileDiffTooLargeReason
 import com.anzhiyu.yuyucode.kit.model.FilePath
 import com.anzhiyu.yuyucode.kit.model.GitStatus
 import com.anzhiyu.yuyucode.kit.model.YuyuLink
@@ -428,4 +430,47 @@ internal fun resolveFilePreviewDiffTarget(
         }
     } ?: normalized
     return FilePreviewDiffTarget(path = repoPath, oldPath = null)
+}
+
+/**
+ * Returns `true` when an initial `git.fileDiff(path, oldPath = null)` response lacks a previous
+ * side (renamed file, missing repo-root path in a subdirectory project, or newly added file) and
+ * warrants resolving the repo-relative path / rename `oldPath` via `git.status` + `git.changes`.
+ */
+internal fun needsFilePreviewDiffTargetFallback(diff: FileDiff?): Boolean {
+    if (diff == null || diff.binary) return false
+    if (diff.oldText != null) return false
+    if (diff.tooLarge) {
+        if (!diff.patch.isNullOrEmpty()) return false
+        val reason = diff.resolvedTooLargeReason
+        return reason != FileDiffTooLargeReason.DIFF_TOO_LARGE &&
+            reason != FileDiffTooLargeReason.LONG_LINES
+    }
+    return true
+}
+
+/**
+ * Loads an inline preview diff with a single `git.fileDiff(path, oldPath = null)` round-trip on
+ * the common path (unchanged, normally modified, non-git, or already-patched large files). Only
+ * queries `git.status` and `git.changes` when the initial response lacks an old side, retrying
+ * `git.fileDiff` only if the resolved repo-relative path or rename `oldPath` differs.
+ */
+internal suspend fun loadFilePreviewDiff(
+    projectRelativePath: String,
+    fetchFileDiff: suspend (path: String, oldPath: String?) -> FileDiff?,
+    fetchGitStatus: suspend () -> GitStatus?,
+    fetchGitChanges: suspend () -> List<ChangedFile>,
+): FileDiff? {
+    val initialTarget = FilePreviewDiffTarget(
+        path = projectRelativePath.trimStart('/'),
+        oldPath = null,
+    )
+    val initial = fetchFileDiff(initialTarget.path, null)
+    if (!needsFilePreviewDiffTargetFallback(initial)) return initial
+    val status = fetchGitStatus()
+    if (status != null && status.repo == null) return initial
+    val changes = fetchGitChanges()
+    val resolvedTarget = resolveFilePreviewDiffTarget(projectRelativePath, status, changes)
+    if (resolvedTarget == initialTarget) return initial
+    return fetchFileDiff(resolvedTarget.path, resolvedTarget.oldPath) ?: initial
 }
