@@ -306,4 +306,23 @@ class MarketUpdateOutcomeTest {
         val standing21 = CommunityStanding.Listed(current = "2.1.0", versions = listOf("1.0.0", "2.0.0", "2.1.0"))
         assertEquals("2.1.0", standing21.updateFrom(staged2.settledCommunityVersion))
     }
+
+    @Test
+    fun batchDecisionFailsOnMissingOrUnknownStandingAndSkipsOnlyConfirmedUpToDate() {
+        val standings = mapOf(
+            "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            "bbbbbbbbbb" to CommunityStanding.Unknown("lookup failed"),
+            "cccccccccc" to CommunityStanding.TakenDown,
+            "dddddddddd" to CommunityStanding.Gone,
+        )
+
+        assertEquals(MarketBatchDecision.FAIL, MarketUpdateOutcome.batchDecision(null, "aaaaaaaaaa", "1.0.0"))
+        assertEquals(MarketBatchDecision.FAIL, MarketUpdateOutcome.batchDecision(emptyMap(), "aaaaaaaaaa", "1.0.0"))
+        assertEquals(MarketBatchDecision.FAIL, MarketUpdateOutcome.batchDecision(standings, "eeeeeeeeee", "1.0.0"))
+        assertEquals(MarketBatchDecision.FAIL, MarketUpdateOutcome.batchDecision(standings, "bbbbbbbbbb", "1.0.0"))
+        assertEquals(MarketBatchDecision.RUN, MarketUpdateOutcome.batchDecision(standings, "aaaaaaaaaa", "1.0.0"))
+        assertEquals(MarketBatchDecision.SKIP, MarketUpdateOutcome.batchDecision(standings, "aaaaaaaaaa", "1.1.0"))
+        assertEquals(MarketBatchDecision.SKIP, MarketUpdateOutcome.batchDecision(standings, "cccccccccc", "1.0.0"))
+        assertEquals(MarketBatchDecision.SKIP, MarketUpdateOutcome.batchDecision(standings, "dddddddddd", "1.0.0"))
+    }
 }

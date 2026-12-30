@@ -97,6 +97,18 @@ object LenientPluginAvailableUpdateSerializer : KSerializer<PluginAvailableUpdat
     }
 }
 
+/** Decision before running one community item inside a batch update. */
+enum class MarketBatchDecision {
+    /** Standings are readable and still offer a newer version over the installed version. */
+    RUN,
+
+    /** Standings are readable and confirm no update is needed anymore (skip without counting). */
+    SKIP,
+
+    /** Standings are missing, lack this listing, or report `unknown`; count as failed. */
+    FAIL,
+}
+
 /** Result of checking or applying a single Marketplace update, matching iOS `MarketUpdateOutcome`. */
 enum class MarketUpdateOutcome {
     /** A newer version was installed. */
@@ -161,6 +173,25 @@ enum class MarketUpdateOutcome {
             "installed" -> UPDATED
             "conflict" -> NEEDS_CONFIRMATION
             else -> FAILED
+        }
+
+        /**
+         * Evaluates whether a batch-update community item should run, skip, or fail given the latest
+         * standings map. Missing standings, a missing listing entry, or [CommunityStanding.Unknown]
+         * fail instead of silently skipping.
+         */
+        fun batchDecision(
+            standings: Map<String, CommunityStanding>?,
+            listingId: String,
+            installedVersion: String?,
+        ): MarketBatchDecision {
+            val standing = standings?.get(listingId) ?: return MarketBatchDecision.FAIL
+            if (standing is CommunityStanding.Unknown) return MarketBatchDecision.FAIL
+            return if (standing.updateFrom(installedVersion) != null) {
+                MarketBatchDecision.RUN
+            } else {
+                MarketBatchDecision.SKIP
+            }
         }
 
         /** Counts how many update outcomes actually installed a newer version. */

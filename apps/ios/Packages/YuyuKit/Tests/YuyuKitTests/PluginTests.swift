@@ -891,6 +891,66 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
       contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketCommunity.swift"), encoding: .utf8)
     #expect(communityPage.contains(#"model.communityUpdate(listing.id, kind: "workflow")"#))
   }
+
+  @Test func batchDecisionFailsOnMissingOrUnknownStandingAndAccountSwitchStopsBatch() throws {
+    let listed: [String: CommunityStanding] = [
+      "aaaaaaaaaa": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "bbbbbbbbbb": .unknown("lookup failed"),
+      "cccccccccc": .takenDown,
+    ]
+
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: nil, listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: [:], listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "dddddddddd", installedVersion: "1.0.0")
+        == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "bbbbbbbbbb", installedVersion: "1.0.0")
+        == .fail)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.0.0") == .run)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.1.0")
+        == .skip)
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "cccccccccc", installedVersion: "1.0.0")
+        == .skip)
+
+    // Account revision changes after item 1 even while fresh valid standings exist: stop and fail remaining 2.
+    let selection = MarketPendingUpdates.Selection(
+      pluginIds: ["p1"], workflowIds: ["wf1"], themeIds: ["theme1"])
+    let items = selection.orderedItems
+    let startRevision = 1
+    var currentRevision = 1
+    var outcomes: [MarketUpdateOutcome] = []
+    var executed: [MarketPendingUpdates.BatchItem] = []
+    for (index, item) in items.enumerated() {
+      if currentRevision != startRevision {
+        outcomes.append(contentsOf: repeatElement(.failed, count: items.count - index))
+        break
+      }
+      executed.append(item)
+      outcomes.append(.updated)
+      currentRevision += 1
+    }
+    #expect(executed == [.plugin("p1")])
+    #expect(
+      MarketUpdateOutcome.batchSummary(outcomes)
+        == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 2))
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let fleetSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketFleet.swift"), encoding: .utf8)
+    #expect(fleetSrc.contains("expectedAccountRevision:"))
+    let modelSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketplaceModel.swift"), encoding: .utf8)
+    #expect(modelSrc.contains("if accountRevision != startRevision"))
+    #expect(modelSrc.contains("repeatElement(.failed, count: items.count - index)"))
+  }
 }
 
 @Suite struct PluginThreadShapes {

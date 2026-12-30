@@ -1125,6 +1125,14 @@ public struct MarketUpdateBatchSummary: Hashable, Sendable {
 
 /// Pure selection rules for installed Marketplace items eligible for batch update or attention.
 public enum MarketPendingUpdates {
+  /// One planned item in a batch update run.
+  public enum BatchItem: Hashable, Sendable {
+    case plugin(String)
+    case skill(String)
+    case workflow(String)
+    case theme(String)
+  }
+
   /// IDs of installed items eligible for batch update on one host.
   public struct Selection: Hashable, Sendable {
     public var pluginIds: [String]
@@ -1134,6 +1142,11 @@ public enum MarketPendingUpdates {
 
     public var isEmpty: Bool {
       pluginIds.isEmpty && skillIds.isEmpty && workflowIds.isEmpty && themeIds.isEmpty
+    }
+
+    public var orderedItems: [BatchItem] {
+      pluginIds.map(BatchItem.plugin) + skillIds.map(BatchItem.skill)
+        + workflowIds.map(BatchItem.workflow) + themeIds.map(BatchItem.theme)
     }
 
     public init(
@@ -1254,14 +1267,16 @@ public enum MarketPendingUpdates {
   }
 
   /// Evaluates whether a batch-update community item should run, skip, or fail given the latest
-  /// `standings` snapshot (`nil` when `communityInstalled` was cleared on disconnect/account switch).
+  /// `standings` snapshot. Missing standings, a missing listing entry, or an `.unknown` standing
+  /// fail instead of silently skipping.
   public static func batchDecision(
     standings: [String: CommunityStanding]?,
     listingId: String,
     installedVersion: String?
   ) -> BatchItemDecision {
-    guard let standings else { return .fail }
-    return standings[listingId]?.update(from: installedVersion) != nil ? .run : .skip
+    guard let standings, let standing = standings[listingId] else { return .fail }
+    if case .unknown = standing { return .fail }
+    return standing.update(from: installedVersion) != nil ? .run : .skip
   }
 
   /// Plans batch updates across multiple online hosts so shared themes are updated at most once.
