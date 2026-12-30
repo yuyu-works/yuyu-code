@@ -1,17 +1,19 @@
 // Idle memory reclaimer for agent-host: once the host has been continuously idle (no active
 // requests and no running turns) for `idleMs`, shrinks open SQLite page caches and runs one
-// guarded V8 GC pass. Each busy-to-idle transition triggers at most once, and any GC pause over
-// `maxGcPauseMs` permanently disables subsequent idle GC runs.
+// guarded V8 GC pass when the heap has grown. A slow pass delays the next attempt.
 
+import { getHeapStatistics } from 'node:v8'
 import type { LogFn } from './storage'
 
 export const DEFAULT_IDLE_RECLAIM_MS = 60_000
 export const MAX_IDLE_GC_PAUSE_MS = 100
+const GC_BACKOFF_MS = 30 * 60_000
+const MIN_HEAP_GROWTH = 32 * 1024 * 1024
 
 export interface IdleReclaimerOptions {
   /** Continuous idle duration before running reclaim (default 60 s). */
   idleMs?: number
-  /** Hard pause ceiling in ms for a single GC run (default 100 ms). */
+  /** Backoff threshold in ms for a single GC run (default 100 ms). */
   maxGcPauseMs?: number
   /** Returns true whenever any RPC request or agent turn is currently active. */
   isBusy(): boolean
@@ -21,6 +23,7 @@ export interface IdleReclaimerOptions {
   gc?: (() => void) | null
   /** Monotonic clock in ms for measuring GC pause duration. */
   now?: () => number
+  heapUsed?: () => number
   log: LogFn
 }
 
@@ -33,7 +36,9 @@ export class IdleReclaimer {
   /** True after startup or any observed activity until one idle reclaim has run. */
   private needsReclaim = true
   private running = false
-  private gcDisabled = false
+  private retryAt = 0
+  private heapAfterGc = 0
+  private readonly heapUsed: () => number
   private stopped = false
   private lastGcPauseMs: number | null = null
 
@@ -47,10 +52,11 @@ export class IdleReclaimer {
           ? () => globalThis.gc!()
           : null
     this.now = options.now ?? (() => performance.now())
+    this.heapUsed = options.heapUsed ?? (() => getHeapStatistics().used_heap_size)
   }
 
   get isGcDisabled(): boolean {
-    return this.gcDisabled
+    return this.now() < this.retryAt
   }
 
   get lastPauseMs(): number | null {
@@ -94,12 +100,12 @@ export class IdleReclaimer {
     this.timer = null
   }
 
-  private armTimer(): void {
+  private armTimer(delay = this.idleMs): void {
     this.clearTimer()
     this.timer = setTimeout(() => {
       this.timer = null
       void this.reclaim()
-    }, this.idleMs)
+    }, delay)
     this.timer.unref?.()
   }
 
@@ -117,22 +123,29 @@ export class IdleReclaimer {
       }
       // Abort synchronous GC if activity arrived while waiting for SQLite workers.
       if (this.stopped || this.needsReclaim || this.options.isBusy()) return
-      if (this.gcDisabled || !this.gc) return
+      if (!this.gc || this.heapUsed() - this.heapAfterGc < MIN_HEAP_GROWTH) return
       const started = this.now()
+      if (started < this.retryAt) {
+        // Keep a single retry even if the host stays idle. Activity cancels it as usual.
+        this.needsReclaim = true
+        this.armTimer(this.retryAt - started)
+        return
+      }
       try {
         this.gc()
       } catch (error) {
-        this.gcDisabled = true
-        this.options.log('warn', `Idle GC failed; disabling idle GC: ${(error as Error).message}`)
+        this.retryAt = this.now() + GC_BACKOFF_MS
+        this.options.log('warn', `Idle GC failed; backing off: ${(error as Error).message}`)
         return
       }
       const elapsed = Math.max(0, this.now() - started)
+      this.heapAfterGc = this.heapUsed()
       this.lastGcPauseMs = elapsed
       if (elapsed > this.maxGcPauseMs) {
-        this.gcDisabled = true
+        this.retryAt = this.now() + GC_BACKOFF_MS
         this.options.log(
           'warn',
-          `Idle GC paused for ${Math.round(elapsed)} ms (>${this.maxGcPauseMs} ms); disabling subsequent idle GC`,
+          `Idle GC paused for ${Math.round(elapsed)} ms (>${this.maxGcPauseMs} ms); backing off for 30 minutes`,
         )
       } else {
         this.options.log('info', `Idle memory reclaim completed (GC ${Math.round(elapsed)} ms)`)
