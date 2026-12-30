@@ -29,6 +29,7 @@ struct WorkflowPage: View {
     let entry = library.entry(workflowId)
     Form {
       if let entry {
+        if let pending = entry.pending { pendingUpdateBanner(entry, pending: pending) }
         if let about = entry.shownDescription, !about.isEmpty { lead(about) }
         if entry.awaitsApproval && entry.workflow != nil { approval(entry) }
         if !entry.problems.isEmpty { problems(entry) }
@@ -112,6 +113,36 @@ struct WorkflowPage: View {
   }
 
   // MARK: Approval
+
+  private func pendingUpdateText(_ text: String.LocalizationValue) -> String {
+    String(
+      localized: text, table: "Yuyu",
+      bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale
+    ).cjkSpaced
+  }
+
+  private func pendingUpdateBanner(_ entry: WorkflowEntry, pending: WorkflowEntry.PendingVersion) -> some View {
+    let version = pending.version?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let title =
+      version.isEmpty
+      ? pendingUpdateText("A new version is waiting for your approval")
+      : pendingUpdateText("Version \(version) is waiting for your approval")
+    let body =
+      entry.awaitsApproval
+      ? pendingUpdateText("Compare the two versions on your computer before you approve it.")
+      : pendingUpdateText(
+        "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved."
+      )
+    return Section {
+      Banner(tone: .fox, icon: .shield) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(verbatim: title).fontWeight(.semibold)
+          Text(verbatim: body)
+        }
+      }
+      .formBareRow()
+    }
+  }
 
   private func approval(_ entry: WorkflowEntry) -> some View {
     Section {

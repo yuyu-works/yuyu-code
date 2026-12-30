@@ -733,6 +733,51 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(outcome == .needsConfirmation)
     #expect(MarketUpdateOutcome.updatedCount([outcome]) == 0)
   }
+
+  @Test func decodesWorkflowPendingPresentAbsentAndMalformed() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1, "name": "Ship", "description": "Ship.", "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func decodeEntry(pending: JSONValue?) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "ship", "source": "community", "workflow": sampleWorkflow, "name": "Ship",
+        "problems": [], "approval": "approved", "hash": "h1", "pins": [:], "enabled": true,
+      ]
+      if let pending { obj["pending"] = pending }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let present = try decodeEntry(pending: ["hash": "h2", "version": "1.2.0", "at": 200])
+    #expect(present.pending == WorkflowEntry.PendingVersion(hash: "h2", version: "1.2.0", at: 200))
+
+    let absent = try decodeEntry(pending: nil)
+    #expect(absent.pending == nil)
+
+    let explicitNull = try decodeEntry(pending: .null)
+    #expect(explicitNull.pending == nil)
+
+    let malformed: [JSONValue] = [
+      .string("h2"),
+      .int(1),
+      .object([:]),
+      .object(["hash": ""]),
+      .object(["hash": 123]),
+      .object(["hash": "h2", "version": 42]),
+      .object(["hash": "h2", "at": "not-a-number"]),
+    ]
+    for bad in malformed {
+      let decoded = try decodeEntry(pending: bad)
+      #expect(decoded.id == "ship")
+      #expect(decoded.pending == nil)
+    }
+  }
 }
 
 @Suite struct PluginThreadShapes {

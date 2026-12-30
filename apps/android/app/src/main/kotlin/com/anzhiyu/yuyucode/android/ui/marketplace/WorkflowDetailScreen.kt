@@ -338,6 +338,40 @@ fun WorkflowDetailScreen(
                 } else {
                     val (shownTitle, shownDesc) = workflow?.text(locale) ?: (entry.name to "")
 
+                    val stagedPending = entry.pending
+                    if (stagedPending != null) {
+                        val stagedVersion = stagedPending.version?.trim().orEmpty()
+                        val pendingTitle = if (stagedVersion.isNotEmpty()) {
+                            YuyuStrings.tf("Version %@ is waiting for your approval", stagedVersion)
+                        } else {
+                            YuyuStrings.t("A new version is waiting for your approval")
+                        }
+                        val currentNeedsApproval = entry.approval == WorkflowApproval.PENDING ||
+                            entry.approval == WorkflowApproval.CHANGED
+                        val pendingBody = if (currentNeedsApproval) {
+                            YuyuStrings.t("Compare the two versions on your computer before you approve it.")
+                        } else {
+                            YuyuStrings.t(
+                                "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved.",
+                            )
+                        }
+                        item(key = "workflow_pending_version") {
+                            YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.attRing) {
+                                Text(
+                                    text = pendingTitle,
+                                    style = YuyuType.rowTitle,
+                                    color = colors.ink,
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = pendingBody,
+                                    style = YuyuType.facts,
+                                    color = colors.ink2,
+                                )
+                            }
+                        }
+                    }
+
                     // 1. 头部概要、启停开关与统计指标
                     item {
                         val onToggleWorkflow: (Boolean) -> Unit = { on ->
