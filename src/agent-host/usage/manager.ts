@@ -1,6 +1,9 @@
 // Usage in the host: writes Kettu's record, schedules the log scans while Usage on this
 // computer is on, picks the source each agent counts from, and answers the page.
 
+import { constants, type Dir } from 'node:fs'
+import { access, open, opendir, type FileHandle } from 'node:fs/promises'
+import path from 'node:path'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
@@ -73,7 +76,72 @@ const TIMINGS: UsageTimings = {
 /** Harnesses that write the same log format and may share a folder. */
 const LOG_FORMAT_PEERS: Partial<Record<HarnessId, HarnessId>> = { pi: 'omp', omp: 'pi' }
 
+/** Harnesses whose custom log paths may point directly at a SQLite database file. */
+const FILE_LOG_HARNESSES = new Set<HarnessId>([
+  'opencode',
+  'kilo',
+  'deveco',
+  'zcode',
+  'goose',
+  'minimax',
+  'hermes',
+  'devin',
+])
+
 const unusable = (status: UsageDbStatus) => status === 'unavailable' || status === 'newer'
+
+function resolveCustomLogPath(
+  agentId: AgentId,
+  raw: string,
+  home: string,
+  platform: Platform,
+): string {
+  const trimmed = raw.trim()
+  const p = platform === 'win32' ? path.win32 : path.posix
+  // Matches Qwen's extra-path resolution; all other readers resolve directly against `home`.
+  if (harnessOf(agentId) === 'qwen') {
+    if (trimmed === '~') return home
+    if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+      return p.join(home, trimmed.slice(2))
+    }
+  }
+  return p.resolve(home, trimmed)
+}
+
+function allowsCustomLogFile(agentId: AgentId, resolved: string): boolean {
+  const harness = harnessOf(agentId)
+  if (!FILE_LOG_HARNESSES.has(harness)) return false
+  if (harness === 'devin') return resolved.endsWith('.db')
+  return resolved.endsWith('.db') || resolved.endsWith('.sqlite')
+}
+
+async function isReadableLogFile(file: string): Promise<boolean> {
+  let handle: FileHandle | null = null
+  try {
+    handle = await open(file, 'r')
+    if (!(await handle.stat()).isFile()) return false
+    await handle.read(Buffer.allocUnsafe(1), 0, 1, 0)
+    return true
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+async function isReadableLogDirectory(dir: string): Promise<boolean> {
+  let handle: Dir | null = null
+  try {
+    await access(dir, constants.R_OK | constants.X_OK)
+    handle = await opendir(dir)
+    await handle.read()
+    return true
+  } catch {
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
 
 export interface UsageManagerDeps {
   store: UsageStore | null
@@ -974,6 +1042,29 @@ export class UsageManager {
     return !this.stopped && !this.unavailable
   }
 
+  private async customLogPathsReadable(agentId: AgentId): Promise<boolean> {
+    for (;;) {
+      const customPaths = this.customLogPaths[agentId]
+      if (!customPaths || customPaths.length === 0) return true
+      for (const raw of customPaths) {
+        if (!this.canReimport(agentId)) return false
+        const target = resolveCustomLogPath(agentId, raw, this.deps.home, this.deps.platform)
+        const ok = allowsCustomLogFile(agentId, target)
+          ? await isReadableLogFile(target)
+          : await isReadableLogDirectory(target)
+        if (!ok) return false
+      }
+      if (this.customLogPaths[agentId] === customPaths) return true
+    }
+  }
+
+  private async fullRescan(agentId: AgentId): Promise<void> {
+    if (!this.canReimport(agentId)) return
+    this.pendingFullScan.add(agentId)
+    const error = await this.scan([agentId])
+    if (error) throw error
+  }
+
   /** Forgets an agent's imported history and reads its logs again. */
   async reimport(agentId: AgentId): Promise<void> {
     const { store } = this.deps
@@ -983,7 +1074,15 @@ export class UsageManager {
       await this.scanning
       if (!this.canReimport(agentId)) return
     }
+    if (!this.canReimport(agentId)) return
+    const customReadable = await this.customLogPathsReadable(agentId)
+    if (!this.canReimport(agentId)) return
+    if (!customReadable) {
+      await this.fullRescan(agentId)
+      return
+    }
     const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
+    if (!this.canReimport(agentId)) return
     const reader = this.readerById.get(agentId)
     const directories = await reader?.readableDirectories?.({
       env: await this.deps.env(agentId),
@@ -995,7 +1094,10 @@ export class UsageManager {
     const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])].filter(
       (id) => !directories || (directories.get(id)?.length ?? 0) > 0,
     )
-    if (accounts.length === 0) return
+    if (accounts.length === 0) {
+      await this.fullRescan(agentId)
+      return
+    }
     const removed = await store.removeLogs(agentId, {
       accounts,
       codexPeers,

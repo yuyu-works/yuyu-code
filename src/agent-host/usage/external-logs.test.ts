@@ -278,6 +278,117 @@ describe('ZCode SQLite reader (#6414)', () => {
     expect(extraScan.rows).toHaveLength(1)
     expect(extraScan.rows[0]?.agentId).toBe('zcode')
   })
+
+  it('checks single-file custom sqlite paths on reimport before clearing zcode logs', async () => {
+    const root = tempDir('kettu-zcode-reimport-')
+    const home = path.join(root, 'home')
+    const defaultDb = path.join(home, '.zcode', 'cli', 'db', 'db.sqlite')
+    const extraDb = path.join(root, 'external', 'backup.sqlite')
+    const offlineDb = path.join(root, 'external', 'backup.sqlite.offline')
+    const at = Date.UTC(2026, 11, 18, 14, 0, 0)
+    const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 19, 0, 0, 0)
+
+    createZcodeDb(defaultDb, [
+      {
+        id: '01-default',
+        sessionId: 'sess-default',
+        modelId: 'gpt-5.4',
+        status: 'completed',
+        input: 1000,
+        output: 100,
+        providerTotal: 1100,
+        startedAt: at,
+        completedAt: at + 500,
+      },
+    ])
+    createZcodeDb(extraDb, [
+      {
+        id: '01-extra',
+        sessionId: 'sess-extra',
+        modelId: 'gpt-5.4',
+        status: 'completed',
+        input: 2000,
+        output: 200,
+        providerTotal: 2200,
+        startedAt: at,
+        completedAt: at + 500,
+      },
+    ])
+
+    const readers = [zcodeReader]
+    const store = new UsageStore({
+      file: path.join(root, 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      customLogPaths: { zcode: [extraDb] },
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    const zcodeInput = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'zcode')?.input ?? 0
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await zcodeInput()).toBe(3000)
+
+      // Custom sqlite file goes offline while default db gains a new record.
+      renameSync(extraDb, offlineDb)
+      createZcodeDb(defaultDb, [
+        {
+          id: '02-default',
+          sessionId: 'sess-default-2',
+          modelId: 'gpt-5.4',
+          status: 'completed',
+          input: 500,
+          output: 50,
+          providerTotal: 550,
+          startedAt: at + 1000,
+          completedAt: at + 1500,
+        },
+      ])
+      await manager.reimport('zcode')
+      expect(await zcodeInput()).toBe(3500)
+
+      // Reconnect custom sqlite file and drop the first default row to confirm clear + reimport.
+      renameSync(offlineDb, extraDb)
+      rmSync(defaultDb)
+      createZcodeDb(defaultDb, [
+        {
+          id: '02-default',
+          sessionId: 'sess-default-2',
+          modelId: 'gpt-5.4',
+          status: 'completed',
+          input: 500,
+          output: 50,
+          providerTotal: 550,
+          startedAt: at + 1000,
+          completedAt: at + 1500,
+        },
+      ])
+      await manager.reimport('zcode')
+      expect(await zcodeInput()).toBe(2500)
+    } finally {
+      await manager.close()
+    }
+  })
 })
 
 describe('multi-instance forAgent readers (opencode, pi, grok)', () => {

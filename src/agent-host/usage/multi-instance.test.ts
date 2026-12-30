@@ -1,4 +1,12 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -1894,6 +1902,202 @@ describe('reimport guards', () => {
         Promise.all([manager.reimport('claude-code'), manager.clearRecord()]),
       ).resolves.toEqual([undefined, undefined])
       expect(manager.status().unavailable).toBe(true)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('preserves Codex logs when a custom log path is offline and clears once it returns', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultCodex = path.join(home, '.codex')
+    const extraCodex = path.join(root, 'extra-codex')
+    const offlineCodex = path.join(root, 'extra-codex-offline')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    const defaultFile1 = writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000001', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 1000,
+      output: 100,
+    })
+    writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000002', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 2000,
+      output: 200,
+    })
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ codex: {} }),
+      customLogPaths: { codex: [extraCodex] },
+    })
+    const codexTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'codex')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      // Custom directory goes offline while default directory gets a new rollout.
+      renameSync(extraCodex, offlineCodex)
+      writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000003', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 500,
+        output: 50,
+      })
+
+      await manager.reimport('codex')
+      expect(await codexTotals()).toMatchObject({ input: 3500, output: 350 })
+
+      // Reconnect custom directory and delete one old default rollout to confirm full clear.
+      renameSync(offlineCodex, extraCodex)
+      rmSync(defaultFile1)
+      await manager.reimport('codex')
+      expect(await codexTotals()).toMatchObject({ input: 2500, output: 250 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('preserves Claude logs when a custom log path is offline and clears once it returns', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const extraClaude = path.join(root, 'extra-claude')
+    const offlineClaude = path.join(root, 'extra-claude-offline')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    const defaultFile1 = writeClaudeLog(defaultClaude, 'sess-default-1', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+    ])
+    writeClaudeLog(extraClaude, 'sess-extra-1', [
+      { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 2000, output: 200 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+      customLogPaths: { 'claude-code': [extraClaude] },
+    })
+    const claudeTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'claude-code')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await claudeTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      // Custom directory goes offline while default directory gets a new session.
+      renameSync(extraClaude, offlineClaude)
+      writeClaudeLog(defaultClaude, 'sess-default-2', [
+        { id: 'msg_3', timestamp: ts, model: 'claude-sonnet-4-6', input: 500, output: 50 },
+      ])
+
+      await manager.reimport('claude-code')
+      expect(await claudeTotals()).toMatchObject({ input: 3500, output: 350 })
+
+      // Reconnect custom directory and delete one old default session to confirm full clear.
+      renameSync(offlineClaude, extraClaude)
+      rmSync(defaultFile1)
+      await manager.reimport('claude-code')
+      expect(await claudeTotals()).toMatchObject({ input: 2500, output: 250 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('rescans without clearing when readableDirectories leaves no accounts to clear', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const at = Date.UTC(2026, 11, 10, 15, 0, 0)
+    const sawNullCursor: boolean[] = []
+    let scanCount = 0
+    const reader: LogReader = {
+      agentId: 'antigravity',
+      locations: () => [path.join(home, 'brain')],
+      readableDirectories: async () => new Map(),
+      async scan(context) {
+        scanCount++
+        sawNullCursor.push(context.cursor('agy:1') === null)
+        context.commit(
+          [
+            {
+              key: `agy:step-${scanCount}`,
+              source: 'log',
+              agentId: 'antigravity',
+              sessionId: 's1',
+              project: null,
+              model: 'gemini-3-pro',
+              at,
+              input: 100,
+              output: 10,
+              reasoning: null,
+              cacheRead: 0,
+              cacheWrite: 0,
+              cacheWrite1h: 0,
+              turn: 0,
+            },
+          ],
+          {
+            id: 'agy:1',
+            agentId: 'antigravity',
+            size: 10,
+            mtimeNs: 10n,
+            offset: 10,
+            tail: null,
+            state: null,
+          },
+        )
+        return true
+      },
+    }
+    const store = new UsageStore({
+      file: path.join(root, 'state', 'usage.db'),
+      createWorker: (file) => inUsageWorker(file, [reader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [reader],
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    try {
+      await store.ready
+      await manager.sync()
+      expect(scanCount).toBe(1)
+      await manager.reimport('antigravity')
+      expect(scanCount).toBe(2)
+      expect(sawNullCursor).toEqual([true, true])
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'antigravity', source: 'log', rows: 2 }),
+        ]),
+      )
     } finally {
       await manager.close()
     }
