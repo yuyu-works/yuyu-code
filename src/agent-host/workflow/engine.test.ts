@@ -12383,12 +12383,18 @@ steps:
 
     it('checks queued legacy notes after an accepted launch receipt', async () => {
       const h = await remoteReview({ start: 'auto' })
+      const gate = Promise.withResolvers<void>()
       try {
         h.peer.oldPeer = true
+        let reads = 0
+        h.peer.beforeInspect = async () => {
+          if (++reads === 2) await gate.promise
+        }
         await h.restart((record) => {
-          as017(record)
           record.permission = { source: 'explicit', level: 'ask' }
           const round = record.rounds[0]!
+          round.remoteGrant = 'full-access'
+          round.legacyLevel = 'ask'
           round.state = 'starting'
           round.launch = {
             requestId: 'accepted',
@@ -12400,12 +12406,19 @@ steps:
           }
         })
         expect(h.calls.some((c) => c.kind === 'step_receipt')).toBe(true)
+        expect(reads).toBe(2)
+        expect(h.record().rounds[0]?.legacyLevel).toBe('ask')
+        expect(h.record().rounds[0]?.remoteMessages?.[0]?.text).toContain('Check after launch')
+        gate.resolve()
+        await settle()
         expect(h.sentModes).toEqual([])
+        expect(h.record().rounds[0]?.legacyLevel).toBeUndefined()
         expect(h.record().rounds[0]?.remoteMessages?.[0]).toMatchObject({
           waiting: 'confirmation',
           text: expect.stringContaining('Check after launch'),
         })
       } finally {
+        gate.resolve()
         h.close()
       }
     })
