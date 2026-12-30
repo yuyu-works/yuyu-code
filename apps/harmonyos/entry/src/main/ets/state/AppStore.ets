@@ -8354,11 +8354,22 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
             return (): void => { this.shareWaiters.delete(wake); };
           },
         };
-        for (let i = 0; i < indexes.length; i++) {
-          await waitUntilUnlocked();
-          const idx = indexes[i];
-          const records = await this.uploadSharedFiles(hostId, [uris[idx]], [names[idx]], [kinds[idx]], sameClaim, gate);
-          uploaded.push(records[0]);
+        if (indexes.length > 0) {
+          if (!this.hostOnline(hostId)) throw new Error('offline');
+          if (!this.canUpload(hostId)) {
+            throw new HostCallError('unsupported', 'This computer does not support file uploads.');
+          }
+          const client = this.clientFor(hostId);
+          for (let i = 0; i < indexes.length; i++) {
+            await waitUntilUnlocked();
+            const idx = indexes[i];
+            const prepared = await prepareSharedFile(uris[idx], kinds[idx] === 'image' ? 'photos' : 'files');
+            await waitUntilUnlocked();
+            const name = (names[idx] ?? '').length > 0 ? names[idx] : attachmentName(uris[idx]);
+            const record = await this.uploadShareAttachment(client, name, prepared, gate, sameClaim, 'share_upload_unconfirmed');
+            uploaded.push(record);
+            if (!sameClaim()) throw new Error('stale');
+          }
         }
         // Write nothing while locked. Wait for unlock, then re-verify share, account, pairing, and project before claiming.
         await verifyProjectUnlocked(initialProjects);

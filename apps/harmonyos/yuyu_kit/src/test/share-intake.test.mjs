@@ -171,7 +171,8 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
   app.uploads = previousUploads;
   const { store } = app;
   store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
-  store.connections.set('h2', { carriesBytes: true });
+  store.connections.get('h1').setDesktopLocked = () => {};
+  store.connections.set('h2', { carriesBytes: true, setDesktopLocked() {} });
   const first = store.clients.get('h1');
   for (const id of ['h1', 'h2']) {
     store.clients.set(id, {
