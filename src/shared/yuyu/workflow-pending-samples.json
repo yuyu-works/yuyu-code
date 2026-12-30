@@ -18,10 +18,7 @@
             "outcomes": [
               {
                 "name": "Next",
-                "to": [
-                  "confirm",
-                  "audit"
-                ]
+                "to": ["confirm", "audit"]
               }
             ],
             "youReview": false,
@@ -70,16 +67,10 @@
               }
             ],
             "youReview": true,
-            "reviewOf": [
-              "bare"
-            ],
+            "reviewOf": ["bare"],
             "tools": {
-              "mcp": [
-                "github"
-              ],
-              "skills": [
-                "release"
-              ]
+              "mcp": ["github"],
+              "skills": ["release"]
             }
           }
         ]
@@ -104,10 +95,7 @@
             "outcomes": [
               {
                 "name": "Split",
-                "to": [
-                  "ask",
-                  "verify"
-                ]
+                "to": ["ask", "verify"]
               }
             ],
             "youReview": false,
@@ -127,10 +115,7 @@
               "placeholder": "v1.2.3",
               "allowAttachments": true,
               "required": true,
-              "choices": [
-                "staging",
-                "production"
-              ]
+              "choices": ["staging", "production"]
             },
             "by": "you",
             "handIn": "note",
@@ -165,29 +150,19 @@
               },
               {
                 "name": "Revise",
-                "to": [
-                  "bare"
-                ],
+                "to": ["bare"],
                 "limit": 2
               }
             ],
             "youReview": true,
             "interactive": false,
-            "reviewOf": [
-              "bare"
-            ],
+            "reviewOf": ["bare"],
             "tools": {
-              "mcp": [
-                "github"
-              ],
-              "skills": [
-                "review"
-              ]
+              "mcp": ["github"],
+              "skills": ["review"]
             },
             "permission": "read-only",
-            "allowedPaths": [
-              "src/**"
-            ]
+            "allowedPaths": ["src/**"]
           }
         ]
       }
@@ -197,241 +172,164 @@
     {
       "id": "format-missing",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "delete"
     },
     {
       "id": "format-null",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "set",
       "value": null
     },
     {
       "id": "format-zero",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "set",
       "value": 0
     },
     {
       "id": "format-negative",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "set",
       "value": -1
     },
     {
       "id": "format-three",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "set",
       "value": 3
     },
     {
       "id": "format-float",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "set",
       "value": 1.5
     },
     {
       "id": "format-string",
       "base": "format-2",
-      "path": [
-        "format"
-      ],
+      "path": ["format"],
       "op": "set",
       "value": "2"
     },
     {
       "id": "sendBackLimit-missing",
       "base": "format-2",
-      "path": [
-        "sendBackLimit"
-      ],
+      "path": ["sendBackLimit"],
       "op": "delete"
     },
     {
       "id": "sendBackLimit-null",
       "base": "format-2",
-      "path": [
-        "sendBackLimit"
-      ],
+      "path": ["sendBackLimit"],
       "op": "set",
       "value": null
     },
     {
       "id": "sendBackLimit-zero",
       "base": "format-2",
-      "path": [
-        "sendBackLimit"
-      ],
+      "path": ["sendBackLimit"],
       "op": "set",
       "value": 0
     },
     {
       "id": "sendBackLimit-negative",
       "base": "format-2",
-      "path": [
-        "sendBackLimit"
-      ],
+      "path": ["sendBackLimit"],
       "op": "set",
       "value": -1
     },
     {
       "id": "sendBackLimit-float",
       "base": "format-2",
-      "path": [
-        "sendBackLimit"
-      ],
+      "path": ["sendBackLimit"],
       "op": "set",
       "value": 2.5
     },
     {
       "id": "sendBackLimit-string",
       "base": "format-2",
-      "path": [
-        "sendBackLimit"
-      ],
+      "path": ["sendBackLimit"],
       "op": "set",
       "value": "3"
     },
     {
       "id": "handIn-missing",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "handIn"
-      ],
+      "path": ["steps", 0, "handIn"],
       "op": "delete"
     },
     {
       "id": "handIn-null",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "handIn"
-      ],
+      "path": ["steps", 0, "handIn"],
       "op": "set",
       "value": null
     },
     {
       "id": "handIn-unknown",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "handIn"
-      ],
+      "path": ["steps", 0, "handIn"],
       "op": "set",
       "value": "unknown"
     },
     {
       "id": "handIn-invalid",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "handIn"
-      ],
+      "path": ["steps", 0, "handIn"],
       "op": "set",
       "value": "artifact"
     },
     {
       "id": "handIn-number",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "handIn"
-      ],
+      "path": ["steps", 0, "handIn"],
       "op": "set",
       "value": 1
     },
     {
       "id": "reviewOf-missing",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "reviewOf"
-      ],
+      "path": ["steps", 0, "reviewOf"],
       "op": "delete"
     },
     {
       "id": "reviewOf-null",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "reviewOf"
-      ],
+      "path": ["steps", 0, "reviewOf"],
       "op": "set",
       "value": null
     },
     {
       "id": "reviewOf-blank-item",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "reviewOf"
-      ],
+      "path": ["steps", 0, "reviewOf"],
       "op": "set",
-      "value": [
-        "   "
-      ]
+      "value": ["   "]
     },
     {
       "id": "reviewOf-empty-item",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "reviewOf"
-      ],
+      "path": ["steps", 0, "reviewOf"],
       "op": "set",
-      "value": [
-        "bare",
-        ""
-      ]
+      "value": ["bare", ""]
     },
     {
       "id": "reviewOf-non-string-item",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "reviewOf"
-      ],
+      "path": ["steps", 0, "reviewOf"],
       "op": "set",
-      "value": [
-        123
-      ]
+      "value": [123]
     },
     {
       "id": "reviewOf-string",
       "base": "format-2",
-      "path": [
-        "steps",
-        0,
-        "reviewOf"
-      ],
+      "path": ["steps", 0, "reviewOf"],
       "op": "set",
       "value": "bare"
     }
