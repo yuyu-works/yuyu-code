@@ -1003,3 +1003,86 @@ test('Parity BotChats tabs, Home/Project nested rows, and Routines delete dialog
   const rr = readEts('yuyu/parity/YuyuRoutinesRoute.ets');
   assert.ok(!rr.includes(".height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)"), 'YuyuRoutinesRoute delete dialog buttons should grow with large text');
 });
+
+test('#1527 commit 2: ArchivedSessionsPage horizontal filter chips all have vertical padding and expanded touch region', () => {
+  const asp = readEts('pages/ArchivedSessionsPage.ets');
+  const filterRow = [...components(asp, 'Row')].find(
+    n =>
+      n.children.includes('this.ProjectChipLabel(') &&
+      n.children.includes('this.activeBotChipLabel(') &&
+      n.children.includes('this.activeAgentChipLabel('),
+  );
+  assert.ok(filterRow, 'ArchivedSessionsPage horizontal filter chip Row not found');
+  const filterChips = [...components(filterRow.children, 'Row|Text|Button|Stack')].filter(
+    n => n.attrs.has('onClick') || n.attrs.has('bindMenu'),
+  );
+  assert.ok(filterChips.length >= 5, `Expected at least 5 interactive filter chips, found ${filterChips.length}`);
+  for (const chip of filterChips) {
+    const pad = chip.attrs.get('padding') ?? '';
+    assert.match(pad, /\btop:\s*[1-9]\d*/, `Filter chip at offset line ${chip.line} missing vertical top padding: ${pad}`);
+    assert.match(pad, /\bbottom:\s*[1-9]\d*/, `Filter chip at offset line ${chip.line} missing vertical bottom padding: ${pad}`);
+    assert.match(
+      chip.attrs.get('responseRegion') ?? '',
+      /minTouchRegion\(/,
+      `Filter chip at offset line ${chip.line} missing expanded responseRegion`,
+    );
+  }
+});
+
+test('#1527 commit 2: every BotChatPage Column wrapping BotWorkApprovalDock caps width at 680 vp', () => {
+  const bot = readEts('pages/BotChatPage.ets');
+  const dockCalls = [...components(bot, 'BotWorkApprovalDock')];
+  assert.ok(dockCalls.length >= 2, `Expected at least 2 BotWorkApprovalDock call sites, found ${dockCalls.length}`);
+  const dockColumns = [...components(bot, 'Column')].filter(n => /^\{\s*BotWorkApprovalDock\(/.test(n.children.trim()));
+  assert.equal(
+    dockColumns.length,
+    dockCalls.length,
+    `Every BotWorkApprovalDock (${dockCalls.length}) must be wrapped directly by a Column (${dockColumns.length})`,
+  );
+  for (const col of dockColumns) {
+    assert.match(col.attrs.get('width') ?? '', /'100%'/, `BotWorkApprovalDock Column at line ${col.line} missing .width('100%')`);
+    assert.match(
+      col.attrs.get('constraintSize') ?? '',
+      /\bmaxWidth:\s*680\b/,
+      `BotWorkApprovalDock Column at line ${col.line} missing maxWidth: 680`,
+    );
+  }
+});
+
+test('#1527 commit 2: NoticeCard clickable Text Buttons avoid fixed height and keep wrapped action rows centered', () => {
+  const nc = readEts('components/NoticeCard.ets');
+  const textButtons = [...components(nc, 'Button')].filter(n => n.children.includes('Text(') && n.attrs.has('onClick'));
+  assert.ok(textButtons.length >= 9, `Expected at least 9 clickable Text Buttons in NoticeCard, found ${textButtons.length}`);
+  for (const btn of textButtons) {
+    assert.equal(btn.attrs.has('height'), false, `NoticeCard Button at line ${btn.line} must not fix height`);
+    assert.equal(btn.attrs.has('responseRegion'), false, `NoticeCard Button at line ${btn.line} must not add responseRegion`);
+  }
+  const actionFlex = [...components(nc, 'Flex')].find(n => n.children.includes("this.primaryAction() === 'retry'"));
+  assert.ok(actionFlex, 'NoticeCard wrapped action Flex not found');
+  const actionButtons = [...components(actionFlex.children, 'Button')].filter(n => n.attrs.has('onClick'));
+  assert.ok(actionButtons.length >= 8, `Expected at least 8 NoticeCard action buttons, found ${actionButtons.length}`);
+  for (const btn of actionButtons) {
+    assert.match(
+      btn.attrs.get('constraintSize') ?? '',
+      /\bminHeight:\s*32\b/,
+      `NoticeCard action Button at offset line ${btn.line} missing minHeight: 32`,
+    );
+    const pad = btn.attrs.get('padding') ?? '';
+    assert.match(pad, /\btop:\s*4\b/, `NoticeCard action Button at offset line ${btn.line} missing top: 4 padding`);
+    assert.match(pad, /\bbottom:\s*4\b/, `NoticeCard action Button at offset line ${btn.line} missing bottom: 4 padding`);
+    const innerRow = [...components(btn.children, 'Row')][0];
+    assert.ok(innerRow, `NoticeCard action Button at offset line ${btn.line} missing inner Row`);
+    assert.match(
+      innerRow.attrs.get('alignItems') ?? '',
+      /VerticalAlign\.Center/,
+      `NoticeCard action Button Row at offset line ${btn.line} should keep icon and wrapped text vertically centered`,
+    );
+    const innerText = [...components(innerRow.children, 'Text')][0];
+    assert.ok(innerText, `NoticeCard action Button at offset line ${btn.line} missing inner Text`);
+    assert.match(
+      innerText.attrs.get('flexShrink') ?? '',
+      /^\s*1\s*$/,
+      `NoticeCard action Button Text at offset line ${btn.line} should allow wrapping via flexShrink(1)`,
+    );
+  }
+});

@@ -683,8 +683,9 @@ export struct ArchivedSessionsPage {
                       .maxLines(1);
                     YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
                   }
-                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9, top: 5, bottom: 5 })
                   .borderRadius(999).backgroundColor(this.palette.controlTint)
+                  .responseRegion(minTouchRegion(30))
                   .accessibilityRole(AccessibilityRoleType.BUTTON)
                   .onClick((): void => { this.botFilter = null; });
                 }

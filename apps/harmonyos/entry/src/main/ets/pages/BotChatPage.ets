@@ -2508,7 +2508,7 @@ export struct BotChatPage {
                     onReplyInstead: (): void => this.messageBotInstead(),
                   });
                 }
-                .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
+                .width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
               }
             }
             .layoutWeight(1)
