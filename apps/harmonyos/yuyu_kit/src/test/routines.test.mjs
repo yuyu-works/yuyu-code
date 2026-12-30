@@ -18,6 +18,10 @@ import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy
 import { parseHostSettings } from '../../../entry/src/main/ets/state/HostAdminProtocol.ts';
 import { yuyuRoutineText } from '../../../entry/src/main/ets/yuyu/YuyuRoutineText.ts';
 import {
+  buildDuplicateRoutineDraft,
+  duplicateRoutineName,
+  resolveNewRoutineSubmitDraft,
+  ROUTINE_NAME_CHARS,
   isRoutineAgentAllowed,
   isRunActive,
   isRunFailed,
@@ -548,4 +552,54 @@ test('RoutineChangeEntry decodes readRoots and hold.outside and gates folded pro
   assert.equal(authPrompts.length, 4);
   assert.equal(answers.length, 2);
   assert.deepEqual(dockDecisions, ['decline', 'confirm', 'confirm']);
+});
+
+
+test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji names, narrow write holds, and isolate cross-host copies', () => {
+  const emojiName = duplicateRoutineName('\uD83D\uDE80'.repeat(65), '副本');
+  assert.ok(emojiName.length <= ROUTINE_NAME_CHARS);
+  assert.equal(emojiName.endsWith(' 副本'), true);
+  const last = emojiName.charCodeAt(emojiName.length - 1);
+  assert.ok(last < 0xd800 || last > 0xdbff);
+
+  const writeHeld = parseRoutine({
+    id: 'r-w', name: 'WriteHold', prompt: 'Run', agentId: 'claude-code',
+    botId: 'bot-1', inheritBotAgent: true, readRoots: ['/docs'],
+    permissionMode: 'auto', allowSubsessions: true, reportPolicy: 'never',
+    keepAllRunSessions: true, keptRunSessions: 200,
+    hold: { outside: false, level: 'write' },
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [2], time: '08:00', timeZone: 'UTC' } },
+    scope: { level: 'commands', web: true },
+  }, 'h1');
+  const copy = buildDuplicateRoutineDraft(writeHeld, 'copy');
+  assert.deepEqual(copy.scope, { level: 'edit', web: true });
+  assert.equal(copy.permissionMode, 'accept-edits');
+  assert.equal(copy.allowSubsessions, undefined);
+  assert.equal(copy.keepAllRunSessions, true);
+  assert.equal(copy.keptRunSessions, 200);
+  assert.equal(copy.enabled, false);
+
+  const sameHost = resolveNewRoutineSubmitDraft(
+    copy, 'h1', 'h1', copy.name, copy.prompt, copy.agentId, copy.projectPath,
+    copy.options, { kind: 'weekly', days: [2], time: '10:00' }, copy.scope,
+    copy.timeLimitMinutes, false, false,
+  );
+  assert.equal(sameHost.botId, 'bot-1');
+  assert.equal(sameHost.inheritBotAgent, true);
+  assert.equal(sameHost.reportPolicy, 'never');
+  assert.deepEqual(sameHost.readRoots, ['/docs']);
+  assert.equal(sameHost.schedule.timeZone, 'UTC');
+  assert.equal(sameHost.enabled, false);
+
+  const switchedHost = resolveNewRoutineSubmitDraft(
+    copy, 'h1', 'h2', copy.name, copy.prompt, copy.agentId, null,
+    [], { kind: 'every', minutes: 30, from: 0 }, { level: 'read', web: false },
+    copy.timeLimitMinutes, false, true,
+  );
+  assert.equal(switchedHost.botId, undefined);
+  assert.equal(switchedHost.inheritBotAgent, undefined);
+  assert.equal(switchedHost.reportPolicy, undefined);
+  assert.equal(switchedHost.readRoots, undefined);
+  assert.equal(switchedHost.permissionMode, 'ask');
+  assert.equal('timeZone' in switchedHost.schedule, false);
 });

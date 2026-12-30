@@ -1102,16 +1102,7 @@ fun RoutinesTabScreen(
                     onClick = {
                         actionTarget = null
                         RoutineDraftTransfer.stage(
-                            draft = RoutineDraft(
-                                name = "${routine.name} (${tr(isZh, "copy", "副本")})",
-                                prompt = routine.prompt,
-                                agentId = routine.agentId,
-                                projectPath = routine.projectPath,
-                                options = routine.options,
-                                schedule = routine.schedule,
-                                scope = routine.scope,
-                                timeLimitMinutes = routine.timeLimitMinutes,
-                            ),
+                            draft = routine.duplicateDraft { "$it (${tr(isZh, "copy", "副本")})" },
                             hostId = host.id,
                         )
                         onNavigate(AppRoute.NewRoutine(hostId = host.id))
@@ -2839,6 +2830,8 @@ fun NewRoutineScreen(
     var schedule by remember { mutableStateOf(stagedDraft?.schedule ?: Schedule.STANDARD) }
     var permScope by remember { mutableStateOf(stagedDraft?.scope ?: PermissionScope.STANDARD) }
     var timeLimit by remember { mutableIntStateOf(stagedDraft?.timeLimitMinutes ?: 60) }
+    var agentChanged by remember { mutableStateOf(false) }
+    var scopeChanged by remember { mutableStateOf(false) }
 
     var showHostPicker by remember { mutableStateOf(false) }
     var showProjectPicker by remember { mutableStateOf(false) }
@@ -2876,8 +2869,9 @@ fun NewRoutineScreen(
             .onSuccess { hostTimeZone = it }
     }
 
-    val resolvedScheduleZone = remember(schedule.timeZone, hostTimeZone) {
-        resolveScheduleEvaluationZone(schedule.timeZone, hostTimeZone)
+    val resolvedScheduleZone = remember(schedule, stagedDraft?.timeZone, hostTimeZone) {
+        val explicitTz = (schedule.timeZone ?: stagedDraft?.timeZone).takeUnless { schedule is Schedule.Every }
+        resolveScheduleEvaluationZone(explicitTz, hostTimeZone)
     }
     val scheduleProblem = remember(schedule, nowMs, resolvedScheduleZone.zoneId) {
         schedule.problem(nowMs, resolvedScheduleZone.zoneId)
@@ -2894,20 +2888,42 @@ fun NewRoutineScreen(
         if (!canSubmit) return
         creating = true
         submitError = null
-        val draft = RoutineDraft(
-            name = name.trim(),
-            prompt = prompt.trim(),
+        val draft = RoutineDraft.resolveForNewRoutineSubmit(
+            stagedDraft = stagedDraft,
+            stagedHostId = stagedHostId,
+            targetHostId = host.id,
+            name = name,
+            prompt = prompt,
             agentId = agentId,
             projectPath = projectPath,
             options = options,
             schedule = schedule,
             scope = permScope,
             timeLimitMinutes = timeLimit,
+            agentChanged = agentChanged,
+            scopeChanged = scopeChanged,
         )
         scope.launch {
             runCatching { host.client.createRoutine(draft) }
                 .onSuccess { created ->
-                    app.showToast(tr(isZh, "Routine created", "定时任务已创建"))
+                    var stillOn = false
+                    if (draft.enabled == false && created.enabled) {
+                        val disabled = runCatching {
+                            host.client.updateRoutine(created.id, listOf(RoutineChange.Enabled(false)))
+                        }.getOrNull()
+                        stillOn = disabled == null || disabled.enabled
+                    }
+                    app.showToast(
+                        if (stillOn) {
+                            tr(
+                                isZh,
+                                "The copy may still be on. Check the routines list and turn it off.",
+                                "副本可能仍处于开启状态，请在定时任务列表中查看并手动关闭。",
+                            )
+                        } else {
+                            tr(isZh, "Routine created", "定时任务已创建")
+                        },
+                    )
                     onBack()
                     onNavigate(AppRoute.RoutineDetail(host.id, created.id))
                 }
@@ -3081,6 +3097,7 @@ fun NewRoutineScreen(
                                                 AgentProviderRouting.effortOptionId(agentId)?.let(::add)
                                                 nextEffort?.id?.let(::add)
                                             }
+                                            agentChanged = true
                                             options = options.filterNot { opt ->
                                                 opt.id == modelOpt.id || (
                                                     opt.id in thoughtIds &&
@@ -3120,6 +3137,7 @@ fun NewRoutineScreen(
                                                 AgentProviderRouting.effortOptionId(agentId)?.let(::add)
                                                 add(newEffortOpt.id)
                                             }
+                                            agentChanged = true
                                             options = options.filterNot { it.id in thoughtIds } +
                                                 RoutineOption(newEffortOpt.id, ConfigValue.Text(c.value))
                                         },
@@ -3183,7 +3201,10 @@ fun NewRoutineScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PermissionScopeSelector(
                         scope = permScope,
-                        onChange = { permScope = it },
+                        onChange = {
+                            permScope = it
+                            scopeChanged = true
+                        },
                         isZh = isZh,
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
@@ -3247,6 +3268,7 @@ fun NewRoutineScreen(
             isZh = isZh,
             onSelect = { picked ->
                 if (picked != agentId) {
+                    agentChanged = true
                     agentId = picked
                     options = emptyList()
                 }

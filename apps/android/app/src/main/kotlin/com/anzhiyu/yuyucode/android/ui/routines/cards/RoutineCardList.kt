@@ -1174,12 +1174,7 @@ private fun RoutineMenu(
         Action(YuyuIcon.Copy, tr(zh, "Duplicate", "复制一份")) {
             openDraft(
                 entry.host.id,
-                RoutineDraft(
-                    name = "${routine.name} (${tr(zh, "copy", "副本")})",
-                    prompt = routine.prompt, agentId = routine.agentId, projectPath = routine.projectPath,
-                    options = routine.options, schedule = routine.schedule, scope = routine.scope,
-                    timeLimitMinutes = routine.timeLimitMinutes,
-                ),
+                routine.duplicateDraft { "$it (${tr(zh, "copy", "副本")})" },
                 navigate,
             )
         }

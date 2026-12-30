@@ -714,6 +714,49 @@ describe('routine-new-draft copy (duplicate) mode', () => {
     }
   })
 
+  it('preserves inheritBotAgent, reportPolicy, and schedule timeZone on same-host copy and never carries full-access', () => {
+    const copyA = makeDuplicate(HOST_A, {
+      inheritBotAgent: true,
+      reportPolicy: 'on_error',
+      permissionMode: 'full-access',
+      trigger: {
+        kind: 'schedule',
+        schedule: { kind: 'weekly', days: [1, 3, 5], time: '09:30', timeZone: 'Asia/Tokyo' },
+      },
+    })
+    const onA = resolveInitialNewRoutineForm({
+      fixedHost: HOST_A,
+      savedDraft: null,
+      copy: copyA,
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(onA.form.botId).toBe(BOT_A)
+    expect(onA.form.inheritBotAgent).toBe(true)
+    expect(onA.form.reportPolicy).toBe('on_error')
+    expect(onA.form.permissionMode).toBeNull()
+    expect(onA.form.botFullAccess).toBe(false)
+    expect(onA.form.schedule).toEqual({
+      kind: 'weekly',
+      days: [1, 3, 5],
+      time: '09:30',
+      timeZone: 'Asia/Tokyo',
+    })
+
+    const onB = resolveInitialNewRoutineForm({
+      fixedHost: HOST_B,
+      savedDraft: null,
+      copy: copyA,
+      resolveDefaultAgent,
+      resolveInitialValues,
+      checkAgentAvailability,
+    })
+    expect(onB.form.botId).toBeNull()
+    expect(onB.form.inheritBotAgent).toBeUndefined()
+    expect(onB.form.reportPolicy).toBeUndefined()
+  })
+
   it('strips Host A project/agent/options/readRoots/botId when duplicating onto Host B', () => {
     const copyA = makeDuplicate(HOST_A)
     const resolved = resolveInitialNewRoutineForm({

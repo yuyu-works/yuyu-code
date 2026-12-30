@@ -56,7 +56,7 @@ const ALLOWED = new Map([
   // The remote host reads `patchResync` before it passes the request on.
   ['sessions.show', 'sends unknown patchResync'],
   // The host fills in its default for clients older than the setting.
-  ['routines.create', 'never sends required keptRunSessions'],
+  ['routines.create', 'may omit required keptRunSessions'],
   // All three callers pass `leaseId` or `all`; the builder's optional arguments cannot show it.
   ['ssh.revokeLease', 'may omit required leaseId'],
 ]);
