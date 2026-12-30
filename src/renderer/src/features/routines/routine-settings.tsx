@@ -22,6 +22,7 @@ import {
 import type { AgentId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { GlideList } from '@renderer/components/glide-list'
+import { ModelWords } from '@renderer/features/agents/model-words'
 import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
 import { applyMenuModelChoice } from '@renderer/features/session/new-session/start-options'
@@ -143,7 +144,21 @@ function AgentLine({ owner, edits, agent }: Omit<LineProps, 'routine'> & { agent
         t('routine.agentDescription'),
         agent.follows ? t('detail.set.agentBot') : null,
       ])}
-      value={agent.words}
+      value={
+        agent.labels.model ? (
+          <span className="k-set__agent">
+            {agent.name}
+            <ModelWords
+              name={agent.labels.model}
+              effort={agent.labels.effort}
+              origin={agent.labels.origin}
+              speed={agent.speed}
+            />
+          </span>
+        ) : (
+          agent.words
+        )
+      }
     >
       {(trigger) => (
         <AgentMenu

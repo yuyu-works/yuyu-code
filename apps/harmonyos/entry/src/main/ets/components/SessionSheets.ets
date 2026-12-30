@@ -15,6 +15,7 @@ import {
   buildConversationExportMarkdown,
   buildDelegateCarriedContext,
   buildLocalOutlineEntries,
+  normalizeProjectPathKey,
   rawSessionIdOf,
   sanitizeDetailedOutlineEntries,
 } from '@yuyu/kit';
@@ -37,6 +38,7 @@ import type {
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent, LiveProject } from '../state/LiveSessions';
+import type { SessionTrial } from '../state/SessionRoles';
 import {
   encodeCancelContinueParams,
   encodeDelegateSessionParams,
@@ -777,6 +779,7 @@ export struct SessionDelegateSheet {
   @State private loadingAgents: boolean = false;
   @State private submitting: boolean = false;
   @State private errorText: string = '';
+  private delegateAgentsSeq: number = 0;
 
   aboutToAppear(): void {
     this.contextText = buildDelegateCarriedContext(this.thread.entries, 8);
@@ -792,7 +795,24 @@ export struct SessionDelegateSheet {
     }
   }
 
+  private sameProjectPath(a: string, b: string): boolean {
+    return normalizeProjectPathKey(a) === normalizeProjectPathKey(b);
+  }
+
+  private isOriginScratchPath(): boolean {
+    const originPath = this.summary?.projectPath ?? '';
+    return this.selectedHostId === this.originHostId &&
+      this.summary?.scratch === true &&
+      originPath.length > 0 &&
+      this.sameProjectPath(this.selectedProjectPath, originPath);
+  }
+
+  private canUseWorktree(): boolean {
+    return this.selectedProjectPath.length > 0 && !this.isOriginScratchPath();
+  }
+
   private selectHost(hostId: string): void {
+    const seq = ++this.delegateAgentsSeq;
     this.selectedHostId = hostId;
     this.errorText = '';
     const projects = this.store.hostProjectsByHost[hostId] ?? [];
@@ -804,20 +824,25 @@ export struct SessionDelegateSheet {
         : undefined;
       this.selectedProjectPath = sameName?.path ?? (projects.length > 0 ? projects[0].path : '');
     }
+    if (!this.canUseWorktree()) {
+      this.useWorktree = false;
+    }
     const agents = this.store.hostAgentsByHost[hostId] ?? [];
     this.selectedAgentId = agents.length > 0 ? agents[0].id : '';
     if (hostId === this.originHostId && this.store.isHostConnected(hostId)) {
-      void this.loadSameHostDelegateAgents();
+      void this.loadSameHostDelegateAgents(seq);
     } else {
+      this.loadingAgents = false;
       this.sameHostAgents = [];
     }
   }
 
-  private async loadSameHostDelegateAgents(): Promise<void> {
+  private async loadSameHostDelegateAgents(seq: number): Promise<void> {
     this.loadingAgents = true;
     try {
       const rawId = rawSessionIdOf(this.originFullSessionId, this.originHostId);
       const res = await this.store.requestHost(this.originHostId, 'sessions.delegateAgents', encodeSessionIdParams(rawId) as Object);
+      if (this.delegateAgentsSeq !== seq || this.selectedHostId !== this.originHostId) return;
       const parsed = parseDelegateAgentsResult(res);
       this.sameHostAgents = parsed.agents;
       if (parsed.agents.length > 0) {
@@ -825,9 +850,12 @@ export struct SessionDelegateSheet {
         this.selectedAgentId = preferred.id;
       }
     } catch {
+      if (this.delegateAgentsSeq !== seq || this.selectedHostId !== this.originHostId) return;
       this.sameHostAgents = [];
     } finally {
-      this.loadingAgents = false;
+      if (this.delegateAgentsSeq === seq) {
+        this.loadingAgents = false;
+      }
     }
   }
 
@@ -845,6 +873,7 @@ export struct SessionDelegateSheet {
 
   private canSubmit(): boolean {
     return !this.submitting &&
+      !this.loadingAgents &&
       this.selectedHostId.length > 0 &&
       this.hostOnline(this.selectedHostId) &&
       this.selectedAgentId.length > 0 &&
@@ -859,8 +888,15 @@ export struct SessionDelegateSheet {
     const targetHost = this.store.hosts.find((h: HostSummary): boolean => h.id === this.selectedHostId);
     const targetHostName = targetHost?.name ?? this.selectedHostId;
     const title = this.summary?.title ?? '';
+    const canWorktree = this.canUseWorktree();
+    const wantWorktree = this.useWorktree && canWorktree;
     try {
-      if (this.selectedHostId === this.originHostId && this.sameHostAgents.length > 0) {
+      if (
+        this.selectedHostId === this.originHostId &&
+        this.sameHostAgents.length > 0 &&
+        this.sameProjectPath(this.selectedProjectPath, this.summary?.projectPath ?? '') &&
+        !wantWorktree
+      ) {
         const rawId = rawSessionIdOf(this.originFullSessionId, this.originHostId);
         const res = await this.store.sendOnce(this.originHostId, 'delegate', rawId, [this.selectedAgentId, title, prompt],
           (requestId: string): Promise<Object | null> => {
@@ -876,23 +912,41 @@ export struct SessionDelegateSheet {
           return;
         }
       }
-      const worktree: NewWorktree | undefined = this.useWorktree && this.selectedProjectPath.length > 0
-        ? { base: '' }
-        : undefined;
-      const newFullId = await this.store.createSession(
+      const createProjectPath: string | null = canWorktree ? this.selectedProjectPath : null;
+      const worktree: NewWorktree | undefined = wantWorktree ? { base: 'HEAD' } : undefined;
+      const trial: SessionTrial = {
+        id: 0,
+        text: prompt,
+        box: this.store.makeAttachmentDraft(this.selectedHostId, [], (): void => {}),
+      };
+      const newFullId = await this.store.sendOnce(
         this.selectedHostId,
-        this.selectedAgentId,
-        this.selectedProjectPath.length > 0 ? this.selectedProjectPath : null,
-        {},
-        prompt,
-        undefined,
-        worktree,
+        'delegate',
+        'sessions.create',
+        [this.originFullSessionId, this.selectedAgentId, createProjectPath ?? '', worktree?.base ?? '', prompt],
+        (requestId: string): Promise<string> => this.store.createSession(
+          this.selectedHostId,
+          this.selectedAgentId,
+          createProjectPath,
+          {},
+          prompt,
+          undefined,
+          worktree,
+          undefined,
+          undefined,
+          '',
+          trial,
+          undefined,
+          requestId,
+        ),
       );
-      // Record cross-host delegation in the origin session when the origin host is online.
-      if (this.selectedHostId !== this.originHostId && this.store.isHostConnected(this.originHostId)) {
+      // Record the delegation in the origin session when the origin host is online.
+      if (this.store.isHostConnected(this.originHostId)) {
         const targetRawId = rawSessionIdOf(newFullId, this.selectedHostId);
         const originRawId = rawSessionIdOf(this.originFullSessionId, this.originHostId);
-        const proj = this.projectsForSelectedHost().find((p: LiveProject): boolean => p.path === this.selectedProjectPath);
+        const proj = createProjectPath
+          ? this.projectsForSelectedHost().find((p: LiveProject): boolean => this.sameProjectPath(p.path, createProjectPath))
+          : undefined;
         const agent = this.agentsForSelectedHost().find((a: LiveAgent): boolean => a.id === this.selectedAgentId);
         const rec: RemoteDelegationRecord = {
           sessionId: originRawId,
@@ -902,7 +956,7 @@ export struct SessionDelegateSheet {
           targetHostName,
           targetHostPlatform: targetHost?.platform,
           targetSessionId: targetRawId,
-          targetProjectPath: this.selectedProjectPath.length > 0 ? this.selectedProjectPath : undefined,
+          targetProjectPath: createProjectPath ?? undefined,
           targetProjectName: proj?.name,
           targetAgentId: this.selectedAgentId,
           targetAgentName: agent?.name ?? this.selectedAgentId,
@@ -1021,12 +1075,12 @@ export struct SessionDelegateSheet {
                   ForEach(this.projectsForSelectedHost().slice(0, 10), (proj: LiveProject) => {
                     Text(proj.name)
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
-                      .fontWeight(this.selectedProjectPath === proj.path ? FontWeight.Medium : FontWeight.Normal)
-                      .fontColor(this.selectedProjectPath === proj.path ? this.palette.onFill : this.palette.ink2)
+                      .fontWeight(this.sameProjectPath(this.selectedProjectPath, proj.path) ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(this.sameProjectPath(this.selectedProjectPath, proj.path) ? this.palette.onFill : this.palette.ink2)
                       .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                       .margin({ right: 6, bottom: 6 })
                       .borderRadius(9)
-                      .backgroundColor(this.selectedProjectPath === proj.path ? this.palette.control : this.palette.subtle)
+                      .backgroundColor(this.sameProjectPath(this.selectedProjectPath, proj.path) ? this.palette.control : this.palette.subtle)
                       .onClick((): void => { this.selectedProjectPath = proj.path; });
                   }, (proj: LiveProject): string => proj.path);
                 }
@@ -1073,7 +1127,7 @@ export struct SessionDelegateSheet {
             .alignItems(HorizontalAlign.Start);
 
             // 4. Separate Git worktree toggle (Kettu blue)
-            if (this.selectedProjectPath.length > 0 && this.selectedHostId !== this.originHostId) {
+            if (this.canUseWorktree()) {
               Row({ space: 10 }) {
                 Text(sessionStrings(this.lang).delegateWorktreeLabel)
                   .fontSize(scaledFont(14, this.textSizeIndex))
@@ -1189,25 +1243,16 @@ export struct ForkChoiceSheet {
         this.entryId.length > 0 ? this.entryId : undefined,
         this.hasGitProject ? mode : undefined,
       );
-      let newFullId: string | null = null;
-      try {
-        const res = await this.store.requestHost(this.hostId, 'sessions.fork', params as Object);
-        const forkedRaw = extractSessionIdFromResult(res);
-        if (forkedRaw.length > 0) {
-          newFullId = `${this.hostId}/${forkedRaw}`;
-        }
-      } catch {
-        // Fallback for older hosts that reject entryId/worktree params.
-        newFullId = await this.store.forkSession(this.fullSessionId);
-      }
-      if (newFullId !== null && newFullId.length > 0) {
+      const res = await this.store.requestHost(this.hostId, 'sessions.fork', params as Object);
+      const forkedRaw = extractSessionIdFromResult(res);
+      if (forkedRaw.length > 0) {
         this.onDismiss();
-        this.onForked(newFullId);
+        this.onForked(`${this.hostId}/${forkedRaw}`);
       } else {
         this.errorText = sessionStrings(this.lang).actionFailed;
       }
     } catch (error) {
-      this.errorText = (error as Error).message;
+      this.errorText = this.store.sendFailureWords(this.hostId, error as Error, this.lang);
     } finally {
       this.busy = false;
     }

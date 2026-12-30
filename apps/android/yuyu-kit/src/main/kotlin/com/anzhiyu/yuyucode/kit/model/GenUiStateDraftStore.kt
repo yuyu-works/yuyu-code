@@ -574,7 +574,17 @@ class GenUiStateDraftStore(
             record.draftState = merged
             record.draftJson = mergedJson
 
-            if (record.pendingSave != null) {
+            if (!preservedLocalKey && record.dirtyKeys.isEmpty() && mergedJson == remoteJson) {
+                record.debounceJob?.cancel()
+                record.debounceJob = null
+                record.debounceSeq++
+                record.pendingSave = null
+                record.pendingReadyToSend = false
+                record.owedSave = false
+                if (!record.inFlight) {
+                    record.unackedSaves.clear()
+                }
+            } else if (record.pendingSave != null) {
                 record.pendingSave = merged
             } else if (preservedLocalKey) {
                 if (record.owedSave || !isHostOnline(record.key.hostId)) {

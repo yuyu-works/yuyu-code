@@ -17,13 +17,12 @@ final class FleetUpdateModel {
     didSet { UserDefaults.standard.set(strategy.rawValue, forKey: "updates.whileRunning") }
   }
   private(set) var checkingAll = false
-  private(set) var batchActive = false
-  private(set) var batchHostIds: Set<String> = []
-  private(set) var skippedHostIds: Set<String> = []
+  private(set) var batch = FleetUpdateBatchState()
   private(set) var localErrors: [String: String] = [:]
 
-  @ObservationIgnored private var autoConfirmedRequestIds: Set<String> = []
-  @ObservationIgnored private var autoRestartedVersions: [String: String] = [:]
+  var batchActive: Bool { batch.active }
+  var batchHostIds: Set<String> { batch.hostIds }
+  var skippedHostIds: Set<String> { batch.skippedHostIds }
 
   /// Attaches status listeners on all owner hosts so batch policy reacts immediately to events.
   func bind(hosts: [HostModel]) {
@@ -49,13 +48,14 @@ final class FleetUpdateModel {
           currentVersion: host.admin.details?.version ?? host.info.version ?? "—",
           isConnected: host.state.isConnected,
           supportsUpdates: host.admin.details?.updates,
+          supportsDownloadOnly: host.admin.supportsRemoteDownloadOnly,
           tracker: host.admin.updateTracker,
           runningSessions: running,
           localError: localErrors[host.id],
-          inBatch: batchActive && batchHostIds.contains(host.id),
-          batchSkipped: skippedHostIds.contains(host.id))
+          inBatch: batch.contains(host.id),
+          batchSkipped: batch.skippedHostIds.contains(host.id))
       }
-    return FleetUpdateCoordinator.summarize(inputs, checkingAll: checkingAll, now: now)
+    return FleetUpdateCoordinator.summarize(inputs, checkingAll: checkingAll, strategy: strategy, now: now)
   }
 
   /// Checks every online computer for updates in parallel.
@@ -88,18 +88,12 @@ final class FleetUpdateModel {
     bind(hosts: hosts)
     let snap = summary(for: hosts)
     let targetIds = Set(snap.primaryHosts.filter(\.canTrigger).map(\.id))
-    guard !targetIds.isEmpty else { return }
-
-    batchActive = true
-    batchHostIds.formUnion(targetIds)
-    skippedHostIds.subtract(targetIds)
-    autoConfirmedRequestIds.removeAll()
-    autoRestartedVersions.removeAll()
+    guard let generation = batch.startBatch(targetIds: targetIds, in: snap) else { return }
 
     let targets = hosts.filter { targetIds.contains($0.id) }
     let tasks = targets.map { host in
       Task { [weak self] in
-        await self?.updateOne(host: host, joinBatch: true)
+        await self?.runUpdateOne(host: host, batchGeneration: generation)
       }
     }
     for task in tasks {
@@ -109,24 +103,40 @@ final class FleetUpdateModel {
 
   /// Triggers download or restart on a single computer.
   func updateOne(host: HostModel, joinBatch: Bool = false) async {
-    if joinBatch {
-      batchActive = true
-      batchHostIds.insert(host.id)
-      skippedHostIds.remove(host.id)
+    let generation: UInt64? = joinBatch ? batch.join(hostId: host.id) : nil
+    await runUpdateOne(host: host, batchGeneration: generation)
+  }
+
+  private func runUpdateOne(host: HostModel, batchGeneration: UInt64?) async {
+    if let batchGeneration, !batch.contains(host.id, generation: batchGeneration) { return }
+    let action = FleetUpdateCoordinator.triggerAction(
+      for: host.admin.updates,
+      supportsDownloadOnly: host.admin.supportsRemoteDownloadOnly,
+      strategy: strategy,
+      joinBatch: batchGeneration != nil)
+    if action == .skip {
+      if batchGeneration != nil { batch.remove(hostId: host.id) }
+      return
     }
     localErrors[host.id] = nil
 
     do {
-      if case .ready = host.admin.updates?.state {
-        if strategy == .downloadOnly && joinBatch { return }
+      switch action {
+      case .restart:
         try await host.admin.restartToUpdate()
-      } else {
+      case .downloadOnly:
+        try await host.admin.downloadUpdateOnly()
+      case .download:
         try await host.admin.downloadUpdate()
+      case .skip:
+        return
       }
+      if let batchGeneration, !batch.contains(host.id, generation: batchGeneration) { return }
       if let latest = host.admin.updates {
         handleStatusUpdate(host: host, status: latest)
       }
     } catch {
+      if let batchGeneration, !batch.contains(host.id, generation: batchGeneration) { return }
       localErrors[host.id] = error.localizedDescription
     }
   }
@@ -153,26 +163,24 @@ final class FleetUpdateModel {
 
   /// Skips a single computer (for example, when unsaved files block automatic restart).
   func skip(host: HostModel) async {
+    // Cancellation can be announced before its reply, allowing a new batch to start.
+    batch.skip(hostId: host.id)
     if let conf = host.admin.updates?.confirmation {
       _ = try? await host.admin.confirmUpdate(requestId: conf.requestId, action: .cancel)
     }
-    skippedHostIds.insert(host.id)
   }
 
-  /// Cancels every non-restarting computer in the current batch.
+  /// Cancels every non-restarting computer that belongs to the active batch.
+  /// Computers updating independently outside this batch are left untouched.
   func cancelRemaining(hosts: [HostModel]) async {
     let snap = summary(for: hosts)
-    let cancellableIds = Set(
-      snap.primaryHosts.compactMap { item -> String? in
-        switch item.phase {
-        case .downloading, .waitingForIdle, .awaitingConfirmation: item.id
-        default: nil
-        }
-      })
+    let activeMembers = batch.active ? batch.hostIds : []
+    let pendingDownloadIds = Set(
+      hosts.filter { activeMembers.contains($0.id) && $0.admin.pendingUpdateAction == .downloading }.map(\.id))
+    let cancellableIds = batch.cancel(in: snap).union(pendingDownloadIds)
     for host in hosts where cancellableIds.contains(host.id) {
       _ = try? await host.admin.cancelUpdate()
     }
-    batchActive = false
   }
 
   /// Clears completed banners and resets batch tracking.
@@ -180,39 +188,34 @@ final class FleetUpdateModel {
     for host in hosts {
       host.admin.dismissCompletedUpdate()
     }
-    batchActive = false
-    batchHostIds.removeAll()
-    skippedHostIds.removeAll()
+    batch.reset()
     localErrors.removeAll()
-    autoConfirmedRequestIds.removeAll()
-    autoRestartedVersions.removeAll()
   }
 
   private func handleStatusUpdate(host: HostModel, status: HostUpdateStatus) {
-    let inBatch = batchActive && batchHostIds.contains(host.id)
-    guard inBatch else { return }
+    if status.effectivePhase == .cancelled {
+      batch.remove(hostId: host.id)
+      return
+    }
 
-    if status.effectivePhase == .awaitingConfirmation, let conf = status.confirmation {
-      if let action = FleetUpdateCoordinator.autoConfirmAction(
-        for: conf, strategy: strategy, inBatch: true),
-        !autoConfirmedRequestIds.contains(conf.requestId)
-      {
-        autoConfirmedRequestIds.insert(conf.requestId)
-        Task { await self.confirm(host: host, requestId: conf.requestId, action: action) }
+    if let next = batch.nextAutoConfirmAction(hostId: host.id, status: status, strategy: strategy) {
+      Task { [weak self] in
+        guard let self, self.batch.contains(host.id, generation: next.generation) else { return }
+        await self.confirm(host: host, requestId: next.requestId, action: next.action)
       }
       return
     }
 
-    if strategy != .downloadOnly,
-      case .ready(let version, _) = status.state,
-      status.effectivePhase == .ready,
-      status.restartWhenIdle == nil,
-      status.confirmation == nil,
-      status.hostConfirmation == nil,
-      autoRestartedVersions[host.id] != version
-    {
-      autoRestartedVersions[host.id] = version
-      Task { await self.restartNow(host: host) }
+    if strategy == .downloadOnly {
+      if case .ready = status.state { batch.remove(hostId: host.id) }
+      return
+    }
+
+    if let generation = batch.shouldAutoRestart(hostId: host.id, status: status, strategy: strategy) {
+      Task { [weak self] in
+        guard let self, self.batch.contains(host.id, generation: generation) else { return }
+        await self.restartNow(host: host)
+      }
     }
   }
 }

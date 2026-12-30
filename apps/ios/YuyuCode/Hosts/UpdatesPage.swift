@@ -244,7 +244,7 @@ struct UpdatesPage: View {
         }
         .buttonStyle(.primary(.large, fill: true, pill: true))
       }
-    } else if fleet.batchActive && summary.activeCount + summary.waitingIdleCount > 0 {
+    } else if fleet.batchActive && !FleetUpdateCoordinator.cancellableBatchHostIds(in: summary).isEmpty {
       GlassBar {
         Button("Cancel remaining") { Task { await fleet.cancelRemaining(hosts: hosts) } }
           .buttonStyle(.secondary(.large, fill: true, pill: true))
@@ -293,8 +293,8 @@ struct UpdatesDigest {
   @MainActor init(_ hosts: [HostModel]) {
     for host in hosts where host.isMine && host.state.isConnected {
       let queue = HarnessUpdates.of(host)
-      for status in host.harnessStatuses where status.uninstalled != true && status.updateSkipped != true {
-        guard let offer = HarnessOffer(status) else { continue }
+      for status in host.harnessStatuses {
+        guard let offer = HarnessOffer.offered(status) else { continue }
         let updating =
           status.task?.kind == "update" && status.task?.state == "running" || queue.queued.contains(status.id)
         let waiting = queue.waiting.contains(status.id)
@@ -381,6 +381,9 @@ private struct FleetHostRow: View {
     case .manualDaemon: return Text("Run kettu update there")
     case nil: break
     }
+    if item.downloadOnlyUnsupported {
+      return Text("Doesn't support download only", tableName: "Yuyu")
+    }
     switch item.phase {
     case .updated: return Text("Now on \(item.currentVersion)")
     case .upToDate: return Text("Up to date · \(item.currentVersion)")
@@ -400,11 +403,15 @@ private struct FleetHostRow: View {
   @ViewBuilder private var end: some View {
     switch item.phase {
     case .available:
-      Button("Update") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      if !item.downloadOnlyUnsupported {
+        Button("Update") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      }
     case .ready:
       Button("Restart") { Task { await fleet.restartNow(host: host) } }.buttonStyle(.primary(.small))
     case .failed:
-      Button("Retry") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      if !item.downloadOnlyUnsupported {
+        Button("Retry") { Task { await fleet.updateOne(host: host, joinBatch: true) } }.buttonStyle(.primary(.small))
+      }
     case .downloading(let percent):
       HStack(spacing: 6) {
         DotMatrix(phase: .chase, size: 13, tint: Palette.ink3)

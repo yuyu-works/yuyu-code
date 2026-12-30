@@ -602,15 +602,11 @@ fun SshServersScreen(
             allServers = snapshot?.activeServers.orEmpty(),
             credentials = snapshot?.activeCredentials.orEmpty(),
             onSave = { input ->
-                scope.launch {
-                    runCatching {
-                        host.client.upsertSshServer(input)
-                        showAddServer = false
-                        editingServer = null
-                        app.showToast(YuyuStrings.t("Server saved"))
-                        reload()
-                    }.onFailure { error = it.message }
-                }
+                host.client.upsertSshServer(input)
+                showAddServer = false
+                editingServer = null
+                app.showToast(YuyuStrings.t("Server saved"))
+                scope.launch { reload() }
             },
             onDismiss = {
                 showAddServer = false
@@ -624,18 +620,14 @@ fun SshServersScreen(
         SshHostKeyVerifySheet(
             probe = probe,
             onTrust = { entry ->
-                scope.launch {
-                    runCatching {
-                        snapshot = host.client.trustSshHostKeys(listOf(entry))
-                        probes = probes + (entry.serverId to probe.copy(
-                            status = SshProbeStatus.VERIFIED,
-                            expectedAlgorithm = entry.algorithm,
-                            expectedFingerprint = entry.fingerprint,
-                        ))
-                        verifyTarget = null
-                        app.showToast(YuyuStrings.t("Host key pinned"))
-                    }.onFailure { error = it.message }
-                }
+                snapshot = host.client.trustSshHostKeys(listOf(entry))
+                probes = probes + (entry.serverId to probe.copy(
+                    status = SshProbeStatus.VERIFIED,
+                    expectedAlgorithm = entry.algorithm,
+                    expectedFingerprint = entry.fingerprint,
+                ))
+                verifyTarget = null
+                app.showToast(YuyuStrings.t("Host key pinned"))
             },
             onDismiss = { verifyTarget = null },
         )
@@ -923,18 +915,22 @@ fun SshServerDetailScreen(
 @Composable
 fun SshHostKeyVerifySheet(
     probe: SshProbeResult,
-    onTrust: (SshTrustHostKeyEntry) -> Unit,
+    onTrust: suspend (SshTrustHostKeyEntry) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val scope = rememberCoroutineScope()
     var acknowledgeReplace by remember(probe.serverId, probe.fingerprint) { mutableStateOf(false) }
+    val submitGuard = remember(probe.serverId, probe.fingerprint) { SshSheetSubmitGuard() }
+    var saving by remember(probe.serverId, probe.fingerprint) { mutableStateOf(false) }
+    var trustError by remember(probe.serverId, probe.fingerprint) { mutableStateOf<String?>(null) }
     val isMismatch = probe.status == SshProbeStatus.MISMATCH
     val canTrust = !probe.algorithm.isNullOrBlank() &&
         !probe.fingerprint.isNullOrBlank() &&
         (!isMismatch || acknowledgeReplace)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.desk,
     ) {
@@ -1042,27 +1038,47 @@ fun SshHostKeyVerifySheet(
                 }
             }
 
+            if (!trustError.isNullOrBlank()) {
+                HostBanner(text = trustError!!, tone = "danger")
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 YuyuButton(
                     text = YuyuStrings.t("Close"),
                     style = YuyuButtonStyle.Subtle,
+                    enabled = !saving,
                     modifier = Modifier.weight(1f),
                     onClick = onDismiss,
                 )
                 if (probe.status == SshProbeStatus.NEW_FINGERPRINT || probe.status == SshProbeStatus.MISMATCH) {
                     YuyuButton(
-                        text = if (isMismatch) YuyuStrings.t("Replace & trust") else YuyuStrings.t("Trust & pin"),
+                        text = when {
+                            saving -> YuyuStrings.t("Saving…")
+                            isMismatch -> YuyuStrings.t("Replace & trust")
+                            else -> YuyuStrings.t("Trust & pin")
+                        },
                         style = if (isMismatch) YuyuButtonStyle.Danger else YuyuButtonStyle.Primary,
-                        enabled = canTrust,
+                        enabled = canTrust && !saving,
                         modifier = Modifier.weight(1f),
                         onClick = {
-                            onTrust(
-                                SshTrustHostKeyEntry(
-                                    serverId = probe.serverId,
-                                    algorithm = probe.algorithm!!,
-                                    fingerprint = probe.fingerprint!!,
-                                ),
-                            )
+                            if (saving) return@YuyuButton
+                            scope.launch {
+                                submitGuard.submit(
+                                    fallbackError = YuyuStrings.t("Save failed"),
+                                    onStateChanged = { busy, err ->
+                                        saving = busy
+                                        trustError = err
+                                    },
+                                ) {
+                                    onTrust(
+                                        SshTrustHostKeyEntry(
+                                            serverId = probe.serverId,
+                                            algorithm = probe.algorithm!!,
+                                            fingerprint = probe.fingerprint!!,
+                                        ),
+                                    )
+                                }
+                            }
                         },
                     )
                 }
@@ -1077,10 +1093,11 @@ private fun SshServerEditorSheet(
     existing: SshVaultServer?,
     allServers: List<SshVaultServer>,
     credentials: List<SshCredentialMeta>,
-    onSave: (SshServerUpsertInput) -> Unit,
+    onSave: suspend (SshServerUpsertInput) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val scope = rememberCoroutineScope()
     var alias by remember(existing) { mutableStateOf(existing?.alias.orEmpty()) }
     var hostAddr by remember(existing) { mutableStateOf(existing?.host.orEmpty()) }
     var port by remember(existing) { mutableStateOf((existing?.port ?: 22).toString()) }
@@ -1090,12 +1107,14 @@ private fun SshServerEditorSheet(
     var tier by remember(existing) { mutableStateOf(existing?.tier ?: SshServerTier.STANDARD) }
     var credentialId by remember(existing) { mutableStateOf(existing?.credentialId) }
     var jumpServerId by remember(existing) { mutableStateOf(existing?.jumpServerId) }
+    val submitGuard = remember(existing) { SshSheetSubmitGuard() }
+    var saving by remember(existing) { mutableStateOf(false) }
+    var saveError by remember(existing) { mutableStateOf<String?>(null) }
 
-    val valid = alias.trim().isNotEmpty() && hostAddr.trim().isNotEmpty() && username.trim().isNotEmpty() &&
-        (port.toIntOrNull() in 1..65535)
+    val valid = isSshServerFormValid(alias = alias, hostAddr = hostAddr, port = port, username = username)
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.desk,
     ) {
@@ -1196,32 +1215,47 @@ private fun SshServerEditorSheet(
                 }
             }
 
+            if (!saveError.isNullOrBlank()) {
+                HostBanner(text = saveError!!, tone = "danger")
+            }
+
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 YuyuButton(
                     text = YuyuStrings.t("Cancel"),
                     style = YuyuButtonStyle.Subtle,
+                    enabled = !saving,
                     modifier = Modifier.weight(1f),
                     onClick = onDismiss,
                 )
                 YuyuButton(
-                    text = YuyuStrings.t("Save"),
-                    enabled = valid,
+                    text = if (saving) YuyuStrings.t("Saving…") else YuyuStrings.t("Save"),
+                    enabled = valid && !saving,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        onSave(
-                            SshServerUpsertInput(
-                                id = existing?.id,
-                                alias = alias.trim(),
-                                host = hostAddr.trim(),
-                                port = port.toIntOrNull() ?: 22,
-                                username = username.trim(),
-                                groups = groups.split(',').map { it.trim() }.filter { it.isNotEmpty() },
-                                tier = tier,
-                                note = note.trim(),
-                                jumpServerId = jumpServerId,
-                                credentialId = credentialId,
-                            ),
+                        if (saving) return@YuyuButton
+                        val input = SshServerUpsertInput(
+                            id = existing?.id,
+                            alias = alias.trim(),
+                            host = hostAddr.trim(),
+                            port = port.toIntOrNull() ?: 22,
+                            username = username.trim(),
+                            groups = groups.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                            tier = tier,
+                            note = note.trim(),
+                            jumpServerId = jumpServerId,
+                            credentialId = credentialId,
                         )
+                        scope.launch {
+                            submitGuard.submit(
+                                fallbackError = YuyuStrings.t("Save failed"),
+                                onStateChanged = { busy, err ->
+                                    saving = busy
+                                    saveError = err
+                                },
+                            ) {
+                                onSave(input)
+                            }
+                        }
                     },
                 )
             }
@@ -1345,6 +1379,20 @@ private fun SshCredentialsSubPage(
         var keyFilePath by remember(editingCred) { mutableStateOf(editingCred?.keyFilePath.orEmpty()) }
         var agentProvider by remember(editingCred) { mutableStateOf(editingCred?.agentProvider ?: SshAgentProvider.SYSTEM) }
         var socketPath by remember(editingCred) { mutableStateOf(editingCred?.agentSocketPath.orEmpty()) }
+        val submitGuard = remember(editingCred) { SshSheetSubmitGuard() }
+        var saving by remember(editingCred) { mutableStateOf(false) }
+        var sheetError by remember(editingCred) { mutableStateOf<String?>(null) }
+
+        val canSave = isSshCredentialFormValid(
+            existing = editingCred,
+            name = name,
+            authType = authType,
+            privateKey = privateKey,
+            password = password,
+            keyFilePath = keyFilePath,
+            agentProvider = agentProvider,
+            socketPath = socketPath,
+        )
 
         val keyFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
@@ -1360,13 +1408,16 @@ private fun SshCredentialsSubPage(
                     when (readResult) {
                         is BoundedFileRead.Ok -> {
                             val text = readResult.bytes.toString(Charsets.UTF_8)
-                            if (text.isNotBlank()) privateKey = text
+                            if (text.isNotBlank()) {
+                                privateKey = text
+                                sheetError = null
+                            }
                         }
                         is BoundedFileRead.TooLarge -> {
-                            app.showToast(YuyuStrings.t("File is too large"))
+                            sheetError = YuyuStrings.t("File is too large")
                         }
                         is BoundedFileRead.Unreadable -> {
-                            app.showToast(YuyuStrings.t("Failed to read selected file"))
+                            sheetError = YuyuStrings.t("Failed to read selected file")
                         }
                     }
                 }
@@ -1374,7 +1425,7 @@ private fun SshCredentialsSubPage(
         }
 
         ModalBottomSheet(
-            onDismissRequest = { showEditor = false },
+            onDismissRequest = { if (!saving) showEditor = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.desk,
         ) {
@@ -1481,32 +1532,47 @@ private fun SshCredentialsSubPage(
                         }
                     }
                 }
+                if (!sheetError.isNullOrBlank()) {
+                    HostBanner(text = sheetError!!, tone = "danger")
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    YuyuButton(text = YuyuStrings.t("Cancel"), style = YuyuButtonStyle.Subtle, modifier = Modifier.weight(1f), onClick = { showEditor = false })
                     YuyuButton(
-                        text = YuyuStrings.t("Save"),
-                        enabled = name.trim().isNotEmpty(),
+                        text = YuyuStrings.t("Cancel"),
+                        style = YuyuButtonStyle.Subtle,
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showEditor = false },
+                    )
+                    YuyuButton(
+                        text = if (saving) YuyuStrings.t("Saving…") else YuyuStrings.t("Save"),
+                        enabled = canSave && !saving,
                         modifier = Modifier.weight(1f),
                         onClick = {
+                            if (saving) return@YuyuButton
+                            val input = SshCredentialUpsertInput(
+                                id = editingCred?.id,
+                                name = name.trim(),
+                                authType = authType,
+                                privateKey = privateKey.trim().ifEmpty { null },
+                                passphrase = passphrase.trim().ifEmpty { null },
+                                password = password.ifEmpty { null },
+                                keyFilePath = keyFilePath.trim().ifEmpty { null },
+                                agentProvider = if (authType == SshAuthType.SSH_AGENT) agentProvider else null,
+                                agentSocketPath = socketPath.trim().ifEmpty { null },
+                            )
                             scope.launch {
-                                runCatching {
-                                    host.client.upsertSshCredential(
-                                        SshCredentialUpsertInput(
-                                            id = editingCred?.id,
-                                            name = name.trim(),
-                                            authType = authType,
-                                            privateKey = privateKey.trim().ifEmpty { null },
-                                            passphrase = passphrase.trim().ifEmpty { null },
-                                            password = password.ifEmpty { null },
-                                            keyFilePath = keyFilePath.trim().ifEmpty { null },
-                                            agentProvider = if (authType == SshAuthType.SSH_AGENT) agentProvider else null,
-                                            agentSocketPath = socketPath.trim().ifEmpty { null },
-                                        ),
-                                    )
+                                submitGuard.submit(
+                                    fallbackError = YuyuStrings.t("Save failed"),
+                                    onStateChanged = { busy, err ->
+                                        saving = busy
+                                        sheetError = err
+                                    },
+                                ) {
+                                    host.client.upsertSshCredential(input)
                                     showEditor = false
                                     app.showToast(YuyuStrings.t("Credential saved"))
                                     onChanged()
-                                }.onFailure { error = it.message }
+                                }
                             }
                         },
                     )

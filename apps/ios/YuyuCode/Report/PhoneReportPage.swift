@@ -47,7 +47,9 @@ struct PhoneReportPage: View {
   /// What goes once packed, for the user to look over.
   @State private var bundle: PhoneBundle?
   @State private var packed: [(host: HostModel, report: DeviceReport)] = []
-  @State private var submittedHosts: [String: String] = [:]
+  @State private var submission = PhoneReportSubmissionTracker()
+  @State private var sentComputers: [PhoneReportSubmissionTracker.SubmittedComputer] = []
+  @State private var previewing: ReportFilePreviewItem?
   @State private var sending = false
   @State private var sent: String?
   @State private var failure: String?
@@ -68,7 +70,8 @@ struct PhoneReportPage: View {
     #if DEBUG
       if YouGallery.interrupted { return false }
     #endif
-    return current && app.account.isSignedIn && app.instancePolicy.allowsProblemReportUpload && !app.lock.locked
+    return current && app.account.isSignedIn && !app.localMode && app.instancePolicy.allowsProblemReportUpload
+      && !app.lock.locked
   }
   private var ready: Bool {
     local != nil || (draftID == nil && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -111,12 +114,19 @@ struct PhoneReportPage: View {
         }
       }
     }
+    .sheet(item: $previewing) { item in
+      ReportFilePreviewSheet(item: item)
+    }
     .failureAlert($failure, title: "Couldn't report the problem")
     .onAppear {
       visible = true
       if current, let local { store.closeNotice(for: local.id) }
     }
     .task(id: online.map(\.id)) { await drafting(force: false) }
+    .task(id: online.map(\.id)) {
+      guard current else { return }
+      await refreshCloudSettings(online)
+    }
     .task(id: canSend ? bundle?.zip : nil) {
       assistantPreview = nil
       assistantConsent = false
@@ -132,6 +142,7 @@ struct PhoneReportPage: View {
       if local == nil, draftID != nil, bundle == nil { select(nil) }
     }
     .onDisappear {
+      previewing = nil
       assistantPreview = nil
       assistantConsent = false
       visible = false
@@ -165,7 +176,7 @@ struct PhoneReportPage: View {
     computerRange = .today
     pickedItems = []
     screenshots.removeAll()
-    submittedHosts.removeAll()
+    submission.reset()
     failure = nil
   }
 
@@ -381,7 +392,12 @@ struct PhoneReportPage: View {
           Label {
             VStack(alignment: .leading, spacing: 1) {
               Text("\(host.displayName)'s log")
-              Text("\(host.displayName) packs it itself").font(Typography.facts).foregroundStyle(Palette.ink3)
+              if host.cloudEnabled {
+                Text("\(host.displayName) packs it itself").font(Typography.facts).foregroundStyle(Palette.ink3)
+              } else {
+                Label("Cloud services are off on \(host.displayName)", image: .share)
+                  .font(Typography.facts).foregroundStyle(Palette.ink3)
+              }
             }
           } icon: {
             HostIcon(host.info, size: 19, relativeTo: .callout)
@@ -411,7 +427,10 @@ struct PhoneReportPage: View {
           Text(
             "Logs hold no messages, code or keys, and you see what is in them before anything is sent. Reports go to the Kettu team with your Kettu account, or you can export and share locally."
           )
-          if !app.account.isSignedIn {
+          if app.localMode {
+            Text("Cloud services are off on \(device)")
+            Text("\(Text("Review")) → \(Text("Export & share"))")
+          } else if !app.account.isSignedIn {
             Text("Sign in to Kettu under You to send directly, or tap Review to export and share locally.")
           }
         }
@@ -428,24 +447,54 @@ struct PhoneReportPage: View {
       Text("What happened")
     }
     Section {
-      ForEach(bundle.files, id: \.name) { file($0.name, size: $0.size) }
+      ForEach(bundle.files, id: \.name) { entry in
+        Button {
+          previewing = ReportFilePreviewItem(
+            name: entry.name, url: bundle.stagingFolder.appending(path: entry.name), size: entry.size)
+        } label: {
+          inspectableFileRow(entry.name, size: entry.size)
+        }
+        .buttonStyle(.plain)
+        .disabled(sending || !bundle.review.isCurrent())
+      }
     } header: {
       Text("From this \(device)")
     } footer: {
       FormFootnoteMark {
-        Text("\(StoredPart.bytes(bundle.size)) in all, ready to send or export.")
+        Text("\(StoredPart.bytes(bundle.size)) in all. Tap any file to inspect it before sending or exporting.", tableName: "Yuyu")
       }
     }
     ForEach(packed, id: \.host.id) { item in
+      let submittedId = submission.submittedId(forHost: item.host.id, ref: item.report.ref)
       Section {
+        if let submittedId {
+          HStack(spacing: 8) {
+            Image(icon: .checkCircle).font(Typography.icon(16)).foregroundStyle(Palette.ok)
+            Text("Sent as \(submittedId)").font(Typography.facts).foregroundStyle(Palette.ink)
+            Spacer(minLength: 8)
+            Button {
+              UIPasteboard.general.string = submittedId
+            } label: {
+              Label("Copy id", image: .copy)
+            }
+            .buttonStyle(.secondary(.small, pill: true))
+          }
+        }
         ForEach(item.report.files, id: \.path) { file($0.path, size: Int64($0.size)) }
       } header: {
         Text("From \(item.host.displayName)")
       } footer: {
         FormFootnoteMark {
-          Text(
-            "\(StoredPart.bytes(Int64(item.report.size))) in all, sent with \(item.host.displayName)'s Kettu account."
-          )
+          let sizeText = StoredPart.bytes(Int64(item.report.size))
+          if let submittedId {
+            Text("\(sizeText) in all. Already sent as \(submittedId). Retrying won’t send it again.", tableName: "Yuyu")
+          } else if !item.host.cloudEnabled || app.localMode {
+            Text("\(sizeText) in all. Kettu cloud is off, so the report is only saved or shared locally.")
+          } else if !canSend {
+            Text("\(Text("\(sizeText) in all")) · \(Text("Export & share"))")
+          } else {
+            Text("\(sizeText) in all. Sending uses \(item.host.displayName)'s Kettu account; sharing hands you the file.")
+          }
         }
       }
     }
@@ -498,7 +547,7 @@ struct PhoneReportPage: View {
           .disabled(sending)
         }
 
-        ShareLink(item: bundle.zip) {
+        ShareLink(item: bundle.exportZip) {
           HStack(spacing: 8) {
             Image(icon: .share).font(Typography.icon(15))
             Text("Export & share")
@@ -524,12 +573,39 @@ struct PhoneReportPage: View {
             "Company servers stay off the internet, so reports aren’t sent to official services. Export the archive and share it with IT.",
             tableName: "Yuyu")
         }
+      } else if app.localMode {
+        FormFootnoteMark {
+          Text("Cloud services are off on \(device)")
+        }
       } else if !app.account.isSignedIn {
         FormFootnoteMark {
           Text("Sign in under You to send directly to Kettu, or export and share the diagnostic archive yourself.")
         }
       }
     }
+  }
+
+  private func inspectableFileRow(_ name: String, size: Int64) -> some View {
+    HStack(spacing: 10) {
+      Label {
+        Text(verbatim: name)
+          .font(Typography.mono(13, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink)
+          .lineLimit(1)
+          .truncationMode(.middle)
+      } icon: {
+        Image(icon: Self.isImageFileName(name) ? .image : .doc)
+          .foregroundStyle(Palette.ink2)
+      }
+      Spacer(minLength: 8)
+      Text(verbatim: StoredPart.bytes(size))
+        .font(Typography.facts)
+        .foregroundStyle(Palette.ink3)
+      Image(icon: .chevronRight)
+        .font(Typography.icon(12, .semibold))
+        .foregroundStyle(Palette.faint)
+    }
+    .contentShape(Rectangle())
   }
 
   private func file(_ name: String, size: Int64) -> some View {
@@ -539,9 +615,13 @@ struct PhoneReportPage: View {
       Label {
         Text(verbatim: name).font(Typography.mono(13, relativeTo: .footnote)).lineLimit(1).truncationMode(.middle)
       } icon: {
-        Image(icon: .doc)
+        Image(icon: Self.isImageFileName(name) ? .image : .doc)
       }
     }
+  }
+
+  fileprivate static func isImageFileName(_ name: String) -> Bool {
+    ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif"].contains((name as NSString).pathExtension.lowercased())
   }
 
   private func done(_ id: String) -> some View {
@@ -558,6 +638,26 @@ struct PhoneReportPage: View {
         }
         .buttonStyle(.secondary(.small, pill: true))
         .padding(.top, 4)
+        if !sentComputers.isEmpty {
+          VStack(spacing: 6) {
+            ForEach(sentComputers, id: \.hostId) { item in
+              HStack(spacing: 8) {
+                Text("\(item.displayName): \(item.reportId)")
+                  .font(Typography.mono(12.5, relativeTo: .footnote))
+                  .foregroundStyle(Palette.ink2)
+                Button {
+                  UIPasteboard.general.string = item.reportId
+                } label: {
+                  Image(icon: .copy).font(Typography.icon(13))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.ink3)
+                .accessibilityLabel(Text("\(Text("Copy id")) · \(item.displayName)"))
+              }
+            }
+          }
+          .padding(.top, 8)
+        }
       }
       .padding(.vertical, 12)
       .frame(maxWidth: .infinity)
@@ -675,10 +775,20 @@ struct PhoneReportPage: View {
 
   /// Leaves the look-over for the form as it was, throwing away what was packed.
   private func backToForm(_ bundle: PhoneBundle) {
+    previewing = nil
+    submission.reset()
     bundle.discard()
     self.bundle = nil
     packed = []
     if local == nil, draftID != nil { select(nil) }
+  }
+
+  private func refreshCloudSettings(_ hosts: [HostModel]) async {
+    await withTaskGroup(of: Void.self) { group in
+      for host in hosts {
+        group.addTask { await host.refreshCloudEnabled() }
+      }
+    }
   }
 
   /// Packs this iPhone's part and each chosen computer's, for the user to look over.
@@ -690,7 +800,8 @@ struct PhoneReportPage: View {
     let includeLog = withLog
     let request = revision
     let receipt = store.review(includingFiles: withCrash, draft: local, note: text, notes: notes)
-    submittedHosts = [:]
+    submission.reset()
+    sentComputers = []
     let chosenHosts = online.filter { computers.contains($0.id) }
     let hostDescription =
       local == nil
@@ -703,29 +814,32 @@ struct PhoneReportPage: View {
       @MainActor func active() -> Bool {
         current && visible && revision == request && receipt.isCurrent() && !app.lock.locked
       }
+      await refreshCloudSettings(chosenHosts)
+      var found: [(host: HostModel, report: DeviceReport)] = []
+      for host in chosenHosts {
+        guard active(), app.host(host.id) === host else { return }
+        do {
+          let report = try await host.client.buildReport(description: hostDescription, range: chosenRange, extras: [])
+          guard active(), app.host(host.id) === host else { return }
+          found.append((host, report))
+        } catch {
+          if active() { failure = ReportWords.failure(error, host: host.displayName) }
+          return
+        }
+      }
+      let archives = found.map { (displayName: $0.host.displayName, zip: $0.report.zip) }
       let made: PhoneBundle
       do {
         made = try await Task.detached(priority: .userInitiated) {
           try PhoneBundle.make(
-            device: facts, log: includeLog, review: receipt, metrics: metricFiles, screenshots: shotList)
+            device: facts, log: includeLog, review: receipt, metrics: metricFiles, screenshots: shotList,
+            computerArchives: archives)
         }.value
       } catch {
         if active() { failure = error.localizedDescription }
         return
       }
-      var found: [(HostModel, DeviceReport)] = []
-      for host in chosenHosts {
-        guard active(), app.host(host.id) === host else { return made.discard() }
-        do {
-          found.append(
-            (host, try await host.client.buildReport(description: hostDescription, range: chosenRange, extras: [])))
-        } catch {
-          made.discard()
-          if active() { failure = ReportWords.failure(error, host: host.displayName) }
-          return
-        }
-      }
-      guard active() else { return made.discard() }
+      guard active(), found.allSatisfy({ app.host($0.host.id) === $0.host }) else { return made.discard() }
       packed = found
       bundle = made
     }
@@ -737,24 +851,33 @@ struct PhoneReportPage: View {
     sending = true
     let allowAssistant = assistantPreview == bundle.zip && assistantConsent
     let account = app.account
+    let trackerItems = packed.map {
+      PhoneReportSubmissionTracker.ComputerItem(
+        hostId: $0.host.id,
+        displayName: $0.host.displayName,
+        reportRef: $0.report.ref,
+        cloudEnabled: $0.host.cloudEnabled
+      )
+    }
     Task {
       defer {
         sending = false
         if !visible { bundle.discard() }
       }
-      var lines: [String] = []
-      for item in packed {
-        if let line = submittedHosts[item.host.id] {
-          lines.append(line)
-          continue
-        }
+      for pending in submission.pendingCloudItems(from: trackerItems) {
+        guard visible, canSend, bundle.review.isCurrent(),
+          let item = packed.first(where: { $0.host.id == pending.hostId && $0.report.ref == pending.reportRef }),
+          app.host(item.host.id) === item.host
+        else { return }
+        // A host may turn cloud off while the review is open or another report is being sent.
+        await item.host.refreshCloudEnabled()
         guard visible, canSend, bundle.review.isCurrent(), app.host(item.host.id) === item.host else { return }
+        guard item.host.cloudEnabled else { continue }
         do {
           let submitted = try await item.host.client.submitReport(item.report.ref)
-          guard visible, canSend, bundle.review.isCurrent() else { return }
-          let line = "Logs from \(item.host.displayName): \(submitted.id)"
-          submittedHosts[item.host.id] = line
-          lines.append(line)
+          guard visible, current, bundle.review.isCurrent(), app.host(item.host.id) === item.host else { return }
+          submission.recordSuccess(
+            hostId: pending.hostId, displayName: pending.displayName, reportRef: pending.reportRef, reportId: submitted.id)
         } catch {
           if visible, current { failure = ReportWords.failure(error, host: item.host.displayName) }
           return
@@ -763,9 +886,8 @@ struct PhoneReportPage: View {
       do {
         let zipURL = bundle.zip
         let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: zipURL) }.value
-        guard visible, canSend else { return }
-        let full = ([bundle.review.description] + (lines.isEmpty ? [] : [lines.joined(separator: "\n")])).joined(
-          separator: "\n\n")
+        guard visible, canSend, bundle.review.isCurrent() else { return }
+        let full = submission.fullDescription(base: bundle.review.description, for: trackerItems)
         let receipt = try await bundle.review.submit {
           try await account.submitReport(
             bundle: data, description: full, owner: owner, assistantConsent: allowAssistant,
@@ -773,8 +895,12 @@ struct PhoneReportPage: View {
         }
         bundle.discard()
         guard visible, current else { return }
+        sentComputers = submission.submittedEntries(for: trackerItems)
         sent = receipt
+        previewing = nil
         self.bundle = nil
+        packed = []
+        submission.reset()
       } catch is ReportUnconfirmed {
         assistantConsent = false
         if draftID == nil { checkManualFeedback = true }
@@ -810,10 +936,15 @@ struct PhoneReportPage: View {
 }
 
 /// This iPhone's part of a report, zipped by the system as for an upload: its app, system and
-/// model, this run's log, the crash and performance reports and up to 4 screenshots when chosen.
+/// model, this run's scrubbed log, the crash and performance reports, and up to 4 metadata-stripped
+/// screenshots when chosen. When computers are also selected, `exportZip` bundles all phone files
+/// alongside each computer's packed archive under `computers/`.
 nonisolated struct PhoneBundle: Sendable {
   let review: CrashReportStore.Review
+  /// Only the phone's own files are sent from this device.
   let zip: URL
+  let exportZip: URL
+  let stagingFolder: URL
   let files: [(name: String, size: Int64)]
 
   var size: Int64 { files.reduce(0) { $0 + $1.size } }
@@ -821,13 +952,15 @@ nonisolated struct PhoneBundle: Sendable {
   nonisolated static func make(
     device: [String: String], log: Bool, review: CrashReportStore.Review, metrics: [URL] = [],
     // yuyu: The picker passes only re-encoded images. Keep that type through packaging.
-    screenshots: [SanitizedImage] = []
+    screenshots: [SanitizedImage] = [],
+    computerArchives: [(displayName: String, zip: Data)] = []
   ) throws -> PhoneBundle {
     let manager = FileManager.default
     let folder = manager.temporaryDirectory.appending(
       path: "yuyu-report-\(UUID().uuidString)", directoryHint: .isDirectory)
     try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? manager.removeItem(at: folder) }
+    var retainedForPreview = false
+    defer { if !retainedForPreview { try? manager.removeItem(at: folder) } }
     try review.writeDescription(to: folder)
     try JSONSerialization.data(withJSONObject: device, options: [.prettyPrinted, .sortedKeys])
       .write(to: folder.appending(path: "device.json"))
@@ -853,6 +986,32 @@ nonisolated struct PhoneBundle: Sendable {
     let files = names.map { url in
       (url.lastPathComponent, Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0))
     }
+    let uploadZip = try zipDirectory(folder)
+    let exportZip: URL
+    if computerArchives.isEmpty {
+      exportZip = uploadZip
+    } else {
+      let combinedFolder = manager.temporaryDirectory.appending(
+        path: "yuyu-report-export-\(UUID().uuidString)", directoryHint: .isDirectory)
+      defer { try? manager.removeItem(at: combinedFolder) }
+      do {
+        try PhoneReportArchiveLayout.writeCombinedExportStaging(
+          phoneFilesFolder: folder,
+          computerArchives: computerArchives,
+          to: combinedFolder
+        )
+        exportZip = try zipDirectory(combinedFolder)
+      } catch {
+        try? manager.removeItem(at: uploadZip)
+        throw error
+      }
+    }
+    retainedForPreview = true
+    return PhoneBundle(review: review, zip: uploadZip, exportZip: exportZip, stagingFolder: folder, files: files)
+  }
+
+  private nonisolated static func zipDirectory(_ folder: URL) throws -> URL {
+    let manager = FileManager.default
     var zipped: URL?
     var failure: NSError?
     var copyError: (any Error)?
@@ -866,13 +1025,157 @@ nonisolated struct PhoneBundle: Sendable {
         copyError = error
       }
     }
-    if let failure { throw failure }
+    if let failure {
+      if let zipped { try? manager.removeItem(at: zipped) }
+      throw failure
+    }
     if let copyError { throw copyError }
     guard let zipped else { throw CocoaError(.fileWriteUnknown) }
-    return PhoneBundle(review: review, zip: zipped, files: files)
+    return zipped
   }
 
-  func discard() { try? FileManager.default.removeItem(at: zip) }
+  func discard() {
+    let manager = FileManager.default
+    try? manager.removeItem(at: zip)
+    if exportZip != zip { try? manager.removeItem(at: exportZip) }
+    try? manager.removeItem(at: stagingFolder)
+  }
+}
+
+/// Identifies one file inside the phone report bundle for pre-send inspection.
+private struct ReportFilePreviewItem: Identifiable, Hashable {
+  let name: String
+  let url: URL
+  let size: Int64
+
+  var id: String { name }
+}
+
+/// Read-only sheet letting the user inspect `log.txt`, `device.json`, crash/metric JSONs, or
+/// metadata-stripped screenshots before sending or exporting a report.
+private struct ReportFilePreviewSheet: View {
+  let item: ReportFilePreviewItem
+  @Environment(\.dismiss) private var dismiss
+  @State private var loaded: LoadedContent = .loading
+  @State private var copied = false
+
+  private static let maxPreviewBytes = 2 * 1024 * 1024
+
+  private nonisolated enum LoadedContent: Sendable {
+    case loading
+    case image(UIImage)
+    case text(lines: [String], fullText: String, truncated: Bool)
+    case empty
+    case failed(String)
+  }
+
+  var body: some View {
+    NavigationStack {
+      content
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Palette.app)
+        .navigationTitle(Text(verbatim: item.name))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Done") { dismiss() }
+          }
+          if case .text(_, let fullText, _) = loaded, !fullText.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+              Button {
+                UIPasteboard.general.string = fullText
+                copied = true
+              } label: {
+                Label(copied ? "Copied" : "Copy", image: copied ? .check : .copy)
+              }
+            }
+          }
+        }
+        .task(id: item.url) { await load() }
+    }
+  }
+
+  @ViewBuilder private var content: some View {
+    switch loaded {
+    case .loading:
+      ProgressView()
+    case .image(let image):
+      ScrollView {
+        VStack(spacing: 12) {
+          Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Palette.line, lineWidth: 0.5)
+            )
+          Text("\(StoredPart.bytes(item.size)) · Location and camera metadata removed.", tableName: "Yuyu")
+            .font(Typography.facts)
+            .foregroundStyle(Palette.ink3)
+            .multilineTextAlignment(.center)
+        }
+        .padding(16)
+      }
+    case .text(let lines, _, let truncated):
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 3) {
+          ForEach(lines.indices, id: \.self) { index in
+            Text(verbatim: lines[index].isEmpty ? " " : lines[index])
+              .font(Typography.mono(12, relativeTo: .caption))
+              .foregroundStyle(Palette.ink)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          if truncated {
+            Text("Showing the first portion of this large file.")
+              .font(Typography.facts)
+              .foregroundStyle(Palette.ink3)
+              .padding(.top, 10)
+          }
+        }
+        .textSelection(.enabled)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+      }
+    case .empty:
+      Text("This file is empty.")
+        .font(.subheadline)
+        .foregroundStyle(Palette.ink3)
+    case .failed(let message):
+      Text(verbatim: message)
+        .font(.subheadline)
+        .foregroundStyle(Palette.ink3)
+        .padding(20)
+    }
+  }
+
+  private func load() async {
+    let url = item.url
+    let imageFile = PhoneReportPage.isImageFileName(item.name)
+    let maxBytes = Self.maxPreviewBytes
+    loaded = await Task.detached(priority: .userInitiated) { () -> LoadedContent in
+      if imageFile {
+        guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else {
+          return .failed(String(localized: "This picture can't be read."))
+        }
+        return .image(image)
+      }
+      do {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let chunk = try handle.read(upToCount: maxBytes + 1) ?? Data()
+        if chunk.isEmpty { return .empty }
+        let truncated = chunk.count > maxBytes
+        let bounded = truncated ? chunk.prefix(maxBytes) : chunk[...]
+        let text = String(decoding: bounded, as: UTF8.self)
+        if text.isEmpty { return .empty }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        return .text(lines: lines, fullText: text, truncated: truncated)
+      } catch {
+        return .failed(error.localizedDescription)
+      }
+    }.value
+  }
 }
 
 /// This run's records of Kettu's own log, one line each. What the app marks private stays

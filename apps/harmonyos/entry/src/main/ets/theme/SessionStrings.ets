@@ -1,4 +1,5 @@
-import type { ToolKind } from '@yuyu/kit';
+import { compactionLabelKey } from '@yuyu/kit';
+import type { CompactionStatus, ToolKind } from '@yuyu/kit';
 import type { AppLanguage } from './Strings';
 
 interface SessionStrings {
@@ -74,6 +75,18 @@ interface SessionStrings {
   maybeArrived: string;
   notSureArrived: string;
   compacted: string;
+  compactingContext: string;
+  compactionFailed: string;
+  compactionCancelled: string;
+  compactedIdle: string;
+  compactingIdle: string;
+  compactionFailedIdle: string;
+  compactionCancelledIdle: string;
+  compactedThreshold: string;
+  compactingThreshold: string;
+  compactionFailedThreshold: string;
+  compactionCancelledThreshold: string;
+  compactedByUser: string;
   unsupported: string;
   subagent: string;
   subagentOf: string;
@@ -314,6 +327,7 @@ interface SessionStrings {
   exportSaveAction: string;
   exportCopiedToast: string;
   exportSavedToast: string;
+  cardOpenOnComputer: string;
   delegateAction: string;
   delegateTitle: string;
   delegateComputerLabel: string;
@@ -450,7 +464,20 @@ const EN: SessionStrings = {
   sendUnsure: '{host} didn’t answer, so this message may have arrived. It stays here for now.',
   maybeArrived: '{host} didn’t answer, so the message may have arrived.',
   notSureArrived: 'Not sure it arrived',
-  compacted: 'Context compacted', unsupported: 'Available in Yuyu Code on your computer', subagent: 'Sub-agent',
+  compacted: 'Context compacted',
+  compactingContext: 'Compacting context…',
+  compactionFailed: "Couldn't compact the context",
+  compactionCancelled: 'Compaction cancelled',
+  compactedIdle: 'Context compacted automatically while idle',
+  compactingIdle: 'Compacting context automatically while idle…',
+  compactionFailedIdle: "Couldn't compact the context automatically while idle",
+  compactionCancelledIdle: 'Automatic compaction while idle cancelled',
+  compactedThreshold: 'Context compacted automatically at threshold',
+  compactingThreshold: 'Context reached threshold, compacting automatically…',
+  compactionFailedThreshold: "Couldn't compact the context automatically at threshold",
+  compactionCancelledThreshold: 'Automatic compaction at threshold cancelled',
+  compactedByUser: 'Context compacted at your request',
+  unsupported: 'Available in Yuyu Code on your computer', subagent: 'Sub-agent',
   subagentOf: 'Sub-agent of {parent}', subSessionOf: 'Sub-session of {parent}', itsSession: 'its session',
   subagentRunning: 'Running', subagentDone: 'Done', subagentNeedsApproval: 'Needs approval',
   subagentWaitingApproval: 'Waiting for your approval',
@@ -611,6 +638,7 @@ const EN: SessionStrings = {
   exportSaveAction: 'Save file',
   exportCopiedToast: 'Conversation copied',
   exportSavedToast: 'Saved to {path}',
+  cardOpenOnComputer: 'Open on your computer to use this.',
   delegateAction: 'Continue on another computer…',
   delegateTitle: 'Continue on another computer',
   delegateComputerLabel: 'Computer',
@@ -740,7 +768,20 @@ const ZH: SessionStrings = {
   sendUnsure: '{host} 没有回应，这条消息可能已经送到，先留在这里。',
   maybeArrived: '{host} 没有回应，消息可能已经送到。',
   notSureArrived: '还不知道有没有送到',
-  compacted: '上下文已压缩', unsupported: '可在电脑版鱼鱼 Code 上查看', subagent: '子智能体',
+  compacted: '上下文已压缩',
+  compactingContext: '正在压缩上下文…',
+  compactionFailed: '无法压缩上下文',
+  compactionCancelled: '已取消压缩',
+  compactedIdle: '空闲时已自动压缩上下文',
+  compactingIdle: '正在空闲时自动压缩上下文…',
+  compactionFailedIdle: '空闲时自动压缩上下文失败',
+  compactionCancelledIdle: '已取消空闲时的自动压缩',
+  compactedThreshold: '上下文已达阈值，已自动压缩',
+  compactingThreshold: '上下文已达阈值，正在自动压缩…',
+  compactionFailedThreshold: '上下文已达阈值，自动压缩失败',
+  compactionCancelledThreshold: '已取消阈值触发的自动压缩',
+  compactedByUser: '已按你的要求压缩上下文',
+  unsupported: '可在电脑版鱼鱼 Code 上查看', subagent: '子智能体',
   subagentOf: '{parent} 的子智能体', subSessionOf: '{parent} 的子会话', itsSession: '主对话',
   subagentRunning: '运行中', subagentDone: '已完成', subagentNeedsApproval: '需要授权',
   subagentWaitingApproval: '等你授权',
@@ -901,6 +942,7 @@ const ZH: SessionStrings = {
   exportSaveAction: '保存文件',
   exportCopiedToast: '已复制会话内容',
   exportSavedToast: '已保存到 {path}',
+  cardOpenOnComputer: '在电脑上打开才能操作。',
   delegateAction: '在另一台电脑继续…',
   delegateTitle: '在另一台电脑继续',
   delegateComputerLabel: '电脑',
@@ -1022,6 +1064,29 @@ export function workCount(kind: ToolKind, count: number, language: AppLanguage):
     case 'fetch': return `Fetched ${count} ${singular ? 'page' : 'pages'}`;
     case 'think': return 'Thought';
     default: return `Used ${count} ${singular ? 'tool' : 'tools'}`;
+  }
+}
+
+export function compactionLabel(
+  status: CompactionStatus,
+  trigger: string | undefined,
+  language: AppLanguage,
+): string {
+  const copy = sessionStrings(language);
+  switch (compactionLabelKey(status, trigger)) {
+    case 'inProgress': return copy.compactingContext;
+    case 'failed': return copy.compactionFailed;
+    case 'cancelled': return copy.compactionCancelled;
+    case 'inProgressIdle': return copy.compactingIdle;
+    case 'completedIdle': return copy.compactedIdle;
+    case 'failedIdle': return copy.compactionFailedIdle;
+    case 'cancelledIdle': return copy.compactionCancelledIdle;
+    case 'inProgressThreshold': return copy.compactingThreshold;
+    case 'completedThreshold': return copy.compactedThreshold;
+    case 'failedThreshold': return copy.compactionFailedThreshold;
+    case 'cancelledThreshold': return copy.compactionCancelledThreshold;
+    case 'completedByUser': return copy.compactedByUser;
+    default: return copy.compacted;
   }
 }
 

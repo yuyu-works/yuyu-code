@@ -284,12 +284,15 @@ data class McpImportPick(
     val checked: Boolean,
     val copy: Boolean = false,
     val another: Boolean = false,
+    val nameEdited: Boolean = false,
 ) {
     val id: String get() = if (copy) "$rowId#copy" else rowId
 
+    fun rename(value: String) = copy(name = value, nameEdited = true)
+
     companion object {
         fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick {
-            val conflict = row.nameConflict || McpImportPlan.isReservedName(row.name)
+            val conflict = row.nameConflict || !McpImportPlan.validName(row.name)
             return McpImportPick(
                 rowId = row.id,
                 sourceId = null,
@@ -316,10 +319,41 @@ object McpImportPlan {
     /** Validates an MCP server short name and rejects reserved app names. */
     fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
 
-    /** Keep the editor for the original name even after the first valid keystroke. */
-    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean =
-        row.nameConflict || pick.copy || !validName(row.name) ||
-            row.sources.any { it.id == pick.sourceId && !validName(it.name) }
+    /** Pasted manifests can share a short name even with no existing server of that name. */
+    fun nameInUse(pick: McpImportPick, picks: List<McpImportPick>, add: Boolean, keptNames: List<String>): Boolean {
+        val name = pick.name.trim()
+        return name.isNotEmpty() && (keptNames.any { it.equals(name, ignoreCase = true) } || picks.any {
+            it.id != pick.id && (add || it.checked) && it.name.trim().equals(name, ignoreCase = true)
+        })
+    }
+
+    /** Builds an initial pick for a discovered candidate row, including already-installed rows with different keys. */
+    fun pickForCandidate(row: McpDiscoveryRow, keptNames: List<String> = emptyList()): McpImportPick {
+        val isCopy = row.existing.isNotEmpty()
+        val conflict = row.nameConflict || !validName(row.name) ||
+            keptNames.any { it.equals(row.name, ignoreCase = true) }
+        return McpImportPick(
+            rowId = row.id,
+            sourceId = null,
+            name = if (isCopy || conflict) "" else row.name,
+            agents = MarketAgents.All,
+            checked = row.differentKeys.isEmpty() && !conflict && !isCopy,
+            copy = isCopy,
+            another = isCopy,
+        )
+    }
+
+    /** Whether a row requires picking a specific source config before the host will import it. */
+    fun needsSourceChoice(row: McpDiscoveryRow, pick: McpImportPick): Boolean =
+        row.differentKeys.isNotEmpty() || pick.another
+
+    /** A source switch can keep an edit, including the empty name between keystrokes. */
+    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick, keptNames: List<String> = emptyList()): Boolean {
+        val sourceName = row.sources.firstOrNull { it.id == pick.sourceId }?.name ?: row.name
+        return pick.nameEdited || row.nameConflict || pick.copy || !validName(row.name) ||
+            !validName(sourceName) || pick.name != sourceName ||
+            keptNames.any { it.equals(row.name, ignoreCase = true) || it.equals(sourceName, ignoreCase = true) }
+    }
 
     /** Builds initial pick rows for the import or add sheet. */
     fun picks(rows: List<McpDiscoveryRow>, add: Boolean, given: String? = null): List<McpImportPick> =
@@ -330,8 +364,8 @@ object McpImportPlan {
     fun choose(sourceId: String, row: McpDiscoveryRow, pick: McpImportPick): McpImportPick {
         val previous = row.sources.firstOrNull { it.id == pick.sourceId }
         val chosen = row.sources.firstOrNull { it.id == sourceId }
-        val conflict = row.nameConflict || isReservedName(row.name) || (chosen != null && isReservedName(chosen.name))
-        val shouldFollowName = !pick.copy && !conflict && (previous == null || pick.name == previous.name)
+        val conflict = row.nameConflict || !validName(row.name) || (chosen != null && !validName(chosen.name))
+        val shouldFollowName = !pick.nameEdited && !pick.copy && !conflict && (previous == null || pick.name == previous.name)
         return if (shouldFollowName && chosen != null) {
             pick.copy(sourceId = sourceId, name = chosen.name, checked = false)
         } else {
@@ -344,19 +378,41 @@ object McpImportPlan {
         source.imported == true || picks.any { it.rowId == pick.rowId && it.id != pick.id && it.sourceId == source.id }
 
     /** 校验所有已选项并组装为提交给主机的 [McpImportChoice] 列表；任一项不合法时返回 null。 */
-    fun choices(picks: List<McpImportPick>, add: Boolean, keptNames: List<String>): List<McpImportChoice>? {
+    fun choices(
+        picks: List<McpImportPick>,
+        add: Boolean,
+        keptNames: List<String>,
+        rows: List<McpDiscoveryRow> = emptyList(),
+    ): List<McpImportChoice>? {
         val selected = picks.filter { add || it.checked }
         if (selected.isEmpty()) return null
-        val names = keptNames.toMutableSet()
+        val rowById = rows.associateBy { it.id }
+        val names = keptNames.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        val usedVariants = HashSet<String>()
         for (pick in selected) {
-            if (!validName(pick.name) || pick.name in names) return null
-            names.add(pick.name)
+            val trimmed = pick.name.trim()
+            val normalized = trimmed.lowercase(Locale.ROOT)
+            if (!validName(trimmed) || normalized in names) return null
+            val row = rowById[pick.rowId]
+            if (row != null) {
+                if (row.existing.isNotEmpty() && (!pick.another || row.differentKeys.isEmpty())) return null
+                if (needsSourceChoice(row, pick)) {
+                    val chosen = row.sources.firstOrNull { it.id == pick.sourceId } ?: return null
+                    if (chosen.imported == true) return null
+                }
+                if (pick.sourceId != null) {
+                    val chosen = row.sources.firstOrNull { it.id == pick.sourceId } ?: return null
+                    if (chosen.imported == true) return null
+                    if (!usedVariants.add("${pick.rowId}:${pick.sourceId}")) return null
+                }
+            }
+            names.add(normalized)
         }
         return selected.map {
             McpImportChoice(
                 id = it.rowId,
                 sourceId = it.sourceId,
-                name = it.name,
+                name = it.name.trim(),
                 agents = it.agents,
                 another = if (it.another) true else null,
             )

@@ -69,7 +69,9 @@ export struct UsageSubscriptionRow {
   onOpen: () => void = () => {};
 
   private hosts(): string {
-    return Array.from(new Set(this.card.places.map(place => place.hostName))).join(' · ');
+    const names = Array.from(new Set(this.card.places.map(place => place.hostName)));
+    if (this.card.signInLabel) names.unshift(this.card.signInLabel);
+    return names.join(' · ');
   }
 
   @State private narrow: boolean = false;

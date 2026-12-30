@@ -8,8 +8,11 @@ import { providerEffortOptionId } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { CODEX_COLLABORATION_OPTION_ID } from '@shared/permission-modes'
 import { peerSpeedOptionIds } from '@shared/speed-option'
+import type { SshConnectionFailure, SshConnectionProblem } from '@shared/remote/hosts'
 import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import { sshFailureText } from '@renderer/features/settings/host-text'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import {
   agentKey,
   clearModePick,
@@ -24,6 +27,8 @@ import {
   type PreparedState,
 } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { pendingHostWake, useHostsStore, wakeOnDemandHost } from '@renderer/stores/hosts'
+import { useViewStore } from '@renderer/stores/view'
 import { carryEffortPicks, carrySpeedPicks } from './start-options'
 
 export interface PrepareTarget {
@@ -54,6 +59,7 @@ const FLUSH_ORDER: readonly ConfigOption['category'][] = [
 ]
 
 let target: PrepareTarget | null = null
+let coveredDraftKey: string | null = null
 let shown = false
 let idle = false
 let leftTimer: ReturnType<typeof setTimeout> | null = null
@@ -276,14 +282,56 @@ export function prepareFor(next: PrepareTarget | null): void {
   void prepare(next)
 }
 
-/** Keeps the prepared session at what New session shows. */
+/** Keeps the prepared session at what New session shows, paused while Settings covers it. */
 export function usePrepareFor(next: PrepareTarget | null): void {
+  const settingsOpen = useViewStore((s) => s.settings.open)
   const key = next && keyOf(next)
   const latest = useRef(next)
   useEffect(() => {
     latest.current = next
   })
-  useEffect(() => prepareFor(latest.current), [key])
+  useEffect(() => {
+    if (settingsOpen) {
+      // Migration can change the draft many times while Settings hides it.
+      coveredDraftKey = key
+      return () => {
+        coveredDraftKey = null
+      }
+    }
+    prepareFor(latest.current)
+  }, [key, settingsOpen])
+}
+
+const SSH_MANAGE_REASON_TO_PROBLEM: Record<string, SshConnectionProblem> = {
+  ssh_missing: 'missing',
+  ssh_unreachable: 'unreachable',
+  ssh_auth: 'auth',
+  ssh_host_unknown: 'host_unknown',
+  ssh_host_changed: 'host_changed',
+  ssh_forwarding: 'forwarding',
+  ssh_not_running: 'refused',
+  ssh_failed: 'failed',
+}
+
+function sshFailureFromWakeResult(result: unknown): SshConnectionFailure | null {
+  if (typeof result !== 'object' || result === null) return null
+  const { ok, reason, detail } = result as { ok?: unknown; reason?: unknown; detail?: unknown }
+  if (ok !== false || typeof reason !== 'string') return null
+  const problem = SSH_MANAGE_REASON_TO_PROBLEM[reason]
+  if (!problem) return null
+  const trimmed = typeof detail === 'string' ? detail.trim() : ''
+  return { problem, ...(trimmed ? { detail: trimmed } : {}) }
+}
+
+function hostSshFailureMessage(hostId: string | null, wakeResult?: unknown): string | null {
+  const wakeHost = hostId
+    ? useHostsStore.getState().status?.hosts?.find((entry) => entry.id === hostId)
+    : undefined
+  const failure =
+    (wakeHost?.connection.state === 'offline' ? wakeHost.connection.sshFailure : undefined) ??
+    sshFailureFromWakeResult(wakeResult)
+  if (!failure) return null
+  return sshFailureText(i18n.getFixedT(null, 'settings'), failure)
 }
 
 /** Opens or reuses the prepared session; with `replace`, a new one in place of the one held. */
@@ -301,6 +349,17 @@ export async function prepare(t: PrepareTarget, replace = false, again = true): 
     opening: true,
     error: null,
   })
+  const wake = pendingHostWake(t.hostId)
+  if (wake) {
+    const wakeResult = await wake
+    const afterWake = useAgentOptionsStore.getState().prepared
+    if (token !== prepareToken || afterWake?.key !== key) return
+    const sshError = hostSshFailureMessage(t.hostId, wakeResult)
+    if (sshError) {
+      setPrepared({ ...afterWake, opening: false, error: sshError })
+      return
+    }
+  }
   const picks = filterPreparedPicks(
     t.hostId,
     t.agentId,
@@ -347,7 +406,8 @@ export async function prepare(t: PrepareTarget, replace = false, again = true): 
     // yuyu: the host dropped it before it had opened, as when credit to spend came. Another is
     // opened, as `preparedRemoved` does, but only once: an agent may exit each time it starts.
     if (again && errorCode(error) === 'not_found') return prepare(t, true, false)
-    setPrepared({ ...now, opening: false, error: errorMessage(error) })
+    const sshError = errorCode(error) === 'host_offline' ? hostSshFailureMessage(t.hostId) : null
+    setPrepared({ ...now, opening: false, error: sshError ?? errorMessage(error) })
   }
 }
 
@@ -491,7 +551,7 @@ export function preparedRemoved(sessionId: string): boolean {
   prepareToken += 1
   keepDraftOptions(current)
   setPrepared(null)
-  if (shown && target && !idle) void prepare(target)
+  if (shown && target && !idle && !useViewStore.getState().settings.open) void prepare(target)
   return true
 }
 
@@ -855,15 +915,22 @@ export function hostRestarted(hostId: string | null = null): void {
   // Only the host New session's folder is on lost the prepared session.
   if ((target?.hostId ?? null) !== hostId) return
   prepareToken += 1
-  keepDraftOptions(useAgentOptionsStore.getState().prepared)
+  const current = useAgentOptionsStore.getState().prepared
+  keepDraftOptions(current)
   setPrepared(null)
   discarded.clear()
-  if (shown && target && !idle) void prepare(target)
+  if (!shown || !target || idle) return
+  // A second reconnect can interrupt the first replacement before it has a summary.
+  const resumeCovered = current && current.key === coveredDraftKey
+  if (useViewStore.getState().settings.open && !resumeCovered) return
+  void prepare(target)
 }
 
-/** Tries the failed prepare again. */
+/** Tries the failed prepare again, waking an on-demand host when needed. */
 export function retryPrepare(): void {
-  if (target) void prepare(target, true)
+  if (!target) return
+  wakeOnDemandHost(target.hostId)
+  void prepare(target, true)
 }
 
 /**
@@ -882,6 +949,10 @@ export function refreshPreparedForAgent(hostId: string | null, agentId: AgentId)
   const current = useAgentOptionsStore.getState().prepared
   if (!shown || !target || !current?.summary) return
   if (target.hostId !== hostId || target.agentId !== agentId) return
+  if (useViewStore.getState().settings.open) {
+    discardPrepared()
+    return
+  }
   keepDraftOptions(current)
   void prepare(target, true)
 }

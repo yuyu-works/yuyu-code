@@ -50,6 +50,14 @@ final class SwarmUiState {
       approvalOpenRequest = nil
     }
   }
+
+  func removeHost(_ hostId: String) {
+    let prefix = "\(hostId)\n"
+    focusBySwarm = focusBySwarm.filter { !$0.key.hasPrefix(prefix) }
+    if approvalOpenRequest?.swarmKey.hasPrefix(prefix) == true {
+      approvalOpenRequest = nil
+    }
+  }
 }
 
 /// Live Swarm state for a session (either as Coordinator or as a Worker member following its
@@ -58,20 +66,15 @@ final class SwarmUiState {
 @Observable
 @MainActor
 final class SwarmSessionModel {
-  private struct RequestBucket {
-    let signature: String
-    let entries: [ThreadEntry]
-    let askedAt: [String: Double]
-  }
-
   private struct MemberBinding {
     let memberName: String
     let sessionId: String
     let summary: SessionSummary
   }
 
-  let host: HostModel
+  let hostId: String
   let sessionId: String
+  @ObservationIgnored private weak var host: HostModel?
   private(set) var snapshot: SwarmSnapshot?
   private(set) var memberInfo: SwarmMemberInfo?
   private(set) var coordinatorSessionId: String?
@@ -79,41 +82,64 @@ final class SwarmSessionModel {
   private(set) var error: String?
   var actionToast: MarketToast?
 
-  private var requestBuckets: [String: RequestBucket] = [:]
-  private var optimisticallyAnswered: Set<String> = []
+  private var requestState = SwarmApprovalRequestState()
   private var requestsGeneration = 0
 
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var followTask: Task<Void, Never>?
-  @ObservationIgnored private var inFlightRequests: [String: String] = [:]
-  private static var cache: [String: SwarmSessionModel] = [:]
+  private static var cache = HostSessionModelCache<HostModel, SwarmSessionModel>(maxEntries: 24)
 
   static func of(_ session: SessionModel) -> SwarmSessionModel {
     of(host: session.host, sessionId: session.id)
   }
 
   static func of(host: HostModel, sessionId: String) -> SwarmSessionModel {
-    let key = "\(host.id)\n\(sessionId)"
-    if let existing = cache[key], existing.host === host {
-      return existing
-    }
-    let model = SwarmSessionModel(host: host, sessionId: sessionId)
-    cache[key] = model
-    return model
+    cache.getOrCreate(
+      host: host,
+      hostId: host.id,
+      sessionId: sessionId,
+      isActive: { $0.followers > 0 },
+      onEvict: { $0.stop() },
+      make: { SwarmSessionModel(host: host, sessionId: sessionId) }
+    )
+  }
+
+  static func cached(host: HostModel, sessionId: String) -> SwarmSessionModel? {
+    cache.cached(host: host, hostId: host.id, sessionId: sessionId, onEvict: { $0.stop() })
   }
 
   static func cached(hostId: String, sessionId: String) -> SwarmSessionModel? {
-    cache["\(hostId)\n\(sessionId)"]
+    cache.cached(hostId: hostId, sessionId: sessionId, onEvict: { $0.stop() })
+  }
+
+  static func removeHost(_ hostId: String) {
+    cache.removeHost(hostId, onEvict: { $0.stop() })
+  }
+
+  static func trimMemory() {
+    cache.trimMemory(isActive: { $0.followers > 0 }, onEvict: { $0.stop() })
   }
 
   private init(host: HostModel, sessionId: String) {
+    self.hostId = host.id
     self.host = host
     self.sessionId = sessionId
+  }
+
+  isolated deinit {
+    followTask?.cancel()
+  }
+
+  func stop() {
+    followTask?.cancel()
+    followTask = nil
+    requestState.reset()
   }
 
   /// Root Coordinator session id resolved from metadata, snapshot, or parent chain.
   var resolvedCoordinatorId: String? {
     if let coordinatorSessionId { return coordinatorSessionId }
+    guard let host else { return nil }
     if snapshot != nil || host.loadedThread(sessionId)?.swarm != nil || host.summary(sessionId)?.swarm != nil {
       return sessionId
     }
@@ -132,12 +158,13 @@ final class SwarmSessionModel {
   /// Stable key for Swarm-scoped UI state (`focusBySwarm` and approval open requests).
   var swarmKey: String {
     let id = effectiveSnapshot?.swarmId ?? resolvedCoordinatorId ?? sessionId
-    return "\(host.id)\n\(id)"
+    return "\(hostId)\n\(id)"
   }
 
   /// Live snapshot from `SwarmSessionModel`, falling back to the loaded Coordinator `ThreadState`.
   var effectiveSnapshot: SwarmSnapshot? {
     if let snapshot { return snapshot }
+    guard let host else { return nil }
     if let coordId = resolvedCoordinatorId, let threadSwarm = host.loadedThread(coordId)?.swarm {
       return threadSwarm
     }
@@ -148,6 +175,7 @@ final class SwarmSessionModel {
     if let snap = effectiveSnapshot {
       return snap.badgeSummary(waitingApprovalCount: pendingApprovals.count)
     }
+    guard let host else { return nil }
     if let coordId = resolvedCoordinatorId, let summaryBadge = host.summary(coordId)?.swarm {
       return summaryBadge
     }
@@ -165,7 +193,7 @@ final class SwarmSessionModel {
 
   /// What each member runs as its Coordinator's menus name it, by member id.
   func models(of agents: [SwarmLaneAgent]) -> [String: RanModel] {
-    guard let coordinator = resolvedCoordinatorId else { return [:] }
+    guard let host, let coordinator = resolvedCoordinatorId else { return [:] }
     return agents.reduce(into: [:]) { $0[$1.id] = host.ranModel(swarm: $1.model, coordinator: coordinator) }
   }
 
@@ -188,14 +216,13 @@ final class SwarmSessionModel {
     for binding in memberBindings where binding.summary.permissionCount > 0 || binding.summary.attention == .permission
     {
       let sid = binding.sessionId
-      let bucket = requestBuckets[sid]
-      let threadEntries = waitingEntries(in: host.loadedThread(sid))
-      let entries = !threadEntries.isEmpty ? threadEntries : (bucket?.entries ?? [])
+      let bucket = requestState.bucket(for: sid)
+      let threadEntries = waitingEntries(in: host?.loadedThread(sid))
+      let entries = requestState.waitingEntries(sessionId: sid, thread: threadEntries)
       let askedAt = bucket?.askedAt ?? [:]
 
       var added = 0
       for entry in entries {
-        if optimisticallyAnswered.contains("\(sid):\(entry.id)") { continue }
         if let approval = Self.extractApproval(
           entry: entry, binding: binding, askedAtMs: askedAt[entry.id], fallbackTitle: fallbackTitle)
         {
@@ -203,7 +230,9 @@ final class SwarmSessionModel {
           added += 1
         }
       }
-      if added == 0 && !optimisticallyAnswered.contains("\(sid):pending") {
+      if requestState.shouldSynthesizePendingPlaceholder(
+        sessionId: sid, addedCount: added, skippedOptimistic: requestState.hasOptimisticAnswer(for: sid))
+      {
         let activityText = binding.summary.activity?.shownText
         out.append(
           SwarmPendingApproval(
@@ -222,7 +251,7 @@ final class SwarmSessionModel {
 
   /// Dependency token for SwiftUI `.task(id:)` to refresh pending member requests whenever waiting sessions change.
   var waitingRequestsKey: String {
-    let connected = host.state.isConnected ? "1" : "0"
+    let connected = host?.state.isConnected == true ? "1" : "0"
     let waiting =
       memberBindings
       .filter { $0.summary.permissionCount > 0 || $0.summary.attention == .permission }
@@ -231,50 +260,65 @@ final class SwarmSessionModel {
     return "\(connected)|\(requestsGeneration)|\(waiting)"
   }
 
+  private func connectedClient() -> HostClient? {
+    guard let host, host.state.isConnected else { return nil }
+    return host.client
+  }
+
   func reload() async {
-    guard host.state.isConnected else { return }
+    guard let client = connectedClient() else { return }
     do {
-      let state = try await host.client.sessionSwarmState(sessionId)
+      let state = try await client.sessionSwarmState(sessionId)
+      guard host != nil else { return }
       apply(state)
       error = nil
     } catch {
+      guard let host else { return }
       if !loaded { self.error = host.words(for: error) }
     }
+    guard host != nil else { return }
     loaded = true
-    await refreshPendingApprovals()
+    await refreshPendingApprovals(force: true)
   }
 
   /// Fetches `sessions.requests` for waiting member sessions not yet cached at the current signature.
-  func refreshPendingApprovals() async {
-    guard host.state.isConnected else { return }
+  func refreshPendingApprovals(force: Bool = false) async {
+    guard let client = connectedClient() else { return }
     let waiting = memberBindings.filter { $0.summary.permissionCount > 0 || $0.summary.attention == .permission }
     let waitingIds = Set(waiting.map(\.sessionId))
-    for id in requestBuckets.keys where !waitingIds.contains(id) {
-      requestBuckets.removeValue(forKey: id)
-    }
-    optimisticallyAnswered = optimisticallyAnswered.filter { key in
-      guard let sid = key.split(separator: ":", maxSplits: 1).first.map(String.init) else { return false }
-      return waitingIds.contains(sid)
+    if requestState.needsPrune(waitingSessionIds: waitingIds) {
+      requestState.prune(waitingSessionIds: waitingIds)
     }
 
     for binding in waiting {
+      guard !Task.isCancelled, host != nil else { return }
       let sid = binding.sessionId
       let signature = "swarm:\(binding.summary.permissionCount):\(Int(binding.summary.updatedAt)):\(requestsGeneration)"
-      if requestBuckets[sid]?.signature == signature { continue }
-      if inFlightRequests[sid] == signature { continue }
-      inFlightRequests[sid] = signature
-      defer {
-        if inFlightRequests[sid] == signature { inFlightRequests.removeValue(forKey: sid) }
-      }
+      guard requestState.shouldFetch(sessionId: sid, signature: signature, force: force),
+        let token = requestState.beginFetch(sessionId: sid, signature: signature, force: force)
+      else { continue }
       do {
-        let result = try await host.client.requests(sid)
-        guard inFlightRequests[sid] == signature else { continue }
+        let result = try await client.requests(sid)
+        guard !Task.isCancelled, host != nil else {
+          requestState.recordFailure(sessionId: sid, token: token)
+          return
+        }
+        let stillWaiting = memberBindings.contains {
+          $0.sessionId == sid && ($0.summary.permissionCount > 0 || $0.summary.attention == .permission)
+        }
+        guard stillWaiting else {
+          requestState.recordFailure(sessionId: sid, token: token)
+          continue
+        }
         let entries = result.entries.map { ThreadEntry(json: $0) }.filter(Self.isWaitingEntry)
-        requestBuckets[sid] = RequestBucket(
-          signature: signature, entries: entries, askedAt: result.askedAt ?? [:])
+        requestState.recordSuccess(
+          sessionId: sid,
+          signature: signature,
+          token: token,
+          entries: entries,
+          askedAt: result.askedAt ?? [:])
       } catch {
-        guard inFlightRequests[sid] == signature else { continue }
-        requestBuckets[sid] = RequestBucket(signature: signature, entries: [], askedAt: [:])
+        requestState.recordFailure(sessionId: sid, token: token)
       }
     }
   }
@@ -292,12 +336,12 @@ final class SwarmSessionModel {
       return
     }
     if approve {
-      guard await AppLock.mayAllow() else { return }
+      guard await AppLock.mayAllow(), let host else { return }
       let folder =
         host.summary(approval.sessionId)?.folder.nilIfEmpty
         ?? host.loadedThread(approval.sessionId)?.session.projectPath.nilIfEmpty
       let stillOpen =
-        requestBuckets[approval.sessionId]?.entries.contains { entry in
+        requestState.bucket(for: approval.sessionId)?.entries.contains { entry in
           switch entry {
           case .tool(let tool):
             return tool.id == approval.entryId
@@ -313,20 +357,21 @@ final class SwarmSessionModel {
         } ?? false
       guard stillOpen else { return }
     }
-    let answerKey = "\(approval.sessionId):\(approval.entryId)"
-    optimisticallyAnswered.insert(answerKey)
+    guard let client = host?.client else { return }
+    let answerKey = approval.id
+    requestState.markOptimisticallyAnswered(answerKey)
     do {
-      try await host.client.respondToPermission(approval.sessionId, requestId: requestId, optionId: optionId)
-      requestBuckets.removeValue(forKey: approval.sessionId)
+      try await client.respondToPermission(approval.sessionId, requestId: requestId, optionId: optionId)
+      guard host != nil else { return }
       requestsGeneration += 1
-      await refreshPendingApprovals()
+      await refreshPendingApprovals(force: true)
     } catch let err as HostRequestError where err.answeredAlready || err.code == "not_found" {
-      requestBuckets.removeValue(forKey: approval.sessionId)
+      guard host != nil else { return }
       requestsGeneration += 1
-      await refreshPendingApprovals()
+      await refreshPendingApprovals(force: true)
     } catch {
-      optimisticallyAnswered.remove(answerKey)
-      if let words = host.words(for: error) {
+      requestState.clearOptimisticallyAnswered(answerKey)
+      if let words = host?.words(for: error) {
         actionToast = MarketToast(text: words, ok: false)
       }
     }
@@ -335,13 +380,13 @@ final class SwarmSessionModel {
   /// Subscribes to live `session.patch` and `sessions.updated` events while any Swarm view is shown.
   func follow() async {
     followers += 1
-    if followTask == nil {
+    if followTask == nil, host != nil {
       followTask = Task { [weak self] in await self?.runFollow() }
     }
     while !Task.isCancelled {
       try? await Task.sleep(for: .seconds(3600))
     }
-    followers -= 1
+    followers = max(0, followers - 1)
     if followers == 0 {
       followTask?.cancel()
       followTask = nil
@@ -357,9 +402,10 @@ final class SwarmSessionModel {
   }
 
   private func runFollow() async {
-    let updates = host.updates()
+    guard let updates = host?.updates() else { return }
     await reload()
     for await update in updates {
+      guard !Task.isCancelled, host != nil else { break }
       switch update {
       case .connected, .foreground:
         await reload()
@@ -387,7 +433,7 @@ final class SwarmSessionModel {
   // MARK: Member bindings & approval extraction
 
   private var memberBindings: [MemberBinding] {
-    guard let coordId = resolvedCoordinatorId else { return [] }
+    guard let host, let coordId = resolvedCoordinatorId else { return [] }
     var out: [MemberBinding] = []
     var seenSessionIds: Set<String> = []
 
@@ -418,6 +464,7 @@ final class SwarmSessionModel {
 
   private func resolveMemberSessionId(_ member: SwarmMember, coordinatorSessionId: String) -> String? {
     if member.role == .coordinator { return coordinatorSessionId }
+    guard let host else { return nil }
     if let sid = member.sessionId, host.summary(sid) != nil { return sid }
     if !member.conversationId.isEmpty {
       for summary in host.summaries.values where summary.acpSessionId == member.conversationId {
@@ -498,7 +545,7 @@ extension HostModel {
   @MainActor
   func swarmSidebarMembers(for summary: SessionSummary) -> [SwarmSidebarMember] {
     let snapshot =
-      loadedThread(summary.id)?.swarm ?? SwarmSessionModel.cached(hostId: id, sessionId: summary.id)?.snapshot
+      loadedThread(summary.id)?.swarm ?? SwarmSessionModel.cached(host: self, sessionId: summary.id)?.snapshot
     let hasSwarm = summary.swarm != nil || snapshot != nil
     guard hasSwarm else { return [] }
     return deriveSwarmSidebarMembers(
@@ -513,7 +560,7 @@ extension HostModel {
   func swarmKey(for coordinator: SessionSummary) -> String {
     let snapshot =
       loadedThread(coordinator.id)?.swarm
-      ?? SwarmSessionModel.cached(hostId: id, sessionId: coordinator.id)?.snapshot
+      ?? SwarmSessionModel.cached(host: self, sessionId: coordinator.id)?.snapshot
     let swarmId = snapshot?.swarmId ?? coordinator.id
     return "\(id)\n\(swarmId)"
   }

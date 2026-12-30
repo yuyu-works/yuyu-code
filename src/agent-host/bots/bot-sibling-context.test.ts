@@ -3,6 +3,7 @@
 // and pre-warmed blank chats) freeze accurate sibling-chat framing and handoff briefs on turn 1,
 // and that pre-turn-1 metadata mutations invalidate stale frozen prefixes (#7977).
 
+import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -479,6 +480,7 @@ describe('Bot sibling chat initial <kettu-bot-context> and frozen prompt prefix 
 
     // Main chat stays framed as main chat and never receives the sibling's brief.
     const mainPreamble = await stack.botManager.mainContextPreamble(bot.id, mainSessionId)
+    expect(mainPreamble).toContain(`You are ${PRODUCT_NAME} Bot`)
     expect(mainPreamble).toContain('This is your main chat.')
     expect(mainPreamble).not.toContain('## Handoff brief from sibling chat')
     expect(mainPreamble).not.toContain('Context summary for Topic B canary checks.')

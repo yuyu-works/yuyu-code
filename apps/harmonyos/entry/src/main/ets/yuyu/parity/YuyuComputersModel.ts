@@ -5,7 +5,7 @@ import type {
 } from '../../../../../../yuyu_kit/src/main/ets/index';
 import { reportedPlans } from '../../state/UsageLimitsFeed';
 import { usageLimitsDate, usageLimitsMoney } from '../../state/UsageLimitsFormat';
-import { formattedPlanPercent, shownPlanShare, usageLimitsTightest } from '../../state/UsageLimitsModel';
+import { formattedPlanPercent, shownPlanShare, usageLimitsLeadWindows, usageLimitsPickTightest } from '../../state/UsageLimitsModel';
 import type {
   PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsProviderUsage, UsageLimitsWindow,
 } from '../../state/UsageLimitsModel';
@@ -211,7 +211,9 @@ export function computerFigure(hostId: string, summary: ComputerSummary | undefi
   const quota = summary?.quotas?.find(item => item.hostId === hostId && item.agentId === agent.id && item.account === account);
   if (!quota) return undefined;
   // An elapsed window is not a report of a full allowance.
-  const window = usageLimitsTightest(quota.limits.filter(item => (item.resetsAt ?? Infinity) > now), now);
+  const window = usageLimitsPickTightest(
+    usageLimitsLeadWindows(quota.limits, now).filter(item => (item.limit.resetsAt ?? Infinity) > now),
+  );
   if (window) {
     const remaining = formattedPlanPercent(window.percent, 'left', window.reached);
     const left = language === 'zh-CN' ? '剩余 ' + remaining : remaining + ' left';

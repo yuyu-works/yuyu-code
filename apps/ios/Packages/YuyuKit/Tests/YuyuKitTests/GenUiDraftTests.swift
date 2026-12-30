@@ -92,10 +92,46 @@ import Testing
   }
 }
 
+@MainActor private final class ChangeRecorder {
+  var states: [GenUiState] = []
+
+  func listener() -> GenUiDraftListener {
+    { [self] state in
+      self.states.append(state)
+    }
+  }
+}
+
 @MainActor private func yieldMain() async {
   for _ in 0..<5 {
     await Task.yield()
   }
+}
+
+
+private func draftTestSummary(
+  _ id: String, task: String? = nil, origin: String = "user", archivedAt: Double? = nil
+) throws -> SessionSummary {
+  let json: JSONValue = [
+    "id": .string(id), "agentId": "codex", "projectPath": "/tmp/project", "scratch": false,
+    "title": .string(id), "status": "ready", "attention": "none", "permissionCount": 0,
+    "createdAt": 1, "updatedAt": 2, "parentId": nil,
+    "origin": task == nil ? .string(origin) : "task", "description": nil, "missing": false,
+    "branch": nil, "pr": nil, "model": nil, "pinnedAt": nil,
+    "archivedAt": archivedAt.map(JSONValue.double) ?? nil,
+    "task": task.map { ["taskId": .string($0), "stepId": "build", "roundId": "r1"] } ?? nil,
+  ]
+  return try json.decode()
+}
+
+private func draftTestTaskSummary(_ id: String, archivedAt: Double? = nil) throws -> TaskSummary {
+  let json: JSONValue = [
+    "id": .string(id), "projectPath": "/tmp/project", "title": .string(id), "workflowId": "wf",
+    "workflowName": "Workflow", "status": "done", "steps": [], "needsYou": false, "error": false,
+    "running": false, "agents": [], "unread": false, "createdAt": 1, "updatedAt": 2,
+    "archivedAt": archivedAt.map(JSONValue.double) ?? nil,
+  ]
+  return try json.decode()
 }
 
 @Suite @MainActor struct GenUiDraftTests {
@@ -592,5 +628,370 @@ import Testing
     #expect(store.currentDraft(for: failKey) == ["answer": .string("ok")])
     store.endTerminalAction(for: failKey, succeeded: false)
     #expect(store.currentDraft(for: failKey) == nil)
+  }
+
+  @Test func preservesCustomHtmlSubmittedStateOnFailureLocksOnSuccessAndRespectsHostSettlement()
+    async
+  {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+
+    // 1. HTML submit(action, { state }) writes custom state into draft BEFORE sending, retains it
+    // and marks owed on transient failure, re-submits the latest user-visible state, and locks on
+    // success without reverting on late non-terminal echoes.
+    let key1 = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "html-submit-retry")
+    let recorder1 = SaveRecorder()
+    let observed1 = ChangeRecorder()
+    let session1 = store.open(
+      key: key1,
+      initialState: ["answer": .string("old")],
+      status: .waiting,
+      save: recorder1.handler(),
+      onChange: observed1.listener()
+    )
+    session1.attach()
+
+    let firstPayload = session1.prepareSubmit(customState: ["answer": .string("custom-html")])
+    #expect(firstPayload == ["answer": .string("custom-html")])
+    #expect(session1.currentDraft() == ["answer": .string("custom-html")])
+    #expect(store.currentDraft(for: key1) == ["answer": .string("custom-html")])
+    #expect(observed1.states.last == ["answer": .string("custom-html")])
+    scheduler.advance(by: 800)
+    await yieldMain()
+    #expect(recorder1.saved.isEmpty)
+
+    // Transient submit failure while offline preserves the custom state and marks it owed.
+    store.setHostOnline("h1", online: false)
+    session1.endTerminalAction(error: HostRequestError(code: "offline", message: "Lost connection"))
+    #expect(!session1.isTerminalSettled)
+    #expect(session1.currentDraft() == ["answer": .string("custom-html")])
+    #expect(store.hasOwedSave(for: key1))
+    #expect(recorder1.saved.isEmpty)
+
+    // Returning online flushes the preserved custom draft once.
+    store.setHostOnline("h1", online: true)
+    await store.flushHostAsync("h1")
+    #expect(recorder1.saved == [["answer": .string("custom-html")]])
+    #expect(!store.hasOwedSave(for: key1))
+
+    // User edits again after the failed submit; retrying without customState sends the latest state.
+    #expect(
+      session1.patchState(["answer": .string("custom-edited")])
+        == ["answer": .string("custom-edited")])
+    let retryPayload = session1.prepareSubmit(customState: nil)
+    #expect(retryPayload == ["answer": .string("custom-edited")])
+
+    // Submit succeeds: card locks out edits/resubmits and ignores stale non-terminal echoes.
+    session1.endTerminalAction(error: nil)
+    #expect(session1.isTerminalSettled)
+    #expect(session1.prepareSubmit(customState: ["answer": .string("again")]) == nil)
+    #expect(session1.editField("answer", value: .string("after")) == nil)
+    #expect(session1.syncRemote(["answer": .string("old")], status: .waiting) == nil)
+    #expect(session1.currentDraft() == ["answer": .string("custom-edited")])
+    session1.dispose()
+
+    // 2. Host already submitted on another device: permanent rejection locks without firing a
+    // stray saveState, and host's authoritative submitted state wins even if equal to initial state.
+    let key2 = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "html-already-settled")
+    let recorder2 = SaveRecorder()
+    let observed2 = ChangeRecorder()
+    let session2 = store.open(
+      key: key2,
+      initialState: ["answer": .string("host-initial")],
+      status: .waiting,
+      save: recorder2.handler(),
+      onChange: observed2.listener()
+    )
+    session2.attach()
+
+    let payload2 = session2.prepareSubmit(customState: ["answer": .string("local-unsent")])
+    #expect(payload2 == ["answer": .string("local-unsent")])
+
+    session2.endTerminalAction(
+      error: HostRequestError(
+        code: "not_found", message: "Already answered", reason: "already_answered"))
+    await store.flushHostAsync("h1")
+    scheduler.advance(by: 800)
+    await yieldMain()
+    #expect(session2.isTerminalSettled)
+    #expect(!store.hasOwedSave(for: key2))
+    #expect(recorder2.saved.isEmpty)
+
+    let settledRemote = session2.syncRemote(
+      ["answer": .string("host-initial")], status: .submitted)
+    #expect(settledRemote == ["answer": .string("host-initial")])
+    #expect(session2.currentDraft() == ["answer": .string("host-initial")])
+    #expect(observed2.states.last == ["answer": .string("host-initial")])
+    #expect(session2.prepareSubmit(customState: ["answer": .string("overwrite")]) == nil)
+    session2.dispose()
+  }
+
+  @Test func switchesCardsThroughBindingFlushesPreviousAttachesNewAndIgnoresLateCallbacks() async {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+    let binding = GenUiDraftBinding()
+    let observed = ChangeRecorder()
+
+    let keyA = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "card-a")
+    let keyB = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "card-b")
+    let keyC = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "card-c")
+    let keyD = GenUiDraftKey(hostId: "h1", sessionId: "s1", entryId: "card-d")
+    let recorderA = SaveRecorder()
+    let recorderB = SaveRecorder()
+    let recorderC = SaveRecorder()
+    let recorderD = SaveRecorder()
+
+    // Bind card A and leave an unsaved debounced edit open.
+    let sessionA = binding.bind(
+      store: store,
+      key: keyA,
+      initialState: ["text": .string("")],
+      status: .waiting,
+      online: true,
+      save: recorderA.handler(),
+      onChange: observed.listener()
+    )
+    let versionA = binding.bindingVersion
+    sessionA.editField("text", value: .string("draft-a"))
+    scheduler.advance(by: 100)
+    #expect(recorderA.saved.isEmpty)
+
+    // Switch directly to card B without unbind/onAppear: card A flushes immediately, card B attaches.
+    observed.states.removeAll()
+    let sessionB = binding.bind(
+      store: store,
+      key: keyB,
+      initialState: ["text": .string("init-b")],
+      status: .waiting,
+      online: true,
+      save: recorderB.handler(),
+      onChange: observed.listener()
+    )
+    await yieldMain()
+    #expect(recorderA.saved == [["text": .string("draft-a")]])
+    #expect(!binding.isCurrent(version: versionA, key: keyA))
+    #expect(binding.isCurrent(version: binding.bindingVersion, key: keyB))
+
+    // Card B receives onChange callbacks immediately after switching.
+    #expect(
+      sessionB.syncRemote(["text": .string("agent-b")], status: .waiting)
+        == ["text": .string("agent-b")])
+    #expect(observed.states == [["text": .string("agent-b")]])
+
+    // Late updates targeting card A must never leak into card B's listener.
+    let lateHandleA = store.open(
+      key: keyA,
+      initialState: ["text": .string("draft-a")],
+      status: .waiting,
+      save: recorderA.handler()
+    )
+    _ = lateHandleA.syncRemote(["text": .string("late-a")], status: .waiting)
+    #expect(observed.states == [["text": .string("agent-b")]])
+
+    // Leaving after editing card B flushes card B even though onAppear never re-fired for it.
+    sessionB.editField("text", value: .string("draft-b"))
+    scheduler.advance(by: 100)
+    #expect(recorderB.saved.isEmpty)
+    binding.unbind(flush: true)
+    #expect(store.hasPendingOrInFlight(for: keyB))
+    await yieldMain()
+    #expect(recorderB.saved == [["text": .string("draft-b")]])
+
+    // Switching away from a card with an owed online save flushes that owed save before attaching next.
+    recorderC.nextError = HostRequestError(code: "timeout", message: "Temporary timeout")
+    let sessionC = binding.bind(
+      store: store,
+      key: keyC,
+      initialState: ["text": .string("")],
+      status: .waiting,
+      online: true,
+      save: recorderC.handler(),
+      onChange: observed.listener()
+    )
+    sessionC.editField("text", value: .string("owed-c"))
+    scheduler.advance(by: 400)
+    await sessionC.flushIfScheduled()
+    #expect(recorderC.saved == [["text": .string("owed-c")]])
+    #expect(store.hasOwedSave(for: keyC))
+
+    recorderC.nextError = nil
+    _ = binding.bind(
+      store: store,
+      key: keyD,
+      initialState: ["text": .string("init-d")],
+      status: .waiting,
+      online: true,
+      save: recorderD.handler(),
+      onChange: observed.listener()
+    )
+    await yieldMain()
+    #expect(recorderC.saved == [["text": .string("owed-c")], ["text": .string("owed-c")]])
+    #expect(!store.hasOwedSave(for: keyC))
+    binding.unbind(flush: true)
+  }
+
+  @Test func removesOnlyDeletedTaskStepDraftsWhilePreservingArchivedAndUnreadableTasks() throws {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+
+    var cache = HostCache()
+    cache.load(
+      sessions: [try draftTestSummary("user-archived", archivedAt: 100)],
+      projects: [], agents: [], agentOptions: []
+    )
+    cache.load(tasks: [
+      try draftTestTaskSummary("t-deleted"),
+      try draftTestTaskSummary("t-archived", archivedAt: 100),
+      try draftTestTaskSummary("t-unreadable-known"),
+    ])
+    cache.add(sessions: [
+      try draftTestSummary("step-deleted", task: "t-deleted"),
+      try draftTestSummary("step-archived", task: "t-archived"),
+      try draftTestSummary("step-unreadable-known", task: "t-unreadable-known"),
+      try draftTestSummary("step-unreadable-new", task: "t-unreadable-new"),
+    ])
+
+    func seedDraft(hostId: String, sessionId: String) -> GenUiDraftKey {
+      let key = GenUiDraftKey(hostId: hostId, sessionId: sessionId, entryId: "card-1")
+      let session = store.open(
+        key: key,
+        initialState: ["v": .string("")],
+        status: .waiting,
+        online: false,
+        save: { _ in }
+      )
+      session.attach()
+      session.editField("v", value: .string(sessionId))
+      session.dispose()
+      return key
+    }
+
+    let deletedKey = seedDraft(hostId: "h1", sessionId: "step-deleted")
+    let otherHostDeletedKey = seedDraft(hostId: "h2", sessionId: "step-deleted")
+    let archivedTaskKey = seedDraft(hostId: "h1", sessionId: "step-archived")
+    let unreadableKnownKey = seedDraft(hostId: "h1", sessionId: "step-unreadable-known")
+    let unreadableNewKey = seedDraft(hostId: "h1", sessionId: "step-unreadable-new")
+    let archivedUserKey = seedDraft(hostId: "h1", sessionId: "user-archived")
+
+    // Host returns archived task + two unreadable tasks (one known, one not yet in cache.tasks),
+    // and omits `t-deleted`: only `step-deleted` on host h1 is cleared.
+    let archivedJson = try JSONValue(encoding: try draftTestTaskSummary("t-archived", archivedAt: 100))
+    let partialItems = try HostItems<TaskSummary>(
+      .array([
+        archivedJson,
+        .object(["id": "t-unreadable-known", "title": .int(123)]),
+        .object(["id": "t-unreadable-new", "title": .int(456)]),
+      ]),
+      id: "id"
+    )
+    let beforeTasks = cache.summaries
+    cache.load(tasks: partialItems)
+    let deletedByTasks = store.removeTaskStepSessionsDeleted(
+      in: cache, since: beforeTasks, hostId: "h1")
+
+    #expect(deletedByTasks == ["step-deleted"])
+    #expect(store.currentDraft(for: deletedKey) == nil)
+    #expect(store.currentDraft(for: otherHostDeletedKey) == ["v": .string("step-deleted")])
+    #expect(store.currentDraft(for: archivedTaskKey) == ["v": .string("step-archived")])
+    #expect(store.currentDraft(for: unreadableKnownKey) == ["v": .string("step-unreadable-known")])
+    #expect(store.currentDraft(for: unreadableNewKey) == ["v": .string("step-unreadable-new")])
+    #expect(store.currentDraft(for: archivedUserKey) == ["v": .string("user-archived")])
+
+    // If any unread task lacks even a readable `id`, no task-step drafts may be dropped.
+    let unidentifiedItems = try HostItems<TaskSummary>(
+      .array([
+        try JSONValue(encoding: try draftTestTaskSummary("t-other")),
+        .object(["title": .int(999)]),
+      ]),
+      id: "id"
+    )
+    #expect(unidentifiedItems.hasUnidentifiedUnread)
+    let beforeUnidentified = cache.summaries
+    cache.load(tasks: unidentifiedItems)
+    let deletedByUnidentified = store.removeTaskStepSessionsDeleted(
+      in: cache, since: beforeUnidentified, hostId: "h1")
+    #expect(deletedByUnidentified.isEmpty)
+    #expect(store.currentDraft(for: archivedTaskKey) == ["v": .string("step-archived")])
+    #expect(store.currentDraft(for: unreadableKnownKey) == ["v": .string("step-unreadable-known")])
+
+    // Live `task.removed` event drops only that task's step sessions and clears their drafts.
+    let beforeEvent = cache.summaries
+    cache.apply(.taskRemoved(taskId: "t-archived"))
+    let deletedByEvent = store.removeTaskStepSessionsDeleted(
+      in: cache, since: beforeEvent, hostId: "h1")
+    #expect(deletedByEvent == ["step-archived"])
+    #expect(store.currentDraft(for: archivedTaskKey) == nil)
+    #expect(store.currentDraft(for: archivedUserKey) == ["v": .string("user-archived")])
+  }
+
+  @Test func clearsTaskStepDraftsUnderHostIdWhenLocalTaskDeleteSettles() throws {
+    let scheduler = FakeDraftScheduler()
+    let store = GenUiDraftStore(scheduler: scheduler)
+
+    var cache = HostCache()
+    cache.load(
+      sessions: [try draftTestSummary("user-keep")],
+      projects: [], agents: [], agentOptions: []
+    )
+    cache.load(tasks: [
+      try draftTestTaskSummary("t-local"),
+      try draftTestTaskSummary("t-hold"),
+      try draftTestTaskSummary("t-keep"),
+    ])
+    cache.add(sessions: [
+      try draftTestSummary("step-local", task: "t-local"),
+      try draftTestSummary("step-hold", task: "t-hold"),
+      try draftTestSummary("step-keep", task: "t-keep"),
+    ])
+
+    func seedDraft(hostId: String, sessionId: String) -> GenUiDraftKey {
+      let key = GenUiDraftKey(hostId: hostId, sessionId: sessionId, entryId: "card-1")
+      let session = store.open(
+        key: key,
+        initialState: ["v": .string("")],
+        status: .waiting,
+        online: false,
+        save: { _ in }
+      )
+      session.attach()
+      session.editField("v", value: .string(sessionId))
+      session.dispose()
+      return key
+    }
+
+    let stepLocalH1 = seedDraft(hostId: "h1", sessionId: "step-local")
+    let stepLocalH2 = seedDraft(hostId: "h2", sessionId: "step-local")
+    let stepHoldH1 = seedDraft(hostId: "h1", sessionId: "step-hold")
+    let stepKeepH1 = seedDraft(hostId: "h1", sessionId: "step-keep")
+    let userKeepH1 = seedDraft(hostId: "h1", sessionId: "user-keep")
+
+    // Rejected delete restores the task and leaves all drafts intact.
+    _ = cache.deleteTaskNow("t-local", at: 100)
+    let clearedOnFail = store.settleDeleteTask(
+      "t-local", at: 100, deleted: false, in: &cache, hostId: "h1")
+    #expect(clearedOnFail.isEmpty)
+    #expect(cache.tasks["t-local"] != nil)
+    #expect(cache.summaries["step-local"] != nil)
+    #expect(store.currentDraft(for: stepLocalH1) == ["v": .string("step-local")])
+
+    // Confirmed delete clears only step-local under host h1 (distinct from taskId "t-local"),
+    // leaving other hosts, other tasks, and other sessions intact.
+    _ = cache.deleteTaskNow("t-local", at: 200)
+    let clearedOnConfirm = store.settleDeleteTask(
+      "t-local", at: 200, deleted: true, in: &cache, hostId: "h1")
+    #expect(clearedOnConfirm == ["step-local"])
+    #expect(store.currentDraft(for: stepLocalH1) == nil)
+    #expect(store.currentDraft(for: stepLocalH2) == ["v": .string("step-local")])
+    #expect(store.currentDraft(for: stepKeepH1) == ["v": .string("step-keep")])
+    #expect(store.currentDraft(for: userKeepH1) == ["v": .string("user-keep")])
+
+    // Confirmed delete while dust animation is still holding also clears its step draft under h1.
+    _ = cache.holdDeleteTask("t-hold", at: 300)
+    let clearedWhileHolding = store.settleDeleteTask(
+      "t-hold", at: 300, deleted: true, in: &cache, hostId: "h1")
+    #expect(clearedWhileHolding == ["step-hold"])
+    #expect(store.currentDraft(for: stepHoldH1) == nil)
+    #expect(store.currentDraft(for: stepKeepH1) == ["v": .string("step-keep")])
+    #expect(store.currentDraft(for: userKeepH1) == ["v": .string("user-keep")])
   }
 }

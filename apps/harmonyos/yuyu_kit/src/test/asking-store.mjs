@@ -48,7 +48,10 @@ export function waiting() {
   const store = {
     hosts: [{ id: 'mac', name: 'Mac' }], textSizeIndex: 2, threads: {}, overviewDeferredAt: {}, pendingAsksBySession: {},
     selectedHostId: null, sessions, botSessions: [], botRequests: [], bots: [], tasks: [], routines: [], messages: [], deliveries: [],
-    allowed: [], sent: [], inboxNotes: new Map(),
+    allowed: [], sent: [], inboxNotes: new Map(), inboxReplies: new Map(),
+    hostsUnread: false, unreadableHostIds: [], agentInboxState: { byKey: {}, loadedHosts: { mac: true } },
+    inboxThreads() { return kit.inboxSenderThreads(this.openAgentInboxItems()); },
+    findSession(id) { return this.sessions.find(s => s.id === id); },
     ask(title, requestId, createdAt, entry, hostId = 'mac') {
       const id = `${hostId}/${title}`;
       sessions.push({
@@ -78,7 +81,11 @@ export function waiting() {
     async submitQuestion(sessionId, requestId, answers, check) {
       return kit.sendAnswer(requestId, check, async () => ({}));
     },
-    async answerAgentInbox(_, id, answer) { this.sent.push(answer); },
+    async answerAgentInbox(_, id, answer, label, check) {
+      check?.(id);
+      this.sent.push(answer);
+      return kit.cloneAgentInboxItemAnswered(this.messages.find(msg => msg.id === id), answer, Date.now(), label);
+    },
     async refreshSessionOutputs() {}, async refreshAgentInbox() {},
     openAgentInboxItems() { return this.messages.map(item => ({ hostId: 'mac', item })); },
     unreadAgentInboxCount: () => 0, archivableAgentInboxReportsCount: () => 0,

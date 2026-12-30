@@ -607,7 +607,7 @@ test('the library and step review explain limits and localized endings before ap
   assert.equal(workflow.maxRounds, 12);
   assert.equal(workflow.maxDurationMinutes, 45);
   const copy = await import('../../../entry/src/main/ets/yuyu/YuyuWorkflowText.ts');
-  const parts = { ...kit, ...workflowStrings, ...copy, marketplaceStrings: () => ({}) };
+  const parts = { ...kit, ...workflowStrings, ...copy, ownAnswers: new kit.OwnAnswers(), ANSWER_WAIT_OPACITY: 0.5, marketplaceStrings: () => ({}) };
   const { WorkflowLibraryPage } = load('pages/WorkflowLibraryPage.ets', parts);
   const { WorkflowDetailPage } = load('pages/WorkflowDetailPage.ets', parts);
   const entry = { hostId: 'h', id: 'id', name: 'Workflow', source: 'user', workflow, problems: [],

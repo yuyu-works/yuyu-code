@@ -23,7 +23,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId } from '@shared/agents'
 import type { MarketServer } from '@shared/marketplace'
-import { REPLY_CARD_KINDS } from '@shared/reply-cards'
+import { isBuiltInReplyCardKind, parseReplyCard, REPLY_CARD_KINDS } from '@shared/reply-cards'
 import { MARKETPLACE_CARDS } from '@shared/yuyu/features'
 import { takesOwnServer } from '@shared/own-server'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -346,10 +346,17 @@ it('follows the built-in reply card setting in each new session', async () => {
   await update({ replyCards: 'auto' })
   const automatic = await (await open()).chat('Compare the results')
   for (const kind of REPLY_CARD_KINDS) {
-    if (kind !== 'table') expect(automatic).toContain(`ui ${kind}`)
+    if (isBuiltInReplyCardKind(kind)) {
+      if (kind !== 'table') expect(automatic).toContain(`ui ${kind}`)
+    } else {
+      expect(automatic).not.toContain(`ui ${kind}`)
+      expect(parseReplyCard(kind, '| Name |\n|---|\n| Before |', true).type).toBe(kind)
+    }
   }
   expect(automatic).not.toContain('ui table')
-  expect(automatic).toContain('Use one without being asked')
+  expect(automatic).toContain('Default to plain Markdown')
+  expect(automatic).toContain('Use a card sparingly')
+  expect(automatic).not.toContain('Use one without being asked')
   expect(automatic).not.toMatch(/ui [\w-]+\//)
   expect(cards()).toEqual({ mode: 'auto', offers: [] })
   const client = await bridge(scripted.asked.at(-1)!.servers[0])
@@ -366,7 +373,7 @@ it('follows the built-in reply card setting in each new session', async () => {
   expect(scripted.asked.length).toBeGreaterThan(before)
   await update({ replyCards: 'ask' })
   const requested = await (await open()).chat('Draw a chart')
-  expect(requested).toContain('Use one only when the user asks')
+  expect(requested).toContain('Use a card only when the user explicitly asks')
   expect(requested).toContain('ui chart')
 })
 

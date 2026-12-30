@@ -1,4 +1,4 @@
-// Verifies upgrading the usage database to version 11 from all four historical schemas
+// Verifies upgrading the usage database to version 12 from all four historical schemas
 // (base v8, multi-currency v9, upstream v9, upstream v10) and re-running upgrades idempotently.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
@@ -453,11 +453,11 @@ function billedTurn(over: Partial<RecordedTurn> = {}): UsageRow[] {
   })
 }
 
-describe('usage database upgrade paths to version 11', () => {
-  it('1. upgrades from base v8 to v11 with identical schema and preserved rows/costs', () => {
+describe('usage database upgrade paths to version 12', () => {
+  it('1. upgrades from base v8 to v12 with identical schema and preserved rows/costs', () => {
     const expected = freshSchemaSnapshot()
     expect(expected.version).toBe(SCHEMA_VERSION)
-    expect(SCHEMA_VERSION).toBe(11)
+    expect(SCHEMA_VERSION).toBe(12)
 
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -573,7 +573,7 @@ describe('usage database upgrade paths to version 11', () => {
     check.close()
   })
 
-  it('2. upgrades from our multi-currency v9 to v11, preserving currencies and separating model_turns by currency', () => {
+  it('2. upgrades from our multi-currency v9 to v12, preserving currencies and separating model_turns by currency', () => {
     const expected = freshSchemaSnapshot()
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -785,7 +785,7 @@ describe('usage database upgrade paths to version 11', () => {
     check.close()
   })
 
-  it('3. upgrades from upstream v9 to v11, adding currency and model_turns while keeping gap tables and cursors', () => {
+  it('3. upgrades from upstream v9 to v12, adding currency and model_turns while preserving gap state and revisiting Claude logs', () => {
     const expected = freshSchemaSnapshot()
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -856,7 +856,7 @@ describe('usage database upgrade paths to version 11', () => {
       null,
     )
     insBucket.run(QUARTER, 'log', 'claude-code', LISTED, 0, 50, 5, 0, 0, 0)
-    // Existing upstream v9 state (totals, kin, unsettled, claude-code cursor) must stay intact.
+    // Keep existing upstream v9 totals, kin and pending settlements across the cursor reset.
     raw
       .prepare(
         `INSERT INTO totals (session_id, seq, agent_id, project, at, until, start, base, models)
@@ -883,8 +883,8 @@ describe('usage database upgrade paths to version 11', () => {
     const db = UsageDb.open(file, quiet)
     expect(db.status).toBe('ok')
     expect(db.awaitsTurnCosts()).toBe(true)
-    // Upstream v9 already had GAP_SCHEMA, so its Claude cursor and gap tables are preserved.
-    expect(db.cursor('/logs/claude-u9.jsonl')).toMatchObject({ offset: 512, tail: 123 })
+    // Even a normal nonzero request may have been estimated in the original transcript.
+    expect(db.cursor('/logs/claude-u9.jsonl')).toBeNull()
 
     const summary = db.summary([AT - DAY, AT + DAY], AT - DAY, AT + DAY, KETTU)
     expect(summary.days[0]!.turns).toBe(1)
@@ -909,7 +909,7 @@ describe('usage database upgrade paths to version 11', () => {
     check.close()
   })
 
-  it('4. upgrades from upstream v10 to v11 with exact column order and no double-counting of model_turns', () => {
+  it('4. upgrades from upstream v10 to v12 with exact column order and no double-counting of model_turns', () => {
     const expected = freshSchemaSnapshot()
     const file = tempFile()
     const raw = new DatabaseSync(file)
@@ -982,12 +982,20 @@ describe('usage database upgrade paths to version 11', () => {
         'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) VALUES (?, ?, 777, 8888, 777, 456, NULL, 8888)',
       )
       .run('/logs/claude-u10.jsonl', 'claude-code')
+    raw.exec(`
+      INSERT INTO cursors SELECT '/logs/extra.jsonl', 'claude-code~extra', size, mtime_ns,
+        offset, tail, state, seen_at FROM cursors WHERE id = '/logs/claude-u10.jsonl';
+      INSERT INTO cursors SELECT '/logs/other.jsonl', 'codex', size, mtime_ns,
+        offset, tail, state, seen_at FROM cursors WHERE id = '/logs/claude-u10.jsonl';
+    `)
     raw.close()
 
     const db = UsageDb.open(file, quiet)
     expect(db.status).toBe('ok')
     expect(db.awaitsTurnCosts()).toBe(true)
-    expect(db.cursor('/logs/claude-u10.jsonl')).toMatchObject({ offset: 777, tail: 456 })
+    expect(db.cursor('/logs/claude-u10.jsonl')).toBeNull()
+    expect(db.cursor('/logs/extra.jsonl')).toBeNull()
+    expect(db.cursor('/logs/other.jsonl')).toMatchObject({ offset: 777, tail: 456 })
 
     const summary = db.summary([AT - DAY, AT + DAY], AT - DAY, AT + DAY, KETTU)
     expect(summary.days[0]!.turns).toBe(1)

@@ -229,7 +229,7 @@ export class Sends {
     })
   }
 
-  receipt(scope: string, id: string): Readonly<SentRecord> | undefined {
+  storedReceipt(scope: string, id: string): Readonly<SentRecord> | undefined {
     this.prune()
     return this.sent.get(keyOf(scope, id))
   }
@@ -274,6 +274,14 @@ export class Sends {
           () => false,
         )
       : false
+  }
+
+  /** Looks up an acknowledgement without ever starting or replaying the send. */
+  async receipt(scope: string, id: string): Promise<SendAnswer | undefined> {
+    this.prune()
+    const key = keyOf(scope, id)
+    const sent = this.sent.get(key)
+    return sent ? sent.answer : this.running.get(key)
   }
 
   /**

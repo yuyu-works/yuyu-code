@@ -73,6 +73,40 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('retries a failed SSH wake only for a new computer mention', async () => {
+  await openApp()
+  const { addDraftHostMention, restoreDraftHostMentions } = await import('./host-mentions')
+  const { useHostsStore } = await import('@renderer/stores/hosts')
+  const reconnect = vi.fn(async () => ({ ok: true }))
+  Object.assign(window.kettu.hosts, { reconnect })
+  const host = {
+    id: 'builder',
+    name: 'Builder',
+    platform: 'linux',
+    lastOnlineAt: null,
+    ssh: { startup: 'on_demand', target: 'dev@builder', port: 47821 },
+    connection: { state: 'offline', sshFailure: { problem: 'failed' } },
+  } as const
+  useHostsStore.setState({ kept: [host] })
+  const ref = {
+    hostId: null,
+    clientHostId: host.id,
+    name: host.name,
+    platform: host.platform,
+    status: 'standby',
+  } as const
+  restoreDraftHostMentions('s1', [{ kind: 'host', id: 'h1', ...ref }])
+  expect(reconnect).not.toHaveBeenCalled()
+  expect(addDraftHostMention('s2', '', ref)).not.toBeNull()
+  expect(reconnect).toHaveBeenCalledWith(host.id)
+  await vi.advanceTimersByTimeAsync(0)
+  useHostsStore.setState({
+    kept: [{ ...host, connection: { ...host.connection, disconnected: true } }],
+  })
+  addDraftHostMention('s3', '', ref)
+  expect(reconnect).toHaveBeenCalledOnce()
+})
+
 describe('a draft whose send timed out', () => {
   it('keeps a disconnected send visible as unconfirmed with the original request id', async () => {
     const app = await openApp()
@@ -618,6 +652,21 @@ describe('a timed-out send saved before remote session keys', () => {
       expect(stored.has('draft:same')).toBe(false)
     },
   )
+
+  it('restores computer chips into a Bot composer already showing the draft', async () => {
+    const ref = { kind: 'host', id: 'h1', hostId: other, name: 'Builder', platform: 'linux' }
+    const text = 'Check [[host:h1]]'
+    stored.set('draft:same', JSON.stringify({ text, attachments: [], hostMentions: [ref] }))
+    const app = await lateBotList()
+    const { draftHostMentions } = await import('./host-mentions')
+    const hide = app.showsDraft(draft, () => '')
+    await app.finish()
+    app.refreshMigratedDraft('same', draft)
+    app.showRestoredDraft(draft, host)
+    expect(app.readDraft(draft)).toBe(text)
+    expect(draftHostMentions(draft)).toEqual([ref])
+    hide()
+  })
 
   it.each(['local', 'unknown', 'second host', 'edit', 'clear', 'live box'])(
     'does not claim a late Bot draft after a conflicting %s',

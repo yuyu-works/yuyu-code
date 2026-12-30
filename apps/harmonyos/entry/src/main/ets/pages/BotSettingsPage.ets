@@ -18,6 +18,7 @@ import {
   sshExecutionAction,
   sshExecutionMessage,
   sshExecutionTarget,
+  botHandleCannotBeClearedText,
   sshServerChangedText,
 } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
@@ -499,6 +500,22 @@ export struct BotSettingsPage {
     return changed ? changes : undefined;
   }
 
+  private handleCleared(b?: BotView): boolean {
+    const live = b ?? this.bot();
+    if (live === undefined) return false;
+    const currentHandle = sanitizeBotHandleInput(live.handle ?? '');
+    const baseHandle = this.identityBaseHandle ?? currentHandle;
+    const cleanHandle = sanitizeBotHandleInput(this.handleDraft ?? '');
+    return (baseHandle.length > 0 || currentHandle.length > 0) && cleanHandle.length === 0;
+  }
+
+  private canSaveIdentity(): boolean {
+    if (this.nameDraft.trim().length === 0 || this.savingIdentity || !this.online()) return false;
+    const b = this.bot();
+    if (b !== undefined && this.handleCleared(b) && this.buildIdentityChanges(b) === undefined) return false;
+    return true;
+  }
+
   private personalCopy(): YuyuPersonalAgentCopy {
     return personalAgentCopy(this.lang());
   }
@@ -715,6 +732,7 @@ export struct BotSettingsPage {
     if (this.nameDraft.trim().length === 0) return;
     const changes = this.buildIdentityChanges(b);
     if (changes === undefined) {
+      if (this.handleCleared(b)) return;
       this.identitySheetOpen = false;
       this.clearIdentityBase();
       return;
@@ -1711,6 +1729,14 @@ export struct BotSettingsPage {
             .backgroundColor(this.palette.subtle)
             .borderRadius(11);
 
+            if (this.handleCleared()) {
+              Text(botHandleCannotBeClearedText(this.lang()))
+                .fontSize(scaledFont(12, this.store.textSizeIndex))
+                .fontColor(this.palette.dangerStrong)
+                .width('100%')
+                .padding({ left: 4, right: 4 });
+            }
+
             TextInput({ text: this.descDraft, placeholder: botStrings(this.lang()).oneLineRolePlaceholder })
               .placeholderColor(this.palette.faint)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -1746,7 +1772,8 @@ export struct BotSettingsPage {
               .height(42)
               .backgroundColor(this.palette.primaryBg)
               .borderRadius(12)
-              .enabled(this.nameDraft.trim().length > 0 && !this.savingIdentity && this.online())
+              .opacity(this.canSaveIdentity() ? 1 : 0.45)
+              .enabled(this.canSaveIdentity())
               .onClick((): void => { void this.saveIdentity(); });
             }
             .width('100%')
@@ -1882,7 +1909,7 @@ export struct BotSettingsPage {
                 HostMarkdownText({
                   store: this.store,
                   hostId: this.hostId,
-                  blocks: parseMarkdown(this.currentRolePreviewMarkdown()),
+                  blocks: parseMarkdown(this.currentRolePreviewMarkdown(), { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.lang(),
                   textSizeIndex: this.store.textSizeIndex,
@@ -3545,7 +3572,7 @@ export struct BotSettingsPage {
           isDark: this.isDark,
           onDismiss: (): void => { this.avatarPickerOpen = false; },
           onPickAvatar: (avatar: BotAvatar): void => {
-            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
+            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.crop?.x ?? ''}:${avatar.crop?.y ?? ''}:${avatar.crop?.scale ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
             void this.queueBotPatch(`avatar:${avatarKey}`, (): BotChanges => ({ avatar }));
           },
           onPhotoUploaded: (): void => {},

@@ -90,7 +90,8 @@ import Testing
     try await inChinese {
       let content = try push(ended)
       let shown = try #require(PushPresentation(content))
-      #expect(shown.title == "Fix login · 已完成")
+      #expect(shown.title == "Fix login")
+      #expect(shown.subtitle == "回合已完成 · Studio")
       #expect(shown.body == "Tests pass.改动了 1,234 个文件。")
 
       let newer = try push(ended.merging(changes: ["bodyTemplate": ["key": "attention.melted"]]))
@@ -100,7 +101,10 @@ import Testing
     }
     try await inEnglish {
       let one: JSONValue = ["key": "attention.withChanges", "params": ["text": "Tests pass.", "count": 1]]
-      let shown = try push(ended.merging(changes: ["bodyTemplate": one]))
+      let content = try push(ended.merging(changes: ["bodyTemplate": one]))
+      let shown = try #require(PushPresentation(content))
+      #expect(shown.title == "Fix login")
+      #expect(shown.subtitle == "Turn finished · Studio")
       #expect(shown.body == "Tests pass. 1 file changed.")
     }
   }
@@ -539,6 +543,67 @@ import Testing
       _ = try? await client.marketPublished()
       #expect(calls.last?.method == "market.published")
       #expect(calls.last?.params == .null)
+    }
+  }
+
+  @Test func decodesNoticeMcpServerAndDropsBadValues() throws {
+    let cases: [(String, NoticeEntry.McpServer.Why, NoticeEntry.McpServer.Action)] = [
+      ("held", .held, .reviewChanges),
+      ("key", .key, .fillIn),
+      ("sign-in", .signIn, .signIn),
+      ("failed", .failed, .openServer),
+      ("rate-limited", .other, .openServer),
+    ]
+    for (why, expectedWhy, expectedAction) in cases {
+      let raw: JSONObject = [
+        "kind": "notice", "id": .string("n-\(why)"), "severity": "warning", "title": "MCP notice",
+        "mcpServer": ["id": "io.github.upstash/context7", "why": .string(why)],
+      ]
+      let decoded = ThreadEntry(json: raw)
+      guard case .notice(let entry) = decoded else {
+        Issue.record("Expected .notice for \(why), got \(decoded)")
+        return
+      }
+      #expect(entry.mcpServer == NoticeEntry.McpServer(id: "io.github.upstash/context7", why: expectedWhy))
+      #expect(entry.mcpServer?.action == expectedAction)
+    }
+
+    // Missing or non-string `why` still keeps a valid `id` and falls back to Open server.
+    for extra: JSONObject in [
+      ["mcpServer": ["id": "srv-a"]],
+      ["mcpServer": ["id": "srv-a", "why": 42]],
+      ["mcpServer": ["id": "srv-a", "why": .null]],
+    ] {
+      let raw: JSONObject = ["kind": "notice", "id": "n-fallback", "severity": "warning", "title": "Notice"]
+        .merging(changes: extra)
+      guard case .notice(let entry) = ThreadEntry(json: raw) else {
+        Issue.record("Expected .notice for fallback why")
+        return
+      }
+      #expect(entry.mcpServer == NoticeEntry.McpServer(id: "srv-a", why: .other))
+      #expect(entry.mcpServer?.action == .openServer)
+    }
+
+    // Older hosts (no mcpServer), bad shapes, and empty/non-string ids never fail decoding.
+    let ignored: [JSONObject] = [
+      [:],
+      ["mcpServer": .null],
+      ["mcpServer": "not-an-object"],
+      ["mcpServer": 123],
+      ["mcpServer": []],
+      ["mcpServer": ["why": "held"]],
+      ["mcpServer": ["id": "", "why": "held"]],
+      ["mcpServer": ["id": "   ", "why": "key"]],
+      ["mcpServer": ["id": 123, "why": "sign-in"]],
+    ]
+    for extra in ignored {
+      let raw: JSONObject = ["kind": "notice", "id": "n-none", "severity": "warning", "title": "Notice"]
+        .merging(changes: extra)
+      guard case .notice(let entry) = ThreadEntry(json: raw) else {
+        Issue.record("Notice should still decode cleanly for \(extra)")
+        return
+      }
+      #expect(entry.mcpServer == nil)
     }
   }
 }

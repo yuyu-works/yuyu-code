@@ -6,6 +6,7 @@
 
 import path from 'node:path'
 import { rewriteMarkdownImages } from '@shared/artifact-document'
+import { DISK_FILE_BYTES } from '@shared/artifact-files'
 import {
   OFFICE_FORMATS,
   OFFICE_TYPES,
@@ -13,6 +14,7 @@ import {
   parseOfficeLosses,
   type ArtifactOfficeFile,
   type OfficeLoss,
+  type OfficeSaveBack,
   type OfficeFormat,
 } from '@shared/artifact-office-file'
 import {
@@ -564,13 +566,7 @@ export class ArtifactProjectFiles {
    * takes on `sync` and `ask` where given. A file changed outside Kettu since it was opened or
    * last written is `conflict`, and left as it is, unless `replace`. Returns the path written.
    */
-  async saveBack(input: {
-    id: string
-    version: number
-    sync?: boolean
-    ask?: boolean
-    replace?: boolean
-  }): Promise<string> {
+  async saveBack(input: OfficeSaveBack): Promise<string> {
     const gen = this.generationOf(input.id)
     await this.ready
     const link = this.data.office?.[input.id]
@@ -581,10 +577,24 @@ export class ArtifactProjectFiles {
     let pending = 0
     let syncedAfter = false
     let writtenPath = link.path
+    // Do not replay a newer version the user already saw when choosing a historical one.
+    const writtenVersion = input.expectedHead ?? found.version.version
     try {
       await this.queue(input.id, async () => {
-        await this.writeOffice(input.id, found, input.replace === true)
-        const now = this.data.office?.[input.id] ?? link
+        const current = this.data.office?.[input.id]
+        if (!current) {
+          throw new HostError('invalid_params', 'The artifact was not opened from a file')
+        }
+        const willSync = this.generationOf(input.id) === gen && (input.sync ?? current.sync)
+        // Older clients cannot distinguish a late confirmation from a deliberate selection.
+        if (willSync && input.expectedHead === undefined) {
+          const cursor = this.officeCursor.get(input.id)
+          const synced = cursor?.path === current.path ? cursor.synced : 0
+          const head = Math.max(synced, found.artifact.head)
+          if (head > input.version) this.staleOfficeSelection(found, current, head, input.version)
+        }
+        await this.writeOffice(input.id, found, input)
+        const now = this.data.office?.[input.id] ?? current
         writtenPath = now.path
         const stopped = this.generationOf(input.id) !== gen
         const next: OfficeLink = {
@@ -599,8 +609,8 @@ export class ArtifactProjectFiles {
         syncedAfter = next.sync
         if (next.sync) {
           const cursor = this.cursorFor(this.officeCursor, input.id, next.path)
-          cursor.synced = Math.max(cursor.synced, found.version.version)
-          cursor.notified = Math.max(cursor.notified, found.version.version)
+          cursor.synced = Math.max(cursor.synced, writtenVersion)
+          cursor.notified = Math.max(cursor.notified, writtenVersion)
         } else {
           this.officeCursor.delete(input.id)
         }
@@ -609,7 +619,7 @@ export class ArtifactProjectFiles {
       if (enabling) pending = this.endEnabling(this.officeEnabling, input.id)
     }
     if (syncedAfter && this.generationOf(input.id) === gen) {
-      await this.catchUpOffice(input.id, writtenPath, found.version.version, pending, gen)
+      await this.catchUpOffice(input.id, writtenPath, writtenVersion, pending, gen)
     }
     return writtenPath
   }
@@ -965,7 +975,7 @@ export class ArtifactProjectFiles {
         const wrote = await this.writeOffice(
           id,
           found,
-          false,
+          null,
           () =>
             this.generationOf(id) === gen &&
             this.data.office?.[id]?.sync === true &&
@@ -1665,11 +1675,23 @@ export class ArtifactProjectFiles {
     }
   }
 
+  private staleOfficeSelection(
+    found: FoundVersion,
+    link: OfficeLink,
+    head: number,
+    base: number,
+  ): never {
+    throw new HostError(
+      'invalid_params',
+      t('artifacts.changedSince', { id: found.artifact.title, changed: link.path, head, base }),
+    )
+  }
+
   /** Read inside the artifact's queue, so the stamp is the one the last write left. */
   private async writeOffice(
     id: string,
     found: FoundVersion,
-    replace: boolean,
+    manual: OfficeSaveBack | null,
     shouldWrite?: () => boolean,
   ): Promise<boolean> {
     const link = this.data.office?.[id]
@@ -1684,40 +1706,70 @@ export class ArtifactProjectFiles {
     const project = found.artifact.project
     await this.refuseIncomplete(id, link, project)
     if (shouldWrite && !shouldWrite()) return false
-    const expectedStamp = !replace ? link.stamp : undefined
-    if (expectedStamp) {
+    const expectedStamp = manual?.replace ? manual.confirmedStamp : link.stamp
+    const verify = async () => {
+      if (expectedStamp === undefined) return
       const now = await this.deps.stamp(project, link.path)
-      if (shouldWrite && !shouldWrite()) return false
-      if (!sameStamp(expectedStamp, now)) {
+      if (shouldWrite && !shouldWrite()) return
+      if (expectedStamp === null ? now !== null : !sameStamp(expectedStamp, now)) {
         throw new HostError(
           'conflict',
           `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
+          { currentStamp: now },
         )
       }
     }
+    await verify()
+    if (shouldWrite && !shouldWrite()) return false
     const csv = link.format === 'csv'
-    const file = csv ? await this.deps.bytes(project, link.path).catch(() => null) : null
+    let file: Uint8Array | null = null
+    if (csv) {
+      try {
+        file = await this.deps.bytes(project, link.path)
+      } catch (error) {
+        // Rebuild from the workbook only for an explicitly confirmed, readable oversized CSV.
+        const oversized =
+          manual?.replace &&
+          expectedStamp &&
+          expectedStamp.size > DISK_FILE_BYTES &&
+          error instanceof HostError &&
+          error.code === 'invalid_params' &&
+          error.data === 'file_too_large'
+        if (!isNotFound(error) && !oversized) throw error
+      }
+    }
     let bytes = await this.deps.office(found, link.format, file)
     if (shouldWrite && !shouldWrite()) return false
     if (csv && !file) bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
-    if (expectedStamp) {
-      const now = await this.deps.stamp(project, link.path)
-      if (shouldWrite && !shouldWrite()) return false
-      if (!sameStamp(expectedStamp, now)) {
-        throw new HostError(
-          'conflict',
-          `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
-        )
+    if (manual?.expectedHead !== undefined) {
+      const head = (await this.deps.read(id)).artifact.head
+      if (head !== manual.expectedHead) {
+        this.staleOfficeSelection(found, link, head, manual.expectedHead)
       }
     }
-    await this.deps.write(project, link.path, bytes, true, expectedStamp)
-    const stamp = await this.deps.stamp(project, link.path).catch(() => null)
+    await verify()
+    if (shouldWrite && !shouldWrite()) return false
+    let written: FileStamp
+    try {
+      written = await this.deps.write(
+        project,
+        link.path,
+        bytes,
+        expectedStamp !== null,
+        expectedStamp ?? undefined,
+      )
+    } catch (error) {
+      // A final check under the file lock can observe an edit after our last verification.
+      if (manual && error instanceof HostError && error.code === 'conflict') {
+        const currentStamp = await this.deps.stamp(project, link.path)
+        throw new HostError('conflict', error.message, { currentStamp })
+      }
+      throw error
+    }
+    const { mtime, size } = written
     const latest = this.data.office?.[id]
     if (latest && latest.path === link.path) {
-      const next: OfficeLink = { ...latest }
-      if (stamp) next.stamp = stamp
-      else delete next.stamp
-      await this.setOffice(id, next)
+      await this.setOffice(id, { ...latest, stamp: { mtime, size } })
     }
     return true
   }

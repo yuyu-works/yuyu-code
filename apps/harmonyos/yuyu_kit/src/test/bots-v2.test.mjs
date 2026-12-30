@@ -25,7 +25,9 @@ import {
   botDeliveryAvailableActions,
   botDeliveryAwaitsAction,
   botDeliveryAwaitsChoice,
+  botDeliveryCanActAfterChat,
   botDeliveryCanHold,
+  botDeliveryHasPr,
   botDeliveryIsUnfinished,
   botDeliveryStoppedKind,
   botDoneTodayCount,
@@ -341,12 +343,13 @@ test('waits for the user on the deliveries the computer counts', () => {
     '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-delivery-waits.json', import.meta.url,
   ), 'utf8'));
   assert.ok(samples.length > 0);
-  for (const { name, waits, pendingDecision, delivery: raw } of samples) {
+  for (const { name, waits, pendingDecision, delivery: raw, canActAfterChat } of samples) {
     const computer = parseOnComputer(raw);
     assert.equal(waitsOnComputer(computer), waits, `the computer: ${name}`);
     assert.equal(decidesOnComputer(computer), pendingDecision, `the computer: ${name}`);
 
     const delivery = parseBotDelivery(raw);
+    assert.equal(botDeliveryCanActAfterChat(delivery), canActAfterChat === true, name);
     assert.equal(botDeliveryAwaitsAction(delivery), waits, name);
     assert.equal(isBotDeliveryPendingDecision(delivery), pendingDecision, name);
     const request = { id: 'req-1', botId: 'b1', title: '', status: 'delivered', updatedAt: 1000, delivery };
@@ -354,6 +357,80 @@ test('waits for the user on the deliveries the computer counts', () => {
     const sections = buildBotTaskSections([request], 1000);
     assert.equal(sections.needsYou.length, waits ? 1 : 0, name);
     assert.equal(sections.todayDone.length, waits ? 0 : 1, name);
+  }
+});
+
+test('a report handled in chat leaves the card actionable without asking again', () => {
+  const failed = {
+    summary: 'Push failed', rule: 'Push the branch', reportedAt: 900,
+    steps: [{ kind: 'push', state: 'failed' }],
+  };
+  const quiet = { ...failed, passedAt: 1000, passedInChat: true };
+  const actions = (raw) => botDeliveryAvailableActions(parseBotDelivery(raw));
+  assert.deepEqual(actions({ ...failed, triaging: true }), []);
+  assert.ok(actions(failed).includes('continue'));
+  assert.deepEqual(actions(quiet), actions(failed));
+  assert.deepEqual(actions({ ...quiet, steps: [] }), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(actions({ ...quiet, choice: 'merge' }), ['push_pr', 'merge', 'discard']);
+  for (const overrides of [
+    { passedInChat: undefined }, { passedInChat: false }, { empty: true }, { choice: 'discard' },
+    { triaging: true }, { cleanedAt: 1100 }, { steps: [{ kind: 'merge', state: 'done' }] },
+    { steps: [...failed.steps, { kind: 'cleanup', state: 'running' }] },
+  ]) {
+    assert.deepEqual(actions({ ...quiet, ...overrides }), []);
+  }
+});
+
+test('a chat handoff stays quiet on new and transitional hosts, even with a stale running step', () => {
+  const report = {
+    summary: 'Waiting for CI', rule: 'Merge after CI', reportedAt: 900,
+    steps: [{ kind: 'pr', state: 'done', pr: 42 }, { kind: 'ci', state: 'running' }],
+  };
+  for (const marker of [{ passedInChat: true }, { passedAt: 950, passedInChat: true }]) {
+    for (const changes of [
+      { steps: [] }, { steps: [{ kind: 'ci', state: 'failed' }] }, { stoppedAt: 940 },
+      { stoppedAt: 940, held: true },
+    ]) {
+      const delivery = parseBotDelivery({ ...report, ...changes, ...marker });
+      assert.equal(botDeliveryCanActAfterChat(delivery), true);
+      assert.equal(botDeliveryAwaitsAction(delivery), false);
+      assert.equal(isBotDeliveryPendingDecision(delivery), false);
+      assert.ok(botDeliveryAvailableActions(delivery).includes('push_pr'));
+      const request = { id: 'req', botId: 'bot', title: '', status: 'delivered', updatedAt: 1000, delivery };
+      assert.equal(botRequestCanArchive(request), true);
+      assert.deepEqual(buildBotTaskSections([request], 1000).needsYou, []);
+    }
+    for (const changes of [{}, { held: true }, { stoppedAt: 940, triaging: true }]) {
+      const delivery = parseBotDelivery({ ...report, ...changes, ...marker });
+      assert.equal(isBotDeliveryPendingDecision(delivery), false);
+      assert.equal(botDeliveryAwaitsAction(delivery), false);
+      assert.deepEqual(botDeliveryAvailableActions(delivery), []);
+    }
+  }
+  const legacy = parseBotDelivery({ ...report, passedAt: 950, stoppedAt: 940 });
+  assert.deepEqual(botDeliveryAvailableActions(legacy), []);
+});
+
+test('an old PR stays eligible for push without merge on any actionable delivery', () => {
+  const steps = [
+    { kind: 'push', state: 'done' },
+    { kind: 'pr', state: 'done', pr: 42 },
+    { kind: 'merge', state: 'failed' },
+  ];
+  const failed = { summary: 'Merge failed', choice: 'merge', steps, reportedAt: 900 };
+  const actions = (changes) => botDeliveryAvailableActions(parseBotDelivery({ ...failed, ...changes }));
+  assert.deepEqual(actions({}), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(actions({ passedAt: 950, passedInChat: true }), ['push_pr', 'merge', 'discard']);
+  // yuyu: the desktop accepts push_pr on any waiting card, even when an old PR was recorded.
+  assert.deepEqual(actions({ choice: undefined }), ['continue', 'push_pr', 'merge', 'discard']);
+  assert.ok(actions({ held: true }).includes('push_pr'));
+  assert.ok(actions({ steps: [...steps, { kind: 'ci', state: 'running' }] }).includes('push_pr'));
+  assert.ok(actions({ choice: 'push_pr', steps: [{ kind: 'pr', state: 'failed', pr: 42 }] }).includes('push_pr'));
+  for (const state of ['done', 'running', 'todo']) {
+    assert.ok(!actions({ steps: [...steps.slice(0, 2), { kind: 'merge', state }] }).includes('push_pr'));
+  }
+  for (const changes of [{ triaging: true }, { passedAt: 950 }, { cleanedAt: 950 }, { choice: 'discard' }]) {
+    assert.deepEqual(actions(changes), []);
   }
 });
 
@@ -409,8 +486,31 @@ test('evaluates 3-state BotDelivery, SSH servers, channel modes, and Memory mode
   // The computer refuses another way to deliver a held change.
   assert.deepEqual(botDeliveryAvailableActions(held), ['continue', 'discard']);
 
+  // yuyu: an earlier PR may be closed without merging. A CI failure must still allow push_pr.
+  const stuckPr = {
+    summary: 'CI failed on PR',
+    checks: [],
+    rule: 'Open PR and merge when CI passes',
+    steps: [
+      { kind: 'push', state: 'done' },
+      { kind: 'pr', state: 'done', pr: 13067 },
+      { kind: 'ci', state: 'failed' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+    ],
+    stoppedAt: 1000,
+    reportedAt: 900,
+  };
+  assert.equal(botDeliveryHasPr(stuckPr), true);
+  assert.deepEqual(botDeliveryAvailableActions(stuckPr), ['continue', 'push_pr', 'merge', 'discard']);
+
+  const triagingPr = { ...stuckPr, triaging: true };
+  assert.equal(botDeliveryIsUnfinished(triagingPr), false);
+  assert.equal(botDeliveryAwaitsAction(triagingPr), false);
+  assert.equal(isBotDeliveryPendingDecision(triagingPr), false);
+  assert.deepEqual(botDeliveryAvailableActions(triagingPr), []);
+
   // A delivery listed as waiting always has a way on, and one that is not has none.
-  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed]) {
+  for (const delivery of [unfinished, needsPick, runningRule, mergeStopped, prStopped, merging, held, passed, stuckPr, triagingPr]) {
     const ways = botDeliveryAvailableActions(delivery).filter((action) => action !== 'hold');
     assert.equal(isBotDeliveryPendingDecision(delivery), ways.length > 0, delivery.summary);
     if (delivery !== held) assert.equal(isBotDeliveryPendingDecision(delivery), botDeliveryAwaitsAction(delivery));

@@ -49,6 +49,7 @@ import {
   type BotReassignParams,
   type BotReassignRef,
   type BotReassignResult,
+  type BotHandoffView,
   type BotRequest,
   type BotRoutingMode,
   type BotStatus,
@@ -66,6 +67,16 @@ import {
   mergeBotChatPages,
   type BotPageCursor,
 } from '@shared/bot-paging'
+import {
+  botChatStartOverride,
+  botEmptyStartKey,
+  botStartForHost,
+  dropBotEmptyStarts,
+  isDefaultBotEmptyStart,
+  pruneBotEmptyStarts,
+  resolveBotEmptyStart,
+  type BotEmptyComposerStart,
+} from './bot-empty-start'
 import type { OverviewLoadResult } from '@shared/home-inbox'
 import {
   botEmptyPromptStashScopeKey,
@@ -75,6 +86,7 @@ import {
 } from '@shared/prompt-stash'
 import { isPermissionScope } from '@shared/routines'
 import { scopeBotRequestForWindow } from '@renderer/lib/host-session-qualify'
+import { applyBotHandoffBatch, buildArchiveParams, scopeBotHandoff } from './bot-handoff-patch'
 import type { UserContent } from '@shared/thread'
 import {
   botHost,
@@ -231,30 +243,12 @@ export function nextBotChannelGraceExpiry(grace: BotChannelGraceMap): number | n
   return earliest
 }
 
-/** 空对话（尚未发出首条消息）的手动起始配置，与草稿同步跨卸载保留，发送或移除后清理。 */
-export interface BotEmptyComposerStart {
-  agentId: BotView['agentId']
-  model: string | null
-  effort: string | null
-  mode: string | null
-}
-
-/** 生成空对话起始配置缓存键，与 `BotEmptyComposer` 的 `chatKey` 保持一致。 */
-export function botEmptyStartKey(botId: string, chatId: string): string {
-  return `${botId}:${chatId}`
-}
-
-/** 判断起始配置是否与 Bot 当前默认配置完全一致（无任何手动覆写）。 */
-export function isDefaultBotEmptyStart(
-  bot: Pick<BotView, 'agentId' | 'model' | 'effort'>,
-  start: BotEmptyComposerStart,
-): boolean {
-  return (
-    start.agentId === bot.agentId &&
-    start.model === bot.model &&
-    start.effort === bot.effort &&
-    start.mode === null
-  )
+export {
+  botChatStartOverride,
+  botEmptyStartKey,
+  isDefaultBotEmptyStart,
+  resolveBotEmptyStart,
+  type BotEmptyComposerStart,
 }
 
 /** Whether a first message to one of the Bot's open chats is on its way. */
@@ -269,69 +263,6 @@ export function botSendPending(
       (chat) => !chat.archived && Boolean(state.pendingChat?.[botEmptyStartKey(bot.id, chat.id)]),
     )
   )
-}
-
-/** 合并草稿态缓存与 Bot 默认配置：存在手动覆写时优先使用缓存，否则动态跟随 Bot 默认值。 */
-export function resolveBotEmptyStart(
-  bot: Pick<BotView, 'agentId' | 'model' | 'effort'>,
-  saved: BotEmptyComposerStart | null | undefined,
-): BotEmptyComposerStart {
-  return (
-    saved ?? {
-      agentId: bot.agentId,
-      model: bot.model,
-      effort: bot.effort,
-      mode: null,
-    }
-  )
-}
-
-/** 按 Bot 最新对话快照清理已发出首条消息、已归档或已删除的空对话起始配置缓存。 */
-function pruneBotEmptyStarts(
-  emptyStart: Record<string, BotEmptyComposerStart>,
-  bot: BotView,
-): { emptyStart: Record<string, BotEmptyComposerStart>; changed: boolean } {
-  const prefix = `${bot.id}:`
-  const chats = botChats(bot)
-  const keepKeys = new Set<string>()
-  for (const chat of chats) {
-    if (chat.sessionId === null && !chat.archived) keepKeys.add(botEmptyStartKey(bot.id, chat.id))
-  }
-  if (botHasMoreChats(bot, 'open')) {
-    // A chat the view leaves out may still wait for its first message.
-    const known = new Set([...chats.map((chat) => chat.id), ...(bot.chatPage?.removed ?? [])])
-    for (const key of Object.keys(emptyStart)) {
-      if (key.startsWith(prefix) && !known.has(key.slice(prefix.length))) keepKeys.add(key)
-    }
-  }
-  let changed = false
-  const next: Record<string, BotEmptyComposerStart> = {}
-  for (const [key, value] of Object.entries(emptyStart)) {
-    if (key.startsWith(prefix) && !keepKeys.has(key)) {
-      changed = true
-      continue
-    }
-    next[key] = value
-  }
-  return changed ? { emptyStart: next, changed: true } : { emptyStart, changed: false }
-}
-
-/** 清理指定 Bot 下的全部空对话起始配置缓存。 */
-function dropBotEmptyStarts(
-  emptyStart: Record<string, BotEmptyComposerStart>,
-  botId: string,
-): { emptyStart: Record<string, BotEmptyComposerStart>; changed: boolean } {
-  const prefix = `${botId}:`
-  let changed = false
-  const next: Record<string, BotEmptyComposerStart> = {}
-  for (const [key, value] of Object.entries(emptyStart)) {
-    if (key.startsWith(prefix)) {
-      changed = true
-      continue
-    }
-    next[key] = value
-  }
-  return changed ? { emptyStart: next, changed: true } : { emptyStart, changed: false }
 }
 
 function releaseStashedAttachments(entries: readonly StashedPrompt[]): void {
@@ -558,6 +489,7 @@ interface BotsStore {
     requestId: string,
     action: BotDeliveryAction,
     expected?: WorktreeInspection,
+    note?: string,
   ): Promise<BotRequest>
   moveRequest(requestId: string, hostId: string | null): Promise<BotRequest>
   moveHome(botId: string, hostId: string, skipUnread?: string): Promise<void>
@@ -568,12 +500,20 @@ interface BotsStore {
     keepThere?: boolean,
   ): Promise<boolean>
   archiveDone(botId: string): Promise<number>
-  /** Dismisses specific finished or approval-timed-out requests from the Tasks panel. */
-  archiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Dismisses finished or approval-timed-out requests and failed handoffs from Tasks. */
+  archiveRequests(
+    botId: string,
+    requestIds: readonly string[],
+    handoffIds?: readonly string[],
+  ): Promise<{ requests: BotRequest[]; handoffs: BotHandoffView[] }>
   /** 停止残余工作会话、清理未交付工作树并将任务彻底移出当前任务面板。 */
   cleanupRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
-  /** Restores previously dismissed requests back to the Tasks panel (e.g. via Undo). */
-  unarchiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Restores previously dismissed requests and failed handoffs back to Tasks (Undo). */
+  unarchiveRequests(
+    botId: string,
+    requestIds: readonly string[],
+    handoffIds?: readonly string[],
+  ): Promise<{ requests: BotRequest[]; handoffs: BotHandoffView[] }>
   /** Permanently deletes finished work records and their linked work sessions. */
   deleteRequests(
     botId: string,
@@ -760,6 +700,23 @@ function olderRequest(known: BotRequest | undefined, incoming: BotRequest): bool
   return known !== undefined && known.updatedAt > incoming.updatedAt
 }
 
+function applyArchiveResult(
+  home: string | null,
+  res: { requests: BotRequest[]; handoffs?: BotHandoffView[] },
+  set: (fn: (state: BotsStore) => Partial<BotsStore>) => void,
+): { requests: BotRequest[]; handoffs: BotHandoffView[] } {
+  const requests = res.requests.map((req) => scopeBotRequest(home, req))
+  const handoffs = (res.handoffs ?? []).map((h) => scopeBotHandoff(home, h))
+  if (requests.length > 0 || handoffs.length > 0) {
+    set((state) => {
+      const reqPatch = requests.length > 0 ? applyRequestBatch(state, home, requests) : {}
+      const byId = applyBotHandoffBatch(state.byId, state.homes, home, handoffs)
+      return byId ? { ...reqPatch, byId } : reqPatch
+    })
+  }
+  return { requests, handoffs }
+}
+
 function applyRequestBatch(state: BotsStore, home: string | null, requests: BotRequest[]) {
   const requestsById = { ...state.requestsById }
   for (const req of requests) {
@@ -797,30 +754,8 @@ function scopeBotView(hostId: string | null, bot: BotView): BotView {
   }
   let nextHandoffs = bot.handoffs
   if (Array.isArray(bot.handoffs)) {
-    let changed = false
-    const mapped = bot.handoffs.map((h) => {
-      const fromBotId = typeof h.fromBotId === 'string' ? botKey(hostId, h.fromBotId) : h.fromBotId
-      const toBotId = botKey(hostId, h.toBotId)
-      const reassignedTo = scopeReassignRef(hostId, h.reassignedTo)
-      const reassignedFrom = scopeReassignRef(hostId, h.reassignedFrom)
-      if (
-        fromBotId === h.fromBotId &&
-        toBotId === h.toBotId &&
-        reassignedTo === h.reassignedTo &&
-        reassignedFrom === h.reassignedFrom
-      ) {
-        return h
-      }
-      changed = true
-      return {
-        ...h,
-        fromBotId,
-        toBotId,
-        ...(reassignedTo ? { reassignedTo } : {}),
-        ...(reassignedFrom ? { reassignedFrom } : {}),
-      }
-    })
-    if (changed) nextHandoffs = mapped
+    const mapped = bot.handoffs.map((h) => scopeBotHandoff(hostId, h))
+    if (mapped.some((h, i) => h !== bot.handoffs![i])) nextHandoffs = mapped
   }
   if (scopedId === bot.id && nextCollab === bot.collab && nextHandoffs === bot.handoffs) {
     return bot
@@ -1594,6 +1529,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
         prev.agentId === start.agentId &&
         prev.model === start.model &&
         prev.effort === start.effort &&
+        prev.serviceTier === start.serviceTier &&
         prev.mode === start.mode
       ) {
         return state
@@ -1643,6 +1579,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     }
     try {
+      if (options?.start?.serviceTier !== undefined) options = await botStartForHost(home, options)
       const res = await hostAt(home, 'bots.sendChat', {
         botId,
         chatId,
@@ -1783,6 +1720,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       }
     }
     try {
+      if (options?.start?.serviceTier !== undefined) options = await botStartForHost(home, options)
       const res = await hostAt(home, 'bots.sendChat', {
         botId,
         chatId,
@@ -1835,9 +1773,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return req
   },
 
-  async deliveryAction(requestId, action, expected) {
+  async deliveryAction(requestId, action, expected, note) {
     const home = requestHomeHost(get(), requestId)
-    const params = { requestId, action, ...(expected ? { expected } : {}) }
+    const params = {
+      requestId,
+      action,
+      ...(expected ? { expected } : {}),
+      ...(note ? { note } : {}),
+    }
     const req = scopeBotRequest(home, await hostAt(home, 'bots.deliveryAction', params))
     get().receiveRequest(req, home)
     return req
@@ -1885,13 +1828,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return res.archived
   },
 
-  async archiveRequests(botId, requestIds) {
-    if (requestIds.length === 0) return []
+  async archiveRequests(botId, requestIds, handoffIds = []) {
+    const params = buildArchiveParams(requestIds, handoffIds)
+    if (!params) return { requests: [], handoffs: [] }
     const home = get().homes[botId] ?? botHost(botId)
-    const res = await hostAt(home, 'bots.archiveRequests', { requestIds: [...requestIds] })
-    const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
-    return scoped
+    return applyArchiveResult(home, await hostAt(home, 'bots.archiveRequests', params), set)
   },
 
   async cleanupRequests(botId, requestIds) {
@@ -1903,13 +1844,11 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return scoped
   },
 
-  async unarchiveRequests(botId, requestIds) {
-    if (requestIds.length === 0) return []
+  async unarchiveRequests(botId, requestIds, handoffIds = []) {
+    const params = buildArchiveParams(requestIds, handoffIds)
+    if (!params) return { requests: [], handoffs: [] }
     const home = get().homes[botId] ?? botHost(botId)
-    const res = await hostAt(home, 'bots.unarchiveRequests', { requestIds: [...requestIds] })
-    const scoped = res.requests.map((req) => scopeBotRequest(home, req))
-    if (scoped.length > 0) set((state) => applyRequestBatch(state, home, scoped))
-    return scoped
+    return applyArchiveResult(home, await hostAt(home, 'bots.unarchiveRequests', params), set)
   },
 
   async deleteRequests(botId, requestIds) {
@@ -1968,6 +1907,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async bindChannel(botId, channelKey, binding) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (binding.start) binding = await botStartForHost(home, binding)
     const bot = scopeBotView(
       home,
       await hostAt(home, 'bots.channelBind', { botId, channelKey, binding }),
@@ -2048,6 +1988,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async createWebhook(botId, webhook) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (webhook.start) webhook = await botStartForHost(home, webhook)
     const res = await hostAt(home, 'bots.webhookCreate', { botId, webhook })
     get().receiveBot(scopeBotView(home, res.bot), home)
     return { webhookId: res.webhookId, url: res.url, secret: res.secret }
@@ -2055,6 +1996,7 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 
   async updateWebhook(botId, webhookId, changes) {
     const home = get().homes[botId] ?? botHost(botId)
+    if (changes.start) changes = await botStartForHost(home, changes)
     const bot = scopeBotView(
       home,
       await hostAt(home, 'bots.webhookUpdate', { botId, webhookId, changes }),

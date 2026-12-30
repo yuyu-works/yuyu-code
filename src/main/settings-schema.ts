@@ -42,17 +42,12 @@ import {
   resolveExternalMcpSettings,
   type ExternalMcpSettings,
 } from '@shared/external-mcp'
-import { IN_APP_TOAST_DURATIONS } from '@shared/attention-toast'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from '@shared/autofix'
+import { TOOL_LOOP_ABORT_CAPS } from '@shared/tool-loop-guard'
 import { BROWSER_ENGINE_MODES, BROWSER_IDLE_DETACH_MODES } from '@shared/browser'
+import { checkModelLine, readModelLine } from '@shared/model-line'
 import { PROJECT_SORT_MODES } from '@shared/project-sort'
-import {
-  isNotificationSoundPreset,
-  isNotificationSoundScenario,
-  normalizeNotificationSounds,
-  NOTIFICATION_SOUND_PRESETS,
-  NOTIFICATION_SOUND_TIMINGS,
-} from '@shared/notification-sounds'
+import { normalizeNotificationSounds } from '@shared/notification-sounds'
 import {
   AGENT_NAME_CHARS,
   CLASSIC_APP_ICONS,
@@ -66,7 +61,6 @@ import {
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
   EFFORT_STYLES,
-  ISLAND_STYLES,
   INBOX_MIN_FREE_BYTES_MAX,
   INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
@@ -181,17 +175,16 @@ import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
   sanitizeShortcutOverrides,
+  sanitizeStopSessionShortcut,
   sanitizeToggleWindowShortcut,
   validateCustomShortcut,
   validateGlobalShortcut,
+  validateStopSessionShortcut,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
-import {
-  IDLE_LIMITS,
-  IDLE_RELEASE_MODES,
-  IN_VIEW_MINUTES,
-  OUT_OF_VIEW_MINUTES,
-} from '@shared/idle-release'
+import { isLimitRule } from '@shared/at-limit'
+import { IDLE_SESSIONS_FIELDS, restoreIdleCompaction } from './settings-schema-idle'
+import { NOTIFICATIONS_FIELDS } from './settings-schema-notifications'
 import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
@@ -227,7 +220,7 @@ import {
   isBotId,
 } from '@shared/bots'
 import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS, relayOrigin } from '@shared/remote/relay'
-import { isPluginNoticeChoices, readPluginNoticeChoices } from '@shared/plugin-notice-choices'
+import { readPluginNoticeChoices } from '@shared/plugin-notice-choices'
 import { isPluginSlotChoices, readPluginSlotChoices } from '@shared/plugin-slot-key'
 import { isTrayWidgetList, readTrayWidgets } from '@shared/tray-widgets'
 import {
@@ -544,6 +537,16 @@ const isOptionalGlobalShortcut: Check = (value, path) => {
   return `"${path}" must be empty or a valid shortcut such as Alt+Space`
 }
 
+const isStopSessionSetting: Check = (value, path) => {
+  const checked = validateStopSessionShortcut(value)
+  if (checked.ok) return null
+  if (checked.reason === 'missing-modifier') {
+    return `"${path}" must be "esc", "double-esc", "off", or include Mod, Ctrl or Alt (or use F1-F12)`
+  }
+  if (checked.reason === 'reserved-system') return `"${path}" uses a reserved system shortcut`
+  return `"${path}" must be "esc", "double-esc", "off", or a valid shortcut`
+}
+
 /** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
 const isShortcutOverrides: Check = (value, path) => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -647,25 +650,6 @@ const isAgentPictures: Check = (value, path) =>
     ? null
     : `"${path}" must map agents to PNGs of at most ${AGENT_ICON_PX} pixels and ${AGENT_ICON_MAX_BYTES} bytes`
 
-const SOUND_PRESET_LIST = NOTIFICATION_SOUND_PRESETS.map((preset) => JSON.stringify(preset)).join(
-  ', ',
-)
-
-const isNotificationSoundMap: Check = (value, path) => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return `"${path}" must be an object`
-  }
-  for (const [scenario, preset] of Object.entries(value)) {
-    if (!isNotificationSoundScenario(scenario)) {
-      return `"${path}" names an unknown scenario "${scenario}"`
-    }
-    if (!isNotificationSoundPreset(preset)) {
-      return `"${path}.${scenario}" must be one of ${SOUND_PRESET_LIST}`
-    }
-  }
-  return null
-}
-
 const PAGES_LIST = SIDEBAR_PAGES.map((page) => JSON.stringify(page)).join(', ')
 
 /** Pages of the sidebar, each at most once. */
@@ -683,10 +667,6 @@ const isPluginSlots: Check = (value, path) =>
   isPluginSlotChoices(value)
     ? null
     : `"${path}" must say true or false for entries of plugins, by name`
-
-/** By kind of a plugin's notifications, how it shows. */
-const isPluginKinds: Check = (value, path) =>
-  isPluginNoticeChoices(value) ? null : `"${path}" must hold a sound and when for kinds, by name`
 
 /** Menu bar panel widgets: valid { kind, size } items, each kind at most once. */
 const isTrayWidgets: Check = (value, path) =>
@@ -803,6 +783,7 @@ function readCustomLogPaths(value: unknown): Partial<Record<AgentId, string[]>> 
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
+    modelLine: readModelLine,
     sidebarStyle: readSidebarStyle,
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
@@ -823,6 +804,7 @@ const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknow
 }
 
 const LENIENT_RECORD_KEYS = new Set([
+  'modelLine',
   'pluginSlots',
   'pluginKinds',
   'customLogPaths',
@@ -1030,6 +1012,7 @@ const SECTION_FIELDS = {
     archiveInactiveConfirmedDays: isIdleArchiveChoice,
     agentPasswords: isBoolean,
     strictPermissions: isBoolean,
+    toolLoopAbortCap: oneOf(null, ...TOOL_LOOP_ABORT_CAPS),
     documentProjectFiles: isBoolean,
     replyCards: oneOf(...REPLY_CARD_MODES),
     lightModel: isLightModel,
@@ -1060,6 +1043,7 @@ const SECTION_FIELDS = {
   browser: {
     defaultEngine: oneOf(...BROWSER_ENGINE_MODES),
     isolateTabs: isBoolean,
+    autoCloseTabs: isBoolean,
     autoTakeOverOnInteract: isBoolean,
     idleDetach: oneOf(...BROWSER_IDLE_DETACH_MODES),
     proxy: (value, path) => checkBrowserProxy(value, path),
@@ -1077,6 +1061,7 @@ const SECTION_FIELDS = {
     effortStyle: oneOf(...EFFORT_STYLES),
     effortGlow: isBoolean,
     effortTranslated: isBoolean,
+    modelLine: checkModelLine,
     uiSize: isUiSizeChoice,
     textSize: isTextSizeChoice,
     codeSize: isCodeSizeChoice,
@@ -1084,6 +1069,7 @@ const SECTION_FIELDS = {
     conversationWidth: oneOf(...CONVERSATION_WIDTHS),
     codeBlockWrap: isBoolean,
     codeBlockExpand: isBoolean,
+    newSessionGlow: isBoolean,
     reduceMotion: oneOf('system', 'always'),
     backgroundMotion: isBoolean,
     powerSaving: isBoolean,
@@ -1110,27 +1096,7 @@ const SECTION_FIELDS = {
     agentIcons: isAgentIconChoices,
     agentIconImages: isAgentPictures,
   },
-  notifications: {
-    permission: isBoolean,
-    turnEnded: isBoolean,
-    error: isBoolean,
-    routines: isBoolean,
-    subSessions: isBoolean,
-    botWork: isBoolean,
-    updates: isBoolean,
-    planLimits: isBoolean,
-    subscriptionExpiry: isBoolean,
-    plugins: isBoolean,
-    pluginKinds: isPluginKinds,
-    sound: isBoolean,
-    soundTiming: oneOf(...NOTIFICATION_SOUND_TIMINGS),
-    sounds: isNotificationSoundMap,
-    toastDuration: oneOf(...IN_APP_TOAST_DURATIONS),
-    badge: isBoolean,
-    island: isBoolean,
-    islandAllow: isBoolean,
-    islandStyle: oneOf(...ISLAND_STYLES),
-  },
+  notifications: { ...NOTIFICATIONS_FIELDS, subscriptionExpiry: isBoolean, islandAllow: isBoolean },
   git: {
     backgroundFetch: isBoolean,
     worktreeRoot: isWorktreeRoot,
@@ -1156,13 +1122,7 @@ const SECTION_FIELDS = {
     turnDisplay: oneOf(...TURN_USAGE_DISPLAYS),
     indicators: isUsageIndicators,
   },
-  idleSessions: {
-    release: oneOf(...IDLE_RELEASE_MODES),
-    outOfView: oneOf(...OUT_OF_VIEW_MINUTES),
-    inView: oneOf(...IN_VIEW_MINUTES),
-    limit: oneOf(...IDLE_LIMITS),
-    compact: isBoolean,
-  },
+  idleSessions: IDLE_SESSIONS_FIELDS,
   workflow: {
     enabled: isBoolean,
     maxWorkingSteps: oneOf(...WORKING_STEP_LIMITS),
@@ -1220,6 +1180,7 @@ const SECTION_FIELDS = {
     toggleWindow: isOptionalGlobalShortcut,
     captureArea: isOptionalGlobalShortcut,
     captureAreaGlobal: isBoolean,
+    stopSession: isStopSessionSetting,
   },
   cloud: { enabled: isBoolean, marketplaceCatalog: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -2730,6 +2691,15 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
     } else if (section === 'startModes') {
       const problem = checkStartModes(value, 'startModes')
       if (problem) problems.push(problem)
+    } else if (section === 'atLimit') {
+      if (!isRecord(value)) problems.push('"atLimit" must be an object')
+      else {
+        for (const [id, rule] of Object.entries(value)) {
+          if (!isAgentId(id) || (rule !== null && !isLimitRule(rule))) {
+            problems.push(`Invalid rule for "atLimit.${id}"`)
+          }
+        }
+      }
     } else if (section === 'remote') {
       checkRemote(value, problems)
     } else if (section === 'terminal') {
@@ -3001,6 +2971,9 @@ export function mergeSettings(
   if (patch.shortcuts?.captureArea !== undefined) {
     edit('shortcuts').captureArea = sanitizeToggleWindowShortcut(patch.shortcuts.captureArea)
   }
+  if (patch.shortcuts?.stopSession !== undefined) {
+    edit('shortcuts').stopSession = sanitizeStopSessionShortcut(patch.shortcuts.stopSession)
+  }
   if (patch.proxy) {
     next.proxy = normalizeProxy(patch.proxy)
     cloned.add('proxy')
@@ -3139,6 +3112,14 @@ export function mergeSettings(
     for (const [id, mode] of Object.entries(patch.startModes) as [AgentId, string | null][]) {
       if (mode === null) delete startModes[id]
       else startModes[id] = mode
+    }
+  }
+  if (patch.atLimit) {
+    const rules = edit('atLimit')
+    for (const [id, rule] of Object.entries(patch.atLimit)) {
+      if (!isAgentId(id)) continue
+      if (rule === null) delete rules[id]
+      else if (rule) rules[id] = { mode: rule.mode }
     }
   }
   if (patch.agents) {
@@ -3487,6 +3468,7 @@ export function withMovedAgent(
   next.agentOrder = next.agentOrder.filter((id) => id !== agentId)
   delete next.agentProxies[agentId]
   delete next.startModes[agentId]
+  delete next.atLimit[agentId]
   if (next.general.defaultAgent === agentId) next.general.defaultAgent = null
   if (
     next.general.thinkingTranslationModel.mode === 'pinned' &&
@@ -3588,6 +3570,7 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     }
     const fields: Record<string, Check> = SECTION_FIELDS[section]
     const target = settings[section] as Record<string, unknown>
+    if (section === 'idleSessions') restoreIdleCompaction(value, target, raw.idleCompactVersion)
     // yuyu: 0.2.6 and earlier showed the pins or the Bots of every computer in one list; whoever
     // chose that keeps one list, which is now a single choice for the whole sidebar.
     if (
@@ -3610,6 +3593,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
         else target[key] = sanitizeToggleWindowShortcut(value[key])
         continue
       }
+      if (section === 'shortcuts' && key === 'stopSession') {
+        const problem = isStopSessionSetting(value[key], 'shortcuts.stopSession')
+        if (problem) problems.push(problem)
+        else target[key] = sanitizeStopSessionShortcut(value[key])
+        continue
+      }
       if (section === 'browser' && key === 'proxy') {
         // Keep legacy on-disk SOCKS-with-credentials or path/query/fragment URLs so Settings can
         // surface an inline validation error instead of quarantining settings.json.
@@ -3629,6 +3618,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       const problem = check(value[key], `${section}.${key}`)
       if (problem) problems.push(problem)
       else target[key] = value[key]
+    }
+    if (section === 'general' && value.runningSendChoice === 'quickReply') {
+      if (value.runningSend === 'queue') target.runningSend = 'quickReply'
     }
     if (section === 'appearance') {
       const hasAnyToolbar =
@@ -3780,6 +3772,11 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     else settings.hostWorkspaces = sanitizeHostWorkspaces(raw.hostWorkspaces)
   }
   if (raw.startModes !== undefined) settings.startModes = readStartModes(raw.startModes, problems)
+  if (isRecord(raw.atLimit)) {
+    for (const [id, rule] of Object.entries(raw.atLimit)) {
+      if (isAgentId(id) && isLimitRule(rule)) settings.atLimit[id] = { mode: rule.mode }
+    }
+  }
   if (raw.remote !== undefined) {
     if (!isRecord(raw.remote)) problems.push('"remote" must be an object')
     else settings.remote = readRemote(raw.remote, problems)
@@ -4309,6 +4306,7 @@ export function hostSettings(
     cli: resolveCliSettings(settings.cli ?? DEFAULT_CLI_SETTINGS),
     marketplace: structuredClone(settings.marketplace),
     startModes: { ...settings.startModes },
+    atLimit: structuredClone(settings.atLimit),
     idleSessions: { ...settings.idleSessions },
     workflow: structuredClone(settings.workflow),
     startedSessions: { ...settings.startedSessions },
@@ -4333,6 +4331,7 @@ export function hostSettings(
     subSessionNotifications: settings.notifications.subSessions,
     agentPasswords: settings.general.agentPasswords,
     strictPermissions: settings.general.strictPermissions,
+    toolLoopAbortCap: settings.general.toolLoopAbortCap,
     documentProjectFiles: settings.general.documentProjectFiles,
     replyCards: settings.general.replyCards,
     lightModel: structuredClone(settings.general.lightModel),
@@ -4385,6 +4384,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'cli',
   'marketplace',
   'startModes',
+  'atLimit',
   'idleSessions',
   'workflow',
   'startedSessions',

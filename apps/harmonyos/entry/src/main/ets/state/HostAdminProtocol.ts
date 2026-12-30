@@ -30,6 +30,8 @@ import type {
   HostNotificationsState,
   HostLightModelConfig,
   HostSettings,
+  HostSettingsAgent,
+  HostSettingsIdleSessions,
   HostSettingsPatch,
   HostUpdateStateKind,
   HostUpdateStatus,
@@ -74,6 +76,9 @@ import {
 } from './MemoryProtocol';
 import { parsePluginSettingsList } from './MarketplaceProtocol';
 import {
+  AGY_AUTO_COMPACT_MAX_PERCENT,
+  AGY_AUTO_COMPACT_MIN_PERCENT,
+  hostSupportsAgyAutoCompact,
   isRawOfficialEndpoint,
   isRelayGroup,
   isRelayRoutingMode,
@@ -85,6 +90,8 @@ import {
   safeOfficialRegionName,
   sanitizePowerLoad,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+
+export { hostSupportsAgyAutoCompact };
 
 type WireObject = Record<string, unknown>;
 
@@ -180,6 +187,7 @@ export function parseHostDetails(raw: unknown): HostDetails | undefined {
     dualRelay: optBool(o.dualRelay),
     multiRelay: optBool(o.multiRelay),
     relayMeasure: optBool(o.relayMeasure),
+    remoteDownloadOnly: optBool(o.remoteDownloadOnly),
   };
 }
 
@@ -194,6 +202,35 @@ function lightModel(value: WireObject | undefined): HostLightModelConfig | undef
   const model = str(value.model);
   if (!agentId || !model.trim()) return undefined;
   return { mode: 'pinned', agentId, model };
+}
+
+function parseHostSettingsAgents(agents: WireObject | undefined): Record<string, HostSettingsAgent> | undefined {
+  if (agents === undefined) return undefined;
+  const out = new Map<string, HostSettingsAgent>();
+  for (const [id, item] of Object.entries(agents)) {
+    const raw = obj(item)?.autoCompactThreshold;
+    if (raw === false || (typeof raw === 'number' && Number.isInteger(raw) &&
+      raw >= AGY_AUTO_COMPACT_MIN_PERCENT && raw <= AGY_AUTO_COMPACT_MAX_PERCENT)) {
+      const agent: HostSettingsAgent = { autoCompactThreshold: raw };
+      out.set(id, agent);
+    }
+  }
+  return out.size > 0 ? Object.fromEntries(out) : undefined;
+}
+
+function parseIdleSessions(idle: WireObject | undefined): HostSettingsIdleSessions | undefined {
+  if (idle === undefined) return undefined;
+  const settings: HostSettingsIdleSessions = {
+    release: str(idle.release),
+    compact: optBool(idle.compact),
+    compactMinPercent: optNum(idle.compactMinPercent),
+    compactLeadMinutes: optNum(idle.compactLeadMinutes),
+    compactShortCache: optBool(idle.compactShortCache),
+  };
+  if (idle.enabled !== undefined) settings.enabled = bool(idle.enabled, true);
+  if (idle.minutes !== undefined) settings.minutes = Math.round(num(idle.minutes, 30));
+  if (idle.maxLive !== undefined) settings.maxLive = optNum(idle.maxLive);
+  return settings;
 }
 
 export function parseHostSettings(raw: unknown): HostSettings | undefined {
@@ -263,6 +300,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       models: strMap(har.models),
       effort: strMap(har.effort),
     },
+    agents: parseHostSettingsAgents(obj(o.agents)),
     addedAgents,
     agentOrder: Array.isArray(o.agentOrder) ? strArray(o.agentOrder) : undefined,
     startModes: strMap(o.startModes),
@@ -328,12 +366,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
         requireConfirm: bool(obj(rem.inbox)?.requireConfirm, false),
       } : undefined,
     },
-    idleSessions: idle !== undefined ? {
-      enabled: bool(idle.enabled, true),
-      minutes: Math.round(num(idle.minutes, 30)),
-      release: str(idle.release),
-      maxLive: optNum(idle.maxLive),
-    } : undefined,
+    idleSessions: parseIdleSessions(idle),
     workflow: wf !== undefined ? {
       enabled: bool(wf.enabled, true),
       maxWorkingSteps: steps !== undefined && Number.isInteger(steps) && steps >= 1 && steps <= 12 ? steps : undefined,
@@ -376,6 +409,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
       if (entry === undefined) continue;
       const item: WireObject = {};
       if (entry.enabled !== undefined) item.enabled = entry.enabled;
+      if (entry.autoCompactThreshold !== undefined) item.autoCompactThreshold = entry.autoCompactThreshold;
       if (entry.uninstalled !== undefined) item.uninstalled = entry.uninstalled;
       if (Object.keys(item).length > 0) agents[key] = item;
     }
@@ -452,6 +486,10 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.idleSessions.release !== undefined) idle.release = patch.idleSessions.release;
     if (patch.idleSessions.minutes !== undefined) idle.minutes = patch.idleSessions.minutes;
     if (patch.idleSessions.maxLive !== undefined) idle.maxLive = patch.idleSessions.maxLive;
+    if (patch.idleSessions.compact !== undefined) idle.compact = patch.idleSessions.compact;
+    if (patch.idleSessions.compactMinPercent !== undefined) idle.compactMinPercent = patch.idleSessions.compactMinPercent;
+    if (patch.idleSessions.compactLeadMinutes !== undefined) idle.compactLeadMinutes = patch.idleSessions.compactLeadMinutes;
+    if (patch.idleSessions.compactShortCache !== undefined) idle.compactShortCache = patch.idleSessions.compactShortCache;
     out.idleSessions = idle;
   }
   if (patch.workflow !== undefined) {

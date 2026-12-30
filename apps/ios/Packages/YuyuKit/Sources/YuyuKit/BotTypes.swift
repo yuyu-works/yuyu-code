@@ -2578,18 +2578,39 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     waitingExpiresAt = try c.decodeIfPresent(Double.self, forKey: .waitingExpiresAt)
   }
 
-  /// 按同一任务将多次重试折叠：每个任务主行取最新一次尝试，历史尝试挂在 `earlier[latest.id]` 下。
+  /// Collapses retries of the same task so each row holds the latest attempt and earlier attempts
+  /// are grouped under `earlier[latest.id]`. Follows `supersededBy` chains when present in the
+  /// input set so retries still collapse even if an attempt omitted `taskId`.
   public static func groupedAttempts(_ requests: [BotRequest]) -> (rows: [BotRequest], earlier: [String: [BotRequest]])
   {
-    var byTask: [String: [BotRequest]] = [:]
+    var byId: [String: BotRequest] = [:]
+    byId.reserveCapacity(requests.count)
     for req in requests {
-      byTask[req.groupTaskId, default: []].append(req)
+      byId[req.id] = req
+    }
+    func groupKey(for req: BotRequest) -> String {
+      var current = req
+      var visited: Set<String> = [req.id]
+      while let nextId = current.supersededBy, !nextId.isEmpty,
+        let next = byId[nextId], visited.insert(nextId).inserted
+      {
+        current = next
+      }
+      return current.groupTaskId
+    }
+    var byTask: [String: [BotRequest]] = [:]
+    var keysById: [String: String] = [:]
+    keysById.reserveCapacity(requests.count)
+    for req in requests {
+      let key = groupKey(for: req)
+      keysById[req.id] = key
+      byTask[key, default: []].append(req)
     }
     var rows: [BotRequest] = []
     var earlier: [String: [BotRequest]] = [:]
     for req in requests {
-      guard let group = byTask[req.groupTaskId] else { continue }
-      let latest = group.first { $0.supersededBy == nil } ?? group.last!
+      guard let key = keysById[req.id], let group = byTask[key] else { continue }
+      let latest = group.first { $0.supersededBy?.isEmpty != false } ?? group.last!
       guard latest.id == req.id else { continue }
       rows.append(req)
       let rest = group.filter { $0.id != latest.id }.sorted { ($0.attempt ?? 1) > ($1.attempt ?? 1) }

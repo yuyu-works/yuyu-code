@@ -141,6 +141,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/settings-file.test.ts',
   'src/agent-host/shell-env.test.ts', // yuyu: simulates a parent started by Volta.
   'src/agent-host/sqlite.test.ts',
+  'src/agent-host/usage/readers/antigravity.test.ts',
   'src/agent-host/vendor-usage/qoder.test.ts',
   'src/agent-host/watch-until-gone.test.ts',
   'src/daemon/control-socket.test.ts',
@@ -202,6 +203,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-desktop/host-system.test.ts',
   'src/main/remote-desktop/mac-screen-lock.test.ts',
   'src/main/remote-desktop/privacy-settings.test.ts',
+  'src/main/remote-desktop/screen-windows.test.ts',
   'src/main/remote-desktop/video-grid.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
@@ -252,7 +254,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
-  'src/renderer/src/features/overview/auto-failure-localization.test.ts',
   'src/renderer/src/features/plugin-pages/plugin-pages-ui.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/use-model-requests.test.ts',
@@ -310,5 +311,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/shared/remote/pairing.test.ts',
   'src/shared/yuyu/service-access.test.ts',
   'src/shared/remote/relay-ui-model.test.ts',
+  'src/shared/reply-cards/prompt.test.ts',
   'src/shared/url-parse-polyfill.test.ts',
 ]

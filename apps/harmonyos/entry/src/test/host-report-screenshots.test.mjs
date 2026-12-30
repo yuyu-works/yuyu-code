@@ -834,6 +834,37 @@ test('the computer selection and name follow a second choice on the same form', 
   assert.doesNotMatch(textOn(page), /Include logs from Studio/);
 });
 
+test('local computer labels stay distinct while report uploads hide addresses and credentials', async () => {
+  for (const parity of [false, true]) {
+    const { page, store, calls } = report('host', true, parity);
+    store.hosts[0].name = 'build-a.local';
+    store.hosts.push({ id: 'second', name: 'build-b.local' },
+      { id: 'hidden', name: 'Authorization: Bearer private-error.local' });
+    store.cloudEnabledByHost.second = true;
+    store.cloudEnabledByHost.hidden = true;
+    const buttons = controls(page);
+    assert.ok(buttons.some(button => /^build-a(?:\.local)?$/.test(button.label)));
+    const second = buttons.find(button => /^build-b(?:\.local)?$/.test(button.label));
+    assert.ok(second);
+    assert.match(textOn(page), /Include logs from build-a/);
+    assert.doesNotMatch(textOn(page), /private-error/);
+    second.press();
+    assert.equal(page.selectedHostId, 'second');
+    assert.match(textOn(page), /Include logs from build-b/);
+    assert.doesNotMatch(textOn(page), /Include logs from build-a|private-error/);
+    page.includeComputer = true;
+    page.description = 'Screen froze.\nbuild-a.local\nbuild-b.local\nAuthorization: Bearer private-error';
+    await page.buildBundle();
+    const expected = 'Screen froze.\n[redacted]\n[redacted]\n[redacted]';
+    assert.deepEqual(calls[0].slice(0, 3), ['build', 'second', expected]);
+    assert.match(textOn(page), /build-b(?:\.local)? · 42 B/);
+    await page.submitBundle();
+    assert.deepEqual(calls.map(call => call[0]), ['build', 'host', 'phone']);
+    assert.equal(calls[2][1].description, expected);
+    assert.equal(files(calls[2][1]).get('description.txt').toString(), expected);
+  }
+});
+
 test('revocation during computer submission blocks the phone stage and retains the receipt', async () => {
   const { page, store, env, calls } = report('host');
   const submit = store.submitHostProblemReport;

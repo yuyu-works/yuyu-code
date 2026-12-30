@@ -1544,3 +1544,104 @@ public enum MediaTempStorage {
     return candidate.hasPrefix(prefix)
   }
 }
+
+// MARK: - Media Audio Session Coordination State Machine
+
+/// Identifies an active foreground media playback owner that requires `.playback` audio output.
+public enum MediaAudioPlaybackOwner: Hashable, Sendable {
+  case voiceClip
+  case video(UUID)
+
+  public var preferredMode: MediaAudioSessionMode {
+    switch self {
+    case .voiceClip: .default
+    case .video: .moviePlayback
+    }
+  }
+}
+
+/// Logical `AVAudioSession` mode requested by active foreground media playback.
+public enum MediaAudioSessionMode: Equatable, Sendable {
+  case `default`
+  case moviePlayback
+}
+
+/// Side effect to apply to `AVAudioSession` after a state transition.
+public enum MediaAudioSessionAction: Equatable, Sendable {
+  case none
+  case activatePlayback(mode: MediaAudioSessionMode)
+  case deactivate
+  case configureAmbient
+}
+
+/// Pure, platform-independent state machine coordinating `AVAudioSession` across voice clips,
+/// video playback, interruptions, and foreground notification cues.
+public struct MediaAudioSessionState: Equatable, Sendable {
+  public private(set) var activeOwners: [MediaAudioPlaybackOwner] = []
+  public private(set) var sessionActive = false
+  public private(set) var activeMode: MediaAudioSessionMode?
+
+  public init() {}
+
+  public var hasActivePlayback: Bool {
+    !activeOwners.isEmpty
+  }
+
+  /// Marks `owner` as actively playing and returns whether `AVAudioSession` must be configured and
+  /// activated for `.playback`.
+  public mutating func beginPlayback(for owner: MediaAudioPlaybackOwner) -> MediaAudioSessionAction {
+    activeOwners.removeAll { $0 == owner }
+    activeOwners.append(owner)
+    let desiredMode = owner.preferredMode
+    if sessionActive, activeMode == desiredMode {
+      return .none
+    }
+    sessionActive = true
+    activeMode = desiredMode
+    return .activatePlayback(mode: desiredMode)
+  }
+
+  /// Marks `owner` as paused, finished, failed, or stopped. Deactivates `AVAudioSession` (with
+  /// `.notifyOthersOnDeactivation`) once no active owner remains and the session was active.
+  public mutating func endPlayback(for owner: MediaAudioPlaybackOwner) -> MediaAudioSessionAction {
+    activeOwners.removeAll { $0 == owner }
+    if let remaining = activeOwners.last {
+      let desiredMode = remaining.preferredMode
+      if !sessionActive || activeMode != desiredMode {
+        sessionActive = true
+        activeMode = desiredMode
+        return .activatePlayback(mode: desiredMode)
+      }
+      return .none
+    }
+    guard sessionActive else {
+      activeMode = nil
+      return .none
+    }
+    sessionActive = false
+    activeMode = nil
+    return .deactivate
+  }
+
+  /// Reconciles state when iOS interrupts the audio session (e.g., incoming call or Siri).
+  public mutating func handleInterruptionBegan() -> MediaAudioSessionAction {
+    activeOwners.removeAll()
+    sessionActive = false
+    activeMode = nil
+    return .none
+  }
+
+  /// Pause existing players without deactivating the shared session now owned by the microphone.
+  public mutating func yieldToVoiceInput() -> [MediaAudioPlaybackOwner] {
+    let owners = activeOwners
+    _ = handleInterruptionBegan()
+    return owners
+  }
+
+  /// Returns `.configureAmbient` when no `.playback` session is active, or `.none` while media is
+  /// playing so foreground notification cues never downgrade an active `.playback` session.
+  public func actionForAmbientCue() -> MediaAudioSessionAction {
+    guard !hasActivePlayback, !sessionActive else { return .none }
+    return .configureAmbient
+  }
+}

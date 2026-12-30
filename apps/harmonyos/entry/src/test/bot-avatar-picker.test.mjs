@@ -227,3 +227,171 @@ test('BotStatusCapsuleButton sizes to its content instead of expanding to 100% w
   assert.match(body, /\.constraintSize\(\{\s*minWidth:\s*36\s*\}\)/);
   assert.match(body, /\.backgroundBlurStyle\(/);
 });
+
+test('photo avatar upload compresses large portrait photos and transparent PNGs within host limits', async () => {
+  const photoMod = await import('../main/ets/components/BotAvatarPhoto.ts');
+  const {
+    BOT_AVATAR_MAX_BASE64_CHARS,
+    BOT_AVATAR_MAX_BYTES,
+    BOT_AVATAR_TARGET_PX,
+    computeAvatarDecodePlan,
+    computeCenterSquareCrop,
+    encodeSquareBotAvatar,
+    isBotAvatarPayloadWithinLimits,
+    parseExifOrientation,
+    shouldSaveExistingPhotoCrop,
+  } = photoMod;
+
+  // 1. Portrait EXIF 6 on a 4000x3000 camera photo swaps display dimensions and preserves target short edge.
+  assert.equal(parseExifOrientation('Right-top'), 6);
+  assert.equal(parseExifOrientation('6'), 6);
+  const portraitPlan = computeAvatarDecodePlan(4000, 3000, 6, BOT_AVATAR_TARGET_PX);
+  assert.equal(portraitPlan.displayWidth, 3000);
+  assert.equal(portraitPlan.displayHeight, 4000);
+  assert.ok(Math.min(portraitPlan.decodeWidth, portraitPlan.decodeHeight) >= BOT_AVATAR_TARGET_PX);
+  const crop = computeCenterSquareCrop(portraitPlan.displayWidth, portraitPlan.displayHeight);
+  assert.deepEqual(crop, { x: 0, y: 500, side: 3000 });
+
+  const makeMagicBytes = (mime, size) => {
+    const out = new Uint8Array(size);
+    if (mime === 'image/png') {
+      out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    } else if (mime === 'image/webp') {
+      out.set([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50], 0);
+    } else {
+      out.set([0xff, 0xd8, 0xff, 0xe0], 0);
+    }
+    return out;
+  };
+  const toBase64 = (bytes) => Buffer.from(bytes).toString('base64');
+
+  // 2. Large opaque 12 MB / 4000x3000 photo: steps down quality until <= 64 KiB and <= 120,000 base64 chars.
+  const opaqueAttempts = [];
+  const opaque = await encodeSquareBotAvatar({
+    async hasTransparency() { return false; },
+    async encode(size, mime, quality) {
+      opaqueAttempts.push({ size, mime, quality });
+      if (mime === 'image/webp') return null;
+      const bytes = makeMagicBytes(mime, quality !== undefined && quality >= 75 ? 90_000 : 18_400);
+      return { bytes, base64: toBase64(bytes) };
+    },
+  });
+  assert.ok(opaque !== null);
+  assert.equal(opaque.mimeType, 'image/jpeg');
+  assert.ok(opaque.bytes.length <= BOT_AVATAR_MAX_BYTES);
+  assert.ok(opaque.dataBase64.length <= BOT_AVATAR_MAX_BASE64_CHARS);
+  assert.equal(isBotAvatarPayloadWithinLimits(opaque.mimeType, opaque.dataBase64), true);
+  assert.ok(opaqueAttempts.some((a) => a.size === 160 && a.mime === 'image/jpeg' && a.quality === 50));
+
+  // 3. Transparent image never falls back to JPEG; shrinks PNG across [160, 128, 96, 64] and fails if still over limit.
+  const alphaAttempts = [];
+  const alphaOk = await encodeSquareBotAvatar({
+    async hasTransparency() { return true; },
+    async encode(size, mime) {
+      alphaAttempts.push({ size, mime });
+      if (mime === 'image/webp') return null;
+      const bytes = makeMagicBytes(mime, size > 96 ? 78_000 : 42_000);
+      return { bytes, base64: toBase64(bytes) };
+    },
+  });
+  assert.ok(alphaOk !== null);
+  assert.equal(alphaOk.mimeType, 'image/png');
+  assert.ok(alphaOk.bytes.length <= BOT_AVATAR_MAX_BYTES);
+  assert.ok(alphaAttempts.every((a) => a.mime !== 'image/jpeg'));
+
+  const alphaTooLarge = await encodeSquareBotAvatar({
+    async hasTransparency() { return true; },
+    async encode(size, mime) {
+      if (mime === 'image/webp') return null;
+      const bytes = makeMagicBytes(mime, 70_000);
+      return { bytes, base64: toBase64(bytes) };
+    },
+  });
+  assert.equal(alphaTooLarge, null);
+
+  // 4. Hard payload gate rejects GIF and oversized bytes/base64 before sending bots.uploadAvatar.
+  assert.equal(isBotAvatarPayloadWithinLimits('image/gif', toBase64(new Uint8Array(64))), false);
+  assert.equal(
+    isBotAvatarPayloadWithinLimits('image/jpeg', toBase64(makeMagicBytes('image/jpeg', BOT_AVATAR_MAX_BYTES + 1))),
+    false,
+  );
+
+  // 5. Existing photo crop edit saves via bots.update; unchanged or pack avatars do not.
+  assert.equal(
+    shouldSaveExistingPhotoCrop({ kind: 'image', file: 'avatar-1.jpg', crop: { x: 0, y: 0, scale: 1 } }, false, 0, 0, 1.5),
+    true,
+  );
+  assert.equal(
+    shouldSaveExistingPhotoCrop({ kind: 'image', file: 'avatar-1.jpg', crop: { x: 0, y: 0, scale: 1.5 } }, false, 0, 0, 1.5),
+    false,
+  );
+  assert.equal(
+    shouldSaveExistingPhotoCrop({ kind: 'pack', pack: { packId: 'p', avatarId: 'a' } }, true, 0, 0, 1.5),
+    false,
+  );
+
+  // 6. BotAvatarPickerSheet wires prepareBotAvatarPhoto (not prepareAttachment) and preserves crop edits.
+  assert.doesNotMatch(sheet, /prepareAttachment\(/);
+  assert.match(sheet, /prepareBotAvatarPhoto\(/);
+  assert.match(sheet, /shouldSaveExistingPhotoCrop\(/);
+  assert.match(sheet, /isBotAvatarPayloadWithinLimits\(/);
+
+  const settingsPage = readFileSync(new URL('../main/ets/pages/BotSettingsPage.ets', import.meta.url), 'utf8');
+  const avatarKeyLine = settingsPage.split('\n').find((line) => line.includes('const avatarKey =')) ?? '';
+  assert.match(avatarKeyLine, /avatar\.crop/);
+});
+
+test('photo picker guard drops stale slow decodes, blocks double-tap upload, and invalidates on close', async () => {
+  const { BotAvatarPickerGuard, botAvatarPhotoErrorText } = await import('../main/ets/components/BotAvatarPhoto.ts');
+  const guard = new BotAvatarPickerGuard();
+
+  // Slow first pick superseded by a faster second pick: old token is discarded.
+  const firstPick = guard.beginPick();
+  assert.notEqual(firstPick, null);
+  assert.equal(guard.picking, true);
+  assert.equal(guard.isBusy(), true);
+  assert.equal(guard.beginUpload(), null);
+
+  const secondPick = guard.beginPick();
+  assert.notEqual(secondPick, null);
+  assert.ok(secondPick > firstPick);
+  assert.equal(guard.acceptPick(secondPick), true);
+  assert.equal(guard.picking, false);
+  assert.equal(guard.acceptPick(firstPick), false);
+
+  // Double-tap upload only fires once and blocks new photo picks while uploading.
+  const firstUpload = guard.beginUpload();
+  assert.notEqual(firstUpload, null);
+  assert.equal(guard.uploading, true);
+  assert.equal(guard.beginUpload(), null);
+  assert.equal(guard.beginPick(), null);
+  assert.equal(guard.isUploadCurrent(firstUpload), true);
+
+  // After upload finishes (e.g. failed), retry is permitted.
+  guard.finishUpload(firstUpload);
+  assert.equal(guard.uploading, false);
+  assert.equal(guard.isUploadCurrent(firstUpload), false);
+
+  const retryUpload = guard.beginUpload();
+  assert.notEqual(retryUpload, null);
+
+  // Closing the sheet invalidates the active upload and blocks subsequent writes/starts.
+  guard.dispose();
+  assert.equal(guard.isUploadCurrent(retryUpload), false);
+  assert.equal(guard.beginPick(), null);
+  assert.equal(guard.beginUpload(), null);
+
+  // Unreadable photo wording is localized in both languages.
+  assert.equal(botAvatarPhotoErrorText('unreadable', false), "This picture can't be read.");
+  assert.equal(botAvatarPhotoErrorText('unreadable', true), '读不了这张图片。');
+
+  // Verify BotAvatarPickerSheet wires the guard, unmount disposal, and busy control locks.
+  assert.match(sheet, /aboutToDisappear\(\):\s*void\s*\{\s*this\.guard\.dispose\(\);\s*\}/);
+  assert.match(sheet, /this\.guard\.beginPick\(\)/);
+  assert.match(sheet, /this\.guard\.acceptPick\(token\)/);
+  assert.match(sheet, /this\.guard\.beginUpload\(\)/);
+  assert.match(sheet, /this\.guard\.isUploadCurrent\(token\)/);
+  assert.match(sheet, /Button\(botV2Strings\(this\.lang\)\.choosePhotoAction[\s\S]*?\.enabled\(!this\.isBusy\(\)\)/);
+  assert.match(sheet, /Slider\(\{ value: this\.cropScale[\s\S]*?\.enabled\(!this\.isBusy\(\)\)/);
+  assert.match(sheet, /Scrim\(\{ tint: '#55000000', onBack: \(\): void => \{ if \(!this\.isBusy\(\)\) this\.onDismiss\(\); \} \}\)/);
+});

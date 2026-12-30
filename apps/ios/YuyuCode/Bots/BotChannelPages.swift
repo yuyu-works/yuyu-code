@@ -234,12 +234,15 @@ struct BotChannelPage: View {
       }
       if channel.capabilities.group == true { replies }
       Section("Where it works") {
+        let context = BotPlaces.context(for: host, app: app)
+        let choices = BotGrantedProjectChoice.choices(
+          from: BotPlaces.grantedProjects(for: bot, on: host, app: app), in: context)
         BotChoiceRow(
           title: Text("Project"), icon: .folder,
-          value: binding.project.map {
-            BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
-          } ?? String(localized: "\(bot.name)’s workspace")
-        ) { projects(bot) }
+          value: BotGrantedProjectChoice.displayValue(
+            for: binding.project?.id, in: choices, context: context,
+            defaultLabel: String(localized: "\(bot.name)’s workspace"))
+        ) { projects(bot, choices: choices) }
         BotChoiceRow(title: Text("Agent"), icon: .cpu, value: agent(bot)) { agents(bot) }
       }
       .disabled(!online)
@@ -413,14 +416,21 @@ struct BotChannelPage: View {
 
   // MARK: - Where it works
 
-  private func projects(_ bot: BotView) -> [PopItem] {
-    [
+  private func projects(_ bot: BotView, choices: [BotGrantedProjectChoice]) -> [PopItem] {
+    let duplicates = BotGrantedProjectChoice.duplicateNames(in: choices)
+    var binding = self.binding
+    binding.project = BotGrantedProjectChoice.resolve(selection: binding.project, in: choices, homeHostId: host.id)
+    return [
       .row(String(localized: "\(bot.name)’s workspace"), icon: .home, on: binding.project == nil) {
         bind(BotChannelBindingPatch(project: .some(nil)))
       }
     ]
-      + BotPlaces.grantedProjects(for: bot, on: host, app: app).map { project in
-        .row(project.name, art: ProjectFolderMark(size: 16), on: binding.project?.id == project.id) {
+      + choices.map { choice in
+        let project = choice.project
+        let hostNote = duplicates.contains(project.name) ? choice.hostName : nil
+        return .row(
+          project.name, art: ProjectFolderMark(size: 16), value: hostNote, on: binding.project?.id == project.id
+        ) {
           bind(BotChannelBindingPatch(project: .some(project)))
         }
       }

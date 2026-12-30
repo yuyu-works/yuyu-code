@@ -466,6 +466,7 @@ internal fun MarketTextField(
     secret: Boolean = false,
     singleLine: Boolean = true,
     minLines: Int = 1,
+    enabled: Boolean = true,
 ) {
     val colors = Palette.colors
     val style = (if (mono) YuyuType.code else YuyuType.body).copy(color = colors.ink)
@@ -485,6 +486,7 @@ internal fun MarketTextField(
             )
         }
         BasicTextField(
+            enabled = enabled,
             value = value,
             onValueChange = onValueChange,
             singleLine = singleLine,

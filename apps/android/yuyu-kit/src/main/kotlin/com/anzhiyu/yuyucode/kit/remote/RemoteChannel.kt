@@ -1624,6 +1624,7 @@ class RemoteChannel private constructor(
             compareTimerJob = null
             compareAgainJob?.cancel()
             compareAgainJob = null
+            clearPutOffLocked()
             failbackTimerJob?.cancel()
             failbackTimerJob = null
             movedTransport = movedTarget?.session?.transport
@@ -3666,6 +3667,7 @@ class RemoteChannel private constructor(
                 }
             }
             if (candidates.isEmpty() && keptStandby == null) {
+                clearPutOffLocked()
                 if (attemptedHigherFailback) {
                     lastFailbackCheckMs = nowMonotonicMs()
                     scheduleFailbackCheckLocked()
@@ -3905,6 +3907,7 @@ class RemoteChannel private constructor(
                 if (waits) {
                     putOffCompareLocked()
                 } else if (chosenIdx < 0 && !takesOver) {
+                    clearPutOffLocked()
                     times.settled(currentPath.key)
                 } else if (!effectiveFailing && preferredOrigin == null && currentTier == null) {
                     times.moved(currentPath.key, next.key, backlogMs > 0)

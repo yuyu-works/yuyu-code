@@ -204,7 +204,10 @@ export class SessionCardFeed {
       const slash = action.indexOf('/', 4);
       return { kind: 'bot', cardOwner, hostId: action.slice(4, slash), botId: action.slice(slash + 1) };
     }
-    const id = typeof action === 'string' && action.startsWith('session/') ? action.slice(8) : fields['sessionCardId'];
+    if (typeof action === 'string' && action.startsWith('session/') && validCardId(action.slice(8))) {
+      return { kind: 'session', cardOwner, sessionId: action.slice(8), inbox: true };
+    }
+    const id = fields['sessionCardId'];
     return validCardId(id) ? { kind: 'session', cardOwner, sessionId: id } : null;
   }
 

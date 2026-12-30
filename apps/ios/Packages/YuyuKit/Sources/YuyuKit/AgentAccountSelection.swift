@@ -3,6 +3,17 @@ public struct AgentAccountSelection: Sendable {
   public let viewedId: String
   public let patch: HostSettingsPatch?
 
+  /// A notification can identify an account before the host list has caught up.
+  /// Only an explicit removal may move the user to the first remaining account.
+  public static func viewed(
+    in accounts: [AgentStatus], requested: String, picked: String? = nil, afterRemoving removed: String? = nil
+  ) -> AgentStatus? {
+    let remaining = removed.map { id in accounts.filter { $0.id != id && $0.registered != false } } ?? accounts
+    if let picked, let account = remaining.first(where: { $0.id == picked }) { return account }
+    if let account = remaining.first(where: { $0.id == requested }) { return account }
+    return removed == nil ? nil : remaining.first
+  }
+
   public init(
     agent: AgentStatus, inUse: Bool, off: Bool, needsSignIn: Bool, ordered: [String],
     canOrder: Bool, currentDefault: String?, subscriptions: Bool = YuyuBrand.SUBSCRIPTION_DATES

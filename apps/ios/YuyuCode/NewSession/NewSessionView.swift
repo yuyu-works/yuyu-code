@@ -53,17 +53,15 @@ struct NewSessionView: View {
   @State private var values: [String: ConfigValue] = [:]
   /// An effort picked on the role's model may not exist on the prepared model.
   @State private var draftEffortId: String?
-  /// Every option the user picked, kept once the prepared session has it and `values` lets it go:
-  /// a start with the same ones is the same start.
+  /// Manual picks identify duplicate attempts to start the same session.
   @State private var picks: [String: ConfigValue] = [:]
   /// Explicit provider selection for this new session draft (nil uses the agent's default).
   @State private var draftProvider: SessionProviderArg? = nil
   /// What the host's prepared session was opened for; its options show while that is still shown.
   @State private var preparedFor: String?
-  /// The picks on their way to the prepared session, which the first message waits for.
-  @State private var setting: [Task<Void, Never>] = []
+  /// Keep provider and model changes in order. Creation carries any unsynced choices.
+  @State private var optionSyncTail: Task<Void, Never>?
   @State private var settingIds: [String: UUID] = [:]
-  @State private var preparation: Task<Void, Never>?
   @State private var starting = false
   @State private var failure: String?
   @State private var focused = false
@@ -487,7 +485,7 @@ struct NewSessionView: View {
         guard app.waitingForNewSession else { return }
         Task {
           await app.draftStore.flushAndWait()
-          if app.draftStore.newSessionDraft() == nil { app.receiveShares() }
+          if app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot) == nil { app.receiveShares() }
         }
       }
       .task(id: "\(host?.id ?? "")/\(project ?? "")") { await readBranch() }
@@ -537,7 +535,7 @@ struct NewSessionView: View {
       .onChange(of: drafts?.saved.items) { keepDraft() }
       .onChange(of: choice) { if !isEmpty { keepDraft() } }
       .onChange(of: draftProvider) { if !isEmpty { keepDraft() } }
-      .onChange(of: documentLinks) { keepDraft() }
+      .onChange(of: drafts?.saved.surfaces) { keepDraft() }
       .onChange(of: drafts?.sharedFiles) { keepDraft() }
       .task(id: attachments.map(ObjectIdentifier.init)) { await attachments?.confirmRestored() }
       .onChange(of: covered) { _, covered in
@@ -578,7 +576,7 @@ struct NewSessionView: View {
     ready = true
     openedStore = app.draftStore
     openedAccount = app.account.signedInId.value
-    let saved = app.draftStore.newSessionDraft()
+    let saved = app.draftStore.newSessionDraft(slot: app.newSessionDraftSlot)
     let supplied = !target.draft.isEmpty && target.shareId == nil
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let canRestore =
@@ -598,7 +596,7 @@ struct NewSessionView: View {
     if let saved, canRestore {
       restoreDraft(saved)
       keeping = .on
-    } else if saved != nil || !app.draftStore.canReceiveNewSessionDraft() {
+    } else if saved != nil || !app.draftStore.canReceiveNewSessionDraft(slot: app.newSessionDraftSlot) {
       // A targeted prompt or an unreadable file must not replace the saved draft.
       keeping = .separate
     } else if !supplied || target.carried != nil {
@@ -629,7 +627,7 @@ struct NewSessionView: View {
     guard app.waitingForNewSession, let store = openedStore, app.draftStore === store else { return }
     Task {
       guard await store.flushAndWait(), app.draftStore === store, app.waitingForNewSession,
-        store.canReceiveNewSessionDraft()
+        store.canReceiveNewSessionDraft(slot: app.newSessionDraftSlot)
       else { return }
       app.receiveShares()
     }
@@ -1012,6 +1010,7 @@ struct NewSessionView: View {
     .drawer(isPresented: $choosingAgent) {
       AgentPanel(
         host: place, agentId: unavailable ? "" : agent, options: options, agentOrder: place.agentOrder,
+        loading: place.readingLists && !place.known.contains(.agentOptions),
         activeProvider: provider, baseProvider: provider,
         set: { pick($0, $1) },
         pickProvider: { pickProvider($0, agent: agent, host: place) },
@@ -1213,14 +1212,21 @@ struct NewSessionView: View {
     if selection.provider == nil, host.isOfficialDisabled(for: agent) {
       return
     }
-    let nextArg: SessionProviderArg =
+    let explicit: ExplicitProviderChoice =
       if let provider = selection.provider {
         .provider(
           SessionProviderView(
             providerId: provider.id, model: selection.modelId, protocol: selection.protocol))
       } else {
-        .official
+        .official(modelId: selection.modelId)
       }
+    guard
+      let nextArg = AgentProviderRouting.resolveProviderArg(
+        explicit: explicit,
+        officialDisabled: host.isOfficialDisabled(for: agent),
+        defaultProvider: host.defaultProviderView(for: agent)
+      )
+    else { return }
     selectAccount(agent)
     roleModel = nil
     if selection.provider != nil, let id = draftEffortId {
@@ -1229,15 +1235,27 @@ struct NewSessionView: View {
       draftEffortId = nil
     }
     draftProvider = nextArg
+    let modelOptId =
+      options
+      .first(where: { $0.category == .model })?.id
+      ?? host.agentOptions.first(where: { $0.agentId == agent })?.config
+      .first(where: { $0.category == .model })?.id
+    if let preparedId = preparedSession?.id {
+      syncProvider(nextArg, on: preparedId, host: host)
+    }
     if let provider = selection.provider {
+      if let modelOptId {
+        values[modelOptId] = nil
+        picks[modelOptId] = nil
+      }
       let agentCfg = host.agentProviderConfig(for: agent)
       if agentCfg.bindings.contains(where: { $0.providerId == provider.id }) {
         host.rememberAgentModelSelection(
           agentId: agent, choice: .provider(provider.id, model: selection.modelId))
       }
     } else {
-      if let modelOpt = options.first(where: { $0.category == .model }) {
-        pick(modelOpt.id, .string(selection.modelId))
+      if let modelOptId, !selection.modelId.isEmpty {
+        pick(modelOptId, .string(selection.modelId))
       }
       let agentCfg = host.agentProviderConfig(for: agent)
       if !host.isOfficialDisabled(for: agent),
@@ -1246,11 +1264,16 @@ struct NewSessionView: View {
         host.rememberAgentModelSelection(agentId: agent, choice: .official(model: selection.modelId))
       }
     }
-    if let preparedId = preparedSession?.id {
-      let nextView = nextArg.view
-      Task {
-        _ = try? await host.client.setSessionProvider(preparedId, provider: nextView, sameProtocol: false)
-      }
+  }
+
+  private func syncProvider(_ provider: SessionProviderArg?, on preparedId: String, host: HostModel) {
+    let previous = optionSyncTail
+    optionSyncTail = Task {
+      await previous?.value
+      guard !Task.isCancelled, self.host === host, preparedSession?.id == preparedId,
+        let agent, effectiveProviderArg(for: agent, on: host) == provider
+      else { return }
+      _ = try? await host.client.setSessionProvider(preparedId, provider: provider?.view, sameProtocol: false)
     }
   }
 
@@ -1320,8 +1343,11 @@ struct NewSessionView: View {
   }
 
   private func pickMention(_ row: MentionRow, at query: MentionQuery, in folder: String) {
-    let (text, at) = query.replaced(in: prompt, with: row.name)
-    attachments?.attachMention(projectPath: folder, path: row.path, folder: row.folder, token: "@" + row.name)
+    let peers = row.folder ? files.folders : (files.paths ?? [])
+    let inserted =
+      attachments?.attachMention(projectPath: folder, path: row.path, folder: row.folder, peerPaths: peers)
+      ?? DraftMentionPlanner.insertName(path: row.path, folder: row.folder, peerPaths: peers, existing: [])
+    let (text, at) = query.replaced(in: prompt, with: inserted)
     prompt = text
     moveCaret = at
   }
@@ -1353,7 +1379,7 @@ struct NewSessionView: View {
     }
     let key = startKey
     let project = project
-    setting = []
+    optionSyncTail = nil
     settingIds = [:]
     host.claimPrepared(key)
     defer { host.releasePrepared(key) }
@@ -1366,16 +1392,6 @@ struct NewSessionView: View {
 
   private func openPrepared(on host: HostModel, account: NewSessionAccount, project: String?, key: String) async {
     guard key == startKey, !Task.isCancelled else { return }
-    let task = Task { await receivePrepared(on: host, account: account, project: project, key: key) }
-    preparation = task
-    await withTaskCancellationHandler {
-      await task.value
-    } onCancel: {
-      task.cancel()
-    }
-  }
-
-  private func receivePrepared(on host: HostModel, account: NewSessionAccount, project: String?, key: String) async {
     let agent = account.id
     let sent = values.filter { $0.key != draftEffortId }
     let providerArg = effectiveProviderArg(for: agent, on: host)
@@ -1390,13 +1406,15 @@ struct NewSessionView: View {
     }
     host.hold(prepared: summary, for: key)
     preparedFor = key
-    for (id, value) in values where id != draftEffortId {
-      if sent[id] == value {
-        values[id] = nil
-        if !holds(id, value, summary.id) { picks[id] = nil }
-      } else {
-        set(id, value, on: summary.id, host: host)
-      }
+    let currentProvider = effectiveProviderArg(for: agent, on: host)
+    if currentProvider != providerArg {
+      syncProvider(currentProvider, on: summary.id, host: host)
+    }
+    let toSync = values.filter { id, value in
+      id != draftEffortId && (sent[id] != value || !holds(id, value, summary.id))
+    }
+    for (id, value) in orderedOptionPicks(toSync, in: summary.prepared?.config ?? options) {
+      set(id, value, on: summary.id, host: host)
     }
   }
 
@@ -1441,7 +1459,10 @@ struct NewSessionView: View {
     picks[id] = value
     let category = options.first(where: { $0.id == id })?.category
     let isModel = category == .model
-    if isModel { roleModel = nil }
+    if isModel {
+      roleModel = nil
+      draftEffortId = nil
+    }
     if category == .thoughtLevel {
       if let previous = draftEffortId, previous != id { values[previous] = nil }
       roleEffort = nil
@@ -1449,42 +1470,92 @@ struct NewSessionView: View {
       draftEffortId = roleModel != nil && workflow == nil && provider == nil ? id : nil
     }
     values[id] = value
+    var carriedLevels: [(String, ConfigValue)] = []
     if isModel,
       case .string(let modelValue) = value,
-      let known = host?.agentOptions.first(where: { $0.agentId == agent }),
-      known.hasNoLevels(for: modelValue)
+      let known = host?.agentOptions.first(where: { $0.agentId == agent })
     {
-      for levelId in known.thoughtLevelIds { values[levelId] = nil }
-    }
-    if id != draftEffortId, let host, let session = preparedSession {
-      set(id, value, on: session.id, host: host)
-    }
-  }
-
-  private func set(_ id: String, _ value: ConfigValue, on sessionId: String, host: HostModel) {
-    let request = UUID()
-    settingIds[id] = request
-    let sending = Task {
-      do {
-        try await host.client.setConfigOption(sessionId, optionId: id, value: value)
-      } catch {
-        guard settingIds[id] == request, preparedSession?.id == sessionId, values[id] == value,
-          id != draftEffortId
-        else { return }
-        values[id] = nil
-        picks[id] = nil
-        return
-      }
-      // Keep the optimistic value until the matching summary arrives. Only the RPC and
-      // rejection handling must finish before creating a session.
-      Task {
-        for _ in 0..<30 where !holds(id, value, sessionId) { try? await Task.sleep(for: .milliseconds(100)) }
-        if settingIds[id] == request, id != draftEffortId, values[id] == value, preparedSession?.id == sessionId {
-          values[id] = nil
+      if known.hasNoLevels(for: modelValue) {
+        for levelId in known.thoughtLevelIds {
+          values[levelId] = nil
+          picks[levelId] = nil
+        }
+      } else if let modelLevel = known.levels?[modelValue] {
+        let levelChoices = modelLevel.choices?.map(\.value) ?? []
+        for levelId in known.thoughtLevelIds {
+          guard let existing = values[levelId], !modelLevel.takes(existing) else { continue }
+          if case .string(let current) = existing,
+            let carried = AgentProviderRouting.carriedEffort(levels: levelChoices, current: current)
+          {
+            let nextVal = ConfigValue.string(carried)
+            values[levelId] = nextVal
+            picks[levelId] = nextVal
+            carriedLevels.append((levelId, nextVal))
+          } else {
+            values[levelId] = nil
+            picks[levelId] = nil
+          }
         }
       }
     }
-    setting.append(sending)
+    if id != draftEffortId, let host, let session = preparedSession {
+      set(id, value, on: session.id, host: host)
+      for (levelId, levelVal) in carriedLevels {
+        set(levelId, levelVal, on: session.id, host: host)
+      }
+    }
+  }
+
+  /// Serialize changes on the same prepared session. A stale summary or a transient error
+  /// cannot undo a newer selection.
+  private func set(_ id: String, _ value: ConfigValue, on sessionId: String, host: HostModel) {
+    let request = UUID()
+    settingIds[id] = request
+    let previous = optionSyncTail
+    optionSyncTail = Task {
+      @MainActor func isCurrent() -> Bool {
+        !Task.isCancelled && self.host === host && preparedSession?.id == sessionId
+          && settingIds[id] == request && values[id] == value && id != draftEffortId
+      }
+      await previous?.value
+      guard isCurrent() else { return }
+      do {
+        try await host.client.setConfigOption(sessionId, optionId: id, value: value)
+      } catch {
+        guard isCurrent() else { return }
+        if let hostError = error as? HostRequestError,
+          hostError.code == "forbidden"
+            || (hostError.code == "invalid_params"
+              && options.first(where: { $0.id == id })?.takes(value) != true),
+          !holds(id, value, sessionId)
+        {
+          values[id] = nil
+          picks[id] = nil
+        }
+      }
+    }
+  }
+
+  /// Orders option picks by dependency category: model first, then model config, effort, other,
+  /// and mode last.
+  private func orderedOptionPicks(
+    _ picks: [String: ConfigValue], in config: [ConfigOption]
+  ) -> [(String, ConfigValue)] {
+    let categories = Dictionary(config.map { ($0.id, $0.category) }, uniquingKeysWith: { first, _ in first })
+    func rank(_ category: ConfigOption.Category?) -> Int {
+      switch category {
+      case .model: 0
+      case .modelConfig: 1
+      case .thoughtLevel: 2
+      case .other, nil: 3
+      case .mode: 4
+      }
+    }
+    return picks.sorted { lhs, rhs in
+      let l = rank(categories[lhs.key])
+      let r = rank(categories[rhs.key])
+      return l == r ? lhs.key < rhs.key : l < r
+    }
   }
 
   /// Whether the prepared session shows the option at the value.
@@ -1547,7 +1618,7 @@ struct NewSessionView: View {
       case .newSession(_, _, let agent) = entry.share.destination, agent == target.agentId,
       entry.share.effectiveAction == .draft,
       app.canPlace(entry.share, on: place),
-      app.draftStore.canPlaceNewSessionShare(entry.share)
+      app.draftStore.canPlaceNewSessionShare(entry.share, slot: app.newSessionDraftSlot)
     else {
       app.deferShare(id)
       return
@@ -1557,7 +1628,7 @@ struct NewSessionView: View {
       if entry.share.agentAccountID == nil { unverifiedShare = entry.share }
     }
     awaitingPlacement = entry.share
-    if drafts?.host === place { drafts?.addNewSessionShares(opening: id) }
+    if drafts?.host === place { drafts?.addNewSessionShares(opening: id, slot: app.newSessionDraftSlot) }
     if entry.needsText, appliedShares.insert(id).inserted {
       prompt = prompt.isEmpty ? entry.share.text : prompt + "\n\n" + entry.share.text
     }
@@ -1579,12 +1650,13 @@ struct NewSessionView: View {
     let restored = DraftAttachments(host: owner, kept: true)
     restored.restore(saved.draft)
     drafts = restored
-    restored.addNewSessionShares(opening: nil)
+    restored.addNewSessionShares(opening: nil, slot: app.newSessionDraftSlot)
   }
 
   private func startVoice(engine: VoiceInputEngine? = nil) {
     guard let store = openedStore, currentComposer else { return }
-    let revision = store.newSessionRevision
+    let slot = app.newSessionDraftSlot
+    let revision = store.newSessionRevision(slot: slot)
     let recording = VoiceDraftRecording(
       target: .newSession(target.id),
       current: { currentComposer ? .newSession(target.id) : nil },
@@ -1606,7 +1678,7 @@ struct NewSessionView: View {
               savePrompt(text)
             } else if ready, keeping != .sent, keeping != .separate {
               let (draft, owner) = draftSnapshot(text: text)
-              _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, editor: target.id)
+              _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, slot: slot, editor: target.id)
             }
           })
       })
@@ -1641,7 +1713,8 @@ struct NewSessionView: View {
     let (snapshot, owner) = draftSnapshot(text: prompt)
     let items = snapshot.items
     let documents = snapshot.surfaces
-    store.saveNewSession(snapshot, on: owner, editor: target.id)
+    let slot = app.newSessionDraftSlot
+    store.saveNewSession(snapshot, on: owner, slot: slot, editor: target.id)
     guard let pending = awaitingPlacement, let place, owner == place.id,
       app.canPlace(pending, on: place), !snapshot.isEmpty
     else { return }
@@ -1653,7 +1726,7 @@ struct NewSessionView: View {
         }
     }
     guard hasText || (pending.text.isEmpty && hasFile) else { return }
-    let revision = store.newSessionRevision
+    let revision = store.newSessionRevision(slot: slot)
     let selected = choice
     placement?.cancel()
     placement = Task {
@@ -1661,7 +1734,8 @@ struct NewSessionView: View {
         app.draftStore === store,
         app.canPlace(pending, on: place), prompt == snapshot.text, (drafts?.saved.items ?? []) == items,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
-        await store.saveNewSessionAndFlush(snapshot, on: place.id, ifUnchanged: revision, editor: target.id),
+        await store.saveNewSessionAndFlush(
+          snapshot, on: place.id, ifUnchanged: revision, slot: slot, editor: target.id),
         !Task.isCancelled, currentComposer, awaitingPlacement == pending, self.place === place,
         app.canPlace(pending, on: place), prompt == snapshot.text,
         choice == selected, draftProvider == snapshot.newSessionProvider, documentLinks == documents.map(\.token),
@@ -1678,10 +1752,11 @@ struct NewSessionView: View {
     guard currentComposer, store === app.draftStore else { return false }
     guard unchanged else {
       // The reply can arrive before SwiftUI delivers the editor's onChange.
-      if prompt != submitted && store.newSessionRevision == revision { keepDraft() }
+      if prompt != submitted && store.newSessionRevision(slot: app.newSessionDraftSlot) == revision { keepDraft() }
       return false
     }
-    guard keeping == .separate || store.clearNewSession(ifUnchanged: revision) else { return false }
+    guard keeping == .separate || store.clearNewSession(ifUnchanged: revision, slot: app.newSessionDraftSlot)
+    else { return false }
     keeping = .sent
     return true
   }
@@ -1693,7 +1768,7 @@ struct NewSessionView: View {
       drafts = made
       if keeping != .separate {
         applyDeferredShareIfReady()
-        made.addNewSessionShares(opening: awaitingPlacement?.id)
+        made.addNewSessionShares(opening: awaitingPlacement?.id, slot: app.newSessionDraftSlot)
       }
     }
     if drafts?.host === place, place.id == target.hostId {
@@ -1723,7 +1798,9 @@ struct NewSessionView: View {
   }
 
   private func start() {
-    guard currentComposer, canStart else { return }
+    guard currentComposer else { return }
+    attachments?.keepMentions(in: prompt)
+    guard canStart else { return }
     if let workflow {
       startTask(workflow.entry)
       return
@@ -1735,17 +1812,21 @@ struct NewSessionView: View {
     let attachments = attachments
     let selected = choice
     let submittedProvider = draftProvider
-    let submittedItems = attachments?.saved.items
+    let submitted = attachments?.saved
+    let waiting = optionSyncTail
     let submittedPrompt = prompt
     let key = startKey
     let connection = host.welcomeGeneration
     let store = app.draftStore
     @MainActor func unchanged() -> Bool {
-      currentComposer && self.host === host && !host.wasRemoved && app.host(host.id) === host
-        && host.welcomeGeneration == connection && key == startKey && prompt == submittedPrompt
+      let current = attachments?.saved
+      return currentComposer && self.host === host && !host.wasRemoved && app.host(host.id) === host
+        && key == startKey
         && choice == selected && draftProvider == submittedProvider
-        && attachments === self.attachments && attachments?.saved.items == submittedItems
-        && attachments?.isReady != false && workflow == nil
+        && attachments === self.attachments && attachments?.isReady != false && workflow == nil
+        && NewSessionDraftSnapshot.matches(
+          submittedPrompt: submittedPrompt, currentPrompt: prompt,
+          attachmentsChanged: current?.items != submitted?.items || current?.surfaces != submitted?.surfaces)
     }
     let content: [UserContent] = (text.isEmpty ? [] : [.text(text)]) + (attachments?.content ?? [])
     let roleRef = role?.ref
@@ -1756,14 +1837,15 @@ struct NewSessionView: View {
     }
     Task {
       defer { starting = false }
-      if !values.isEmpty { await preparation?.value }
-      for task in setting { await task.value }
+      await waiting?.value
       guard key == startKey, roleRef == role?.ref else { return }
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
-      let revision = store.newSessionRevision
+      let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
-        let preparedId = preparedSession?.id
+        // SendOnce supplies a request id. The host can borrow defaults from a ready
+        // session on this connection while applying the explicit picks below.
+        let preparedId = host.welcomeGeneration == connection ? preparedSession?.id : nil
         let (config, effective, cachedEffort) = startOptions
         let options = config.filter { $0.id != cachedEffort }.startValues(picks: effective)
         let picked = SessionStart.Picks(
@@ -1875,11 +1957,11 @@ struct NewSessionView: View {
     let selected = choice
     let store = app.draftStore
     let key = startKey
-    let connection = host.welcomeGeneration
     @MainActor func unchanged() -> Bool {
       currentComposer && self.host === host && !host.wasRemoved && app.host(host.id) === host
-        && host.welcomeGeneration == connection && key == startKey && prompt == submittedPrompt
-        && choice == selected && workflow?.entry == entry && drafts?.isEmpty != false
+        && key == startKey && choice == selected && workflow?.entry == entry
+        && NewSessionDraftSnapshot.matches(
+          submittedPrompt: submittedPrompt, currentPrompt: prompt, attachmentsChanged: drafts?.isEmpty == false)
     }
     starting = true
     let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1887,12 +1969,12 @@ struct NewSessionView: View {
       projectPath: project, workflowId: entry.id, text: text, pace: pace, agentId: agent,
       options: options.filter { $0.category != .mode }.startValues(picks: values),
       pins: taskPins.isEmpty ? nil : taskPins, worktree: gitBase.map { TaskStart.Worktree(base: $0, branch: nil) })
-    let waiting = setting
+    let waiting = optionSyncTail
     Task {
       defer { starting = false }
-      for task in waiting { await task.value }
+      await waiting?.value
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
-      let revision = store.newSessionRevision
+      let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
       do {
         let view = try await host.client.startTask(start)
         guard finishSubmittedDraft(submittedPrompt, unchanged: unchanged(), store: store, revision: revision)

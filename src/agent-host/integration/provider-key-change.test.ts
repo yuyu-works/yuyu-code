@@ -116,13 +116,22 @@ const codex = {
         await starting?.()
         return threadResponse(id, { cwd: cwd as string })
       })
-      .on('thread/resume', ({ threadId, config }) => {
+      .on('thread/resume', ({ threadId, config }, self) => {
         const id = threadId as string
         if (!prompted.has(id)) {
           throw new FakeRpcError(-32600, `no rollout found for thread id ${id}`)
         }
         connects.push(id)
         if (!loaded.has(id)) loaded.set(id, keyOf(config))
+        // A healthy resume mounts the requested servers. An empty list triggers MCP recovery.
+        const { mcp_servers = {} } = config as { mcp_servers?: Record<string, unknown> }
+        self.mcpServers = Object.keys(mcp_servers).map((name) => ({
+          name,
+          runtimeStatus: 'connected',
+          tools: {},
+          toolsError: null,
+          authStatus: 'unsupported',
+        }))
         return threadResponse(id)
       })
       .on('thread/unsubscribe', ({ threadId }) => {

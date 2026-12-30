@@ -5,6 +5,7 @@ import {
   resolveShownBotChatSession,
   useBotsStore,
 } from '@renderer/stores/bots'
+import { resolveBotHomeHostId } from '@shared/bot-memory-access'
 import { IDLE_CONTROL, type ActiveControl } from '@shared/control'
 import type { PortConnectionState } from '@shared/port-rpc'
 import {
@@ -17,6 +18,7 @@ import {
 import { findLocalUrl } from '@shared/terminal-text'
 import { emitAppEvent } from '@renderer/app/events'
 import {
+  botHost,
   errorCode,
   errorMessage,
   notifyTerminal,
@@ -48,6 +50,7 @@ import {
   openAgentTerminal,
   panelSession,
   shownLayoutSessions,
+  shownPanel,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
@@ -586,9 +589,23 @@ export function initTerminals(): void {
 
 /**
  * Lists a project's terminals, for example after a reload of the window. False when the list
- * fails, which the side panel that asked, if any, shows.
+ * fails, which the side panel that asked, if any, shows. When `onlyIfRunning` is set, skips
+ * querying this computer's terminal host if it has not started yet so opening non-terminal panels
+ * never spawns `terminal-host`.
  */
-export async function loadTerminals(projectPath: string, panel?: string): Promise<boolean> {
+export async function loadTerminals(
+  projectPath: string,
+  panel?: string,
+  options?: { onlyIfRunning?: boolean },
+): Promise<boolean> {
+  if (
+    options?.onlyIfRunning &&
+    hostOfPath(projectPath) === null &&
+    typeof window.kettu?.terminals?.running === 'function' &&
+    !(await window.kettu.terminals.running())
+  ) {
+    return true
+  }
   try {
     const list = await terminals('terminals.list', { projectPath })
     if (!Array.isArray(list)) return false
@@ -596,6 +613,50 @@ export async function loadTerminals(projectPath: string, panel?: string): Promis
     return true
   } catch (error) {
     if (panel !== undefined) setError([panel], error)
+    return false
+  }
+}
+
+function applyHostTerminalList(hostId: string | null, list: readonly TerminalInfo[]): void {
+  const before = useViewStore.getState()
+  const panel = hostId !== null && isHostShownInBot(hostId) ? shownPanel(before) : null
+  for (const info of list) upsert(info)
+
+  // A later arrival can select a different tab. Only refocus a dock opened by this batch.
+  if (panel === null || before.bottomTerminalOpen[panel] || agentOpenedTerminals(panel) === false) {
+    return
+  }
+  const { byId, order } = useTerminalsStore.getState()
+  const waiting = terminalsOf(byId, panel, order[panel]).find(
+    (terminal) => terminal.stale === false && isAgentPasswordWaiting(terminal),
+  )
+  if (waiting) showTerminal(panel, waiting.id)
+}
+
+/**
+ * Lists all live terminals on `hostId` (local when null, or a remote host). For remote hosts this
+ * also opens the paired device's terminal port on the host so subsequent `terminal.info` broadcasts
+ * (such as Bot `terminal_run` or sudo password prompts) stream to this client in real time.
+ */
+export async function syncHostTerminals(
+  hostId: string | null,
+  options?: { onlyIfRunning?: boolean; panel?: string },
+): Promise<boolean> {
+  try {
+    if (
+      options?.onlyIfRunning &&
+      hostId === null &&
+      typeof window.kettu?.terminals?.running === 'function' &&
+      !(await window.kettu.terminals.running())
+    ) {
+      return true
+    }
+    const list = await terminalsAt(hostId, 'terminals.list', {})
+    if (!Array.isArray(list)) return false
+    applyHostTerminalList(hostId, list)
+    return true
+  } catch (error) {
+    if (options?.panel !== undefined) setError([options.panel], error)
     return false
   }
 }
@@ -962,23 +1023,44 @@ export function endTerminals(ids: readonly string[]): void {
   markStale((id) => ended.has(id))
 }
 
+function isHostShownInBot(hostId: string): boolean {
+  const view = useViewStore.getState()
+  if (view.main.kind !== 'bot') return false
+  const { botId } = view.main
+  return (
+    resolveBotHomeHostId({
+      botId,
+      homes: useBotsStore.getState().homes,
+      learnedHostId: botHost(botId),
+    }) === hostId
+  )
+}
+
 /**
  * A new connection to another host opened, or the host allows the terminal again: its terminals
  * still running there attach again, those drawn here starting their screens over from the replay,
  * and the ones it no longer has end.
  */
-export async function reattachTerminals(hostId: string): Promise<void> {
+export async function reattachTerminals(
+  hostId: string,
+  options?: { allowSync?: boolean },
+): Promise<void> {
   const known = Object.values(useTerminalsStore.getState().byId).filter(
     (t) => !t.stale && terminalHost(t.id) === hostId,
   )
-  if (known.length === 0) return
+  if (known.length === 0) {
+    if (options?.allowSync !== false && isHostShownInBot(hostId)) {
+      await syncHostTerminals(hostId)
+    }
+    return
+  }
   try {
     const list = await terminalsAt(hostId, 'terminals.list', {})
     const alive = new Set(list.map((t) => t.id))
     // Only those known before the request: the list may predate a terminal started meanwhile.
     const asked = new Set(known.map((t) => t.id))
     markStale((id) => asked.has(id) && !alive.has(id))
-    for (const info of list) upsert(info)
+    applyHostTerminalList(hostId, list)
     await Promise.all(
       known.map(async ({ id }) => {
         const before = useTerminalsStore.getState().byId[id]

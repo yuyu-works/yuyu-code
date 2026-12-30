@@ -87,6 +87,15 @@ export class WorktreeManager {
     return this.deps.settings(projectPath)
   }
 
+  /** Whether `projectPath` currently contains a Git repository that can produce a worktree. */
+  async hasRepository(projectPath: string): Promise<boolean> {
+    if (this.deps.projectRepositories) {
+      const discovered = await this.deps.projectRepositories(projectPath)
+      if (discovered && discovered.repositories.length > 0) return true
+    }
+    return (await this.deps.git.defaultBase(projectPath).catch(() => null)) !== null
+  }
+
   /** Creates the branch and the worktree; rejects as the git side does, before any session. */
   async create(
     projectPath: string,
@@ -394,13 +403,28 @@ export class WorktreeManager {
         }
       }
     }
-    const copies = await this.deps.git.recreate(projectPath, record, options)
+    const created = new Set<string>()
+    const copies = await this.deps.git.recreate(projectPath, record, {
+      ...options,
+      onCreated: (folder) => created.add(folder),
+    })
     if (copies.length > 0) {
       const again = new Set(copies.map((copy) => copy.path))
       const kept = (record.agentCopies ?? []).filter((copy) => !again.has(copy.path))
       record.agentCopies = [...kept, ...copies]
     }
     await this.copyLocalFiles(projectPath, record)
+    await this.deps.git.restoreLocalFiles?.(projectPath, record, record, created)
+  }
+
+  /** A replacement from create(), where every repository was just checked out. */
+  async restoreLocalFiles(
+    projectPath: string,
+    previous: WorktreeRecord,
+    next: WorktreeRecord,
+  ): Promise<void> {
+    const created = new Set(next.repositories?.map((part) => part.path) ?? [next.path])
+    await this.deps.git.restoreLocalFiles?.(projectPath, previous, next, created)
   }
 
   prune(projectPath: string, record: WorktreeRecord): Promise<void> {
@@ -415,6 +439,7 @@ export class WorktreeManager {
 
   /** Drops the refs of removed commits whose time is over, one repository after another. */
   async sweepSaved(repositories: readonly string[]): Promise<void> {
+    await this.deps.git.sweepLocalFiles?.().catch(() => {})
     for (const repo of repositories) await this.deps.git.sweepSaved?.(repo).catch(() => {})
   }
 
