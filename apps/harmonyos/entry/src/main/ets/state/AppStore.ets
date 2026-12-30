@@ -450,6 +450,7 @@ import {
   NewWorktree,
   RemoteSettingsPatch,
   ReportContext,
+  buildDuplicateRoutineDraft,
   Routine,
   RoutineChangeDecision,
   RoutineDraft,
@@ -5626,17 +5627,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (current && !current()) this.showToast(message, '', undefined, 'alert');
       return new Error(message);
     };
-    const draft: RoutineDraft = {
-      name: `${routine.name} ${copySuffix}`.trim(),
-      enabled: false,
-      prompt: routine.prompt,
-      agentId: routine.agentId,
-      projectPath: routine.projectPath ?? null,
-      options: routine.options.slice(),
-      schedule: routine.trigger.schedule,
-      scope: { level: routine.scope.level, web: routine.scope.web },
-      timeLimitMinutes: routine.timeLimitMinutes,
-    };
+    const draft: RoutineDraft = buildDuplicateRoutineDraft(routine, copySuffix);
     const create = client.wire.createRoutine(draft, row => valid() && row.id !== routine.id);
     const reply = await client.call(create, undefined, valid, 'noReplay');
     const created = reply.routineChanged;

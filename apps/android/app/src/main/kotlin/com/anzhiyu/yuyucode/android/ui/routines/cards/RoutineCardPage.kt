@@ -539,8 +539,7 @@ private fun PageBar(
 
 private fun duplicate(hostId: String, routine: Routine, navigate: (AppRoute) -> Unit) {
     RoutineDraftTransfer.stage(
-        RoutineDraft(tf("%@ (copy)", routine.name), routine.prompt, routine.agentId, routine.projectPath,
-            routine.options, routine.schedule, routine.scope, routine.timeLimitMinutes),
+        routine.duplicateDraft { tf("%@ (copy)", it) },
         hostId,
     )
     navigate(AppRoute.NewRoutine(hostId))

@@ -11,12 +11,15 @@ import type {
   RoutineChangeEntry,
   RoutineChangeOutcome,
   RoutineDraft,
+  RoutineHold,
+  RoutineHoldLevel,
   RoutineListProblem,
   RoutineListResult,
   RoutineOption,
   RoutinePause,
   RoutinePermissionMode,
   RoutineRef,
+  RoutineReportPolicy,
   RoutineRun,
   RoutineRunError,
   RoutineRunPage,
@@ -29,6 +32,7 @@ import type {
   SessionTokenTotals,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
+  ROUTINE_KEPT_RUN_CHOICES,
   STANDARD_PERMISSION_SCOPE,
   standardRoutineSchedule,
 } from '../../../../../yuyu_kit/src/main/ets/index';
@@ -432,8 +436,43 @@ export function parseRoutine(value: unknown, hostId: string): Routine | undefine
   const activeRun = parseRoutineRun(raw.activeRun);
   const lastRun = parseRoutineRun(raw.lastRun);
   if (projectPath !== undefined) routine.projectPath = projectPath;
+  if (Array.isArray(raw.readRoots)) {
+    const roots: string[] = [];
+    for (const entry of raw.readRoots) {
+      if (typeof entry === 'string' && entry.length > 0) roots.push(entry);
+    }
+    if (roots.length > 0) routine.readRoots = roots;
+  }
   if (botId !== undefined) routine.botId = botId;
+  if (typeof raw.inheritBotAgent === 'boolean') routine.inheritBotAgent = raw.inheritBotAgent;
   if (typeof raw.botFullAccess === 'boolean') routine.botFullAccess = raw.botFullAccess;
+  const permissionMode = optStr(raw.permissionMode);
+  if (permissionMode !== undefined) routine.permissionMode = permissionMode;
+  if (typeof raw.allowSubsessions === 'boolean') routine.allowSubsessions = raw.allowSubsessions;
+  const rawReportPolicy = optStr(raw.reportPolicy);
+  if (rawReportPolicy === 'always' || rawReportPolicy === 'on_error' || rawReportPolicy === 'never') {
+    routine.reportPolicy = rawReportPolicy as RoutineReportPolicy;
+  }
+  const kept = optNum(raw.keptRunSessions);
+  if (kept !== undefined) {
+    const rounded = Math.round(kept);
+    if (ROUTINE_KEPT_RUN_CHOICES.includes(rounded)) routine.keptRunSessions = rounded;
+  }
+  if (typeof raw.keepAllRunSessions === 'boolean') routine.keepAllRunSessions = raw.keepAllRunSessions;
+  if (typeof raw.startedOutside === 'boolean') routine.startedOutside = raw.startedOutside;
+  if (raw.hold !== undefined && raw.hold !== null) {
+    const holdObj = asObj(raw.hold);
+    const holdOutside = holdObj !== undefined && typeof holdObj.outside === 'boolean' ? holdObj.outside : undefined;
+    const holdLevelStr = holdObj !== undefined ? optStr(holdObj.level) : undefined;
+    const validLevel = holdLevelStr === 'read' || holdLevelStr === 'write' ||
+      holdLevelStr === 'commands' || holdLevelStr === 'full';
+    if (holdOutside !== undefined && validLevel) {
+      const parsedHold: RoutineHold = { outside: holdOutside, level: holdLevelStr as RoutineHoldLevel };
+      routine.hold = parsedHold;
+    } else {
+      routine.hold = { outside: true, level: 'read', unreadable: true };
+    }
+  }
   if (nextRunAt !== undefined) routine.nextRunAt = nextRunAt;
   if (pause !== undefined) routine.pause = pause;
   if (pausePercent !== undefined) routine.pausePercent = pausePercent;
@@ -502,6 +541,20 @@ export function encodeRoutineDraft(draft: RoutineDraft): WireObj {
     },
     timeLimitMinutes: draft.timeLimitMinutes,
   };
+  if (draft.readRoots !== undefined && draft.readRoots.length > 0) params.readRoots = draft.readRoots.slice();
+  if (draft.botId !== undefined && draft.botId.length > 0) params.botId = draft.botId;
+  if (draft.inheritBotAgent === true) params.inheritBotAgent = true;
+  if (draft.permissionMode === 'ask' || draft.permissionMode === 'accept-edits' || draft.permissionMode === 'auto') {
+    params.permissionMode = draft.permissionMode;
+  }
+  if (draft.allowSubsessions === true) params.allowSubsessions = true;
+  if (draft.reportPolicy === 'always' || draft.reportPolicy === 'on_error' || draft.reportPolicy === 'never') {
+    params.reportPolicy = draft.reportPolicy;
+  }
+  if (draft.keptRunSessions !== undefined && ROUTINE_KEPT_RUN_CHOICES.includes(draft.keptRunSessions)) {
+    params.keptRunSessions = draft.keptRunSessions;
+  }
+  if (draft.keepAllRunSessions === true) params.keepAllRunSessions = true;
   if (draft.enabled !== undefined) params.enabled = draft.enabled;
   return params;
 }

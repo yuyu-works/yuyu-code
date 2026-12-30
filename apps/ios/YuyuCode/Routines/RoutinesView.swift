@@ -535,7 +535,7 @@ final class RoutinesStore {
     Task {
       do {
         let result = try await host.client.duplicateRoutine(
-          routine, name: String(localized: "\(routine.name) copy"),
+          routine, name: Routine.duplicatedName(from: routine.name) { String(localized: "\($0) copy") },
           isCurrent: { host.state.isConnected && host.welcomeGeneration == generation },
           apply: { put(host.id, $0) })
         if result == .mayBeEnabled {
