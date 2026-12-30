@@ -190,6 +190,13 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/WorkflowVersionSheet.kt": {
+      "reads": {
+        "tools.mcp": 1,
+        "tools.skills": 1
+      },
+      "reason": "Every displayed name passes through YuyuBrand.workflowServerName or YuyuBrand.workflowSkillName."
+    },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
       "reads": {
         "entry.request": 5
@@ -301,6 +308,13 @@
         "tool.title": 2
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/android/yuyu-kit/src/main/kotlin/com/anzhiyu/yuyucode/kit/model/WorkflowVersionReview.kt": {
+      "reads": {
+        "tools.mcp": 6,
+        "tools.skills": 6
+      },
+      "reason": "Diff comparison only. UI formats displayed tool names through YuyuBrand.workflowServerName and YuyuBrand.workflowSkillName."
     },
     "apps/harmonyos/entry/src/main/ets/components/AccessRequestCards.ets": {
       "reads": {

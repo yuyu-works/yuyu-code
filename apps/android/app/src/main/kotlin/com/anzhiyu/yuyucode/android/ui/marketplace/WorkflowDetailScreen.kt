@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -66,8 +68,10 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
+import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -80,13 +84,16 @@ import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.kit.client.addCommunityWorkflow
 import com.anzhiyu.yuyucode.kit.client.approveWorkflow
 import com.anzhiyu.yuyucode.kit.client.communityInstalled
+import com.anzhiyu.yuyucode.kit.client.keepMyWorkflow
 import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketplace
 import com.anzhiyu.yuyucode.kit.client.pinWorkflowStep
 import com.anzhiyu.yuyucode.kit.client.refreshWorkflow
 import com.anzhiyu.yuyucode.kit.client.removeWorkflow
 import com.anzhiyu.yuyucode.kit.client.setWorkflowEnabled
+import com.anzhiyu.yuyucode.kit.client.undoWorkflowApprove
 import com.anzhiyu.yuyucode.kit.client.workflow
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.LineDiff
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
@@ -101,6 +108,8 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowFile
 import com.anzhiyu.yuyucode.kit.model.WorkflowOrigin
 import com.anzhiyu.yuyucode.kit.model.WorkflowSource
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
+import com.anzhiyu.yuyucode.kit.model.WorkflowVersionDiff
+import com.anzhiyu.yuyucode.kit.model.WorkflowVersionReviewPolicy
 import com.anzhiyu.yuyucode.kit.model.modelWords
 import java.text.DateFormat
 import java.util.Date
@@ -132,20 +141,21 @@ fun WorkflowDetailScreen(
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var viewingFileSheet by remember { mutableStateOf(false) }
+    var fileSheetTarget by remember { mutableStateOf<WorkflowFileSheetTarget?>(null) }
     var pinStepTarget by remember { mutableStateOf<WorkflowStep?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var communityUpdateVersion by remember(host.id, workflowId) { mutableStateOf<String?>(null) }
+    val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
 
-    suspend fun reload() {
+    suspend fun reload(preserveError: Boolean = false) {
         loading = true
-        error = null
+        if (!preserveError) error = null
         runCatching {
             file = host.client.workflow(workflowId)
             marketSettings = runCatching { host.client.marketplace() }.getOrNull()
             connections = runCatching { host.client.marketConnections() }.getOrDefault(emptyMap())
-        }.onFailure { error = it.message ?: YuyuStrings.t("Could not load workflow") }
+        }.onFailure { if (!preserveError || error == null) error = it.message ?: YuyuStrings.t("Could not load workflow") }
         loading = false
     }
 
@@ -340,21 +350,8 @@ fun WorkflowDetailScreen(
 
                     val stagedPending = entry.pending
                     if (stagedPending != null) {
-                        val stagedVersion = stagedPending.version?.trim().orEmpty()
-                        val pendingTitle = if (stagedVersion.isNotEmpty()) {
-                            YuyuStrings.tf("Version %@ is waiting for your approval", stagedVersion)
-                        } else {
-                            YuyuStrings.t("A new version is waiting for your approval")
-                        }
-                        val currentNeedsApproval = entry.approval == WorkflowApproval.PENDING ||
-                            entry.approval == WorkflowApproval.CHANGED
-                        val pendingBody = if (currentNeedsApproval) {
-                            YuyuStrings.t("Compare the two versions on your computer before you approve it.")
-                        } else {
-                            YuyuStrings.t(
-                                "Compare the two versions on your computer before you approve it. Until then, tasks keep using the version you approved.",
-                            )
-                        }
+                        val pendingTitle = workflowPendingBannerTitle(stagedPending)
+                        val pendingBody = workflowPendingBannerBody(entry, stagedPending)
                         item(key = "workflow_pending_version") {
                             YuyuCard(modifier = Modifier.fillMaxWidth(), borderColor = colors.attRing) {
                                 Text(
@@ -367,6 +364,16 @@ fun WorkflowDetailScreen(
                                     text = pendingBody,
                                     style = YuyuType.facts,
                                     color = colors.ink2,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                YuyuButton(
+                                    text = YuyuStrings.t("Compare new version"),
+                                    icon = YuyuIcon.GitCompare,
+                                    style = YuyuButtonStyle.Subtle,
+                                    compact = true,
+                                    onClick = {
+                                        fileSheetTarget = WorkflowFileSheetTarget.PendingVersion(stagedPending.hash)
+                                    },
                                 )
                             }
                         }
@@ -489,15 +496,17 @@ fun WorkflowDetailScreen(
                                             icon = YuyuIcon.GitCompare,
                                             style = YuyuButtonStyle.Subtle,
                                             modifier = Modifier.weight(1f),
-                                            onClick = { viewingFileSheet = true },
+                                            onClick = { fileSheetTarget = WorkflowFileSheetTarget.Current },
                                         )
                                     }
+                                    val currentApprovalHash = WorkflowVersionReviewPolicy.currentApprovalHash(entry)
                                     YuyuButton(
                                         text = if (busy) YuyuStrings.t("Approving…") else YuyuStrings.t("Approve & enable"),
                                         icon = YuyuIcon.CheckCircle,
-                                        enabled = !busy,
+                                        enabled = !busy && isOnline && currentApprovalHash != null,
                                         modifier = Modifier.weight(1f),
                                         onClick = {
+                                            val targetHash = currentApprovalHash ?: return@YuyuButton
                                             busy = true
                                             error = null
                                             scope.launch {
@@ -505,13 +514,25 @@ fun WorkflowDetailScreen(
                                                     busy = false
                                                     return@launch
                                                 }
+                                                val liveHash = file?.entry?.let { WorkflowVersionReviewPolicy.currentApprovalHash(it) }
+                                                if (!isOnline || liveHash != targetHash) {
+                                                    error = YuyuStrings.t("The file changed while you were looking at it. This is the new version; look at it again before you approve.")
+                                                    reload(preserveError = true)
+                                                    busy = false
+                                                    return@launch
+                                                }
                                                 runCatching {
-                                                    val approved = host.client.approveWorkflow(workflowId, entry.hash)
-                                                    file = file?.copy(entry = approved, approved = null)
+                                                    val approved = host.client.approveWorkflow(workflowId, targetHash)
+                                                    host.marketplaceState.markInstalledDirty()
+                                                    file = file?.copy(entry = approved.copy(replacedCopy = null), approved = null)
                                                     app.showToast(YuyuStrings.t("Workflow approved"))
-                                                }.onFailure {
-                                                    error = it.message
-                                                    reload()
+                                                }.onFailure { err ->
+                                                    error = if ((err as? HostRpcException)?.code == "conflict") {
+                                                        YuyuStrings.t("The file changed while you were looking at it. This is the new version; look at it again before you approve.")
+                                                    } else {
+                                                        err.message
+                                                    }
+                                                    reload(preserveError = true)
                                                 }
                                                 busy = false
                                             }
@@ -734,7 +755,7 @@ fun WorkflowDetailScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { viewingFileSheet = true },
+                                        .clickable { fileSheetTarget = WorkflowFileSheetTarget.Current },
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -886,16 +907,55 @@ fun WorkflowDetailScreen(
         }
     }
 
-    if (viewingFileSheet && entry != null) {
+    val activeSheetTarget = fileSheetTarget
+    if (activeSheetTarget != null && entry != null) {
+        val shownName = workflow?.text(locale)?.first ?: entry.name
         WorkflowFileSheet(
             host = host,
             entry = entry,
             initialFile = file,
+            reviewPendingHash = (activeSheetTarget as? WorkflowFileSheetTarget.PendingVersion)?.hash,
+            onLoaded = { file = it },
             onCopy = { text ->
                 clipboard.setText(AnnotatedString(text))
                 app.showToast(YuyuStrings.t("Source copied"))
             },
-            onDismiss = { viewingFileSheet = false },
+            onApprovedPending = { approved ->
+                val copyId = approved.replacedCopy?.trim()?.takeIf { it.isNotEmpty() }
+                file = file?.copy(entry = approved.copy(replacedCopy = null), pending = null)
+                host.marketplaceState.markInstalledDirty()
+                scope.launch { reload(preserveError = true) }
+                val approvedMsg = YuyuStrings.tf("Approved the new version of %@", shownName)
+                if (copyId != null) {
+                    app.showAsyncToast(
+                        message = "$approvedMsg ${YuyuStrings.t("Your version was kept as a copy first.")}",
+                        actionLabel = YuyuStrings.t("Undo"),
+                        onAction = {
+                            runCatching {
+                                val restored = host.client.undoWorkflowApprove(workflowId, copyId)
+                                file = file?.copy(entry = restored.copy(replacedCopy = null))
+                                host.marketplaceState.markInstalledDirty()
+                                app.showToast(YuyuStrings.tf("Your version of %@ is back", shownName))
+                            }.onFailure { err ->
+                                app.showToast(YuyuStrings.tf("Couldn’t undo: %@", err.message ?: ""))
+                            }
+                            host.marketplaceState.markInstalledDirty()
+                            runCatching { reload(preserveError = true) }
+                        },
+                    )
+                } else {
+                    app.showToast(approvedMsg)
+                }
+            },
+            onKeptMine = { kept ->
+                file = file?.copy(entry = kept.copy(replacedCopy = null), pending = null)
+                host.marketplaceState.markInstalledDirty()
+                scope.launch { reload(preserveError = true) }
+                app.showToast(
+                    "${YuyuStrings.tf("Kept your version of %@", shownName)} ${YuyuStrings.t("This new version won’t be offered again. A newer one will.")}",
+                )
+            },
+            onDismiss = { fileSheetTarget = null },
         )
     }
 
@@ -925,6 +985,11 @@ fun WorkflowDetailScreen(
             },
         )
     }
+}
+
+private sealed class WorkflowFileSheetTarget {
+    data object Current : WorkflowFileSheetTarget()
+    data class PendingVersion(val hash: String) : WorkflowFileSheetTarget()
 }
 
 private enum class WorkflowFileSheetMode { CHANGES, FILE }
@@ -989,54 +1054,148 @@ private fun WorkflowChangedTimesRow(
     )
 }
 
-/** Workflow YAML 源码与审批变更 Diff 查看弹窗。 */
+/** Workflow YAML source, approval diff, and pending version comparison bottom sheet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WorkflowFileSheet(
     host: HostModel,
     entry: WorkflowEntry,
     initialFile: WorkflowFile?,
+    reviewPendingHash: String? = null,
+    onLoaded: ((WorkflowFile) -> Unit)? = null,
     onCopy: (String) -> Unit,
+    onApprovedPending: ((WorkflowEntry) -> Unit)? = null,
+    onKeptMine: ((WorkflowEntry) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
+    val hostUi by host.state.collectAsState()
+    val isOnline = hostUi.effectiveLinkVisual() == HostLinkVisual.Online
+    val scope = rememberCoroutineScope()
+    val locale = if (YuyuStrings.isChinese()) "zh-CN" else "en"
+    val isVersionReview = reviewPendingHash != null
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var loaded by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(initialFile) }
-    var loading by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(initialFile == null) }
-    var failure by remember(entry.id, entry.hash, entry.approval) { mutableStateOf<String?>(null) }
-    var attempt by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(0) }
-    var mode by remember(entry.id, entry.hash, entry.approval) { mutableStateOf(WorkflowFileSheetMode.CHANGES) }
 
-    LaunchedEffect(entry.id, entry.hash, entry.approval, attempt) {
-        if (attempt == 0 && loaded != null) return@LaunchedEffect
+    var loaded by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
+        mutableStateOf(if (isVersionReview) null else initialFile)
+    }
+    var loading by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
+        mutableStateOf(isVersionReview || initialFile == null)
+    }
+    var failure by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) { mutableStateOf<String?>(null) }
+    var attempt by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) { mutableStateOf(0) }
+    var mode by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
+        mutableStateOf(WorkflowFileSheetMode.CHANGES)
+    }
+    var busy by remember(entry.id, reviewPendingHash) { mutableStateOf<WorkflowVersionBusy?>(null) }
+    var reviewNotice by remember(entry.id, reviewPendingHash) { mutableStateOf<String?>(null) }
+    var isPaused by remember(entry.id, reviewPendingHash) { mutableStateOf(isVersionReview) }
+    var pauseGeneration by remember(entry.id, reviewPendingHash) { mutableStateOf(0) }
+    var activeExpectedHash by remember(entry.id, reviewPendingHash) { mutableStateOf(reviewPendingHash.orEmpty()) }
+
+    LaunchedEffect(pauseGeneration, isVersionReview) {
+        if (!isVersionReview) return@LaunchedEffect
+        isPaused = true
+        delay(ANSWER_PAUSE_OPEN_MS)
+        isPaused = false
+    }
+
+    LaunchedEffect(entry.id, entry.hash, entry.approval, reviewPendingHash, attempt) {
+        if (!isVersionReview && attempt == 0 && loaded != null) return@LaunchedEffect
         loading = true
         failure = null
+        if (isVersionReview) {
+            isPaused = true
+            pauseGeneration++
+        }
         runCatchingActive { host.client.workflow(entry.id) }
-            .onSuccess { loaded = it }
+            .onSuccess { fetched ->
+                loaded = fetched
+                onLoaded?.invoke(fetched)
+                if (isVersionReview) {
+                    val fetchedPending = fetched.pending
+                    if (fetchedPending != null && fetchedPending.hash == fetched.entry.pending?.hash) {
+                        if (activeExpectedHash.isNotEmpty() && activeExpectedHash != fetchedPending.hash) {
+                            reviewNotice = YuyuStrings.t(
+                                "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
+                            )
+                        }
+                        activeExpectedHash = fetchedPending.hash
+                    }
+                    isPaused = true
+                    pauseGeneration++
+                }
+            }
             .onFailure { failure = it.message ?: YuyuStrings.t("Couldn't read the file") }
         loading = false
     }
 
+    val latestEntryState = rememberUpdatedState(entry)
+    val latestLoadedState = rememberUpdatedState(loaded)
     val currentEntry = loaded?.entry ?: entry
-    val isChanged = currentEntry.approval == WorkflowApproval.CHANGED
+    val decision = remember(activeExpectedHash, loaded, loading, isOnline, busy, isPaused, failure) {
+        WorkflowVersionReviewPolicy.evaluate(
+            expectedHash = activeExpectedHash,
+            file = if (loading) null else loaded,
+            isOnline = isOnline,
+            isBusy = busy != null,
+            isPaused = isPaused,
+            readError = failure,
+        )
+    }
+
+    val isChanged = !isVersionReview && currentEntry.approval == WorkflowApproval.CHANGED
     val approvedAt = loaded?.approved?.approvedAt ?: currentEntry.approvedAt
     val changedAt = loaded?.approved?.changedAt ?: currentEntry.changedAt
     val hasTimes = isChanged && (approvedAt != null || changedAt != null)
-    val diff = remember(loaded?.text, loaded?.approved?.text, isChanged) {
-        val oldText = loaded?.approved?.text
-        val newText = loaded?.text
-        if (isChanged && oldText != null && newText != null) {
-            LineDiff.compute(oldText, newText, context = 3)
+
+    val diff = remember(loaded?.text, loaded?.approved?.text, loaded?.pending?.text, isChanged, isVersionReview) {
+        if (isVersionReview) {
+            val oldText = loaded?.text
+            val newText = loaded?.pending?.text
+            if (oldText != null && newText != null) LineDiff.compute(oldText, newText, context = 3) else null
+        } else {
+            val oldText = loaded?.approved?.text
+            val newText = loaded?.text
+            if (isChanged && oldText != null && newText != null) {
+                LineDiff.compute(oldText, newText, context = 3)
+            } else {
+                null
+            }
+        }
+    }
+    val versionDiff = remember(loaded?.entry?.workflow, loaded?.pending?.workflow, loaded?.entry?.pins, isVersionReview) {
+        val nextWf = loaded?.pending?.workflow
+        if (isVersionReview && nextWf != null) {
+            WorkflowVersionDiff.compute(current = loaded?.entry?.workflow, next = nextWf, pins = loaded?.entry?.pins.orEmpty())
         } else {
             null
         }
     }
-    val hasDiff = diff != null
+
+    val hasDiff = if (isVersionReview) {
+        decision.matchedPending != null
+    } else {
+        diff != null
+    }
     val showingDiff = hasDiff && mode == WorkflowFileSheetMode.CHANGES
-    val fileTitle = currentEntry.file?.substringAfterLast('/')?.ifBlank { null } ?: currentEntry.name
+    val fileTitle = if (isVersionReview) {
+        currentEntry.workflow?.text(locale)?.first ?: currentEntry.name
+    } else {
+        currentEntry.file?.substringAfterLast('/')?.ifBlank { null } ?: currentEntry.name
+    }
+
+    fun triggerConflictReload() {
+        reviewNotice = YuyuStrings.t(
+            "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
+        )
+        isPaused = true
+        pauseGeneration++
+        attempt++
+    }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (busy == null) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.card,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
@@ -1062,7 +1221,7 @@ private fun WorkflowFileSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                val copySource = loaded?.text
+                val copySource = if (isVersionReview) decision.matchedPending?.text else loaded?.text
                 if (!copySource.isNullOrBlank()) {
                     YuyuButton(
                         text = YuyuStrings.t("Copy"),
@@ -1077,7 +1236,11 @@ private fun WorkflowFileSheet(
                 YuyuSegmentedControl(
                     options = listOf(
                         WorkflowFileSheetMode.CHANGES to YuyuStrings.t("Changes"),
-                        WorkflowFileSheetMode.FILE to YuyuStrings.t("Full file"),
+                        WorkflowFileSheetMode.FILE to if (isVersionReview) {
+                            YuyuStrings.t("Full new file")
+                        } else {
+                            YuyuStrings.t("Full file")
+                        },
                     ),
                     selected = mode,
                     onSelect = { mode = it },
@@ -1085,7 +1248,13 @@ private fun WorkflowFileSheet(
                 )
             }
 
-            if (hasTimes || (showingDiff && (diff.insertions > 0 || diff.deletions > 0))) {
+            if (isVersionReview && showingDiff && decision.matchedPending != null) {
+                Text(
+                    text = "${workflowVersionInUseLabel(currentEntry, decision)} → ${workflowVersionNewLabel(decision)}",
+                    style = YuyuType.facts,
+                    color = colors.ink3,
+                )
+            } else if (hasTimes || (showingDiff && diff != null && (diff.insertions > 0 || diff.deletions > 0))) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1100,7 +1269,7 @@ private fun WorkflowFileSheet(
                     } else {
                         Spacer(Modifier.weight(1f))
                     }
-                    if (showingDiff && (diff.insertions > 0 || diff.deletions > 0)) {
+                    if (showingDiff && diff != null && (diff.insertions > 0 || diff.deletions > 0)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (diff.insertions > 0) {
                                 Text(
@@ -1124,9 +1293,9 @@ private fun WorkflowFileSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 180.dp, max = 460.dp)
+                    .heightIn(min = 180.dp, max = 440.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(colors.codeBlock)
+                    .background(if (isVersionReview && showingDiff) colors.desk else colors.codeBlock)
                     .border(0.5.dp, colors.line, RoundedCornerShape(12.dp)),
             ) {
                 when {
@@ -1159,7 +1328,47 @@ private fun WorkflowFileSheet(
                             )
                         }
                     }
-                    showingDiff -> {
+                    isVersionReview && mode == WorkflowFileSheetMode.FILE -> {
+                        val newText = decision.matchedPending?.text
+                        if (!newText.isNullOrEmpty()) {
+                            SelectionContainer {
+                                Text(
+                                    text = newText,
+                                    style = YuyuType.code.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+                                    color = colors.ink2,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = YuyuStrings.t("The new version can’t be read. Check for updates again to fetch it."),
+                                    style = YuyuType.facts,
+                                    color = colors.ink3,
+                                )
+                            }
+                        }
+                    }
+                    isVersionReview -> {
+                        WorkflowVersionReviewBody(
+                            entry = currentEntry,
+                            decision = decision,
+                            versionDiff = versionDiff,
+                            lineDiff = diff,
+                            locale = locale,
+                            onRetry = { attempt++ },
+                        )
+                    }
+                    showingDiff && diff != null -> {
                         if (diff.hunks.isEmpty()) {
                             Box(
                                 modifier = Modifier
@@ -1256,6 +1465,68 @@ private fun WorkflowFileSheet(
                         }
                     }
                 }
+            }
+
+            if (isVersionReview) {
+                WorkflowVersionActionBar(
+                    decision = decision,
+                    busy = busy,
+                    reviewNotice = reviewNotice,
+                    onKeepMine = {
+                        val snapshot = decision
+                        val shownHash = snapshot.keepMineHash ?: return@WorkflowVersionActionBar
+                        if (!snapshot.canKeepMine || !isOnline) return@WorkflowVersionActionBar
+                        busy = WorkflowVersionBusy.KEEP
+                        reviewNotice = null
+                        scope.launch {
+                            runCatching {
+                                host.client.keepMyWorkflow(entry.id, shownHash)
+                            }.onSuccess { kept ->
+                                onKeptMine?.invoke(kept)
+                                onDismiss()
+                            }.onFailure { err ->
+                                if ((err as? HostRpcException)?.code == "conflict") {
+                                    triggerConflictReload()
+                                } else {
+                                    reviewNotice = YuyuStrings.tf("Couldn’t keep your version: %@", err.message ?: "")
+                                }
+                            }
+                            busy = null
+                        }
+                    },
+                    onLater = { if (busy == null) onDismiss() },
+                    onApprove = {
+                        val snapshot = decision
+                        val shownHash = snapshot.approveHash ?: return@WorkflowVersionActionBar
+                        if (!snapshot.canApprove || !isOnline) return@WorkflowVersionActionBar
+                        busy = WorkflowVersionBusy.APPROVE
+                        reviewNotice = null
+                        scope.launch {
+                            if (!host.answers.verifyAllow(allows = true)) {
+                                busy = null
+                                return@launch
+                            }
+                            if (!WorkflowVersionReviewPolicy.verifyBeforeApprovePending(shownHash, latestEntryState.value, latestLoadedState.value, host.isOnline)) {
+                                triggerConflictReload()
+                                busy = null
+                                return@launch
+                            }
+                            runCatching {
+                                host.client.approveWorkflow(entry.id, shownHash)
+                            }.onSuccess { approved ->
+                                onApprovedPending?.invoke(approved)
+                                onDismiss()
+                            }.onFailure { err ->
+                                if ((err as? HostRpcException)?.code == "conflict") {
+                                    triggerConflictReload()
+                                } else {
+                                    reviewNotice = YuyuStrings.tf("Couldn’t approve it: %@", err.message ?: "")
+                                }
+                            }
+                            busy = null
+                        }
+                    },
+                )
             }
         }
     }

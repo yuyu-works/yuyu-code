@@ -134,7 +134,19 @@ data class WorkflowStep(
     val hint: String? = null,
     val reviewOf: List<String> = emptyList(),
     val tools: StepTools = StepTools(),
-)
+    val role: String? = null,
+    val host: String? = null,
+    val project: String? = null,
+    val permission: String? = null,
+    val allowedPaths: List<String>? = null,
+    val interactive: Boolean? = null,
+    val mode: String? = null,
+    val output: String? = null,
+) {
+    /** First non-blank line of the step's instruction prompt for approval previews. */
+    val promptPreview: String?
+        get() = prompt.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+}
 
 /** Workflow 多语言翻译表。 */
 @Serializable
@@ -153,6 +165,9 @@ data class Workflow(
     val description: String = "",
     val locales: Map<String, WorkflowLocale> = emptyMap(),
     val sendBackLimit: Int = 3,
+    val parallel: Int? = null,
+    val maxRounds: Int? = null,
+    val maxDurationMinutes: Int? = null,
     val steps: List<WorkflowStep> = emptyList(),
 ) {
     fun stepIndex(stepId: String): Int? = steps.indexOfFirst { it.id == stepId }.takeIf { it >= 0 }
@@ -416,9 +431,13 @@ data class WorkflowEntry(
     val enabled: Boolean = true,
     /** 若由插件附带安装，记录来源插件 ID 或名称。 */
     val plugin: String? = null,
+    /** Whether the file differs from what its source last wrote; null when unknown or on older hosts. */
+    val edited: Boolean? = null,
     /** Staged replacement version waiting for approval; absent on older hosts or when none is staged. */
     @Serializable(with = LenientWorkflowPendingSerializer::class)
     val pending: PendingVersion? = null,
+    /** Backup copy id returned by `workflows.approve` when adopting a new version replaced user edits. */
+    val replacedCopy: String? = null,
 ) {
     /** A newer version staged alongside an approved or edited workflow until the user approves it. */
     @Serializable
@@ -426,11 +445,33 @@ data class WorkflowEntry(
         val hash: String,
         val version: String? = null,
         val at: Double? = null,
-    )
+        val edited: Boolean? = null,
+        val keepable: Boolean? = null,
+    ) {
+        /** True when the user may choose between adopting the new version and keeping their own file. */
+        val choosesVersion: Boolean
+            get() = keepable == true && edited != false
+    }
+
+    val choosesVersion: Boolean
+        get() = pending?.choosesVersion == true
 
     val usable: Boolean
         get() = workflow != null && problems.isEmpty() &&
             (approval == WorkflowApproval.OFFICIAL || approval == WorkflowApproval.APPROVED)
+}
+
+private fun parseOptionalStrictBoolean(el: JsonElement?): Pair<Boolean, Boolean?> = when (el) {
+    null, JsonNull -> true to null
+    is JsonPrimitive -> {
+        if (el.isString) false to null
+        else when (el.content) {
+            "true" -> true to true
+            "false" -> true to false
+            else -> false to null
+        }
+    }
+    else -> false to null
 }
 
 private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.PendingVersion?> {
@@ -447,6 +488,8 @@ private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.Pend
             put("hash", value.hash)
             if (value.version != null) put("version", value.version)
             if (value.at != null) put("at", value.at)
+            if (value.edited != null) put("edited", value.edited)
+            if (value.keepable != null) put("keepable", value.keepable)
         }
         jsonEncoder.encodeJsonElement(obj)
     }
@@ -476,7 +519,18 @@ private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.Pend
             else -> return null
         }
 
-        return WorkflowEntry.PendingVersion(hash = hash, version = version, at = at)
+        val (editedOk, edited) = parseOptionalStrictBoolean(obj["edited"])
+        if (!editedOk) return null
+        val (keepableOk, keepable) = parseOptionalStrictBoolean(obj["keepable"])
+        if (!keepableOk) return null
+
+        return WorkflowEntry.PendingVersion(
+            hash = hash,
+            version = version,
+            at = at,
+            edited = edited,
+            keepable = keepable,
+        )
     }
 }
 
@@ -498,12 +552,132 @@ data class ApprovedWorkflow(
     val changedAt: Double? = null,
 )
 
+/** Waiting workflow version returned by `workflows.read`, for comparing beside the active copy. */
+@Serializable
+data class PendingWorkflowRead(
+    val hash: String,
+    val version: String? = null,
+    val at: Double? = null,
+    val edited: Boolean? = null,
+    val keepable: Boolean? = null,
+    val text: String,
+    val workflow: Workflow? = null,
+    val problems: List<WorkflowProblem> = emptyList(),
+    /** True when a non-null `workflow` or `problems` payload failed to decode; strictly blocks approval. */
+    val unreadablePayload: Boolean = false,
+) {
+    val choosesVersion: Boolean
+        get() = keepable == true && edited != false
+
+    /** True only when the waiting file was read cleanly, parsed completely, and has no problems. */
+    val isApprovable: Boolean
+        get() = hash.isNotEmpty() && text.isNotEmpty() && workflow != null && problems.isEmpty() && !unreadablePayload
+}
+
+private object LenientPendingWorkflowReadSerializer : KSerializer<PendingWorkflowRead?> {
+    override val descriptor = buildClassSerialDescriptor("PendingWorkflowRead")
+
+    override fun serialize(encoder: Encoder, value: PendingWorkflowRead?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientPendingWorkflowReadSerializer only supports JSON")
+        if (value == null) {
+            jsonEncoder.encodeJsonElement(JsonNull)
+            return
+        }
+        val obj = buildJsonObject {
+            put("hash", value.hash)
+            if (value.version != null) put("version", value.version)
+            if (value.at != null) put("at", value.at)
+            if (value.edited != null) put("edited", value.edited)
+            if (value.keepable != null) put("keepable", value.keepable)
+            put("text", value.text)
+            if (value.workflow != null) put("workflow", jsonEncoder.json.encodeToJsonElement(value.workflow))
+            else put("workflow", JsonNull)
+            put("problems", jsonEncoder.json.encodeToJsonElement(value.problems))
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+
+    override fun deserialize(decoder: Decoder): PendingWorkflowRead? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject ?: return null
+
+        val hashPrim = obj["hash"] as? JsonPrimitive ?: return null
+        if (!hashPrim.isString) return null
+        val hash = hashPrim.content.takeIf { it.isNotEmpty() } ?: return null
+
+        val textPrim = obj["text"] as? JsonPrimitive ?: return null
+        if (!textPrim.isString) return null
+        val text = textPrim.content
+
+        val versionEl = obj["version"]
+        val version: String? = when (versionEl) {
+            null, JsonNull -> null
+            is JsonPrimitive -> if (versionEl.isString) versionEl.content else return null
+            else -> return null
+        }
+
+        val atEl = obj["at"]
+        val at: Double? = when (atEl) {
+            null, JsonNull -> null
+            is JsonPrimitive -> {
+                if (atEl.isString) return null
+                atEl.content.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            }
+            else -> return null
+        }
+
+        val (editedOk, edited) = parseOptionalStrictBoolean(obj["edited"])
+        if (!editedOk) return null
+        val (keepableOk, keepable) = parseOptionalStrictBoolean(obj["keepable"])
+        if (!keepableOk) return null
+
+        var corrupt = false
+        val workflowEl = obj["workflow"]
+        val workflow: Workflow? = if (workflowEl == null || workflowEl == JsonNull) {
+            null
+        } else {
+            runCatching { jsonDecoder.json.decodeFromJsonElement<Workflow>(workflowEl) }
+                .getOrElse {
+                    corrupt = true
+                    null
+                }
+        }
+
+        val problemsEl = obj["problems"]
+        val problems: List<WorkflowProblem> = if (problemsEl == null || problemsEl == JsonNull) {
+            emptyList()
+        } else {
+            runCatching { jsonDecoder.json.decodeFromJsonElement<List<WorkflowProblem>>(problemsEl) }
+                .getOrElse {
+                    corrupt = true
+                    emptyList()
+                }
+        }
+
+        return PendingWorkflowRead(
+            hash = hash,
+            version = version,
+            at = at,
+            edited = edited,
+            keepable = keepable,
+            text = text,
+            workflow = workflow,
+            problems = problems,
+            unreadablePayload = corrupt,
+        )
+    }
+}
+
 @Serializable
 data class WorkflowFile(
     val entry: WorkflowEntry,
     val text: String? = null,
     /** Snapshot of the previously approved version when the workflow changed; null otherwise or on older hosts. */
     val approved: ApprovedWorkflow? = null,
+    /** Waiting newer version as read by `workflows.read`; null when absent, malformed, or on older hosts. */
+    @Serializable(with = LenientPendingWorkflowReadSerializer::class)
+    val pending: PendingWorkflowRead? = null,
 )
 
 @Serializable
