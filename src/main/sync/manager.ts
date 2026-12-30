@@ -101,6 +101,14 @@ import {
 import * as pluginIds from './plugin-ids'
 import { approvalIdFor, ExecutableApprovalGate, inspectExecutableCandidate } from './gate'
 import {
+  type ConflictNotice,
+  type SyncedSettingsGroupPayload,
+  isEmptyNoticeGroup,
+  readConflictNotice,
+  openConflictNotices,
+} from './conflict-notices'
+import * as staging from './staged-executables'
+import {
   noteLocalChoices,
   settleLocalChoices,
   withoutLocalChoices,
@@ -622,55 +630,6 @@ export interface LocalSyncAdapter {
   ): Promise<SyncApplyResult | void>
 }
 
-interface ConflictNotice {
-  id: string
-  sourceDeviceId: string
-  targetDeviceId: string
-}
-
-// One slot per writer and recipient. Repeated conflicts never grow the vault by one item each.
-function noticeGroupId(source: string, target: string): string {
-  return 'conflict-notice-' + computeSyncChecksum([source, target])
-}
-
-interface SyncedSettingsGroupPayload {
-  conflictNotice?: ConflictNotice
-  kind: 'settings_group'
-  groupId: string
-  fields: ScalarFieldMap
-}
-
-function isEmptyNoticeGroup(groupId: string, payload: SyncedSettingsGroupPayload): boolean {
-  return (
-    payload.kind === 'settings_group' &&
-    payload.groupId === groupId &&
-    isFields(payload.fields) &&
-    Object.keys(payload.fields).length === 0
-  )
-}
-
-function readConflictNotice(
-  groupId: string,
-  payload: SyncedSettingsGroupPayload,
-): ConflictNotice | null {
-  const notice = payload.conflictNotice
-  if (
-    !isEmptyNoticeGroup(groupId, payload) ||
-    !notice ||
-    typeof notice.id !== 'string' ||
-    !/^[a-f0-9]{64}$/.test(notice.id) ||
-    typeof notice.sourceDeviceId !== 'string' ||
-    !notice.sourceDeviceId.trim() ||
-    typeof notice.targetDeviceId !== 'string' ||
-    !notice.targetDeviceId.trim() ||
-    notice.sourceDeviceId === notice.targetDeviceId ||
-    noticeGroupId(notice.sourceDeviceId, notice.targetDeviceId) !== groupId
-  )
-    return null
-  const { id, sourceDeviceId, targetDeviceId } = notice
-  return { id, sourceDeviceId, targetDeviceId }
-}
-
 interface SyncedCollectionItemPayload extends SentItem {
   kind: 'collection_item'
   itemId: string
@@ -684,14 +643,6 @@ interface SyncedCollectionItemPayload extends SentItem {
   editedModels?: string[]
   presetOrigins?: string[]
   keyTargets?: KeyTargets
-}
-
-interface StagedExecutableEntry {
-  approvalId: string
-  domain: Exclude<ConfigSyncDomain, 'settings'>
-  itemId: string
-  value: unknown
-  record: CollectionItemRecord
 }
 
 /**
@@ -733,7 +684,7 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
 
 interface PersistedConflictCopy extends SyncConflictCopy {
   /** Keep both sides under the conflict hold until this computer approves the remote one. */
-  pendingChoice?: { id: string; strategy: 'remote' | 'both' }
+  pendingChoice?: staging.PendingChoice
   /**
    * AES-256-GCM ciphertext (base64) holding `{ localValue, remoteValue }` for an unresolved
    * `secrets` conflict at rest so `state.json` never persists plaintext secret payloads.
@@ -744,7 +695,7 @@ interface PersistedConflictCopy extends SyncConflictCopy {
   joined?: HeldSetting['joined']
 }
 
-interface PersistedSyncState {
+export interface PersistedSyncState {
   version: 1
   vaultGeneration: number
   cursor: number
@@ -776,7 +727,7 @@ interface PersistedSyncState {
   conflicts: PersistedConflictCopy[]
   /** Last remote state. Unsent notices are derived from the open conflicts. */
   noticeGroups: Record<string, UploadItem['entry'] & { notice: ConflictNotice }>
-  stagedExecutables: Record<string, StagedExecutableEntry>
+  stagedExecutables: Record<string, staging.StagedExecutableEntry>
   /** What the last round could not sync from here. */
   issues: SyncIssue[]
   /** Broken cloud items, kept until they change, since the cursor has moved past them. */
@@ -1443,6 +1394,7 @@ export class ConfigSyncManager {
         }
       }
     }
+    await staging.recover(this.state, this.gate)
     let loadedMasterKey: Uint8Array | null = null
     if (this.keyInitialized && (needsHydrate || needsScrubSave)) {
       loadedMasterKey =
@@ -2029,18 +1981,10 @@ export class ConfigSyncManager {
   private pendingApprovals(): PendingExecutableApproval[] {
     return this.gate.listPending().flatMap((item) => {
       const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
-      if (!conflict) return [item]
+      if (!conflict) return [staging.displayed(this.state, item)]
       // A conflict supersedes a staged pull. Only show the choice the user made for this version.
       return conflict.pendingChoice ? [{ ...item, id: conflict.pendingChoice.id }] : []
     })
-  }
-
-  private selectedApprovalIds(ids: readonly string[]): string[] {
-    // The gate remembers decisions by item. An old prompt must never decide a newer choice.
-    const selected = new Set(ids)
-    return this.pendingApprovals()
-      .filter((item) => selected.has(item.id))
-      .map((item) => approvalIdFor(item.domain, item.itemId))
   }
 
   /** 列出全部待本机确认的可执行同步资产。 */
@@ -2054,72 +1998,56 @@ export class ConfigSyncManager {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
-      // Settle each conflict separately. A failed copy must leave the remaining items pending.
-      const settled: PendingExecutableApproval[] = []
-      const pulls: string[] = []
-      for (const id of this.selectedApprovalIds(ids)) {
-        const item = this.gate.get(id)
-        if (!item) continue
-        const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
-        if (!conflict) {
-          pulls.push(id)
-        } else if (conflict.pendingChoice) {
-          const { strategy } = conflict.pendingChoice
-          const resolve = this.conflictResolution(conflict.id, strategy, undefined, undefined, true)
-          settled.push(...(await this.gate.approve([id])))
-          await resolve()
-        }
-      }
-      if (pulls.length === 0) return settled
-      const approved = await this.gate.approve(pulls)
-      const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
-      const stagedList: StagedExecutableEntry[] = []
-      for (const item of approved) {
-        const staged = this.state.stagedExecutables[item.id]
-        if (!staged) continue
-        stagedList.push(staged)
-        batch.upserts.push({
-          domain: staged.domain,
-          itemId: staged.itemId,
-          value: structuredClone(staged.value),
-          approved: true,
-        })
-      }
-
-      if (batch.upserts.length > 0) {
-        const rawBefore = await this.options.adapter.readLocalInput()
-        const snapshotBefore = exportPortableWorkspace(rawBefore, this.providerOptions)
-        await this.backupStore.createBackup({
-          reason: 'pre-approval-apply',
-          domains: [...new Set(batch.upserts.map((u) => u.domain))].filter((d) => d !== 'secrets'),
-          optionalDomains: { ...this.optionalDomains },
-          itemCount: batch.upserts.length,
-          hasReplacements: batch.upserts.some((item) => replacesItem(snapshotBefore, item)),
-          state: this.backupStateOf(snapshotBefore, localOriginals(rawBefore)),
-          now: this.now(),
-        })
-        const applyResult = await this.applyLocally(batch)
-
-        for (const staged of stagedList) {
-          const key = itemKey(staged.domain, staged.itemId)
-          const prev = this.state.items[key]
-          this.state.items[key] = {
-            etag: prev?.etag ?? null,
-            revision: prev?.revision ?? 0,
-            ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
-            gated: false,
-            record: {
-              ...structuredClone(staged.record),
-              baseChecksum: staged.record.checksum,
-            },
+      try {
+        // Settle each conflict separately. A failed copy must leave the remaining items pending.
+        const settled: PendingExecutableApproval[] = []
+        const pulls: string[] = []
+        for (const id of staging.selectedIds(this.state, this.pendingApprovals(), ids)) {
+          const item = this.gate.get(id)
+          if (!item) continue
+          const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
+          if (!conflict) {
+            pulls.push(id)
+          } else if (conflict.pendingChoice) {
+            const { strategy } = conflict.pendingChoice
+            await this.conflictResolution(conflict.id, strategy, undefined, undefined, settled)()
           }
-          delete this.state.stagedExecutables[staged.approvalId]
         }
-        this.recordApplyOutcomes(batch.upserts, applyResult)
-        await this.saveState()
-      }
+        if (pulls.length === 0) return settled
+        const rawBefore = await this.options.adapter.readLocalInput()
+        const before = exportPortableWorkspace(rawBefore, this.providerOptions)
+        const round = { state: this.state, now: this.now(), conflicts: [] }
+        const { applied, batch } = staging.prepareApprovals(
+          this.state,
+          pulls,
+          before,
+          (entry, current) => this.keepConcurrentChange(round, entry, current),
+        )
+        if (batch.upserts.length > 0) {
+          await this.backupStore.createBackup({
+            reason: 'pre-approval-apply',
+            domains: [...new Set(batch.upserts.map((u) => u.domain))].filter(
+              (d) => d !== 'secrets',
+            ),
+            optionalDomains: { ...this.optionalDomains },
+            itemCount: batch.upserts.length,
+            hasReplacements: batch.upserts.some((item) => replacesItem(before, item)),
+            state: this.backupStateOf(before, localOriginals(rawBefore)),
+            now: this.now(),
+          })
+          settled.push(...(await this.gate.approve(applied.map((item) => item.approvalId))))
+          const applyResult = await this.applyLocally(batch)
 
-      return [...settled, ...approved]
+          staging.recordApprovals(this.state, applied, before, this.options.deviceId, this.now())
+          this.recordApplyOutcomes(batch.upserts, applyResult)
+        }
+        await this.saveState()
+
+        return settled
+      } catch (error) {
+        await staging.recover(this.state, this.gate)
+        throw error
+      }
     })
   }
 
@@ -2128,17 +2056,13 @@ export class ConfigSyncManager {
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
-      const rejected = await this.gate.reject(this.selectedApprovalIds(ids))
+      const rejected = await this.gate.reject(
+        staging.selectedIds(this.state, this.pendingApprovals(), ids),
+      )
       for (const item of rejected) {
         const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
         if (conflict) delete conflict.pendingChoice
-        const staged = this.state.stagedExecutables[item.id]
-        if (staged) {
-          const key = itemKey(staged.domain, staged.itemId)
-          const existing = this.state.items[key]
-          if (existing) existing.gated = true
-        }
-        delete this.state.stagedExecutables[item.id]
+        staging.reject(this.state, item.id)
       }
       if (rejected.length > 0) await this.saveState()
       return rejected
@@ -2282,7 +2206,7 @@ export class ConfigSyncManager {
     customValue?: unknown,
     pluginChoiceCurrent:
       PluginChoiceCheck | null | undefined = this.options.adapter.capturePluginVersions?.(),
-    isApproved = false,
+    approvals?: PendingExecutableApproval[],
   ): () => Promise<SyncConflictCopy> {
     return async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
@@ -2325,19 +2249,37 @@ export class ConfigSyncManager {
         throw new Error('This item cannot be read on this computer right now')
       }
       const { domain, itemId, remoteValue, remoteDeviceId } = conflict
+      const approvalId = approvalIdFor(domain, itemId)
+      let approvedMcp: unknown
+      if (approvals) {
+        if (domain === 'mcp') {
+          approvedMcp = staging.approvalValue(
+            { domain, localMcp: conflict.pendingChoice?.localMcp, value: remoteValue },
+            local.exported.mcp[itemId],
+          )
+          if (approvedMcp === null) {
+            delete conflict.pendingChoice
+            await this.saveState()
+            return this.publicConflictCopy(conflict)
+          }
+        } else approvals.push(...(await this.gate.approve([approvalId])))
+      }
       if (strategy === 'both' && !this.canKeepBoth(conflict, local)) {
         // Do not recreate an original that disappeared while its copy waited for approval.
         throw new Error('This item cannot be kept twice')
       }
-      const approvalId = approvalIdFor(domain, itemId)
-      if (strategy === 'remote' || strategy === 'both') {
+      if (!approvedMcp && (strategy === 'remote' || strategy === 'both')) {
         const decision = await this.evaluateRemote(domain, itemId, remoteValue, remoteDeviceId, {
           reconsiderRejected: true,
         })
         if (decision && !decision.allowed) {
           // The conflict already holds the value. Do not release it for upload while waiting.
           delete this.state.stagedExecutables[approvalId]
-          conflict.pendingChoice = { id: randomUUID(), strategy }
+          conflict.pendingChoice = {
+            id: randomUUID(),
+            strategy,
+            ...(domain === 'mcp' ? { localMcp: local.exported.mcp[itemId] ?? null } : {}),
+          }
           await this.saveState()
           return this.publicConflictCopy(conflict)
         }
@@ -2394,9 +2336,9 @@ export class ConfigSyncManager {
           choice === 'local'
             ? (current ?? conflict.localValue)
             : choice === 'remote'
-              ? conflict.remoteValue
+              ? (approvedMcp ?? conflict.remoteValue)
               : customValue
-        let pluginBase: string | undefined
+        let remoteBase = approvedMcp ? conflict.remoteChecksum : undefined
         if (conflict.domain === 'secrets' && conflict.itemId.startsWith('plugin-secret:')) {
           const pluginId = conflict.itemId.slice('plugin-secret:'.length)
           const matches = (id: string) =>
@@ -2418,7 +2360,7 @@ export class ConfigSyncManager {
           if (chosenValue != null && (choice === 'local' || choice === 'remote')) {
             if (conflict.remoteValue !== null) {
               const remote = pluginValues(conflict.remoteValue, pluginId)
-              pluginBase = conflict.remoteChecksum
+              remoteBase = conflict.remoteChecksum
               chosenValue = {
                 kind: 'plugin_secret',
                 pluginId,
@@ -2523,7 +2465,7 @@ export class ConfigSyncManager {
               isSentAgain && conflict.remoteValue !== null ? conflict.remoteChecksum : null
             // A remote choice may still include fields that only exist here.
             const baseChecksum =
-              pluginBase ??
+              remoteBase ??
               (choice === 'remote'
                 ? chosenChecksum
                 : (declined ?? prev?.record.baseChecksum ?? null))
@@ -2533,7 +2475,7 @@ export class ConfigSyncManager {
                 itemId: conflict.itemId,
                 value: structuredClone(chosenValue),
                 replaces: true,
-                ...(isApproved ? { approved: true } : {}),
+                ...(approvals ? { approved: true } : {}),
               })
             }
             nextItemState = {
@@ -2573,6 +2515,7 @@ export class ConfigSyncManager {
       if (pair && local) this.matchKeys({ ...this.state, items }, local, batch)
       const source = asked === 'remote' ? remoteDeviceId : this.options.deviceId
       const names = await this.namesForCopies(local, batch.upserts)
+      if (approvedMcp && approvals) approvals.push(...(await this.gate.approve([approvalId])))
       const applyResult =
         batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
@@ -2615,7 +2558,7 @@ export class ConfigSyncManager {
         settledConflict.remoteValue = null
         delete settledConflict.encryptedValues
       }
-      const open = this.openConflictNotices(this.state)
+      const open = openConflictNotices(this.state, this.options.deviceId)
       this.state.issues = this.state.issues.filter(
         ({ domain, itemId }) => !isConflictNoticeGroup(domain, itemId) || open.has(itemId),
       )
@@ -2660,7 +2603,7 @@ export class ConfigSyncManager {
     const { deviceId } = this.options
     const record = { value: structuredClone(value), lamport, updatedAt: now, deviceId }
     settleSetting(group, key, { ...record, merges: true }, this.state.conflicts)
-    const open = this.openConflictNotices(this.state)
+    const open = openConflictNotices(this.state, this.options.deviceId)
     this.state.issues = this.state.issues.filter(
       ({ domain, itemId }) => !isConflictNoticeGroup(domain, itemId) || open.has(itemId),
     )
@@ -3697,14 +3640,14 @@ export class ConfigSyncManager {
       // A reserved ID alone never authorizes overwriting actual settings or an unknown format.
       if (data && !isEmptyNoticeGroup(groupId, data)) {
         return known?.notice.sourceDeviceId === this.options.deviceId ||
-          this.openConflictNotices(state).has(groupId)
+          openConflictNotices(state, this.options.deviceId).has(groupId)
           ? 'invalid'
           : 'merged'
       }
     }
     // Older clients can restore a missing blob as an empty group. Only the sender
     // repairs it. Readers retain a previous notice until a deletion confirms withdrawal.
-    const own = known?.notice ?? this.openConflictNotices(state).get(groupId)
+    const own = known?.notice ?? openConflictNotices(state, this.options.deviceId).get(groupId)
     if (own?.sourceDeviceId === this.options.deviceId) {
       state.noticeGroups[groupId] = { etag, revision, notice: own, pendingUpload: true }
     }
@@ -3997,6 +3940,12 @@ export class ConfigSyncManager {
       return 'merged'
     }
 
+    const slot = approvalIdFor(domain, itemId)
+    const prior = domain === 'mcp' ? state.stagedExecutables[slot] : undefined
+    if (prior && merged.winner === 'local') {
+      delete state.stagedExecutables[slot]
+      incoming.gateRemovals.push({ domain, itemId })
+    }
     if (merged.winner === 'local') {
       const needsPush = merged.record.checksum !== remoteRecord.checksum
       state.items[key] = {
@@ -4039,6 +3988,9 @@ export class ConfigSyncManager {
             approvalId: decision.approval.id,
             domain,
             itemId,
+            ...(domain === 'mcp'
+              ? { localMcp: prior ? prior.localMcp : (local.exported.mcp[itemId] ?? null) }
+              : {}),
             value: structuredClone(value),
             record: merged.record,
           }
@@ -4047,6 +3999,11 @@ export class ConfigSyncManager {
       }
     }
 
+    if (prior) {
+      delete state.stagedExecutables[slot]
+      if (!inspectExecutableCandidate(domain, itemId, value, decrypted.deviceId))
+        incoming.gateRemovals.push({ domain, itemId })
+    }
     state.items[key] = {
       ...remoteMeta,
       ...beside,
@@ -4910,7 +4867,7 @@ export class ConfigSyncManager {
   }
 
   private keepConcurrentChange(
-    round: SyncRound,
+    round: Pick<SyncRound, 'state' | 'now' | 'conflicts'>,
     entry: PersistedItemState,
     current: unknown,
   ): void {
@@ -5274,7 +5231,7 @@ export class ConfigSyncManager {
 
   /** Keeps `mine` here and asks the user between it and the cloud's record in `entry`. */
   private holdConflict(
-    round: SyncRound,
+    round: Pick<SyncRound, 'state' | 'now' | 'conflicts'>,
     entry: PersistedItemState,
     mine: CollectionItemRecord,
   ): void {
@@ -6108,37 +6065,11 @@ export class ConfigSyncManager {
     this.state.issues = [...round.issues.values()]
   }
 
-  private openConflictNotices(state: PersistedSyncState): Map<string, ConflictNotice> {
-    const sourceDeviceId = this.options.deviceId
-    const open = new Map<string, ConflictNotice>()
-    for (const conflict of state.conflicts) {
-      const targetDeviceId = conflict.remoteDeviceId
-      if (
-        typeof targetDeviceId !== 'string' ||
-        !targetDeviceId.trim() ||
-        targetDeviceId === 'remote' ||
-        targetDeviceId === sourceDeviceId
-      )
-        continue
-      if (conflict.resolved && open.size === 0) continue
-      const groupId = noticeGroupId(sourceDeviceId, targetDeviceId)
-      const id = computeSyncChecksum([conflict.id, targetDeviceId])
-      // Keep a newer delivered ID while earlier conflicts are open, so settling one
-      // does not make an older alert unread again. Never revive a withdrawn notice.
-      if (
-        conflict.resolved &&
-        (!open.has(groupId) || state.noticeGroups[groupId]?.notice.id !== id)
-      )
-        continue
-      open.set(groupId, { id, sourceDeviceId, targetDeviceId })
-    }
-    return open
-  }
-
   /** Whether an item waits to be uploaded and nothing holds it. */
   private isDue(state: PersistedSyncState, local: LocalRead, entry: PersistedItemState): boolean {
     const { domain, itemId, value } = entry.record
     if (!entry.pendingUpload || entry.conflictHold || domain === 'settings') return false
+    if (entry.gated && domain === 'mcp' && state.stagedExecutables[`mcp:${itemId}`]) return false
     if (entry.pendingApply || this.hasUnresolvedConflict(domain, itemId, state)) return false
     return this.isItemEnabled(domain, itemId, value) && !local.gaps.has(domain, itemId)
   }
@@ -6220,7 +6151,7 @@ export class ConfigSyncManager {
       if (stopped) return stopped
     }
 
-    const notices = this.openConflictNotices(state)
+    const notices = openConflictNotices(state, this.options.deviceId)
     const unreadable = new Set(
       state.remoteIssues
         .filter(({ domain, remoteItemId }) => isConflictNoticeGroup(domain, remoteItemId))
