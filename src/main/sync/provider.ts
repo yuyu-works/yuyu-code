@@ -788,6 +788,8 @@ export interface PortableClientPrefsItem {
 
 /** 仅允许经显式 `secrets` 域端到端加密（HKDF 独立子密钥）的凭据库输入。 */
 export interface LocalSecretsVaultInput {
+  /** Local receipts only. Never export these with the portable secrets. */
+  mcpClears?: readonly import('../market-keys').McpClear[]
   providerKeys?: Record<string, string>
   /** The addresses each provider key was entered for, where known. */
   providerKeyAddresses?: Record<string, string[]>

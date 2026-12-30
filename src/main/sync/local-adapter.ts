@@ -187,6 +187,8 @@ export interface DesktopLocalSyncAdapterDeps {
         | 'serversReturned'
         | 'pluginSecretsForSync'
         | 'capturePluginVersions'
+        | 'mcpClears'
+        | 'confirmMcpClears'
         | 'pluginClearState'
         | 'pluginConflictPreview'
       >
@@ -573,6 +575,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     return this.deps.marketKeys?.capturePluginVersions?.() ?? null
   }
 
+  async confirmMcpClears(sent: Parameters<MarketKeys['confirmMcpClears']>[0]) {
+    await this.deps.marketKeys?.confirmMcpClears?.(sent)
+  }
+
   pluginClearState(id: string) {
     return this.deps.marketKeys?.pluginClearState?.(id)
   }
@@ -762,6 +768,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         } else {
           const push = this.deps.marketKeys.contentsForHost()
           if (push.providerKeys) vault.providerKeys = push.providerKeys
+          vault.mcpClears = this.deps.marketKeys.mcpClears?.()
           vault.mcpValues = push.values
           vault.mcpTargets = Object.fromEntries(
             Object.entries(push.keyTargets ?? {}).map(([id, targets]) => [

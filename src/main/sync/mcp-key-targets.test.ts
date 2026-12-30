@@ -1,20 +1,26 @@
 // The keys of an MCP server are for the address their user gave them for. A server that arrives
 // with another address, or with another command, keeps them here and waits for its user.
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
-import { heldKeys, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
+import { heldKeys, withoutTargets, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import {
   heldKeyState,
   parseMarketKeys,
   serverCommand,
   serverHeaders,
 } from '../../agent-host/marketplace/servers'
-import { decryptSyncJson } from './crypto'
+import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
+import { createLogger } from '../log'
+import { MarketKeys, marketKeysFile } from '../market-keys'
+import { decryptSyncJson, encryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
-import type { ConfigSyncManager } from './manager'
-import { manager, removeDevices } from './test-devices'
+import { DesktopLocalSyncAdapter } from './local-adapter'
+import type { ConfigSyncManager, PersistedSyncState } from './manager'
+import { manager, removeDevices, gatewayBackend } from './test-devices'
 import { host, type TestHost } from './test-hosts'
 
 afterEach(removeDevices)
@@ -58,7 +64,8 @@ const server = (spec: McpSpec): MarketServer => ({
   on: true,
 })
 
-const serverOf = (on: TestHost): MarketServer => on.device.settings.get().marketplace.mcp[0]!
+const serverOf = (on: TestHost): MarketServer =>
+  on.device.settings.get().marketplace.mcp.find((item) => item.id === ID)!
 const argsOf = (on: TestHost): string[] =>
   (serverOf(on).spec as Extract<McpSpec, { type: 'stdio' }>).args
 const put = (on: TestHost, spec: McpSpec, more: Partial<MarketServer> = {}): unknown =>
@@ -91,9 +98,9 @@ async function computers(domains = ALL) {
   const gateway = new FakeSyncGateway()
   const a = await host(gateway, 'dev-a', undefined, domains)
   const b = await host(gateway, 'dev-b', a, domains)
-  for (const { device, keys } of [a, b]) {
-    device.settings.onChange((_, changed) => {
-      if (changed.has('marketplace')) keys.prune()
+  for (const on of [a, b]) {
+    on.device.settings.onChange((_, changed) => {
+      if (changed.has('marketplace')) on.keys.prune()
     })
   }
   const settle = async (...syncs: ConfigSyncManager[]) => {
@@ -717,6 +724,726 @@ describe('a server that was changed on another computer', () => {
 })
 
 describe('the values of a server that is not here yet', () => {
+  const other = {
+    ...server(at(ONE)),
+    id: 'manual:22222222-3c1e-4d7a-9b52-0d7f6f0a4c22',
+    name: 'other',
+  }
+  const save = (on: TestHost, value: string) =>
+    on.keys.set({ serverId: other.id, values: { Authorization: value } }, 'phone')
+
+  /** Start with neither the vault's installed server list nor the sync manager in memory. */
+  async function restart(on: TestHost, gateway: FakeSyncGateway) {
+    const { dir, settings } = on.device
+    await on.keys.flush()
+    const keys = await MarketKeys.load({
+      file: marketKeysFile(dir),
+      cipher: NO_SYSTEM_ENCRYPTION,
+      plainTextAllowed: true,
+      servers: () => settings.get().marketplace.mcp,
+      changed: () => {},
+      log: createLogger('mcp-key-targets'),
+    })
+    await keys.flush()
+    on.keys = keys
+    on.adapter = new DesktopLocalSyncAdapter({ userDataPath: dir, settings, marketKeys: keys })
+    return { ...on, ...approving(on, gateway, 'dev-b') }
+  }
+
+  it('keeps ordinary sync request and write counts stable', async () => {
+    const { gateway, a, b, settle, round } = await computers()
+    gateway.requests.length = 0
+    const count = (which: 'settings' | 'keys' | 'sync') =>
+      [a, b].map((on) => {
+        const key = which === 'sync' ? 'saveState' : 'save'
+        const obj = which === 'settings' ? on.device.settings : on[which]
+        return vi.spyOn(obj as unknown as Record<string, () => void>, key)
+      })
+    const counters = [count('settings'), count('keys'), count('sync')]
+    const sample = () => {
+      const writes = counters.map((group) =>
+        group.reduce((value, spy) => {
+          const n = spy.mock.calls.length
+          spy.mockClear()
+          return value + n
+        }, 0),
+      )
+      return [gateway.requests.splice(0).length, ...writes]
+    }
+    put(a, at(ONE))
+    await type(a, KEY)
+    await round()
+    expect(sample()).toEqual([14, 2, 2, 5])
+    await settle(a.sync, b.sync)
+    expect(sample()).toEqual([4, 0, 0, 2])
+    await type(a, OTHER_KEY)
+    await round()
+    expect(sample()).toEqual([10, 0, 2, 4])
+  })
+
+  async function legacy(on: TestHost) {
+    const file = join(on.device.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+    for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+    for (const entry of Object.values(state.items)) {
+      delete entry.mcpNames
+      delete entry.mcpAdded
+    }
+    await writeFile(file, JSON.stringify(state))
+  }
+
+  it('holds inputs added to a competing command until that command is settled', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    const install = (on: TestHost, args: string, env: McpValue[] = []) =>
+      on.device.settings.update({
+        marketplace: {
+          mcp: [other, server({ type: 'stdio', command: 'notes', args: [args], env })],
+        },
+      })
+    install(a, 'initial')
+    await settle(a.sync, sync)
+    await approve()
+    install(a, 'remote')
+    await settle(a.sync, sync)
+    install(b, 'local', [input('LOCAL', true)])
+    await type(b, KEY, 'LOCAL')
+    gateway.requests.length = 0
+    await sync.sync({ automatic: true })
+    expect(gateway.writes('acc', 'secrets')).toEqual([])
+    await settle(a.sync)
+    await save(a, OTHER_KEY)
+    await settle(a.sync)
+    await sync.sync()
+    expect(b.keys.values()[ID]?.LOCAL).toBe(KEY)
+    expect(a.keys.values()[ID]).toBeUndefined()
+  })
+
+  it('keeps values on upgrade after two pending first installs', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync } = approving(b, gateway, 'dev-b')
+    put(a, command(['first']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    put(a, command(['second']))
+    await settle(a.sync, sync)
+    await legacy(b)
+    const again = await restart(b, gateway)
+    await again.approve()
+    await settle(a.sync, again.sync)
+    for (const on of [a, again]) {
+      expect(argsOf(on)).toEqual(['second'])
+      expect(on.keys.values()[ID]?.NOTES_KEY).toBe(KEY)
+      // Approving a different command must not transfer the key to that command.
+      expect(sentBy(on)).toBeNull()
+    }
+  })
+
+  it('recovers a single field pruned by an older vault before upgrade', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    a.device.settings.update({ marketplace: { mcp: [other, server(command(['old']))] } })
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    a.device.settings.update({
+      marketplace: { mcp: [other, server(command(['new'], [input('EXTRA', true)]))] },
+    })
+    await type(a, OTHER_KEY, 'EXTRA')
+    await settle(a.sync, sync)
+    await save(b, KEY)
+    await legacy(b)
+    await b.keys.flush()
+    const file = marketKeysFile(b.device.dir)
+    const saved = JSON.parse(await readFile(file, 'utf8')) as {
+      contents: {
+        values: Record<string, Record<string, string>>
+        keyTargets: Record<string, KeyTargets>
+      }
+    }
+    delete saved.contents.values[ID]!.EXTRA
+    delete saved.contents.keyTargets[ID]!.EXTRA
+    await writeFile(file, JSON.stringify(saved))
+    const again = await restart(b, gateway)
+    await again.approve()
+    await settle(a.sync, again.sync)
+    for (const on of [a, again])
+      expect(on.keys.values()[ID]).toEqual({ NOTES_KEY: KEY, EXTRA: OTHER_KEY })
+  })
+
+  it('keeps the uninstall across an upgrade and a restart before the first sync', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['initial']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['first']))
+    await settle(a.sync, sync)
+    await legacy(b)
+    const upgraded = await restart(b, gateway)
+    upgraded.device.settings.update({ marketplace: { mcp: [] } })
+    await upgraded.keys.flush()
+    const again = await restart(b, gateway)
+    expect(again.keys.mcpClears()).toHaveLength(1)
+    put(a, command(['second']))
+    await settle(a.sync, again.sync, a.sync, again.sync)
+    for (const on of [a, again]) expect(on.keys.values()[ID]).toBeUndefined()
+    expect(gateway.writes('acc', 'secrets').filter((w) => w.startsWith('DELETE'))).toHaveLength(1)
+  })
+
+  it('persists a secrets-only uninstall immediately after the first upload', async () => {
+    const { gateway, a, b, settle } = await computers(['secrets'])
+    put(a, at(ONE))
+    put(b, at(ONE))
+    await type(a, KEY)
+    await settle(a.sync, b.sync)
+    a.device.settings.update({ marketplace: { mcp: [] } })
+    await a.keys.flush()
+    const again = await restart(a, gateway)
+    expect(again.keys.mcpClears()).toContainEqual(
+      expect.objectContaining({ serverId: ID, name: INPUT.name }),
+    )
+    const sync = manager({ ...again.device, adapter: again.adapter }, gateway, 'dev-a', {
+      enabledDomains: ['secrets'],
+    })
+    await settle(sync, b.sync, sync)
+    expect(b.keys.values()[ID]).toBeUndefined()
+    expect(await sync.pendingLocalChanges()).toBeNull()
+  })
+
+  it.each(['declared', 'added', 'removed'])(
+    'checks a legacy missing field against the command (%s)',
+    async (caseName) => {
+      const { a, b, gateway, settle } = await computers()
+      const extra = input('EXTRA', true)
+      put(a, command(['first'], caseName === 'added' ? [] : [extra]))
+      await type(a, KEY, 'NOTES_KEY')
+      if (caseName !== 'added') await type(a, OTHER_KEY, 'EXTRA')
+      await settle(a.sync, b.sync)
+      put(a, command(['second'], caseName === 'removed' ? [] : [extra]))
+      if (caseName === 'added') await type(a, OTHER_KEY, 'EXTRA')
+      await settle(a.sync)
+      const vault = gateway.vault('acc')
+      const { itemId, schemaVersion, blob, etag } = gateway.item('acc', 'mcp-values')
+      const { masterKey } = (await a.device.keys.loadKey('acc'))!
+      const params = {
+        domain: 'secrets' as const,
+        itemId,
+        schemaVersion,
+        vaultGeneration: vault.generation,
+      }
+      const from = { ...params, masterKey, accountId: 'acc' }
+      const payload = decryptSyncJson<{
+        value: { values: Record<string, string> }
+        deviceId: string
+        mcpClears?: string[]
+      }>({ ...from, ciphertext: blob })
+      delete payload.mcpClears
+      delete payload.value.values.EXTRA
+      payload.deviceId = 'dev-b'
+      const { ciphertext } = encryptSyncJson({ ...from, payload })
+      const written = await gatewayBackend(gateway, 'acc', 'dev-b').put({
+        ...params,
+        deviceId: 'dev-b',
+        ifMatch: etag,
+        keyId: vault.keyId!,
+        ciphertext,
+      })
+      expect(written.ok).toBe(true)
+      const { conflicts } = await a.sync.sync()
+      expect(a.keys.values()[ID]?.NOTES_KEY).toBe(KEY)
+      expect(a.keys.values()[ID]?.EXTRA).toBe(caseName === 'declared' ? undefined : OTHER_KEY)
+      expect(conflicts).toHaveLength(caseName === 'declared' ? 0 : 1)
+    },
+  )
+
+  it('sends a partial clear and settles only the cleared input', async () => {
+    const { a, b, gateway, round } = await computers()
+    put(a, command(['serve'], [input('EXTRA', true)]))
+    await a.keys.set({ serverId: ID, values: { NOTES_KEY: KEY, EXTRA: OTHER_KEY } })
+    await round()
+    await a.keys.set({ serverId: ID, values: { EXTRA: null } })
+    await round()
+    expect(a.keys.mcpClears()).toEqual([])
+    expect(b.keys.values()[ID]).toEqual({ NOTES_KEY: KEY })
+    const { itemId, schemaVersion, blob } = gateway.item('acc', 'mcp-values')
+    const { masterKey } = (await a.device.keys.loadKey('acc'))!
+    const item = decryptSyncJson<{ mcpClears: string[] }>({
+      domain: 'secrets',
+      itemId,
+      schemaVersion,
+      masterKey,
+      accountId: 'acc',
+      ciphertext: blob,
+    })
+    expect(item.mcpClears).toEqual(['EXTRA'])
+  })
+
+  it.each(['withdraw', 'replace'])('retires a displayed approval on %s', async (change) => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['initial']))
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['first']))
+    await settle(a.sync, sync)
+    const [old] = await sync.listPendingApprovals()
+    if (change === 'withdraw') put(b, serverOf(b).spec, { on: false })
+    put(a, command([change === 'withdraw' ? 'initial' : 'second']))
+    await settle(a.sync, sync)
+    expect(await sync.approveExecutables([old!.id])).toEqual([])
+    expect(argsOf(b)).toEqual(['initial'])
+    if (change === 'withdraw') {
+      expect(await sync.listPendingApprovals()).toEqual([])
+      expect(serverOf(b).on).toBe(false)
+    } else {
+      const [next] = await sync.listPendingApprovals()
+      expect(next?.id).not.toEqual(old!.id)
+      await approve()
+      expect(argsOf(b)).toEqual(['second'])
+    }
+  })
+
+  it.each([false, true])(
+    'keeps new inputs and their targets through an unrelated save and restart (old input: %s)',
+    async (existing) => {
+      const { gateway, a, b, settle } = await computers()
+      const c = await host(gateway, 'dev-c', a, ALL)
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      const old = existing ? [input('OLD_KEY', true)] : []
+      const before: McpSpec = { type: 'stdio', command: 'notes', args: ['old'], env: old }
+      const install = (spec: McpSpec) =>
+        a.device.settings.update({ marketplace: { mcp: [other, server(spec)] } })
+      install(before)
+      if (existing) await type(a, OTHER_KEY, 'OLD_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      install(command(['new'], old))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync, c.sync)
+      expect(argsOf(b)).toEqual(['old'])
+      expect(await sync.listPendingApprovals()).toHaveLength(1)
+      const targets = a.keys.contentsForHost().keyTargets?.[ID]?.NOTES_KEY
+      await save(b, OTHER_KEY)
+      const again = await restart(b, gateway)
+      await settle(again.sync, a.sync, c.sync)
+      for (const on of [a, c, again]) {
+        const { values, keyTargets } = on.keys.contentsForHost()
+        expect(values[ID]).toEqual({
+          NOTES_KEY: KEY,
+          ...(existing ? { OLD_KEY: OTHER_KEY } : {}),
+        })
+        expect(keyTargets?.[ID]?.NOTES_KEY).toEqual(targets)
+      }
+      expect(argsOf(again)).toEqual(['old'])
+      await again.approve()
+      expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      if (!existing) expect(sentBy(again)).toEqual(['new', KEY])
+    },
+  )
+
+  it.each(['rejection', 'upgrade'])(
+    'keeps inputs unknown to the installed command after %s',
+    async (event) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      const c = await host(gateway, 'dev-c', a, ALL)
+      const install = (spec: McpSpec) =>
+        a.device.settings.update({ marketplace: { mcp: [other, server(spec)] } })
+      install({ type: 'stdio', command: 'notes', args: ['old'], env: [] })
+      await settle(a.sync, sync)
+      await approve()
+      install(command(['new']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync, c.sync)
+      const [pending] = await sync.listPendingApprovals()
+      if (event === 'rejection') {
+        await sync.rejectExecutables([pending!.id])
+        await type(a, OTHER_KEY, 'NOTES_KEY')
+        await settle(a.sync, sync, c.sync)
+        await save(b, KEY)
+      } else {
+        // Earlier vaults saved undeclared inputs without a destination or a waiting list.
+        await b.keys.flush()
+        const file = marketKeysFile(b.device.dir)
+        const saved = JSON.parse(await readFile(file, 'utf8')) as {
+          contents: { waitingInputs?: unknown; keyTargets: Record<string, KeyTargets> }
+        }
+        delete saved.contents.waitingInputs
+        const targets = saved.contents.keyTargets[ID]!
+        targets.NOTES_KEY = withoutTargets(targets.NOTES_KEY!)
+        await writeFile(file, JSON.stringify(saved))
+      }
+      const again = await restart(b, gateway)
+      await save(again, OTHER_KEY)
+      await settle(again.sync, a.sync, c.sync)
+      expect(argsOf(again)).toEqual(['old'])
+      const expected = event === 'rejection' ? OTHER_KEY : KEY
+      expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(expected)
+      expect(sentBy(a)).toEqual(['new', expected])
+      expect(sentBy(c)).toEqual(['new', expected])
+    },
+  )
+
+  it('does not delete keys for a rejected server on a cold start', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const c = await host(gateway, 'dev-c', a, ALL)
+    const { sync } = approving(b, gateway, 'dev-b')
+    a.device.settings.update({ marketplace: { mcp: [other, server(command(['serve']))] } })
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync, c.sync)
+    const [pending] = await sync.listPendingApprovals()
+    await sync.rejectExecutables([pending!.id])
+    const again = await restart(b, gateway)
+    expect(serverOf(again)).toBeUndefined()
+    expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+    await save(again, OTHER_KEY)
+    await settle(again.sync, a.sync, c.sync, again.sync)
+    expect(sentBy(a)).toEqual(['serve', KEY])
+    expect(sentBy(c)).toEqual(['serve', KEY])
+  })
+
+  it.each(['disable', 'uninstall'])(
+    'keeps a local %s after upgrading with a pending command and no snapshot',
+    async (edit) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['serve']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['update']))
+      await settle(a.sync, sync)
+      const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+      const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+      for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+      await writeFile(file, JSON.stringify(state))
+      const again = await restart(b, gateway)
+      expect(await again.sync.listPendingApprovals()).toHaveLength(1)
+      if (edit === 'uninstall') {
+        again.device.settings.update({ marketplace: { mcp: [] } })
+        await again.keys.flush()
+        await settle(again.sync, a.sync)
+        expect(again.keys.contentsForHost().values[ID]).toBeUndefined()
+        expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+      } else {
+        put(again, serverOf(again).spec, { on: false })
+        await again.approve()
+        expect(serverOf(again)).toMatchObject({ on: false, spec: { args: ['update'] } })
+        await settle(a.sync)
+        expect(serverOf(a).on).toBe(false)
+      }
+    },
+  )
+
+  it('survive saving another server key while the command awaits approval', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    a.device.settings.update({ marketplace: { mcp: [other] } })
+    await save(a, KEY)
+    await settle(a.sync, sync)
+    a.device.settings.update({ marketplace: { mcp: [other, server(command(['serve']))] } })
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    expect(await sync.listPendingApprovals()).toHaveLength(1)
+    expect(serverOf(b)).toBeUndefined()
+
+    await save(b, OTHER_KEY)
+    const saved = b.keys.contentsForHost().values[ID]
+    await settle(sync, a.sync)
+    expect(a.keys.contentsForHost().values[other.id]?.Authorization).toBe(OTHER_KEY)
+    expect(sentBy(a)).toEqual(['serve', KEY])
+    expect(saved?.NOTES_KEY).toBe(KEY)
+    await approve()
+    expect(sentBy(b)).toEqual(['serve', KEY])
+  })
+
+  it.each(['before', 'after'])(
+    'recovers pruned values when the next sync is %s approval',
+    async (when) => {
+      const { gateway, a, b, settle } = await computers()
+      put(a, command(['serve']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, approving(b, gateway, 'dev-b').sync)
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      // An earlier version could have pruned the values locally.
+      await b.keys.applySyncSecrets({ mcpValues: { [ID]: null } })
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      if (when === 'before') await settle(sync, a.sync)
+      await approve()
+      await settle(a.sync)
+      expect(sentBy(a)).toEqual(['serve', KEY])
+      expect(sentBy(b)).toEqual(['serve', KEY])
+    },
+  )
+
+  it.each(['clear', 'uninstall'])('syncs an explicit %s during a pending update', async (how) => {
+    const { gateway, a, b, settle } = await computers()
+    const c = await host(gateway, 'dev-c', a, ALL)
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['serve']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    expect(sentBy(b)).toEqual(['serve', KEY])
+    put(a, command(['update']))
+    await settle(a.sync, sync, c.sync)
+    expect(c.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+    expect(await sync.listPendingApprovals()).toHaveLength(1)
+    if (how === 'clear') await b.keys.set({ serverId: ID, values: { NOTES_KEY: null } })
+    else b.device.settings.update({ marketplace: { mcp: [] } })
+    await b.keys.flush()
+    await settle(sync, a.sync, c.sync)
+    expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+    expect(c.keys.contentsForHost().values[ID]).toBeUndefined()
+  })
+
+  it.each(['before', 'after'])(
+    'restores a first install staged by 0.2.17 with a sync %s approval',
+    async (when) => {
+      const { gateway, a, b, settle } = await computers()
+      put(a, command(['serve']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, approving(b, gateway, 'dev-b').sync)
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+      const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+      for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+      await writeFile(file, JSON.stringify(state))
+      const again = await restart(b, gateway)
+      expect(serverOf(again)).toBeUndefined()
+      gateway.requests.length = 0
+      if (when === 'before') await settle(again.sync, a.sync)
+      await again.approve()
+      await settle(a.sync, again.sync)
+      expect(gateway.writes('acc', 'secrets').filter((r) => r.startsWith('DELETE'))).toEqual([])
+      expect(sentBy(a)).toEqual(['serve', KEY])
+      expect(sentBy(again)).toEqual(['serve', KEY])
+    },
+  )
+
+  it.each(['unresolved command', 'remote command', 'remote key'])(
+    'preserves a new input through a conflict and an unrelated save (%s)',
+    async (choice) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      const install = (on: TestHost, spec: McpSpec) =>
+        on.device.settings.update({ marketplace: { mcp: [other, server(spec)] } })
+      const keyConflict = choice === 'remote key'
+      const env = keyConflict ? [input('OLD_KEY', true)] : []
+      const old: McpSpec = { type: 'stdio', command: 'notes', args: ['old'], env }
+      install(a, old)
+      if (keyConflict) await type(a, OTHER_KEY, 'OLD_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      install(a, command(['new'], env))
+      await type(a, KEY, 'NOTES_KEY')
+      if (keyConflict) await type(b, 'local-value', 'OLD_KEY')
+      else install(b, { ...old, args: ['local'] })
+      await settle(a.sync)
+      const { conflicts } = await sync.sync()
+      const clash = conflicts.find((c) => c.domain === (keyConflict ? 'secrets' : 'mcp'))
+      expect(clash).toBeDefined()
+      if (choice !== 'unresolved command') {
+        await sync.resolveConflict(clash!.id, 'remote')
+        expect(await sync.listPendingApprovals()).toHaveLength(1)
+      }
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      const targets = b.keys.contentsForHost().keyTargets?.[ID]?.NOTES_KEY
+      await save(b, OTHER_KEY)
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      const again = await restart(b, gateway)
+      await again.sync.sync()
+      await a.sync.sync()
+      expect(argsOf(again)).toEqual([keyConflict ? 'old' : 'local'])
+      expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      expect(again.keys.contentsForHost().keyTargets?.[ID]?.NOTES_KEY).toEqual(targets)
+      expect(a.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+    },
+  )
+
+  it.each(['same key', 'changed key'])(
+    'keeps an offline uninstall through a second pending command (%s)',
+    async (change) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      put(a, command(['initial']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['first']))
+      await settle(a.sync, sync)
+      expect(await sync.listPendingApprovals()).toHaveLength(1)
+      b.device.settings.update({ marketplace: { mcp: [] } })
+      await b.keys.flush()
+      expect(b.keys.contentsForHost().values[ID]).toBeUndefined()
+      expect(b.keys.mcpClears()).toHaveLength(1)
+      gateway.offline = true
+      expect((await sync.sync({ automatic: true })).status).not.toBe('ok')
+      gateway.offline = false
+      put(a, command(['second']))
+      if (change === 'changed key') await type(a, OTHER_KEY, 'NOTES_KEY')
+      await settle(a.sync)
+      gateway.requests.length = 0
+      for (let i = 0; i < 3; i++) {
+        await sync.sync({ automatic: true })
+        await a.sync.sync({ automatic: true })
+      }
+      const deleted = gateway.writes('acc', 'secrets').filter((r) => r.startsWith('DELETE'))
+      expect(serverOf(b)).toBeUndefined()
+      expect(b.keys.contentsForHost().values[ID]).toBeUndefined()
+      if (change === 'same key') {
+        expect(deleted).toHaveLength(1)
+        expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+      } else {
+        expect(deleted).toHaveLength(0)
+        expect(a.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(OTHER_KEY)
+        expect(await sync.listConflicts()).toContainEqual(
+          expect.objectContaining({ domain: 'secrets' }),
+        )
+      }
+    },
+  )
+
+  it.each(['readable', 'unreadable'])(
+    'settles a chosen key clear with only secrets enabled (%s vault)',
+    async (vault) => {
+      const { gateway, a, b, settle } = await computers(['secrets'])
+      put(a, at(ONE))
+      put(b, at(ONE))
+      await type(a, KEY)
+      await settle(a.sync, b.sync)
+      expect(sentBy(b)).toEqual([ONE, KEY])
+      await type(a, OTHER_KEY)
+      await b.keys.set({ serverId: ID, values: { Authorization: null } })
+      await settle(a.sync)
+      const { conflicts } = await b.sync.sync()
+      const clash = conflicts.find((c) => c.domain === 'secrets')
+      expect(clash).toBeDefined()
+      if (vault === 'unreadable') {
+        const readOnly = b.keys.isReadOnly.bind(b.keys)
+        b.keys.isReadOnly = () => true
+        await expect(b.sync.resolveConflict(clash!.id, 'local')).rejects.toThrow(/cannot be read/)
+        expect(await b.sync.listConflicts()).toHaveLength(1)
+        b.keys.isReadOnly = readOnly
+      }
+      await b.sync.resolveConflict(clash!.id, 'local')
+      expect(b.keys.mcpClears()).toHaveLength(1)
+      const again = manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
+        enabledDomains: ['secrets'],
+      })
+      gateway.requests.length = 0
+      await settle(again, a.sync, again, a.sync)
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(1)
+      expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+      expect(b.keys.contentsForHost().values[ID]).toBeUndefined()
+      expect(await again.pendingLocalChanges()).toBeNull()
+      expect(b.keys.mcpClears()).toEqual([])
+    },
+  )
+
+  it('keeps a remote disable when approving an update staged by 0.2.17', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['serve']))
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['next']), { on: false })
+    await settle(a.sync, sync)
+    expect(serverOf(b).on).toBe(true)
+    const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+    const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+    for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+    await writeFile(file, JSON.stringify(state))
+    const again = await restart(b, gateway)
+    expect(await again.sync.listPendingApprovals()).toHaveLength(1)
+    expect((await again.sync.listPendingApprovals())[0]!.id).not.toBe('mcp:server:' + ID)
+    await again.approve()
+    await settle(a.sync, again.sync)
+    for (const on of [a, again]) {
+      expect(serverOf(on)).toMatchObject({ on: false, spec: { args: ['next'] } })
+    }
+  })
+
+  it('does not approve a different command after an interrupted pull', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['original']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['first']))
+    await settle(a.sync, sync)
+    expect(await sync.listPendingApprovals()).toMatchObject([{ args: ['first'] }])
+
+    put(a, command(['replacement']))
+    await type(a, OTHER_KEY, 'NOTES_KEY')
+    await settle(a.sync)
+    gateway.before = ({ step, path }) => {
+      if (step === 'get' && path.includes('/items/secrets/')) gateway.offline = true
+    }
+    expect((await sync.sync()).status).not.toBe('ok')
+    gateway.before = null
+    gateway.offline = false
+    const shown = await sync.listPendingApprovals()
+    expect(shown).toMatchObject([{ args: ['replacement'] }])
+    expect(await sync.approveExecutables([shown[0]!.id])).toEqual([])
+    expect(argsOf(b)).toEqual(['original'])
+    await settle(sync)
+    expect(await sync.listPendingApprovals()).toMatchObject([{ args: ['replacement'] }])
+    await approve()
+    expect(argsOf(b)).toEqual(['replacement'])
+  })
+
+  it.each(['switch', 'command', 'reject'])(
+    'withholds an automatic upload while approval is pending (%s)',
+    async (edit) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      a.sync.setRequireExecutableGate(true)
+      put(a, command(['initial']))
+      await settle(a.sync, sync)
+      await approve()
+      put(a, command(['remote']))
+      await settle(a.sync, sync)
+      const [pending] = await sync.listPendingApprovals()
+      expect(pending?.args).toEqual(['remote'])
+      if (edit === 'reject') await sync.rejectExecutables([pending!.id])
+      if (edit === 'switch') put(b, serverOf(b).spec, { on: false })
+      else put(b, command(['local']))
+      gateway.requests.length = 0
+      expect((await sync.sync({ automatic: true })).status).toBe('ok')
+      const writes = gateway.writes('acc', 'mcp')
+      const reader = await host(gateway, 'dev-c', a, ALL)
+      await settle(reader.sync)
+      if (edit === 'reject') {
+        expect(writes).toHaveLength(1)
+        expect(argsOf(reader)).toEqual(['local'])
+        return
+      }
+      expect(writes).toHaveLength(0)
+      expect(argsOf(reader)).toEqual(['remote'])
+      expect((await a.sync.sync()).pendingApprovals).toEqual([])
+      await approve()
+      if (edit === 'switch') {
+        await settle(reader.sync, a.sync)
+        expect(serverOf(reader)).toMatchObject({ on: false, spec: { args: ['remote'] } })
+        // A also requires approval of commands received from another computer.
+        const waiting = await a.sync.listPendingApprovals()
+        expect(waiting).toMatchObject([{ args: ['remote'] }])
+        await a.sync.approveExecutables([waiting[0]!.id])
+        for (const on of [a, b]) {
+          expect(serverOf(on)).toMatchObject({ on: false, spec: { args: ['remote'] } })
+        }
+      } else {
+        expect(await sync.listConflicts()).toMatchObject([{ domain: 'mcp' }])
+        expect(argsOf(b)).toEqual(['local'])
+        expect(gateway.writes('acc', 'mcp')).toHaveLength(0)
+      }
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))
@@ -985,6 +1712,30 @@ describe('the key of a command that was changed on another computer', () => {
     await sync.approveExecutables(ids)
     expect(sentBy(a)).toEqual(['serve --other', KEY])
   })
+
+  it.each(['second', 'first'])(
+    'keeps a replacement pending when approval queues behind its download (%s)',
+    async (next) => {
+      const { a, b, gateway, sync, change } = await approving()
+      const ids = await change(command(['first']))
+      // A title-only update has the same executable checksum but a new staged version.
+      put(b, command([next]), { title: 'Revised notes' })
+      await b.sync.sync()
+      let clicked: ReturnType<ConfigSyncManager['approveExecutables']> | undefined
+      gateway.before = ({ step, path }) => {
+        if (step !== 'get' || !path.includes('/items/mcp/')) return
+        gateway.before = null
+        clicked = sync.approveExecutables(ids)
+      }
+      await sync.sync()
+      expect(await clicked).toEqual([])
+      expect(sentBy(a)).toEqual(['serve', KEY])
+      const waiting = await sync.listPendingApprovals()
+      expect(waiting).toMatchObject([{ args: [next] }])
+      await sync.approveExecutables([waiting[0]!.id])
+      expect(sentBy(a)).toEqual([next, KEY])
+    },
+  )
 
   it('is still asked for when the approval did not show what changed', async () => {
     const { a, sync, change } = await approving()

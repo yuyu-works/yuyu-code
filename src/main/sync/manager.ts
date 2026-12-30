@@ -51,6 +51,7 @@ import {
 } from '@shared/yuyu/provider-choices'
 import {
   resolveProfileFields,
+  type McpClear,
   type MarketKeys,
   type MarketKeyValues,
   type PluginVersionCheck,
@@ -107,6 +108,7 @@ import {
   readConflictNotice,
   openConflictNotices,
 } from './conflict-notices'
+import * as mcpInputs from './mcp-inputs'
 import * as staging from './staged-executables'
 import {
   noteLocalChoices,
@@ -588,6 +590,7 @@ export interface SyncRestoreContext {
  * 本地工作区数据读写适配器：将主进程/host 的配置存储与配置同步引擎解耦。
  */
 export interface LocalSyncAdapter {
+  confirmMcpClears?: MarketKeys['confirmMcpClears']
   capturePluginVersions?(): PluginVersionCheck | null
   pluginClearState?: MarketKeys['pluginClearState']
   pluginConflictPreview?(id: string): ReturnType<MarketKeys['pluginConflictPreview']> | undefined
@@ -643,6 +646,7 @@ interface SyncedCollectionItemPayload extends SentItem {
   editedModels?: string[]
   presetOrigins?: string[]
   keyTargets?: KeyTargets
+  mcpClears?: string[]
 }
 
 /**
@@ -660,6 +664,8 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   remoteItemId?: string
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
+  mcpNames?: string[]
+  mcpAdded?: string[]
   /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
   preservedLocalChecksum?: string
   /** What this computer made of the version it was given, which nobody changed here. */
@@ -797,6 +803,7 @@ interface SyncRound {
 
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
+  mcpClears: readonly McpClear[]
   exported: ExportedSyncItems
   bookmarks: NonNullable<LocalSyncInput['hostsNetwork']>['sshBookmarks']
   plugins: LocalSyncInput['plugins']
@@ -2954,7 +2961,11 @@ export class ConfigSyncManager {
       }
       if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
+      const confirmed = this.enabledDomains.has('secrets')
+        ? mcpInputs.remember(this.state, latest)
+        : []
       await this.saveState(masterKey)
+      if (confirmed.length) await this.options.adapter.confirmMcpClears?.(confirmed)
       // A server that still waits for the user needs the keys kept for it.
       const waits = Object.values(this.state.items).some(
         ({ record, gated, pendingApply }) =>
@@ -3236,6 +3247,7 @@ export class ConfigSyncManager {
       unset,
       knownPrefs,
       originals: localOriginals(raw),
+      mcpClears: raw.secretsVault?.mcpClears ?? [],
       keyTargets: new Map(
         Object.entries(raw.secretsVault?.mcpTargets ?? {}).map(([id, targets]) => [
           `mcp-values:${id}`,
@@ -3897,7 +3909,30 @@ export class ConfigSyncManager {
     if (existing && arrived) existing.record.baseChecksum = arrived
     // A key that is not in use here gives way to one that is.
     const isKeyHeld = this.isKeyHeld(local, domain, itemId)
-    const side = isKeyHeld ? null : this.localSideOf(round, domain, itemId, existing, localValue)
+    let side = isKeyHeld ? null : this.localSideOf(round, domain, itemId, existing, localValue)
+    if (domain === 'secrets' && itemId.startsWith('mcp-values:')) {
+      if (existing?.reread) {
+        if (mcpInputs.subset(localValue, value)) side = null
+        else if (localValue) {
+          const mine = createActiveRecord({
+            ...remoteRecord,
+            value: localValue,
+            deviceId: this.options.deviceId,
+            baseChecksum: null,
+          })
+          this.holdConflict(round, { ...remoteMeta, ...beside, record: remoteRecord }, mine)
+          return 'merged'
+        }
+      }
+      if (
+        side &&
+        !side.deleted &&
+        mcpInputs.ambiguous(state, local, itemId, value, decrypted.mcpClears)
+      ) {
+        this.holdConflict(round, { ...remoteMeta, ...beside, record: remoteRecord }, side)
+        return 'merged'
+      }
+    }
     if (side && !existing && isUntouchedItem(domain, itemId, value)) {
       side.baseChecksum = remoteRecord.checksum
     }
@@ -3924,6 +3959,12 @@ export class ConfigSyncManager {
         }
       }
     }
+    const slot = approvalIdFor(domain, itemId)
+    const prior = domain === 'mcp' ? state.stagedExecutables[slot] : undefined
+    if (prior && (merged.conflict || merged.winner === 'local')) {
+      delete state.stagedExecutables[slot]
+      incoming.gateRemovals.push({ domain, itemId })
+    }
     if (merged.conflict) {
       state.conflicts.push(Object.assign(merged.conflict, { beside }))
       round.conflicts.push(merged.conflict)
@@ -3940,12 +3981,6 @@ export class ConfigSyncManager {
       return 'merged'
     }
 
-    const slot = approvalIdFor(domain, itemId)
-    const prior = domain === 'mcp' ? state.stagedExecutables[slot] : undefined
-    if (prior && merged.winner === 'local') {
-      delete state.stagedExecutables[slot]
-      incoming.gateRemovals.push({ domain, itemId })
-    }
     if (merged.winner === 'local') {
       const needsPush = merged.record.checksum !== remoteRecord.checksum
       state.items[key] = {
@@ -4007,6 +4042,7 @@ export class ConfigSyncManager {
     state.items[key] = {
       ...remoteMeta,
       ...beside,
+      ...(domain === 'mcp' ? { mcpAdded: mcpInputs.newInputs(existing?.record.value, value) } : {}),
       gated: false,
       ...(contentChanged
         ? {
@@ -4139,6 +4175,10 @@ export class ConfigSyncManager {
     // A deleted item has no version to match: writing it again creates it.
     const remoteMeta = { etag: null, revision: meta.revision }
 
+    if (domain === 'mcp' && state.stagedExecutables[approvalIdFor(domain, itemId)]) {
+      delete state.stagedExecutables[approvalIdFor(domain, itemId)]
+      incoming.gateRemovals.push({ domain, itemId })
+    }
     if (existing?.conflictHold || this.hasUnresolvedConflict(domain, itemId, state)) {
       // Hold conflicted items until explicit user resolution; refresh remote side metadata only.
       const unresolved = this.latestUnresolvedConflict(domain, itemId, state)
@@ -4215,7 +4255,9 @@ export class ConfigSyncManager {
       return 'merged'
     }
     // The key would go with it and is nowhere else, so its user decides.
-    const holdsKey = incoming.keyOwners.has(key)
+    const holdsKey =
+      incoming.keyOwners.has(key) ||
+      (domain === 'secrets' && mcpInputs.ambiguous(state, local, itemId, null))
     const merged = mergeCollectionItem(
       holdsKey ? { ...side, baseChecksum: null } : side,
       holdsKey ? { ...tombstone, baseChecksum: null } : tombstone,
@@ -5431,6 +5473,8 @@ export class ConfigSyncManager {
       for (const [itemId, value] of Object.entries(local.exported[domain])) {
         if (!this.isItemEnabled(domain, itemId, value) || local.gaps.has(domain, itemId)) continue
         seen.add(itemId)
+        const prior = state.items[itemKey(domain, itemId)]
+        if (domain === 'secrets' && prior && mcpInputs.revisit(state, local, prior)) continue
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
       for (const [key, entry] of Object.entries(state.items)) {
@@ -5447,6 +5491,7 @@ export class ConfigSyncManager {
         ) {
           continue
         }
+        if (domain === 'secrets' && mcpInputs.revisit(state, local, entry)) continue
         if (domain === 'plugins' && pluginIds.installedAlias(entry, local.exported)) continue
         if (stagedBookmark(entry)) clearPendingApply(entry)
         if (entry.pendingApply && !pluginIds.uninstalledAlias(entry, local.exported)) {
@@ -5869,6 +5914,7 @@ export class ConfigSyncManager {
         existing.preferenceBase = (existing.record.value as PortableClientPrefsItem | null)?.fields
       }
       if (!isOwn) noteAnswer(state, key)
+      if (domain === 'mcp') existing.mcpAdded = mcpInputs.newInputs(existing.record.value, value)
       existing.record = activeRecord(existing.record.baseChecksum)
       if (keyOrigins) existing.keyOrigins = keyOrigins
       delete existing.keyTargets
@@ -6069,6 +6115,7 @@ export class ConfigSyncManager {
   private isDue(state: PersistedSyncState, local: LocalRead, entry: PersistedItemState): boolean {
     const { domain, itemId, value } = entry.record
     if (!entry.pendingUpload || entry.conflictHold || domain === 'settings') return false
+    if (domain === 'secrets' && mcpInputs.hold(state, local, entry, false)) return false
     if (entry.gated && domain === 'mcp' && state.stagedExecutables[`mcp:${itemId}`]) return false
     if (entry.pendingApply || this.hasUnresolvedConflict(domain, itemId, state)) return false
     return this.isItemEnabled(domain, itemId, value) && !local.gaps.has(domain, itemId)
@@ -6225,7 +6272,11 @@ export class ConfigSyncManager {
         this.addIssue(round, domain, itemId, 'legacy_provider_headers')
         continue
       }
-      if (domain === 'secrets' && entry.record.value === null) continue
+      if (
+        domain === 'secrets' &&
+        (entry.record.value === null || mcpInputs.hold(state, local, entry, true))
+      )
+        continue
       if (this.isKeyAhead(round, local, entry)) continue
       const { models, presetOrigins } = local.providers.get(itemId) ?? {}
       const outgoing = pluginIds.forUpload(entry.record)
@@ -6247,6 +6298,7 @@ export class ConfigSyncManager {
           ...(models ? { editedModels: [...models.edited] } : {}),
           ...(presetOrigins ? { presetOrigins } : {}),
           ...(entry.keyTargets ? { keyTargets: entry.keyTargets } : {}),
+          ...(domain === 'secrets' ? mcpInputs.proof(local, itemId) : {}),
         }),
         sending: () => this.noteSending(state, entry),
         isSame: (remote) =>
