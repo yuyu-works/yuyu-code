@@ -8519,26 +8519,30 @@ fun AgentDetailScreen(
                 }
 
                 // New sessions: default start mode & Kettu tools (1:1 parity with iOS AgentPage)
-                val supportsStartMode = harnessId.contains("claude", ignoreCase = true) ||
-                    harnessId.contains("codex", ignoreCase = true)
-                val modeChoices: List<ConfigOption.Choice> = hostUi.agentOptions
-                    .firstOrNull { it.agentId == a.id }
+                val currentSettings = settings
+                val modeEntry = hostUi.agentOptions.firstOrNull { it.agentId == a.id }
+                val modeChoices: List<ConfigOption.Choice> =
+                    if (currentSettings != null && modeEntry != null) currentSettings.startModeChoices(modeEntry) else emptyList()
+                val rawModeChoices: List<ConfigOption.Choice> = modeEntry
                     ?.config
                     ?.firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
                     ?.choices
                     .orEmpty()
-                val storedStartMode = settings?.startModes?.get(a.id)
-                val kettuOffList = settings?.mcp?.kettu?.off
+                val supportsStartMode = modeChoices.isNotEmpty()
+                val storedStartMode = currentSettings?.startModes?.get(a.id)
+                val kettuOffList = currentSettings?.mcp?.kettu?.off
                 if (supportsStartMode || kettuOffList != null) {
                     item {
                         YuyuSectionHeader(title = YuyuStrings.t("New sessions"))
                         Spacer(Modifier.height(4.dp))
                         YuyuCard(modifier = Modifier.fillMaxWidth()) {
                             if (supportsStartMode) {
-                                val modeLabel = if (storedStartMode == null) {
+                                val modeLabel = if (storedStartMode.isNullOrEmpty()) {
                                     YuyuStrings.tf("Follow %@", a.harnessName ?: a.name)
                                 } else {
-                                    modeChoices.firstOrNull { it.value == storedStartMode }?.shownName ?: storedStartMode
+                                    modeChoices.firstOrNull { it.value == storedStartMode }?.shownName
+                                        ?: rawModeChoices.firstOrNull { it.value == storedStartMode }?.shownName
+                                        ?: storedStartMode
                                 }
                                 Row(
                                     modifier = Modifier
@@ -8926,13 +8930,12 @@ fun AgentDetailScreen(
     // Mode for new sessions picker sheet.
     if (showModeSheet && agent != null) {
         val a = agent!!
+        val currentSettings = settings
         val modeChoices: List<ConfigOption.Choice> = hostUi.agentOptions
             .firstOrNull { it.agentId == a.id }
-            ?.config
-            ?.firstOrNull { it.category == ConfigOption.Category.MODE && it.isSelect }
-            ?.choices
+            ?.let { entry -> currentSettings?.startModeChoices(entry) }
             .orEmpty()
-        val currentMode = settings?.startModes?.get(a.id)
+        val currentMode = currentSettings?.startModes?.get(a.id)
         AlertDialog(
             onDismissRequest = { showModeSheet = false },
             containerColor = colors.card,

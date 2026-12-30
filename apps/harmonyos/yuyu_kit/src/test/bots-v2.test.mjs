@@ -1271,3 +1271,15 @@ test('resolveBotEmptyPermissionMode matches every row in shared bot-empty-modes.
     assert.equal(actual, row.expected, row.name);
   }
 });
+
+test('droid ceilings and non-full auto-high match host', () => {
+  assert.equal(BotPermissionMode.isFullAccess('auto-high', 'droid'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write'), false);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands'), true);
+  assert.equal(BotPermissionMode.isAllowed('droid', 'full-access', 'commands'), false);
+});

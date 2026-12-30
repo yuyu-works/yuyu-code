@@ -14,10 +14,14 @@ import type {
   AgentSubscriptionInfo,
   AgentTaskInfo,
   ClaudeSettings,
+  ConfigChoice,
   HarnessUninstallPlan,
   HostEnvironmentInfo,
+  HostSettings,
   LightAgentChoice,
+  ModelChoiceOptionEntry,
   RichAgentStatus,
+  SessionConfig,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { hostMessage, parseHostMessage } from '../../../../../yuyu_kit/src/main/ets/index';
 import { AGENT_DOT_COLORS } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
@@ -492,10 +496,37 @@ export function harnessesToAddTo(agents: RichAgentStatus[]): RichAgentStatus[] {
 }
 
 /** The harnesses whose agents have a mode for new sessions on the computer; it refuses one for any other. */
-const START_MODE_HARNESSES: string[] = ['claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp'];
+const START_MODE_HARNESSES: string[] = [
+  'qoder', 'qoder-cn', 'claude-code', 'codex', 'deepseek', 'antigravity', 'grok', 'pi', 'omp',
+];
+
+const QODER_START_MODES: string[] = ['default', 'acceptEdits', 'auto', 'yolo'];
+const START_MODE_CHARS: number = 64;
 
 export function takesStartMode(harnessId: string): boolean {
   return START_MODE_HARNESSES.includes(harnessId);
+}
+
+/** Permission modes offered as a new-session default for `options`, matching host `isStartMode` and iOS `startModeChoices`. */
+export function startModeChoices(
+  settings: HostSettings | undefined,
+  options: ModelChoiceOptionEntry | undefined,
+): ConfigChoice[] {
+  if (settings === undefined || options === undefined) return [];
+  const modeOption = options.config.find((c: SessionConfig): boolean =>
+    c.category === 'mode' && (c.type === undefined || c.type === 'select') && typeof c.value !== 'boolean');
+  if (modeOption === undefined) return [];
+  const tilde = options.agentId.indexOf('~');
+  const harness = tilde >= 0 ? options.agentId.substring(0, tilde) : options.agentId;
+  if (harness === 'qoder' || harness === 'qoder-cn') {
+    return modeOption.choices.filter((choice: ConfigChoice): boolean => QODER_START_MODES.includes(choice.value));
+  }
+  if (harness === 'pi' && settings.agents?.pi?.permissionModes !== true) {
+    return [];
+  }
+  if (!takesStartMode(harness)) return [];
+  return modeOption.choices.filter((choice: ConfigChoice): boolean =>
+    choice.value.length > 0 && choice.value.length <= START_MODE_CHARS);
 }
 
 /** The computer keeps one list of the agents turned off, and takes it whole. */

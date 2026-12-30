@@ -1505,4 +1505,20 @@ class BotTypesV2Test {
             assertEquals(expected, actual, name)
         }
     }
+
+    @Test
+    fun `droid ceilings and non-full auto-high match host`() {
+        assertFalse(BotPermissionMode.isFullAccess("auto-high", agentId = "droid"))
+        assertFalse(BotPermissionMode.isExactFullAccess("auto-high", agentId = "droid"))
+        assertEquals("full-access", BotPermissionMode.normalizeModeAlias("droid", "full-access"))
+        assertEquals("auto-high", BotPermissionMode.normalizeModeAlias("droid", "auto"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ))
+        assertTrue(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS))
+        assertFalse(BotPermissionMode.isAllowed("droid", "full-access", BotGrantLevel.COMMANDS))
+    }
 }

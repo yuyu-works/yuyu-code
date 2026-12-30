@@ -666,6 +666,13 @@ object BotPermissionMode {
             "plan" to 1,
             "full-access" to 4,
         ),
+        "droid" to mapOf(
+            "spec" to 1,
+            "normal" to 1,
+            "auto-low" to 2,
+            "auto-medium" to 2,
+            "auto-high" to 3,
+        ),
     )
 
     private val rankedModeOrder: Map<String, List<String>> = mapOf(
@@ -679,6 +686,7 @@ object BotPermissionMode {
         "grok" to listOf("default", "auto", "plan", "bypassPermissions"),
         "pi" to listOf("default", "accept-edits", "auto", "plan", "full-access"),
         "omp" to listOf("default", "auto", "plan", "full-access"),
+        "droid" to listOf("normal", "auto-low", "auto-medium", "spec", "auto-high"),
     )
 
     private val rankedFullAccessIds: Map<String, String> = mapOf(
@@ -735,6 +743,8 @@ object BotPermissionMode {
         "opencode" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
         "zcode" to mapOf("read" to "plan", "edit" to "edit", "commands" to "build"),
         "trae" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "doubao" to mapOf("read" to "plan", "edit" to "default", "commands" to "default"),
+        "gitlab-duo" to mapOf("read" to "plan", "edit" to "build", "commands" to "build"),
         "cline" to mapOf("read" to "plan"),
         "fake-agent" to mapOf("read" to "ask", "edit" to "ask", "commands" to "ask"),
     )
@@ -782,7 +792,7 @@ object BotPermissionMode {
         val ranks = rankedModes[harness] ?: return null
         var best: String? = null
         for (mode in ordered) {
-            if (mode == "plan") continue
+            if (mode == "plan" || (harness == "droid" && mode == "spec")) continue
             val rank = ranks[mode] ?: continue
             if (rank > ceiling) continue
             if (!allowFullAccess && rank == 4) continue

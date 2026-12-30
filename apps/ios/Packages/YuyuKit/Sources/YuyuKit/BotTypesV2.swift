@@ -883,6 +883,13 @@ public enum BotPermissionMode {
       "plan": 1,
       "full-access": 4,
     ],
+    "droid": [
+      "spec": 1,
+      "normal": 1,
+      "auto-low": 2,
+      "auto-medium": 2,
+      "auto-high": 3,
+    ],
   ]
 
   private static let rankedModeOrder: [String: [String]] = [
@@ -896,6 +903,7 @@ public enum BotPermissionMode {
     "grok": ["default", "auto", "plan", "bypassPermissions"],
     "pi": ["default", "accept-edits", "auto", "plan", "full-access"],
     "omp": ["default", "auto", "plan", "full-access"],
+    "droid": ["normal", "auto-low", "auto-medium", "spec", "auto-high"],
   ]
 
   private static let rankedFullAccessIds: [String: String] = [
@@ -952,6 +960,8 @@ public enum BotPermissionMode {
     "opencode": ["read": "plan", "edit": "build", "commands": "build"],
     "zcode": ["read": "plan", "edit": "edit", "commands": "build"],
     "trae": ["read": "plan", "edit": "default", "commands": "default"],
+    "doubao": ["read": "plan", "edit": "default", "commands": "default"],
+    "gitlab-duo": ["read": "plan", "edit": "build", "commands": "build"],
     "cline": ["read": "plan"],
     "fake-agent": ["read": "ask", "edit": "ask", "commands": "ask"],
   ]
@@ -1002,7 +1012,7 @@ public enum BotPermissionMode {
     guard let ordered = rankedModeOrder[harness], let ranks = rankedModes[harness] else { return nil }
     var best: String?
     for mode in ordered {
-      if mode == "plan" { continue }
+      if mode == "plan" || (harness == "droid" && mode == "spec") { continue }
       guard let rank = ranks[mode], rank <= ceiling else { continue }
       if !allowFullAccess && rank == 4 { continue }
       if let choices, !choices.contains(mode) { continue }

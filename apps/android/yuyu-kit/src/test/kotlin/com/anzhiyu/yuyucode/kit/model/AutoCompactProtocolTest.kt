@@ -250,4 +250,78 @@ class AutoCompactProtocolTest {
             assertEquals(expected, (decoded as ThreadEntry.Compaction).entry)
         }
     }
+
+    @Test
+    fun `HostSettings startModeChoices mirrors host isStartMode and Pi permissionModes gate`() {
+        val baseHost = ModelJson.decodeFromJsonElement<HostSettings>(
+            YuyuJson.parseToJsonElement("{}"),
+        )
+        val piEnabledHost = ModelJson.decodeFromJsonElement<HostSettings>(
+            YuyuJson.parseToJsonElement(
+                """{"agents":{"pi":{"permissionModes":true}}}""",
+            ),
+        )
+        val piDisabledHost = ModelJson.decodeFromJsonElement<HostSettings>(
+            YuyuJson.parseToJsonElement(
+                """{"agents":{"pi":{"permissionModes":false}}}""",
+            ),
+        )
+        assertNull(baseHost.agents["pi"]?.permissionModes)
+        assertEquals(true, piEnabledHost.agents["pi"]?.permissionModes)
+        assertEquals(false, piDisabledHost.agents["pi"]?.permissionModes)
+
+        val modeOption = ConfigOption(
+            id = "mode",
+            name = "Mode",
+            category = ConfigOption.Category.MODE,
+            type = "select",
+            value = ConfigValue.Text("default"),
+            choices = listOf(
+                ConfigOption.Choice("default", "Ask"),
+                ConfigOption.Choice("dontAsk", "Don't ask"),
+                ConfigOption.Choice("acceptEdits", "Accept edits"),
+                ConfigOption.Choice("auto", "Auto"),
+                ConfigOption.Choice("yolo", "Full access"),
+                ConfigOption.Choice("other", "Other"),
+                ConfigOption.Choice("", "Empty"),
+                ConfigOption.Choice("a".repeat(65), "Too long"),
+            ),
+        )
+        fun entry(agentId: String, config: List<ConfigOption> = listOf(modeOption)) =
+            AgentOptions(agentId = agentId, config = config, observedAt = 1.0)
+
+        for (id in listOf("qoder", "qoder-cn", "qoder-cn~work")) {
+            assertEquals(
+                listOf("default", "acceptEdits", "auto", "yolo"),
+                baseHost.startModeChoices(entry(id)).map { it.value },
+                id,
+            )
+        }
+        for (id in listOf("claude-code", "codex", "deepseek", "antigravity", "grok", "omp", "codex~work")) {
+            assertEquals(
+                listOf("default", "dontAsk", "acceptEdits", "auto", "yolo", "other"),
+                baseHost.startModeChoices(entry(id)).map { it.value },
+                id,
+            )
+        }
+        assertTrue(baseHost.startModeChoices(entry("pi")).isEmpty())
+        assertTrue(piDisabledHost.startModeChoices(entry("pi")).isEmpty())
+        assertEquals(
+            listOf("default", "dontAsk", "acceptEdits", "auto", "yolo", "other"),
+            piEnabledHost.startModeChoices(entry("pi")).map { it.value },
+        )
+        assertEquals(
+            listOf("default", "dontAsk", "acceptEdits", "auto", "yolo", "other"),
+            piEnabledHost.startModeChoices(entry("pi~work")).map { it.value },
+        )
+        for (id in listOf("opencode", "droid", "gemini", "doubao", "gitlab-duo")) {
+            assertTrue(baseHost.startModeChoices(entry(id)).isEmpty(), id)
+        }
+        assertTrue(
+            baseHost.startModeChoices(
+                entry("qoder", listOf(modeOption.copy(category = ConfigOption.Category.MODEL))),
+            ).isEmpty(),
+        )
+        assertTrue(baseHost.startModeChoices(entry("qoder", emptyList())).isEmpty())
+    }
 }

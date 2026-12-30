@@ -629,6 +629,19 @@ function rankedPermissionModeLevel(harnessId: string, mode: string): number | un
         default:
           return undefined;
       }
+    case 'droid':
+      switch (mode) {
+        case 'spec':
+        case 'normal':
+          return 1;
+        case 'auto-low':
+        case 'auto-medium':
+          return 2;
+        case 'auto-high':
+          return 3;
+        default:
+          return undefined;
+      }
     default:
       return undefined;
   }
@@ -655,6 +668,8 @@ function rankedModesOfHarness(harnessId: string): string[] | undefined {
       return ['default', 'accept-edits', 'auto', 'plan', 'full-access'];
     case 'omp':
       return ['default', 'auto', 'plan', 'full-access'];
+    case 'droid':
+      return ['normal', 'auto-low', 'auto-medium', 'spec', 'auto-high'];
     default:
       return undefined;
   }
@@ -733,8 +748,10 @@ function askingModeForScope(harnessId: string, scopeLevel: 'read' | 'edit' | 'co
       return scopeLevel === 'read' ? 'read-only' : 'workspace-write';
     case 'omp':
     case 'trae':
+    case 'doubao':
       return scopeLevel === 'read' ? 'plan' : 'default';
     case 'opencode':
+    case 'gitlab-duo':
       return scopeLevel === 'read' ? 'plan' : 'build';
     case 'zcode':
       return scopeLevel === 'read' ? 'plan' : (scopeLevel === 'edit' ? 'edit' : 'build');
@@ -804,7 +821,7 @@ export function widestAllowedRankedPermissionMode(
   let best: string | undefined = undefined;
   for (let i = 0; i < ordered.length; i++) {
     const mode = ordered[i];
-    if (mode === 'plan') continue;
+    if (mode === 'plan' || (harnessId === 'droid' && mode === 'spec')) continue;
     const rank = rankedPermissionModeLevel(harnessId, mode);
     if (rank === undefined || rank > ceiling) continue;
     if (!allowFullAccess && rank === 4) continue;

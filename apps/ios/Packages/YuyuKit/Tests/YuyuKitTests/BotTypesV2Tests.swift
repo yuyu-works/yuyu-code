@@ -1801,6 +1801,21 @@ struct BotTypesV2Tests {
     let handed = BotHandoffSections.build(for: assistant, requests: [], now: now, calendar: calendar)
     #expect(handed.todayCount(now: now, calendar: calendar) == 2)
   }
+
+  @Test func droidCeilingsAndNonFullAutoHigh() {
+    #expect(!BotPermissionMode.isFullAccess("auto-high", agentId: "droid"))
+    #expect(!BotPermissionMode.isExactFullAccess("auto-high", agentId: "droid"))
+    #expect(BotPermissionMode.normalizeModeAlias(harness: "droid", value: "full-access") == "full-access")
+    #expect(BotPermissionMode.normalizeModeAlias(harness: "droid", value: "auto") == "auto-high")
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: .read))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "normal", ceiling: .read))
+    #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .read))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .write))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-medium", ceiling: .write))
+    #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write))
+    #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands))
+    #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "full-access", ceiling: .commands))
+  }
 }
 
 private struct V2RecordingChannel: HostChannel {
