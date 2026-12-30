@@ -61,6 +61,7 @@ import {
 } from './sync/provider'
 import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
+import { MarketKeyVersions } from './market-key-version'
 import { SettingsStore } from './settings'
 import { forgetUnread } from './unread-files'
 import { applyRemoteSettingsChange, applySettingsChange } from './settings-call'
@@ -7930,7 +7931,12 @@ describe('appearance.sidebarStyle default, validation, persistence, and portabil
 
 describe('remote account switches', () => {
   const os = 'linux'
-  const keys = { editedBy: <T>(_device: string, apply: () => T): T => apply() }
+  const keys = {
+    editedBy: <T>(_device: string, apply: () => T): T => apply(),
+    queueRestore: <T>(update: () => Promise<T>): Promise<T> => update(),
+    restoreTargets: (): void => undefined,
+    versions: new MarketKeyVersions(),
+  }
 
   it('keeps both accounts disabled when two devices edit the same snapshot', async () => {
     const store = await SettingsStore.load(dir)
