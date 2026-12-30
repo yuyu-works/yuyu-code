@@ -893,7 +893,7 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
                 publicKey: 'key-dev',
                 name: 'OldBox',
                 platform: 'linux',
-                ...(ver !== undefined ? { version: ver } : {}),
+                version: ver ?? '',
                 addresses: [],
                 deviceName: 'OldBox',
                 addedAt: 1,
