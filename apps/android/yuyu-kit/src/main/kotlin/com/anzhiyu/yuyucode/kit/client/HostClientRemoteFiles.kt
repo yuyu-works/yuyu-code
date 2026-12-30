@@ -239,25 +239,48 @@ suspend fun HostClient.archiveFiles(
     projectPath: String? = null,
     filename: String? = null,
 ): FileArchiveResult {
+    val cleanArchiveName = filename?.trim()?.takeIf { it.isNotEmpty() }
     val result = channel.request(
         "file.archive",
         buildJsonObject {
             put("paths", JsonArray(paths.map { JsonPrimitive(it) }))
             if (projectPath != null) put("projectPath", projectPath)
-            if (filename != null) put("filename", filename)
+            if (cleanArchiveName != null) put("archiveName", cleanArchiveName)
         },
     ) as? JsonObject ?: throw HostRpcException(
         "internal",
         "Invalid file.archive response",
         reason = HostRpcException.REASON_MALFORMED_RESPONSE,
     )
+    when (val kind = result.str("kind")) {
+        null, "granted" -> Unit
+        "not_found" -> throw HostRpcException(
+            "not_found",
+            "Folder is empty or not found",
+            reason = HostRpcException.REASON_FILE_NOT_FOUND,
+        )
+        "forbidden" -> throw HostRpcException(
+            "forbidden",
+            "Access denied",
+            reason = HostRpcException.REASON_FILE_ACCESS_DENIED,
+        )
+        else -> throw HostRpcException(
+            "internal",
+            "Unexpected file.archive response ($kind)",
+            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
+        )
+    }
     val bytes = result.bytes("bytes") ?: throw HostRpcException(
         "internal",
         "Missing archive bytes",
         reason = HostRpcException.REASON_MALFORMED_RESPONSE,
     )
+    val resolvedName = result.str("archiveName")?.takeIf { it.isNotBlank() }
+        ?: result.str("filename")?.takeIf { it.isNotBlank() }
+        ?: cleanArchiveName
+        ?: "archive.zip"
     return FileArchiveResult(
-        filename = result.str("filename") ?: filename ?: "archive.zip",
+        filename = resolvedName,
         bytes = bytes,
     )
 }

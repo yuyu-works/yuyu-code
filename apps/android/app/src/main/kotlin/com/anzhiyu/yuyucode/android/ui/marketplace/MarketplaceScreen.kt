@@ -1586,6 +1586,8 @@ private fun MarketplaceModalHost(
             app = app,
             host = activeHost,
             candidates = externalCandidates,
+            keptNames = settings.mcp.map { it.name },
+            agentNames = agentNames,
             onImported = onReloadCore,
             onDismiss = { modals.showImportAgentsSheet = false },
         )

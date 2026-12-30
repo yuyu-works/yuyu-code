@@ -29,7 +29,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -79,7 +79,8 @@ import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.MarketSkills
 import com.anzhiyu.yuyucode.kit.model.McpCheck
-import com.anzhiyu.yuyucode.kit.model.McpImportChoice
+import com.anzhiyu.yuyucode.kit.model.McpImportPlan
+import com.anzhiyu.yuyucode.kit.model.McpTerminalApps
 import com.anzhiyu.yuyucode.kit.model.McpServerInsight
 import com.anzhiyu.yuyucode.kit.model.McpStatus
 import com.anzhiyu.yuyucode.kit.model.McpToolChanges
@@ -1076,22 +1077,84 @@ internal fun ImportFromAgentsSheet(
     app: AppModel,
     host: HostModel,
     candidates: List<ExternalImportCandidate>,
+    keptNames: List<String> = emptyList(),
+    agentNames: Map<String, String> = emptyMap(),
     onImported: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val selected = remember(candidates) {
-        mutableStateMapOf<String, Boolean>().apply {
-            candidates.forEach { put(it.key, true) }
-        }
+    var importState by remember(candidates, keptNames) {
+        mutableStateOf(ExternalAgentImportState.initial(candidates, keptNames))
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var conflictSkill by remember { mutableStateOf<Pair<ExternalImportCandidate.ExternalSkill, ExternalSkillImportResult.Conflict>?>(null) }
+    var conflictStep by remember { mutableStateOf<ExternalSkillBatchStep.NeedsDecision?>(null) }
 
-    val selectedList = candidates.filter { selected[it.key] == true }
+    val mcpSelection = remember(importState, candidates, keptNames) {
+        importState.mcpSelection(candidates, keptNames)
+    }
+    val selectedSkills = remember(importState, candidates) {
+        importState.selectedSkills(candidates)
+    }
+    val selectedCount = remember(importState, candidates, keptNames) {
+        importState.selectedCount(candidates, keptNames)
+    }
+    val canImport = remember(importState, candidates, keptNames) {
+        importState.canImport(candidates, keptNames)
+    }
+    val duplicateRowIds = remember(importState, candidates, keptNames) {
+        importState.duplicateCheckedRowIds(candidates, keptNames)
+    }
+    val allMcpPicks = remember(importState, candidates, keptNames) {
+        candidates.filterIsInstance<ExternalImportCandidate.ExternalMcp>()
+            .map { importState.pickFor(it.row, keptNames) }
+    }
+
+    fun finishSkillStep(step: ExternalSkillBatchStep) {
+        when (step) {
+            is ExternalSkillBatchStep.NeedsDecision -> {
+                conflictStep = step
+                if (step.importedCount > 0) onImported()
+            }
+            is ExternalSkillBatchStep.Done -> {
+                if (step.importedCount > 0) {
+                    app.showToast(YuyuStrings.tf("Imported %lld items", step.importedCount))
+                    onImported()
+                }
+                onDismiss()
+            }
+        }
+    }
+
+    fun handleSkillConflict(action: ExternalSkillConflictAction) {
+        val current = conflictStep ?: return
+        conflictStep = null
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val resolution = resolveExternalSkillConflict(
+                    action = action,
+                    candidate = current.candidate,
+                    remaining = current.remaining,
+                    importedCountSoFar = current.importedCount,
+                    importSkill = { path, strategy, newName ->
+                        host.client.importExternalSkill(path = path, conflict = strategy, newName = newName)
+                    },
+                )
+                finishSkillStep(resolution.nextStep)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                error = err.message ?: YuyuStrings.t("Could not import items")
+                if (current.importedCount > 0) onImported()
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -1145,55 +1208,161 @@ internal fun ImportFromAgentsSheet(
                     MarketGroupedCard {
                         candidates.forEachIndexed { idx, candidate ->
                             if (idx > 0) MarketCardDivider()
-                            val checked = selected[candidate.key] == true
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = !busy) { selected[candidate.key] = !checked }
-                                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { if (!busy) selected[candidate.key] = it },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = colors.control,
-                                        uncheckedColor = colors.ink3,
-                                    ),
-                                )
-                                MarketIconTile(
-                                    title = candidate.name,
-                                    siteUrl = (candidate as? ExternalImportCandidate.ExternalMcp)?.row?.spec?.url,
-                                    fallbackIcon = when (candidate) {
-                                        is ExternalImportCandidate.ExternalMcp -> YuyuIcon.Mcp
-                                        is ExternalImportCandidate.ExternalSkill -> YuyuIcon.Sparkles
-                                    },
-                                    size = 38.dp,
-                                    cornerRadius = 9.dp,
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = candidate.name,
-                                        style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
-                                        color = colors.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val kindText = when (candidate) {
-                                        is ExternalImportCandidate.ExternalMcp -> YuyuStrings.t("MCP server")
-                                        is ExternalImportCandidate.ExternalSkill -> YuyuStrings.t("Skill")
+                            val checked = when (candidate) {
+                                is ExternalImportCandidate.ExternalMcp ->
+                                    importState.pickFor(candidate.row, keptNames).checked
+                                is ExternalImportCandidate.ExternalSkill ->
+                                    importState.skillChecked[candidate.key] == true
+                            }
+                            val toggleCandidate: (Boolean) -> Unit = { next ->
+                                if (!busy) {
+                                    importState = when (candidate) {
+                                        is ExternalImportCandidate.ExternalMcp ->
+                                            importState.toggleMcp(candidate.row, next, keptNames)
+                                        is ExternalImportCandidate.ExternalSkill ->
+                                            importState.toggleSkill(candidate.key, next)
                                     }
-                                    Text(
-                                        text = YuyuStrings.tf("%@ · in %@", kindText, candidate.sourceSummary),
-                                        style = YuyuType.facts.copy(fontSize = 12.5.sp),
-                                        color = colors.ink3,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                }
+                            }
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !busy) { toggleCandidate(!checked) }
+                                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = toggleCandidate,
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = colors.control,
+                                            uncheckedColor = colors.ink3,
+                                        ),
                                     )
+                                    MarketIconTile(
+                                        title = candidate.name,
+                                        siteUrl = (candidate as? ExternalImportCandidate.ExternalMcp)?.row?.spec?.url,
+                                        fallbackIcon = when (candidate) {
+                                            is ExternalImportCandidate.ExternalMcp -> YuyuIcon.Mcp
+                                            is ExternalImportCandidate.ExternalSkill -> YuyuIcon.Sparkles
+                                        },
+                                        size = 38.dp,
+                                        cornerRadius = 9.dp,
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = candidate.name,
+                                            style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val kindText = when (candidate) {
+                                            is ExternalImportCandidate.ExternalMcp -> YuyuStrings.t("MCP server")
+                                            is ExternalImportCandidate.ExternalSkill -> YuyuStrings.t("Skill")
+                                        }
+                                        Text(
+                                            text = YuyuStrings.tf("%@ · in %@", kindText, candidate.sourceSummary),
+                                            style = YuyuType.facts.copy(fontSize = 12.5.sp),
+                                            color = colors.ink3,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                if (candidate is ExternalImportCandidate.ExternalMcp) {
+                                    val row = candidate.row
+                                    val pick = importState.pickFor(row, keptNames)
+                                    val duplicateInBatch = row.id in duplicateRowIds
+                                    val showSources = row.differentKeys.isNotEmpty()
+                                    val showNameField = McpImportPlan.needsNameField(row, pick, keptNames) || duplicateInBatch
+                                    val showExistingNote = row.existing.isNotEmpty()
+                                    if (showExistingNote || showSources || showNameField) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 54.dp, end = 12.dp, bottom = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            if (showExistingNote) {
+                                                Text(
+                                                    text = YuyuStrings.t("Already in Kettu"),
+                                                    style = YuyuType.tag,
+                                                    color = colors.ink3,
+                                                )
+                                            }
+                                            if (showSources) {
+                                                val missingSource = checked && pick.sourceId == null
+                                                Text(
+                                                    text = YuyuStrings.tf(
+                                                        "Different values for %@ — pick which file to import:",
+                                                        row.differentKeys.joinToString(", "),
+                                                    ),
+                                                    style = YuyuType.tag,
+                                                    color = if (missingSource) colors.dangerStrong else colors.warning,
+                                                )
+                                                Row(
+                                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    row.sources.forEach { src ->
+                                                        val disabled = McpImportPlan.blocked(src, pick, allMcpPicks)
+                                                        val label = src.app?.let { McpTerminalApps.NAMES[it] ?: it }
+                                                            ?: src.agentId?.let { agentNames[it] ?: it }
+                                                            ?: src.name
+                                                        MarketFilterChip(
+                                                            label = label,
+                                                            selected = pick.sourceId == src.id,
+                                                            enabled = !disabled && !busy,
+                                                            onClick = {
+                                                                if (!disabled && !busy) {
+                                                                    importState = importState.selectMcpSource(row, src.id, keptNames)
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (showNameField) {
+                                                val trimmed = pick.name.trim()
+                                                val reservedName = McpImportPlan.isReservedName(trimmed)
+                                                val nameInUse = trimmed.isNotEmpty() && keptNames.any { it.equals(trimmed, ignoreCase = true) }
+                                                val invalidName = (trimmed.isNotEmpty() && !McpImportPlan.validName(trimmed)) ||
+                                                    (checked && trimmed.isEmpty())
+                                                Text(
+                                                    text = when {
+                                                        reservedName -> YuyuStrings.t("This name is reserved for the app. Choose another.")
+                                                        nameInUse -> YuyuStrings.t("Name already in use — choose a unique name")
+                                                        duplicateInBatch -> YuyuStrings.t("This name is already used above.")
+                                                        invalidName -> YuyuStrings.t("This name is already used or needs to be changed.")
+                                                        else -> YuyuStrings.t("Server name")
+                                                    },
+                                                    style = YuyuType.tag,
+                                                    color = if (reservedName || nameInUse || duplicateInBatch || invalidName) {
+                                                        colors.dangerStrong
+                                                    } else {
+                                                        colors.ink2
+                                                    },
+                                                )
+                                                MarketTextField(
+                                                    value = pick.name,
+                                                    onValueChange = { nextName ->
+                                                        if (!busy) {
+                                                            importState = importState.editMcpName(row, nextName, keptNames)
+                                                        }
+                                                    },
+                                                    placeholder = "server-name",
+                                                    mono = true,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1207,7 +1376,7 @@ internal fun ImportFromAgentsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = YuyuStrings.tf("%lld selected", selectedList.size),
+                    text = YuyuStrings.tf("%lld selected", selectedCount),
                     style = YuyuType.facts,
                     color = colors.ink3,
                     modifier = Modifier.weight(1f),
@@ -1216,53 +1385,40 @@ internal fun ImportFromAgentsSheet(
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
                 MarketPillButton(
-                    text = if (selectedList.isEmpty()) {
+                    text = if (selectedCount == 0) {
                         YuyuStrings.t("Import")
                     } else {
-                        YuyuStrings.tf("Import %lld", selectedList.size)
+                        YuyuStrings.tf("Import %lld", selectedCount)
                     },
                     variant = MarketPillButtonVariant.Primary,
                     loading = busy,
-                    enabled = !busy && selectedList.isNotEmpty(),
+                    enabled = !busy && canImport,
                     onClick = {
+                        if (busy || !canImport) return@MarketPillButton
                         busy = true
                         error = null
                         scope.launch {
                             var importedCount = 0
-                            var pendingConflict: Pair<ExternalImportCandidate.ExternalSkill, ExternalSkillImportResult.Conflict>? = null
-                            runCatching {
-                                val mcpChoices = selectedList
-                                    .filterIsInstance<ExternalImportCandidate.ExternalMcp>()
-                                    .map { McpImportChoice(id = it.row.id, name = it.row.name) }
-                                if (mcpChoices.isNotEmpty()) {
-                                    host.client.importMcp(mcpChoices)
-                                    importedCount += mcpChoices.size
+                            try {
+                                if (mcpSelection is ExternalMcpSelection.Ready) {
+                                    host.client.importMcp(mcpSelection.choices)
+                                    importedCount += mcpSelection.choices.size
                                 }
-                                val skills = selectedList.filterIsInstance<ExternalImportCandidate.ExternalSkill>()
-                                for (sk in skills) {
-                                    val res = host.client.importExternalSkill(
-                                        path = sk.skill.path,
-                                        conflict = ExternalSkillConflictStrategy.CHECK,
-                                    )
-                                    when (res) {
-                                        is ExternalSkillImportResult.Imported -> importedCount++
-                                        is ExternalSkillImportResult.Conflict -> {
-                                            pendingConflict = sk to res
-                                            break
-                                        }
-                                    }
-                                }
-                            }.onFailure { err ->
+                                val step = runExternalSkillImports(
+                                    skills = selectedSkills,
+                                    startImportedCount = importedCount,
+                                    importSkill = { path, strategy, newName ->
+                                        host.client.importExternalSkill(path = path, conflict = strategy, newName = newName)
+                                    },
+                                )
+                                finishSkillStep(step)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (err: Throwable) {
                                 error = err.message ?: YuyuStrings.t("Could not import items")
-                            }
-                            busy = false
-                            if (pendingConflict != null) {
-                                conflictSkill = pendingConflict
                                 if (importedCount > 0) onImported()
-                            } else if (error == null) {
-                                app.showToast(YuyuStrings.tf("Imported %lld items", importedCount))
-                                onImported()
-                                onDismiss()
+                            } finally {
+                                busy = false
                             }
                         }
                     },
@@ -1271,63 +1427,36 @@ internal fun ImportFromAgentsSheet(
         }
     }
 
-    val conflict = conflictSkill
+    val conflict = conflictStep
     if (conflict != null) {
-        val (cand, info) = conflict
-        val suggestedRename = "${info.incomingName.ifBlank { cand.name }}-imported"
+        val info = conflict.conflict
         AlertDialog(
-            onDismissRequest = { conflictSkill = null },
+            onDismissRequest = { if (!busy) conflictStep = null },
             title = { Text(YuyuStrings.tf("Skill name in use: %@", info.existing.name)) },
             text = {
-                Text(
-                    YuyuStrings.tf(
-                        "A managed skill named %@ already exists. Replace it, or keep both as %@?",
-                        info.existing.name,
-                        suggestedRename,
-                    ),
-                )
+                Text(YuyuStrings.tf("Already installed on this computer: %@.", info.existing.name))
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(
-                        onClick = {
-                            conflictSkill = null
-                            scope.launch {
-                                runCatching {
-                                    host.client.importExternalSkill(
-                                        path = cand.skill.path,
-                                        conflict = ExternalSkillConflictStrategy.RENAME,
-                                        newName = suggestedRename,
-                                    )
-                                    app.showToast(YuyuStrings.tf("Imported %@", suggestedRename))
-                                    onImported()
-                                }.onFailure { error = it.message }
-                            }
-                        },
+                        enabled = !busy,
+                        onClick = { handleSkillConflict(ExternalSkillConflictAction.KeepBoth) },
                     ) {
                         Text(YuyuStrings.t("Keep both"))
                     }
                     TextButton(
-                        onClick = {
-                            conflictSkill = null
-                            scope.launch {
-                                runCatching {
-                                    host.client.importExternalSkill(
-                                        path = cand.skill.path,
-                                        conflict = ExternalSkillConflictStrategy.REPLACE,
-                                    )
-                                    app.showToast(YuyuStrings.tf("Replaced %@", cand.skill.name))
-                                    onImported()
-                                }.onFailure { error = it.message }
-                            }
-                        },
+                        enabled = !busy,
+                        onClick = { handleSkillConflict(ExternalSkillConflictAction.Replace) },
                     ) {
                         Text(YuyuStrings.t("Replace"), color = colors.dangerStrong)
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { conflictSkill = null }) {
+                TextButton(
+                    enabled = !busy,
+                    onClick = { handleSkillConflict(ExternalSkillConflictAction.Skip) },
+                ) {
                     Text(YuyuStrings.t("Skip"))
                 }
             },

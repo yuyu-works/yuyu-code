@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.ui.marketplace
 
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,8 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -111,7 +108,6 @@ import com.anzhiyu.yuyucode.kit.model.MarketShownText
 import com.anzhiyu.yuyucode.kit.model.McpDiscoveryRow
 import com.anzhiyu.yuyucode.kit.model.McpImportPick
 import com.anzhiyu.yuyucode.kit.model.McpImportPlan
-import com.anzhiyu.yuyucode.kit.model.McpSpec
 import com.anzhiyu.yuyucode.kit.model.McpTerminalApps
 import com.anzhiyu.yuyucode.kit.model.McpTerminalBackup
 import com.anzhiyu.yuyucode.kit.model.McpTerminalDrift
@@ -1389,32 +1385,21 @@ internal fun AddMarketItemSheet(
                                 "mcp" -> {
                                     val pasted = rawBody.trim()
                                     require(pasted.isNotEmpty()) { YuyuStrings.t("Paste a server URL, command, or JSON first.") }
-                                    val preview = runCatching { host.client.previewMcp(pasted) }.getOrNull()
-                                    if (!preview.isNullOrEmpty()) {
-                                        onMcpPreviewReady(preview)
-                                    } else if (pasted.startsWith("https://") || pasted.startsWith("http://")) {
-                                        // 兼容旧版主机：无 previewMcp 时回退手动 HTTP 添加
-                                        val oauthFlow = runCatching { host.client.detectSignIn(pasted, emptyList()) }.getOrNull()
-                                        val specJson = buildJsonObject {
-                                            put("type", "http")
-                                            put("url", pasted)
-                                            put("transport", "streamable-http")
-                                            if (oauthFlow != null) {
-                                                put("oauth", buildJsonObject { put("flow", oauthFlow) })
-                                            }
-                                        }
-                                        val label = Uri.parse(pasted).host ?: YuyuStrings.t("Custom MCP")
-                                        val srv = MarketServer(
-                                            id = "manual:${System.currentTimeMillis()}",
-                                            name = MarketServer.nameFor(label, currentServers),
-                                            title = label,
-                                            source = "manual",
-                                            spec = McpSpec(specJson),
+                                    when (
+                                        val outcome = addPastedMcp(
+                                            rawInput = pasted,
+                                            currentServers = currentServers,
+                                            fallbackLabel = YuyuStrings.t("Custom MCP"),
+                                            previewMcp = { host.client.previewMcp(it) },
+                                            detectSignIn = { host.client.detectSignIn(it, emptyList()) },
+                                            editMarketServers = { host.client.editMarketServers(put = listOf(it)) },
                                         )
-                                        val updated = host.client.editMarketServers(put = listOf(srv))
-                                        onSettingsUpdated(updated)
-                                    } else {
-                                        error = YuyuStrings.t("Could not parse any MCP server from this text.")
+                                    ) {
+                                        is PastedMcpAddResult.Preview -> onMcpPreviewReady(outcome.rows)
+                                        is PastedMcpAddResult.LegacyAdded -> onSettingsUpdated(outcome.settings)
+                                        PastedMcpAddResult.Empty -> {
+                                            error = YuyuStrings.t("Could not parse any MCP server from this text.")
+                                        }
                                     }
                                 }
                                 "workflow" -> {
@@ -1483,8 +1468,8 @@ internal fun McpImportSheet(
     var error by remember { mutableStateOf<String?>(null) }
 
     val rowById = remember(rows) { rows.associateBy { it.id } }
-    val validChoices = remember(picks, isAddMode, keptNames) {
-        McpImportPlan.choices(picks, add = isAddMode, keptNames = keptNames)
+    val validChoices = remember(picks, isAddMode, keptNames, rows) {
+        McpImportPlan.choices(picks, add = isAddMode, keptNames = keptNames, rows = rows)
     }
 
     ModalBottomSheet(
@@ -1571,6 +1556,7 @@ internal fun McpImportSheet(
                                 MarketFilterChip(
                                     label = label,
                                     selected = pick.sourceId == src.id,
+                                    enabled = !disabled,
                                     onClick = {
                                         if (!disabled) {
                                             picks = picks.toMutableList().also {
@@ -1583,7 +1569,7 @@ internal fun McpImportSheet(
                         }
                     }
 
-                    if (McpImportPlan.needsNameField(row, pick)) {
+                    if (McpImportPlan.needsNameField(row, pick, keptNames)) {
                         val reservedName = McpImportPlan.isReservedName(pick.name)
                         val nameInUse = pick.name in keptNames
                         Spacer(Modifier.height(8.dp))
