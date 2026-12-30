@@ -496,6 +496,12 @@ export interface CreateTeamInput {
   confirmedGroups: Array<{ index: number; value: string }>
 }
 
+export interface CreateTeamResult {
+  teamId: string
+  /** An earlier, different submission succeeded. Let the owner check which code to keep. */
+  previous?: { name: string; usedCurrentCode: boolean }
+}
+
 export interface CreateInviteInput {
   teamId: string
   targetAccountId?: string | null
@@ -609,7 +615,7 @@ export interface TeamsApi {
   setActiveTeam(teamId: string | null): Promise<TeamsSnapshot>
   prepareRecoveryCode(kind: 3 | 4): Promise<TeamActionResult<PreparedRecoveryCode>>
   cancelRecoveryDraft(draftToken: string): Promise<void>
-  createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>>
+  createTeam(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>>
   createInvite(input: CreateInviteInput): Promise<TeamActionResult<TeamInviteRecord>>
   revokeInvite(teamId: string, inviteId: string): Promise<TeamActionResult<void>>
   previewInviteWithChain(

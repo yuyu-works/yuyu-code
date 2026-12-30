@@ -89,6 +89,7 @@ import {
   type CreateInviteInput,
   type CreateProjectInput,
   type CreateTeamInput,
+  type CreateTeamResult,
   type DecryptedResourceVersion,
   type LeaveMembershipInput,
   type LeaveMembershipResult,
@@ -1578,15 +1579,13 @@ export class TeamManager {
   }
 
   /** Creates a new team with verified 4-group YTRK backup, genesis commit, and epoch-1 envelopes. */
-  createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>> {
+  createTeam(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>> {
     // Serialize clicks before choosing an ID. Once chosen, sync also takes the team queue.
     const account = this.syncs.find(input.instanceId)
     return this.act('create', () => this.createTeamAs(input), account)
   }
 
-  private async createTeamAs(
-    input: CreateTeamInput,
-  ): Promise<TeamActionResult<{ teamId: string }>> {
+  private async createTeamAs(input: CreateTeamInput): Promise<TeamActionResult<CreateTeamResult>> {
     if (!(await this.ensureKeyring())) return { ok: false, code: 'keyring_unavailable' }
     const name = input.name.trim()
     if (!name || name.length > 100)
@@ -1635,7 +1634,7 @@ export class TeamManager {
         const old = await this.options.resolveTransport(previous.account.instanceId)
         if (!old || !sameAccount(old, previous.account))
           return { ok: false, code: 'unauthorized' } as const
-        return this.resumeCreation(old)
+        return this.resumeCreation(old, input)
       })
       if (result) return result
       draft.started = undefined
@@ -1657,15 +1656,16 @@ export class TeamManager {
 
   private async resumeCreation(
     ctx: TeamTransportContext,
-    input?: CreateTeamInput,
+    input: CreateTeamInput,
     exactOnly = false,
-  ) {
+  ): Promise<TeamActionResult<CreateTeamResult> | null> {
     const pending = await new TeamCreation(this.options, ctx).pending()
     if (!pending) return null
     const { request } = pending
+    const usedCurrentCode = pending.token === input.recoveryDraftToken
     const same =
-      input &&
-      pending.token === input.recoveryDraftToken &&
+      ctx.instanceId === input.instanceId &&
+      usedCurrentCode &&
       request.name === input.name.trim() &&
       request.recovery === input.recoveryMode &&
       (request.recovery !== 'company' ||
@@ -1673,9 +1673,14 @@ export class TeamManager {
     if (exactOnly && !same) return null
     return this.exclusive(request.id, async () => {
       // A background sync may already have installed this device while we waited.
-      if (this.recoveryDrafts.get(pending.token)?.completed)
-        return { ok: true, data: { teamId: request.id } } as const
-      return this.finishCreation(ctx, pending, !same)
+      const result = this.recoveryDrafts.get(pending.token)?.completed
+        ? ({ ok: true, data: { teamId: request.id } } as const)
+        : await this.finishCreation(ctx, pending, !same)
+      if (!result?.ok || same) return result
+      return {
+        ok: true,
+        data: { teamId: request.id, previous: { name: request.name, usedCurrentCode } },
+      } as const
     })
   }
 
@@ -1707,7 +1712,7 @@ export class TeamManager {
     this.teamInstances.set(teamId, ctx.instanceId)
     await this.syncTeam(ctx.instanceId, teamId)
     if (!currentSync()) return { ok: false, code: 'unauthorized' }
-    this.activeTeamId = teamId
+    if (!checkOnly) this.activeTeamId = teamId
     this.emit()
     return { ok: true, data: { teamId } }
   }

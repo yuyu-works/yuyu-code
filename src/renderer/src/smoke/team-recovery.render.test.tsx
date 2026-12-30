@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from '@shared/instances'
 import type { TeamsSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import TeamCreatePage from '@renderer/features/team/team-create-page'
 import TeamDevicesPage from '@renderer/features/team/team-devices-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAccountStore } from '@renderer/stores/account'
@@ -31,6 +32,77 @@ afterEach(() => {
   useAccountStore.setState(account)
   Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
 })
+
+it.each([false, true])(
+  'waits before opening an earlier team (used current code: %s)',
+  async (usedCurrentCode) => {
+    await applyLanguage('en')
+    seedStores()
+    const open = vi.spyOn(view, 'openTeamMembers').mockImplementation(() => {})
+    const snapshot: TeamsSnapshot = {
+      teams: [],
+      activeTeamId: null,
+      keyringAvailable: true,
+      isWebShrinkOnly: false,
+      teamLists: {},
+      byTeamId: {},
+    }
+    const syncAll = vi.fn(async () => snapshot)
+    const setActiveTeam = vi.fn(async () => snapshot)
+    const createTeam = vi.fn(async () => ({
+      ok: true,
+      data: { teamId: 'old', previous: { name: 'Studio', usedCurrentCode } },
+    }))
+    const prepareRecoveryCode = async () => ({
+      ok: true,
+      data: { code: 'sample-current', verifyGroups, draftToken: 'current' },
+    })
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: { ...kettu, teams: { createTeam, prepareRecoveryCode, syncAll, setActiveTeam } },
+    })
+    useInstancesStore.setState({ loaded: true, snapshot: null })
+    useAccountStore.setState({
+      status: { state: 'signed-in', account: { id: 'owner' } } as NonNullable<
+        typeof account.status
+      >,
+    })
+    useTeamsStore.setState({ loaded: true, snapshot })
+    render(
+      <TooltipProvider>
+        <TeamCreatePage />
+      </TooltipProvider>,
+    )
+    fireEvent.change(screen.getByLabelText('Team name'), { target: { value: 'New team' } })
+    fireEvent.click(screen.getByText('Generate recovery code'))
+    await settle()
+    for (const { index, expected } of verifyGroups) {
+      fireEvent.change(screen.getByLabelText(`Group ${index}`), { target: { value: expected } })
+    }
+    fireEvent.click(screen.getByText('Create team'))
+    await settle()
+    expect(createTeam).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
+    expect(syncAll).not.toHaveBeenCalled()
+    expect(setActiveTeam).not.toHaveBeenCalled()
+    expect(screen.getByText('Your previous attempt created a team')).toBeTruthy()
+    if (usedCurrentCode) {
+      expect(screen.getByText('“Studio” uses the recovery code you just wrote down.')).toBeTruthy()
+      expect(screen.getByText('Generate recovery code')).toBeTruthy()
+      expect(screen.queryByText('sample-current')).toBeNull()
+    } else {
+      expect(screen.getByText(/Replace team recovery code/)).toBeTruthy()
+      expect(screen.getByText('sample-current')).toBeTruthy()
+      expect(screen.getByLabelText('Group 1')).toHaveProperty('value', 'EX01')
+      expect(screen.getByText('Create team').closest('button')).toHaveProperty('disabled', false)
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Open “Studio”' }))
+    await settle()
+    expect(syncAll).toHaveBeenCalledTimes(1)
+    expect(setActiveTeam).toHaveBeenCalledExactlyOnceWith('old')
+    expect(open).toHaveBeenCalledExactlyOnceWith('old')
+  },
+)
 
 function companySession(id: string, state = 'signed-in') {
   return { accounts: { company: { state, account: { id } } } } as unknown as InstancesSnapshot

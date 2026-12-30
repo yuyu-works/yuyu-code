@@ -1924,6 +1924,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     opts?: {
       cipher?: IdentityCipher
       omitReceiptPk?: boolean
+      secondServer?: Pick<TeamTransportContext, 'instanceId' | 'fetcher'>
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
       holdProject?: TeamManagerOptions['holdProject']
@@ -1966,14 +1967,28 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         throw new TypeError('fetch failed')
       },
     }
+    const servers = [transport]
+    if (opts?.secondServer) {
+      const { instanceId, fetcher } = opts.secondServer
+      servers.push({
+        ...transport,
+        instanceId,
+        instanceUuid: instanceId,
+        storageKey: instanceId.replaceAll('-', ''),
+        origin: 'https://second.example',
+        fetcher,
+      })
+    }
     const manager = new TeamManager({
       userDataPath: dir,
       cipher: opts?.cipher ?? fakeCipher(),
-      resolveTransport: async (id) =>
-        id === server.instanceId && access === 'open' ? { ...transport } : null,
+      resolveTransport: async (id) => {
+        const selected = servers.find((s) => s.instanceId === id)
+        return selected && access === 'open' ? { ...selected } : null
+      },
       readReceiptKeys: async () =>
         drop?.path.test('/api/v1/instance') ? null : Object.assign(transport, receiptKeys()),
-      listAccounts: () => [{ ...transport, access }],
+      listAccounts: () => servers.map((s) => ({ ...s, access })),
       rekeyJitterMs: 0,
       now: () => Date.now() + clock,
       changed: () => {},
@@ -2325,6 +2340,45 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       await approved(owner)
     })
 
+    it('keeps a new recovery code available when the previous creation is found', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const first = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      await owner.createTeam(first)
+      owner.cancelRecoveryDraft(first.recoveryDraftToken)
+      drop = null
+      const { code, ...draft } = await newCode(owner)
+      const next = { ...first, ...draft }
+      expect(await owner.createTeam(next)).toEqual({
+        ok: true,
+        data: { teamId: reserved(), previous: { name: first.name, usedCurrentCode: false } },
+      })
+      expect(posts()).toHaveLength(1)
+      await approved(owner)
+      const made = await owner.createTeam(next)
+      if (!made.ok) throw Error(made.code)
+      slots(2)
+      expect(made.data.teamId).not.toBe(reserved())
+      expect((await recoverOn(owner, made.data.teamId, code)).ok).toBe(true)
+    })
+
+    it('reports the original team without submitting to a newly selected server', async () => {
+      const instanceId = generateUuidV4()
+      const fetcher = vi.fn(async () => new Response(null, { status: 503 }))
+      const owner = makeManager(ownerDir, ownerId, { secondServer: { instanceId, fetcher } })
+      const input = await create(owner)
+      drop = { path: /\/teams$/, how: 'lost' }
+      await owner.createTeam(input)
+      drop = null
+      expect(await owner.createTeam({ ...input, instanceId })).toEqual({
+        ok: true,
+        data: { teamId: reserved(), previous: { name: input.name, usedCurrentCode: true } },
+      })
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(posts()).toHaveLength(1)
+      await approved(owner)
+    })
+
     it('checks an uncertain creation before accepting a different name', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const input = await create(owner)
@@ -2333,7 +2387,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       drop = null
       expect(await owner.createTeam({ ...input, name: 'New name' })).toEqual({
         ok: true,
-        data: { teamId: reserved() },
+        data: { teamId: reserved(), previous: { name: input.name, usedCurrentCode: true } },
       })
       expect(posts()).toHaveLength(1)
       await approved(owner)

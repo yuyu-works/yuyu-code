@@ -1242,6 +1242,10 @@
       "asideServerHides": "只留在已核准设备上的私密内容",
       "asideServerHides1": "项目名称、仓库地址、技能、提示词和历史版本",
       "asideServerHides2": "你的个人会话、个人技能和本机文件",
+      "previousTitle": "上一次其实已经建好了",
+      "previousOtherCode": "「{{name}}」的恢复码是上次抄的那份，刚才这份没有用上。上次那份找不到了，就打开团队，在「设备与安全」里更换团队恢复码。",
+      "previousCurrentCode": "「{{name}}」用的就是你抄下的这份恢复码。",
+      "openPrevious": "打开「{{name}}」",
       "retryCreate": "没收到服务器的答复，再按一次会接着做，不会多建一个。",
       "errCreateFailed": "团队没有创建成功，请检查网络后再试。"
     },

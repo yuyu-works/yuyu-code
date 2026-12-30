@@ -12,7 +12,7 @@ import {
   UserGroupIcon,
 } from '@hugeicons/core-free-icons'
 import { companyFingerprintDigits, OFFICIAL_INSTANCE_ID } from '@shared/instances'
-import type { PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
+import type { CreateTeamResult, PreparedRecoveryCode, TeamRecoveryMode } from '@shared/teams'
 import { productName } from '@shared/yuyu/brand-text'
 import { canShow } from '@renderer/app/history'
 import { Spinner } from '@renderer/components/ui/spinner'
@@ -111,6 +111,11 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
   const [preparing, setPreparing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [earlier, setEarlier] = useState<CreateTeamResult | null>(null)
+  const warningRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (earlier) warningRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [earlier])
   const nameInputRef = useRef<HTMLInputElement | null>(null)
 
   const currentServer = useMemo(
@@ -170,6 +175,7 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         setError(formatTeamError(t, res.ok ? 'service' : res.code))
         return
       }
+      setEarlier(null)
       setPrepared(res.data)
       setAnswers({})
     } catch {
@@ -187,11 +193,18 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
     recoveryAnswersMatch(prepared, answers) &&
     !submitting
 
+  const openCreatedTeam = async (teamId: string) => {
+    await syncAllTeams()
+    await selectActiveTeam(teamId)
+    openTeamMembers(teamId)
+  }
+
   const handleCreate = async () => {
     if (!canCreate || !currentServer || !prepared) return
     const api = window.kettu?.teams
     if (!api) return
     setSubmitting(true)
+    setEarlier(null)
     setError(null)
     try {
       const res = await api.createTeam({
@@ -212,9 +225,15 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
         )
         return
       }
-      await syncAllTeams()
-      await selectActiveTeam(res.data.teamId)
-      openTeamMembers(res.data.teamId)
+      if (res.data.previous) {
+        setEarlier(res.data)
+        if (res.data.previous.usedCurrentCode) {
+          setPrepared(null)
+          setAnswers({})
+        }
+        return
+      }
+      await openCreatedTeam(res.data.teamId)
     } catch {
       setError(t('teamWorkspace.create.errCreateFailed'))
     } finally {
@@ -420,6 +439,30 @@ export default function TeamCreatePage({ initialInstanceId }: TeamCreatePageProp
       glyph={UserGroupIcon}
       title={t('teamWorkspace.create.title')}
       aside={aside}
+      notice={
+        earlier?.previous && (
+          <div ref={warningRef} role="alert">
+            <StopCard
+              tone="warn"
+              title={t('teamWorkspace.create.previousTitle')}
+              body={t(
+                earlier.previous.usedCurrentCode
+                  ? 'teamWorkspace.create.previousCurrentCode'
+                  : 'teamWorkspace.create.previousOtherCode',
+                { name: earlier.previous.name },
+              )}
+            >
+              <Button
+                size="md"
+                disabled={submitting}
+                onClick={() => void openCreatedTeam(earlier.teamId)}
+              >
+                {t('teamWorkspace.create.openPrevious', { name: earlier.previous.name })}
+              </Button>
+            </StopCard>
+          </div>
+        )
+      }
       dock={
         <>
           <span className="yy-team-dock-note" role="status">
