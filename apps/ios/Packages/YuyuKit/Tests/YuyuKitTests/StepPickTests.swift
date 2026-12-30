@@ -54,7 +54,7 @@ private func sampleTaskView(pins: JSONObject = [:], stepModel: JSONValue? = nil)
     ],
     "at": 1, "needsYou": false, "agents": ["claude-code"], "pinned": false, "archived": false, "unread": false,
     "createdAt": 100, "updatedAt": 200, "endedAt": nil,
-    "text": "Ship it", "pace": "balanced", "paceReason": nil,
+    "text": "Ship it", "pace": "balanced", "paceReason": nil, "error": false, "running": true,
     "workflow": sampleWorkflow, "workflowHash": "hash-1",
     "pins": .object(pins), "notes": [], "rounds": [], "waiting": [], "arrows": [], "needs": [],
   ]
