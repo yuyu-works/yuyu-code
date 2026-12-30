@@ -503,7 +503,7 @@ it('batches quota reads to 8 in flight, skips fresh hidden cards, cancels on unm
         name: label,
         account: { kind: 'account', id: `id-${i}`, email: `a${i}@example.com`, label: 'Pro' },
         subscription: { renews: false },
-        limitsError: null,
+        limitsError: undefined,
         limits: [
           {
             window: 'five_hour',

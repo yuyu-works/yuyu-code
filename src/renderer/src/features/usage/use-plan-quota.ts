@@ -704,8 +704,9 @@ export function usePlanQuota(
             if (event.kind !== 'read' || event.hostKey !== prev.hostKey) continue
             if (event.cancelled) {
               if (nextReads[event.key]?.state === 'reading') {
-                nextReads = { ...nextReads }
-                delete nextReads[event.key]
+                const updated = { ...nextReads }
+                delete updated[event.key]
+                nextReads = updated
               }
               continue
             }

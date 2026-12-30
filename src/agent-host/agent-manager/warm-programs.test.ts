@@ -13,6 +13,7 @@ import type { AgentConnection, AgentInit } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import type { ProcessDriver } from '../driver'
 import { EnvironmentService } from '../shell-env'
+import { hostSettings } from '../../main/settings-schema'
 import { tempFolder } from '../testing/temp'
 import { MAX_IDLE_WARM_PROGRAMS } from './warm-programs'
 
@@ -68,6 +69,7 @@ async function createCodexManager(options?: {
     id,
     name: `Codex ${i + 1}`,
     configDir: path.join(root, `codex-${i + 1}`),
+    created: false,
   }))
   const liveByAgent = new Map<AgentId, number>()
   const running = new Set<AgentId>()
@@ -75,9 +77,8 @@ async function createCodexManager(options?: {
   const diagnostics = new Diagnostics()
 
   const settings: HostSettings = {
-    ...structuredClone(DEFAULT_SETTINGS),
+    ...hostSettings(DEFAULT_SETTINGS, 'en'),
     checkAgentUpdates: false,
-    locale: 'en',
     agents: Object.fromEntries([
       ['codex', { enabled: true }],
       ...(options?.extraDefs ?? []).map((def) => [def.id, { enabled: true }]),
@@ -110,7 +111,7 @@ async function createCodexManager(options?: {
             capabilities: { authStatus: true, closeSession: true },
           }) as unknown as AgentInit,
         readAuthStatus: async () => {
-          ctx.hooks.accountChanged({
+          ctx.hooks.account({
             kind: 'account',
             id: `acct-${agentId}`,
             email: `${agentId}@example.com`,
@@ -260,6 +261,7 @@ describe('WarmPrograms', () => {
       registryId: 'ext-keep',
       protocol: 'acp',
       launch: { kind: 'binary', command: 'ext-keep', args: [] },
+      install: { hint: 'detect.hint.codex', url: 'https://example.com' },
       external: {
         connect: () => ({}) as AgentConnection,
         keepRunning: () => true,

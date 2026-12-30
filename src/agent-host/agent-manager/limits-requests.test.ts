@@ -77,7 +77,7 @@ describe('LimitsRequestQueue', () => {
       },
     })
 
-    const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'] as AgentId[]
+    const ids = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'] as unknown as AgentId[]
     const promises = ids.map((id) => queue.request(id))
     expect(started).toEqual(['a1', 'a2', 'a3'])
 
@@ -321,7 +321,7 @@ describe('LimitsRequestQueue', () => {
   })
 
   it('quietly skips disabled, removed, or stopping agents and isolates failures', async () => {
-    const eligible = new Set<AgentId>(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'] as AgentId[])
+    const eligible = new Set<AgentId>(['a1', 'a2', 'a3', 'a4', 'a5', 'a6'] as unknown as AgentId[])
     const runs = new Map<AgentId, Deferred>()
     const started: AgentId[] = []
     const queue = new LimitsRequestQueue({

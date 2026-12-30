@@ -8,6 +8,7 @@ import type { ExitInfo } from '../agent-process'
 import type { AgentLauncher } from '../agent-manager/deps'
 import type { AgentConnection, AgentInit } from '../connection'
 import type { ProcessDriver } from '../driver'
+import { hostSettings } from '../../main/settings-schema'
 import { startTestHost, type TestHost } from '../testing/harness'
 import { tempFolder } from '../testing/temp'
 
@@ -44,6 +45,7 @@ function buildTwentyAgentIds(): { ids: AgentId[]; added: (root: string) => Added
         id,
         name: `Account ${i + 1}`,
         configDir: path.join(root, `codex-${i + 1}`),
+        created: false,
       })),
   }
 }
@@ -58,9 +60,8 @@ async function startFakeCodexHost(options: {
   const { ids, added } = buildTwentyAgentIds()
   const addedAgents = added(root)
   const settings: HostSettings = {
-    ...structuredClone(DEFAULT_SETTINGS),
+    ...hostSettings(DEFAULT_SETTINGS, 'en'),
     checkAgentUpdates: false,
-    locale: 'en',
     agents: { codex: { enabled: true } },
     addedAgents,
     usage: { fromComputer: false },
@@ -122,7 +123,7 @@ async function startFakeCodexHost(options: {
             capabilities: { authStatus: true, closeSession: true },
           }) as unknown as AgentInit,
         readAuthStatus: async () => {
-          ctx.hooks.accountChanged({
+          ctx.hooks.account({
             kind: 'account',
             id: `acct-${agentId}`,
             email: `${agentId}@example.com`,
@@ -268,10 +269,11 @@ describe('host agents.refreshLimits queue integration', () => {
     await loginCheck
 
     // 2. Bot pre-run quota check (`bots.deps.refreshAgentLimits`) bypasses the RPC queue.
-    const bots = Reflect.get(host.host, 'bots') as {
-      deps: { refreshAgentLimits: (id: AgentId) => Promise<void> }
+    const bots = Reflect.get(host.host, 'bots') as object
+    const botDeps = Reflect.get(bots, 'deps') as {
+      refreshAgentLimits: (id: AgentId) => Promise<void>
     }
-    const botCheck = bots.deps.refreshAgentLimits(botTarget)
+    const botCheck = botDeps.refreshAgentLimits(botTarget)
     await vi.waitFor(() => {
       expect(readStarted).toContain(botTarget)
     })
