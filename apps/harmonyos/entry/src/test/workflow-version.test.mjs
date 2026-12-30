@@ -137,7 +137,7 @@ function sampleFileRaw({ entryOverrides = {}, pendingRead = samplePendingReadRaw
   };
 }
 
-function openDetailPage(t, { file, extraReads = [], onApprove, online = true, lang = 'en' }) {
+function openDetailPage(t, { file, extraReads = [], onRead, onApprove, online = true, lang = 'en' }) {
   try {
     t.mock.timers.enable({ apis: ['setTimeout'] });
   } catch (err) {
@@ -157,7 +157,9 @@ function openDetailPage(t, { file, extraReads = [], onApprove, online = true, la
     workflowFor: () => currentEntry,
     readWorkflowFile: async (hostId, workflowId) => {
       reads.push([hostId, workflowId]);
-      const next = queue.length > 1 ? queue.shift() : queue[0];
+      const next = onRead
+        ? await onRead({ hostId, workflowId, attempt: reads.length })
+        : (queue.length > 1 ? queue.shift() : queue[0]);
       if (next instanceof Error) throw next;
       if (next?.entry) currentEntry = next.entry;
       return next;
@@ -582,4 +584,295 @@ test('Chinese copy matches desktop workflow.version wording', async (t) => {
   assert.equal(app.toasts.length, 1);
   assert.equal(app.toasts[0].title, '已批准「Release Flow」的新版本');
   app.page.aboutToDisappear();
+});
+
+test('version diff rows refresh cleanly when two versions share the same 20-char line prefix', async (t) => {
+  const sharedPrefix = '  prompt: Run release verification script against /srv/prod/';
+  const v2Text = `name: Release Flow\nsteps:\n  - id: plan\n${sharedPrefix}safe-v2\n`;
+  const v3Text = `name: Release Flow\nsteps:\n  - id: plan\n${sharedPrefix}changed-v3\n`;
+  const v4Text = `name: Release Flow\nsteps:\n  - id: plan\n${sharedPrefix}conflict-v4\n`;
+  const baseText = 'name: Release Flow\nsteps:\n  - id: plan\n';
+  const HASH_V4 = '4'.repeat(64);
+
+  const v2File = parseWorkflowFile(sampleFileRaw({
+    text: baseText,
+    pendingRead: samplePendingReadRaw({ hash: HASH_V2, version: '1.1.0', text: v2Text }),
+  }), 'h1');
+  const v3File = parseWorkflowFile(sampleFileRaw({
+    text: baseText,
+    pendingRead: samplePendingReadRaw({ hash: HASH_V3, version: '1.2.0', text: v3Text }),
+  }), 'h1');
+  const v4File = parseWorkflowFile(sampleFileRaw({
+    text: baseText,
+    pendingRead: samplePendingReadRaw({ hash: HASH_V4, version: '1.3.0', text: v4Text }),
+  }), 'h1');
+
+  // Path 1: live push via onStoreChanged replaces A with B (same prefix, same line index, new suffix).
+  const appRefresh = openDetailPage(t, { file: v2File, extraReads: [v3File] });
+  await appRefresh.page.loadFile();
+  controls(appRefresh.page).find((c) => c.label.includes('Compare new version')).press();
+  const renderedA = String(textOn(appRefresh.page));
+  assert.match(renderedA, /safe-v2/);
+  assert.doesNotMatch(renderedA, /changed-v3/);
+
+  appRefresh.setLiveEntry(v3File.entry);
+  appRefresh.page.onStoreChanged();
+  await settle();
+  const renderedB = String(textOn(appRefresh.page));
+  assert.match(renderedB, /changed-v3/);
+  assert.doesNotMatch(renderedB, /safe-v2/);
+  appRefresh.page.aboutToDisappear();
+
+  // Path 2: approve conflict reloads C (same prefix, same line index, new suffix).
+  const appConflict = openDetailPage(t, {
+    file: v2File,
+    extraReads: [v4File],
+    onApprove: async () => {
+      throw new HostCallError('conflict', 'Workflow changed');
+    },
+  });
+  await appConflict.page.loadFile();
+  controls(appConflict.page).find((c) => c.label.includes('Compare new version')).press();
+  const beforeConflict = String(textOn(appConflict.page));
+  assert.match(beforeConflict, /safe-v2/);
+  appConflict.advancePause();
+  controls(appConflict.page).find((c) => c.label.includes('Approve new version')).press();
+  await settle();
+  const afterConflict = String(textOn(appConflict.page));
+  assert.match(afterConflict, /conflict-v4/);
+  assert.doesNotMatch(afterConflict, /safe-v2/);
+  appConflict.page.aboutToDisappear();
+});
+
+test('slow initial read and same-hash retry restart the anti-misclick pause before enabling approve', async (t) => {
+  const parsedFile = parseWorkflowFile(sampleFileRaw(), 'h1');
+  assert.ok(parsedFile?.pending);
+
+  // Case 1: slow initial read resolves AFTER the initial modal open pause has already elapsed.
+  let resolveSlowRead;
+  const slowReadPromise = new Promise((resolve) => {
+    resolveSlowRead = resolve;
+  });
+  const appSlow = openDetailPage(t, {
+    file: parsedFile,
+    onRead: () => slowReadPromise,
+  });
+  appSlow.page.aboutToAppear();
+  controls(appSlow.page).find((c) => c.label.includes('Compare new version')).press();
+  assert.equal(appSlow.page.showFileModal, true);
+  assert.equal(appSlow.page.loadingFile, true);
+  // Let the initial open pause expire completely while the slow read is still pending.
+  appSlow.advancePause();
+  assert.equal(appSlow.page.answersWait, false);
+  assert.equal(appSlow.page.loadingFile, true);
+  assert.ok(!controls(appSlow.page).some((c) => c.label.includes('Approve new version')));
+
+  // Slow read now returns the SAME pending hash: pause MUST restart before loadingFile clears.
+  resolveSlowRead(parsedFile);
+  await settle();
+  assert.equal(appSlow.page.loadingFile, false);
+  assert.equal(appSlow.page.answersWait, true);
+  assert.ok(!controls(appSlow.page).some((c) => c.label.includes('Approve new version')));
+  await appSlow.page.handleApproveVersion();
+  assert.equal(appSlow.approvedCalls.length, 0);
+
+  // After the restarted pause completes, Approve becomes enabled and sends HASH_V2.
+  appSlow.advancePause();
+  assert.equal(appSlow.page.answersWait, false);
+  controls(appSlow.page).find((c) => c.label.includes('Approve new version')).press();
+  await settle();
+  assert.equal(appSlow.approvedCalls.length, 1);
+  assert.equal(appSlow.approvedCalls[0].hash, HASH_V2);
+  appSlow.page.aboutToDisappear();
+
+  // Case 2: initial read fails, user waits past pause, then taps Retry and gets the SAME hash.
+  let attempts = 0;
+  const appRetry = openDetailPage(t, {
+    file: parsedFile,
+    onRead: async () => {
+      attempts += 1;
+      if (attempts <= 2) throw new Error('temporary network drop');
+      return parsedFile;
+    },
+  });
+  await appRetry.page.loadFile();
+  controls(appRetry.page).find((c) => c.label.includes('Compare new version')).press();
+  await settle();
+  appRetry.advancePause();
+  assert.equal(appRetry.page.answersWait, false);
+  assert.ok(appRetry.page.errorText.length > 0);
+
+  const retryBtn = controls(appRetry.page).find((c) => c.label === 'Retry');
+  assert.ok(retryBtn, 'expected Retry button after read failure');
+  retryBtn.press();
+  await settle();
+  assert.equal(appRetry.page.loadingFile, false);
+  assert.equal(appRetry.page.answersWait, true);
+  assert.ok(!controls(appRetry.page).some((c) => c.label.includes('Approve new version')));
+  await appRetry.page.handleApproveVersion();
+  assert.equal(appRetry.approvedCalls.length, 0);
+
+  appRetry.advancePause();
+  assert.equal(appRetry.page.answersWait, false);
+  controls(appRetry.page).find((c) => c.label.includes('Approve new version')).press();
+  await settle();
+  assert.equal(appRetry.approvedCalls.length, 1);
+  assert.equal(appRetry.approvedCalls[0].hash, HASH_V2);
+  appRetry.page.aboutToDisappear();
+
+  // Case 3: first read returned missing pending (clearing expectedPendingHash), Retry returns valid same hash.
+  const missingPendingFile = parseWorkflowFile({
+    entry: sampleEntryRaw({ pending: { hash: HASH_V2, version: '1.1.0', at: 1735500000000 } }),
+    text: 'name: Release Flow\n',
+  }, 'h1');
+  let missingAttempts = 0;
+  const appMissing = openDetailPage(t, {
+    file: parsedFile,
+    onRead: async () => {
+      missingAttempts += 1;
+      return missingAttempts <= 2 ? missingPendingFile : parsedFile;
+    },
+  });
+  await appMissing.page.loadFile();
+  controls(appMissing.page).find((c) => c.label.includes('Compare new version')).press();
+  await settle();
+  assert.equal(appMissing.page.expectedPendingHash, '');
+  appMissing.advancePause();
+  assert.equal(appMissing.page.answersWait, false);
+
+  const retryMissing = controls(appMissing.page).find((c) => c.label === 'Retry');
+  assert.ok(retryMissing);
+  retryMissing.press();
+  await settle();
+  assert.equal(appMissing.page.expectedPendingHash, HASH_V2);
+  assert.equal(appMissing.page.answersWait, true);
+  assert.ok(!controls(appMissing.page).some((c) => c.label.includes('Approve new version')));
+  appMissing.advancePause();
+  assert.equal(appMissing.page.answersWait, false);
+  assert.ok(controls(appMissing.page).some((c) => c.label.includes('Approve new version')));
+  appMissing.page.aboutToDisappear();
+});
+
+test('incomplete or unrecognized staged workflow payloads block both approve and keep-mine without crashing on duplicate current ids', async (t) => {
+  const validStep = (overrides = {}) => ({
+    id: 'plan',
+    name: 'Plan',
+    prompt: 'Draft plan',
+    by: 'agent',
+    handIn: 'note',
+    outcomes: [{ name: 'Done', to: [], end: 'done' }],
+    youReview: true,
+    reviewOf: [],
+    tools: { mcp: ['github'], skills: ['release'] },
+    ...overrides,
+  });
+
+  const badWorkflowCases = [
+    ['empty steps', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [] }],
+    ['blank step id', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ id: '   ' })] }],
+    ['duplicate step ids', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ id: 'dup' }), validStep({ id: 'dup', name: 'Dup 2' })] }],
+    ['unknown by', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ by: 'robot' })] }],
+    ['non-string in tools.mcp', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ tools: { mcp: ['github', 123], skills: [] } })] }],
+    ['non-string in tools.skills', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ tools: { mcp: [], skills: [null] } })] }],
+    ['object permission', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ permission: { cap: 'auto' } })] }],
+    ['unrecognized permission', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ permission: 'full-access' })] }],
+    ['string allowedPaths', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ allowedPaths: 'src/**' })] }],
+    ['non-string in allowedPaths', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ allowedPaths: ['src/**', 42] })] }],
+    ['missing prompt', { format: 2, name: 'Ship', sendBackLimit: 3, steps: [{ id: 'plan', name: 'Plan', by: 'agent', youReview: true, outcomes: [], tools: { mcp: [], skills: [] } }] }],
+  ];
+
+  for (const [label, badWf] of badWorkflowCases) {
+    const file = parseWorkflowFile({
+      entry: sampleEntryRaw({ pending: { hash: HASH_V2, version: '2.0.0', at: 2000, edited: true, keepable: true } }),
+      text: 'name: Release Flow\n',
+      pending: {
+        hash: HASH_V2,
+        version: '2.0.0',
+        at: 2000,
+        edited: true,
+        keepable: true,
+        text: 'name: Ship\n',
+        workflow: badWf,
+        problems: [],
+      },
+    }, 'h1');
+    assert.ok(file?.pending, label);
+    assert.equal(file.pending.unreadablePayload, true, label);
+    assert.equal(kit.pendingReadIsApprovable(file.pending), false, label);
+    const decision = kit.evaluateWorkflowVersionReview(HASH_V2, file, true, false, false, '');
+    assert.equal(decision.incomplete, true, label);
+    assert.equal(decision.unreadable, true, label);
+    assert.equal(decision.canApprove, false, label);
+    assert.equal(decision.canKeepMine, false, label);
+    assert.equal(kit.verifyBeforeApprovePendingWorkflow(HASH_V2, file.entry, file, true), false, label);
+  }
+
+  // Page renders the incomplete-version review-on-computer message and disables Approve.
+  const badByFile = parseWorkflowFile({
+    entry: sampleEntryRaw({ pending: { hash: HASH_V2, version: '2.0.0', at: 2000, edited: true, keepable: true } }),
+    text: 'name: Release Flow\n',
+    pending: {
+      hash: HASH_V2,
+      version: '2.0.0',
+      at: 2000,
+      edited: true,
+      keepable: true,
+      text: 'name: Ship\n',
+      workflow: { format: 2, name: 'Ship', sendBackLimit: 3, steps: [validStep({ by: 'robot' })] },
+      problems: [],
+    },
+  }, 'h1');
+  const appBad = openDetailPage(t, { file: badByFile });
+  await appBad.page.loadFile();
+  controls(appBad.page).find((c) => c.label.includes('Compare new version')).press();
+  appBad.advancePause();
+  const modalText = String(textOn(appBad.page));
+  assert.match(modalText, /Review it on your computer/);
+  assert.ok(!controls(appBad.page).some((c) => c.label.includes('Approve new version') || c.label.includes('Use the new version')));
+  appBad.page.aboutToDisappear();
+
+  // Optional descriptive metadata omitted (description, locales, hint, version) still parses and allows approval.
+  const minimalFile = parseWorkflowFile({
+    entry: sampleEntryRaw({ pending: { hash: HASH_V2, at: 2000, edited: false, keepable: false } }),
+    text: 'name: Release Flow\n',
+    pending: {
+      hash: HASH_V2,
+      at: 2000,
+      edited: false,
+      keepable: false,
+      text: 'name: Ship minimal\n',
+      workflow: {
+        format: 2,
+        name: 'Ship minimal',
+        sendBackLimit: 3,
+        steps: [validStep({ permission: 'ask', allowedPaths: ['src/**'] })],
+      },
+      problems: [],
+    },
+  }, 'h1');
+  const minimalDecision = kit.evaluateWorkflowVersionReview(HASH_V2, minimalFile, true, false, false, '');
+  assert.equal(minimalDecision.incomplete, false);
+  assert.equal(minimalDecision.unreadable, false);
+  assert.equal(minimalDecision.canApprove, true);
+
+  // Duplicate step IDs in the CURRENT workflow do not crash version diff computation.
+  const dupCurrent = {
+    format: 2,
+    name: 'Old',
+    description: '',
+    locales: {},
+    sendBackLimit: 3,
+    steps: [validStep({ id: 'old-dup', name: 'Old 1' }), validStep({ id: 'old-dup', name: 'Old 2' })],
+  };
+  const cleanNext = {
+    format: 2,
+    name: 'New',
+    description: '',
+    locales: {},
+    sendBackLimit: 3,
+    steps: [validStep({ id: 'fresh', name: 'Fresh' })],
+  };
+  const diff = kit.computeWorkflowVersionDiff(dupCurrent, cleanNext);
+  assert.deepEqual(diff.stepsRemoved.map((s) => s.id), ['old-dup']);
+  assert.deepEqual(diff.stepsAdded.map((s) => s.id), ['fresh']);
 });

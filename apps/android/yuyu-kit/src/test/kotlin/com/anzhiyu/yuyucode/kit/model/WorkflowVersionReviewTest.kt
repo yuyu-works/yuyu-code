@@ -16,6 +16,7 @@ import com.anzhiyu.yuyucode.kit.client.approveWorkflow
 import com.anzhiyu.yuyucode.kit.client.keepMyWorkflow
 import com.anzhiyu.yuyucode.kit.client.undoWorkflowApprove
 import com.anzhiyu.yuyucode.kit.client.workflow
+import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 
@@ -480,5 +481,181 @@ class WorkflowVersionReviewTest {
         assertEquals(listOf("legacy"), diff.pinsDropped)
         assertNotNull(WorkflowVersionDiff.normalizedHost("build-box"))
         assertNull(WorkflowVersionDiff.normalizedHost("local"))
+    }
+
+    @Test
+    fun `malformed edited or replacedCopy on one entry does not break neighboring list entries`() = runTest {
+        val listPayload = """
+            [
+              ${entryJson(hash = "h1", pendingJson = pendingMetaJson(hash = "hp1"))},
+              {
+                "id": "bad-edited-obj",
+                "source": "community",
+                "workflow": ${workflowJson(name = "Bad Edited")},
+                "name": "Bad Edited",
+                "problems": [],
+                "approval": "approved",
+                "hash": "h2",
+                "pins": {},
+                "enabled": true,
+                "edited": { "unexpected": true },
+                "replacedCopy": ["bad-array"]
+              },
+              {
+                "id": "bad-edited-str",
+                "source": "community",
+                "workflow": ${workflowJson(name = "Bad String")},
+                "name": "Bad String",
+                "problems": [],
+                "approval": "approved",
+                "hash": "h3",
+                "pins": {},
+                "enabled": true,
+                "edited": "true",
+                "replacedCopy": 123
+              },
+              {
+                "id": "clean-neighbor",
+                "source": "community",
+                "workflow": ${workflowJson(name = "Clean Neighbor")},
+                "name": "Clean Neighbor",
+                "problems": [],
+                "approval": "approved",
+                "hash": "h4",
+                "pins": {},
+                "enabled": true,
+                "edited": true,
+                "replacedCopy": "copy-7"
+              }
+            ]
+        """.trimIndent()
+
+        val directList = YuyuJson.decodeFromString<List<WorkflowEntry>>(listPayload)
+        assertEquals(listOf("ship", "bad-edited-obj", "bad-edited-str", "clean-neighbor"), directList.map { it.id })
+        assertNull(directList[1].edited)
+        assertNull(directList[1].replacedCopy)
+        assertNull(directList[2].edited)
+        assertNull(directList[2].replacedCopy)
+        assertEquals(true, directList[3].edited)
+        assertEquals("copy-7", directList[3].replacedCopy)
+
+        val channel = FixtureChannel()
+            .respondJson("workflows.list", listPayload)
+        val client = HostClient(channel)
+        val rpcList = client.workflows()
+        assertEquals(4, rpcList.size)
+        assertEquals("clean-neighbor", rpcList.last().id)
+    }
+
+    @Test
+    fun `incomplete staged workflow payloads block both approve and keep-mine and duplicate current ids stay safe`() {
+        val badWorkflows = listOf(
+            """{ "name": "Name Only" }""",
+            """{ "format": 2, "name": "Empty", "sendBackLimit": 3, "steps": [] }""",
+            """{ "format": 2, "name": "Minimal Step", "sendBackLimit": 3, "steps": [{ "id": "plan", "name": "Plan" }] }""",
+            workflowJson(stepsJson = """[{ "id": "   ", "name": "Blank", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] } }]"""),
+            workflowJson(stepsJson = """[
+                { "id": "dup", "name": "First", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] } },
+                { "id": "dup", "name": "Second", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": false, "tools": { "mcp": [], "skills": [] } }
+            ]"""),
+            workflowJson(stepsJson = """[{ "id": "plan", "name": "Plan", "prompt": "Do", "by": "robot", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] } }]"""),
+            workflowJson(stepsJson = """[{ "id": "plan", "name": "Plan", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": ["github", 123], "skills": [] } }]"""),
+            workflowJson(stepsJson = """[{ "id": "plan", "name": "Plan", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] }, "permission": { "cap": "auto" } }]"""),
+            workflowJson(stepsJson = """[{ "id": "plan", "name": "Plan", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] }, "permission": "full-access" }]"""),
+            workflowJson(stepsJson = """[{ "id": "plan", "name": "Plan", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] }, "allowedPaths": "src/**" }]"""),
+            workflowJson(stepsJson = """[{ "id": "plan", "name": "Plan", "prompt": "Do", "by": "agent", "handIn": "note", "outcomes": [], "youReview": true, "tools": { "mcp": [], "skills": [] }, "allowedPaths": ["src/**", 42] }]"""),
+        )
+
+        for (badWf in badWorkflows) {
+            val file = YuyuJson.decodeFromString<WorkflowFile>(
+                """
+                {
+                  "entry": ${entryJson(pendingJson = pendingMetaJson(hash = "hash-v2", edited = true, keepable = true))},
+                  "text": "name: Ship\n",
+                  "pending": {
+                    "hash": "hash-v2",
+                    "version": "2.0.0",
+                    "at": 2000,
+                    "edited": true,
+                    "keepable": true,
+                    "text": "name: Ship v2\n",
+                    "workflow": $badWf,
+                    "problems": []
+                  }
+                }
+                """.trimIndent(),
+            )
+            assertNotNull(file.pending)
+            assertTrue(file.pending!!.unreadablePayload)
+            assertFalse(file.pending!!.isApprovable)
+            val decision = WorkflowVersionReviewPolicy.evaluate("hash-v2", file, true, false, false, null)
+            assertTrue(decision.incomplete)
+            assertTrue(decision.unreadable)
+            assertFalse(decision.canApprove)
+            assertFalse(decision.canKeepMine)
+            assertNull(decision.approveHash)
+            assertNull(decision.keepMineHash)
+            assertFalse(WorkflowVersionReviewPolicy.verifyBeforeApprovePending("hash-v2", file.entry, file, true))
+        }
+
+        // Optional descriptive fields omitted (description, locales, hint, version) stay readable and approvable.
+        val minimalPendingMeta = """{ "hash": "hash-min", "at": 2000, "edited": false, "keepable": false }"""
+        val minimalFile = YuyuJson.decodeFromString<WorkflowFile>(
+            """
+            {
+              "entry": ${entryJson(pendingJson = minimalPendingMeta)},
+              "text": "name: Ship\n",
+              "pending": {
+                "hash": "hash-min",
+                "at": 2000,
+                "edited": false,
+                "keepable": false,
+                "text": "name: Ship minimal\n",
+                "workflow": {
+                  "format": 2,
+                  "name": "Ship minimal",
+                  "sendBackLimit": 3,
+                  "steps": [
+                    {
+                      "id": "plan",
+                      "name": "Plan",
+                      "prompt": "Draft plan.",
+                      "by": "agent",
+                      "handIn": "note",
+                      "outcomes": [{ "name": "Done", "to": [], "end": "done" }],
+                      "youReview": true,
+                      "tools": { "mcp": [], "skills": [] },
+                      "permission": "ask",
+                      "allowedPaths": ["src/**"]
+                    }
+                  ]
+                },
+                "problems": []
+              }
+            }
+            """.trimIndent(),
+        )
+        val minimalDecision = WorkflowVersionReviewPolicy.evaluate("hash-min", minimalFile, true, false, false, null)
+        assertFalse(minimalDecision.incomplete)
+        assertFalse(minimalDecision.unreadable)
+        assertTrue(minimalDecision.canApprove)
+
+        // Duplicate step IDs in the CURRENT workflow stay safe during diff computation.
+        val dupCurrent = Workflow(
+            format = 2,
+            name = "Old",
+            steps = listOf(
+                WorkflowStep(id = "old-dup", name = "Old 1"),
+                WorkflowStep(id = "old-dup", name = "Old 2"),
+            ),
+        )
+        val cleanNext = Workflow(
+            format = 2,
+            name = "New",
+            steps = listOf(WorkflowStep(id = "fresh", name = "Fresh", prompt = "Do")),
+        )
+        val diff = WorkflowVersionDiff.compute(current = dupCurrent, next = cleanNext)
+        assertEquals(listOf("old-dup"), diff.stepsRemoved.map { it.id })
+        assertEquals(listOf("fresh"), diff.stepsAdded.map { it.id })
     }
 }

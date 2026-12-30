@@ -564,4 +564,131 @@ private func pendingReadJSON(
     #expect(bannerBody.contains(".pendingVersion(hash: pending.hash)"))
     #expect(!bannerBody.contains("approveWorkflow"))
   }
+
+  @Test func publicStepToolsAndWorkflowStepDefaultInitCompileAndWork() {
+    let defaultTools = StepTools()
+    #expect(defaultTools.mcp.isEmpty)
+    #expect(defaultTools.skills.isEmpty)
+
+    let step = WorkflowStep(
+      id: "plan",
+      name: "Plan",
+      prompt: "Draft the plan.",
+      by: .agent,
+      handIn: .note,
+      outcomes: [],
+      youReview: true
+    )
+    #expect(step.tools == StepTools(mcp: [], skills: []))
+  }
+
+  @Test func incompleteStagedVersionsBlockApproveAndKeepMineAndDuplicateCurrentIdsDoNotCrash() throws {
+    let validStep = stepJSON(id: "plan", name: "Plan", prompt: "Draft plan.", by: "agent", youReview: true)
+    let dupStep = stepJSON(id: "plan", name: "Plan 2", prompt: "Second plan.", by: "agent", youReview: false)
+    let unknownByStep = stepJSON(id: "plan", name: "Plan", prompt: "Draft plan.", by: "robot", youReview: true)
+
+    var badMcpStep = try #require(validStep.objectValue)
+    badMcpStep["tools"] = .object(["mcp": .array([.string("github"), .int(123)]), "skills": .array([])])
+
+    var badPermObjStep = try #require(validStep.objectValue)
+    badPermObjStep["permission"] = .object(["cap": .string("auto")])
+
+    var badPermValStep = try #require(validStep.objectValue)
+    badPermValStep["permission"] = .string("full-access")
+
+    var badAllowedPathsStep = try #require(validStep.objectValue)
+    badAllowedPathsStep["allowedPaths"] = .array([.string("src/**"), .int(42)])
+
+    var blankIdStep = try #require(validStep.objectValue)
+    blankIdStep["id"] = .string("   ")
+
+    let badWorkflows: [JSONValue] = [
+      workflowJSON(steps: []),
+      workflowJSON(steps: [.object(blankIdStep)]),
+      workflowJSON(steps: [validStep, dupStep]),
+      workflowJSON(steps: [unknownByStep]),
+      workflowJSON(steps: [.object(badMcpStep)]),
+      workflowJSON(steps: [.object(badPermObjStep)]),
+      workflowJSON(steps: [.object(badPermValStep)]),
+      workflowJSON(steps: [.object(badAllowedPathsStep)]),
+    ]
+
+    for badWf in badWorkflows {
+      let file: WorkflowFile = try JSONValue.object([
+        "entry": entryJSON(pending: pendingMetaJSON(hash: "hash-v2", edited: true, keepable: true)),
+        "text": "name: Ship\n",
+        "pending": [
+          "hash": "hash-v2",
+          "version": "2.0.0",
+          "at": 2000,
+          "edited": true,
+          "keepable": true,
+          "text": "name: Ship v2\n",
+          "workflow": badWf,
+          "problems": [],
+        ],
+      ]).decode(as: WorkflowFile.self)
+
+      #expect(file.pending?.unreadablePayload == true)
+      #expect(file.pending?.isApprovable == false)
+      let decision = WorkflowVersionReviewPolicy.evaluate(
+        expectedHash: "hash-v2",
+        file: file,
+        isOnline: true,
+        isBusy: false,
+        isPaused: false,
+        readError: nil
+      )
+      #expect(decision.incomplete)
+      #expect(decision.unreadable)
+      #expect(!decision.canApprove)
+      #expect(!decision.canKeepMine)
+      #expect(decision.approveHash == nil)
+      #expect(decision.keepMineHash == nil)
+      #expect(!WorkflowVersionReviewPolicy.verifyBeforeApprovePending(
+        shownHash: "hash-v2", latestEntry: file.entry, file: file, isOnline: true))
+    }
+
+    // Optional descriptive metadata omitted (description, locales, hint, version) stays approvable.
+    var stepWithPermission = try #require(validStep.objectValue)
+    stepWithPermission.removeValue(forKey: "hint")
+    stepWithPermission["permission"] = .string("ask")
+    stepWithPermission["allowedPaths"] = .array([.string("src/**")])
+    let minimalWf: JSONValue = .object([
+      "format": 2,
+      "name": "Ship Minimal",
+      "sendBackLimit": 3,
+      "steps": .array([.object(stepWithPermission)]),
+    ])
+    let minimalFile: WorkflowFile = try JSONValue.object([
+      "entry": entryJSON(pending: ["hash": "hash-min", "at": 2000, "edited": false, "keepable": false]),
+      "text": "name: Ship\n",
+      "pending": [
+        "hash": "hash-min",
+        "at": 2000,
+        "edited": false,
+        "keepable": false,
+        "text": "name: Ship Minimal\n",
+        "workflow": minimalWf,
+        "problems": [],
+      ],
+    ]).decode(as: WorkflowFile.self)
+    let minimalDecision = WorkflowVersionReviewPolicy.evaluate(
+      expectedHash: "hash-min", file: minimalFile, isOnline: true, isBusy: false, isPaused: false, readError: nil)
+    #expect(!minimalDecision.incomplete)
+    #expect(!minimalDecision.unreadable)
+    #expect(minimalDecision.canApprove)
+
+    // Duplicate step IDs in the CURRENT workflow must not crash WorkflowVersionDiff.compute.
+    let dupCurrent: Workflow = try workflowJSON(steps: [
+      stepJSON(id: "old-dup", name: "Old 1"),
+      stepJSON(id: "old-dup", name: "Old 2"),
+    ]).decode(as: Workflow.self)
+    let cleanNext: Workflow = try workflowJSON(steps: [
+      stepJSON(id: "fresh", name: "Fresh"),
+    ]).decode(as: Workflow.self)
+    let diff = WorkflowVersionDiff.compute(current: dupCurrent, next: cleanNext)
+    #expect(diff.stepsRemoved.map(\.id) == ["old-dup"])
+    #expect(diff.stepsAdded.map(\.id) == ["fresh"])
+  }
 }
