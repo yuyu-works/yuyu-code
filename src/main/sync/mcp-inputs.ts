@@ -65,7 +65,9 @@ export function revisit(state: PersistedSyncState, local: Vault, entry: Entry): 
   const here = local.exported.secrets[id]
   if (here && computeSyncChecksum(here) === record.checksum && !entry.pendingUpload) return false
   const clears = clearsFor(local, id)
-  const names = entry.mcpNames ?? Object.keys(inputs(record.value) ?? entry.keyTargets ?? {})
+  // Old target lists only describe secrets, even if the same record also held
+  // ordinary environment variables. A redacted record cannot prove completeness.
+  const names = entry.mcpNames ?? Object.keys(inputs(record.value) ?? {})
   if (
     !entry.reread &&
     (names.length
@@ -76,6 +78,16 @@ export function revisit(state: PersistedSyncState, local: Vault, entry: Entry): 
   entry.reread = true
   state.cursor = Math.min(state.cursor, Math.max(0, entry.revision - 1))
   return true
+}
+
+export function clearedHere(local: Vault, id: string, remote: unknown): boolean {
+  const fields = inputs(remote)
+  return !!fields && clearsFor(local, id).some((name) => Object.hasOwn(fields, name))
+}
+
+export function complete(here: unknown, remote: unknown): boolean {
+  const fields = inputs(here)
+  return !!fields && Object.keys(inputs(remote) ?? {}).every((name) => Object.hasOwn(fields, name))
 }
 
 export function subset(here: unknown, remote: unknown): boolean {
@@ -106,7 +118,8 @@ export function hold(
   const known = entry.mcpNames ?? []
   if (
     server?.conflictHold ||
-    server?.gated ||
+    server?.pendingApply ||
+    (server?.gated && !server.pendingUpload) ||
     state.stagedExecutables['mcp:' + serverId] ||
     (afterCommands && server?.pendingUpload)
   ) {
@@ -144,10 +157,12 @@ export function ambiguous(
   )
 }
 
-export function newInputs(previous: unknown, next: unknown): string[] {
+// A later edit of the same command does not prove that every peer has
+// installed the version introducing an input.
+export function newInputs(previous: unknown, next: unknown, added: string[] = []): string[] {
   const old = declared(previous)
   const command = next as PortableMcpItem
   return previous && command?.kind === 'server' && command.spec.type === 'stdio'
-    ? declared(next).filter((name) => !old.includes(name))
+    ? declared(next).filter((name) => !old.includes(name) || added.includes(name))
     : []
 }

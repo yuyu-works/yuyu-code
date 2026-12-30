@@ -1141,7 +1141,8 @@ export class SettingsStore {
       !this.readOnly && !options.synced && (remove || replaced)
         ? before.marketplace.mcp.filter(
             ({ id }) =>
-              (replaced || remove?.includes(id)) && !merged.marketplace.mcp.some((s) => s.id === id),
+              (replaced || remove?.includes(id)) &&
+              !merged.marketplace.mcp.some((s) => s.id === id),
           )
         : undefined
     const next = this.replace(withDirectPort(merged, randomDirectPort), 'edit', uninstalled)

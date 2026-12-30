@@ -234,7 +234,8 @@ describe('the Marketplace key store', () => {
   it('saves a clear with the vault and only acknowledges the matching edit', async () => {
     const keys = await load()
     const serverId = github.id
-    const change = (Authorization: string | null) => keys.set({ serverId, values: { Authorization } })
+    const change = (Authorization: string | null) =>
+      keys.set({ serverId, values: { Authorization } })
     await change(TOKEN)
     await change(null)
     const sent = keys.mcpClears()

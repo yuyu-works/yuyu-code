@@ -5,6 +5,7 @@ import { approvalIdFor, executableCandidateChecksum, inspectExecutableCandidate 
 import type { PersistedSyncState, SyncApplyBatch } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems, PortableMcpItem } from './provider'
+import { newInputs } from './mcp-inputs'
 import { itemKey } from './rollback-keys'
 
 export interface StagedExecutableEntry {
@@ -138,6 +139,7 @@ export function recordApprovals(
       revision: prev?.revision ?? 0,
       ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
       gated: false,
+      ...(domain === 'mcp' ? { mcpAdded: newInputs(current, value, prev?.mcpAdded) } : {}),
       ...(current ? { pendingLocalChecksum: computeSyncChecksum(current) } : {}),
       record: edited
         ? createActiveRecord({

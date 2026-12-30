@@ -3911,16 +3911,25 @@ export class ConfigSyncManager {
     const isKeyHeld = this.isKeyHeld(local, domain, itemId)
     let side = isKeyHeld ? null : this.localSideOf(round, domain, itemId, existing, localValue)
     if (domain === 'secrets' && itemId.startsWith('mcp-values:')) {
+      const incomingKeys = { ...remoteMeta, ...beside, record: remoteRecord }
+      if ((!existing || existing.reread) && mcpInputs.clearedHere(local, itemId, value)) {
+        this.keepConcurrentChange(round, incomingKeys, localValue)
+        return 'merged'
+      }
       if (existing?.reread) {
         if (mcpInputs.subset(localValue, value)) side = null
-        else if (localValue) {
-          const mine = createActiveRecord({
+        else if (
+          existing.record.baseChecksum === remoteRecord.checksum &&
+          mcpInputs.complete(localValue, value)
+        ) {
+          side = createActiveRecord({
             ...remoteRecord,
             value: localValue,
             deviceId: this.options.deviceId,
-            baseChecksum: null,
+            baseChecksum: remoteRecord.checksum,
           })
-          this.holdConflict(round, { ...remoteMeta, ...beside, record: remoteRecord }, mine)
+        } else {
+          this.keepConcurrentChange(round, incomingKeys, localValue)
           return 'merged'
         }
       }
@@ -3929,7 +3938,7 @@ export class ConfigSyncManager {
         !side.deleted &&
         mcpInputs.ambiguous(state, local, itemId, value, decrypted.mcpClears)
       ) {
-        this.holdConflict(round, { ...remoteMeta, ...beside, record: remoteRecord }, side)
+        this.holdConflict(round, incomingKeys, side)
         return 'merged'
       }
     }
@@ -4018,6 +4027,7 @@ export class ConfigSyncManager {
           gated: true,
           record: existing?.record ?? merged.record,
         }
+        if (prior) delete state.stagedExecutables[slot]
         if (decision.approval.status === 'pending') {
           state.stagedExecutables[decision.approval.id] = {
             approvalId: decision.approval.id,
@@ -4042,7 +4052,9 @@ export class ConfigSyncManager {
     state.items[key] = {
       ...remoteMeta,
       ...beside,
-      ...(domain === 'mcp' ? { mcpAdded: mcpInputs.newInputs(existing?.record.value, value) } : {}),
+      ...(domain === 'mcp'
+        ? { mcpAdded: mcpInputs.newInputs(existing?.record.value, value, existing?.mcpAdded) }
+        : {}),
       gated: false,
       ...(contentChanged
         ? {
@@ -5914,7 +5926,8 @@ export class ConfigSyncManager {
         existing.preferenceBase = (existing.record.value as PortableClientPrefsItem | null)?.fields
       }
       if (!isOwn) noteAnswer(state, key)
-      if (domain === 'mcp') existing.mcpAdded = mcpInputs.newInputs(existing.record.value, value)
+      if (domain === 'mcp')
+        existing.mcpAdded = mcpInputs.newInputs(existing.record.value, value, existing.mcpAdded)
       existing.record = activeRecord(existing.record.baseChecksum)
       if (keyOrigins) existing.keyOrigins = keyOrigins
       delete existing.keyTargets
@@ -6311,6 +6324,7 @@ export class ConfigSyncManager {
           !joinedKeyTargets(besideItem(remote as object).keyTargets ?? {}, entry.keyTargets ?? {}),
         landed: () => {
           entry.record.baseChecksum = entry.record.checksum
+          if (domain === 'mcp') delete entry.gated
           delete entry.preferenceBase
           noteUploaded(state, itemKey(domain, itemId), round.now)
         },
