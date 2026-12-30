@@ -312,3 +312,329 @@ test('#2433: BotSpaceView uploads a 12 MiB file intact via full reads and reject
     assert.match(toasts.at(-1)?.title ?? '', /20 MiB/);
   }
 });
+
+test('#2433: BotSpaceView guards uploadFile against Bot switch, unmount, double-tap, and stale async results', async () => {
+  let activeRead = async () => 0;
+  const { readBytes } = load('state/AttachmentPicker.ets', {
+    fileIo: {
+      read: async (fd, buf, opts) => activeRead(fd, buf, opts),
+    },
+  });
+
+  let pickHandler = async () => [];
+  let pickCount = 0;
+  let fileSize = 0;
+  let closeCount = 0;
+  let nextFd = 100;
+
+  const fileIo = {
+    OpenMode: { READ_ONLY: 0 },
+    open: async () => ({ fd: ++nextFd }),
+    stat: async () => ({ size: fileSize }),
+    read: async (fd, buf, opts) => activeRead(fd, buf, opts),
+    close: async () => { closeCount++; },
+  };
+
+  const { BotSpaceView } = load('components/BotSpaceView.ets', {
+    ...kit,
+    ...botV2StringsModule,
+    hostFilesCopy,
+    friendlyErrorWords,
+    fileIo,
+    pickAttachments: async () => {
+      pickCount++;
+      return pickHandler();
+    },
+    attachmentName: (uri) => uri.split('/').pop(),
+    readBytes,
+    formatBotCount: (_n, _o, m) => m,
+    isBotFileNewToday: () => false,
+    copyPlainText: () => {},
+    MONO_FONT_FAMILY: 'monospace',
+    BOTTOM_INSET_KEY: 'bottom_inset',
+    scaledFont: (n) => n,
+  });
+
+  const makeDeferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  // 1. Switch Bot mid-read: blocks double-tap during picker, unlocks Upload on Bot B immediately,
+  //    never sends Bot A's file to Bot B, and lets Bot B upload cleanly.
+  {
+    const uploaded = [];
+    const toasts = [];
+    const listCalls = [];
+    const pickDeferred = makeDeferred();
+    const readStarted = makeDeferred();
+    const readDeferred = makeDeferred();
+    pickCount = 0;
+    closeCount = 0;
+    fileSize = 1024;
+    pickHandler = () => pickDeferred.promise;
+
+    const firstFd = nextFd + 1;
+    const fdReadDone = new Set();
+    activeRead = async (fd, buf) => {
+      if (fdReadDone.has(fd)) return 0;
+      fdReadDone.add(fd);
+      if (fd === firstFd) {
+        readStarted.resolve();
+        await readDeferred.promise;
+        new Uint8Array(buf, 0, fileSize).fill(0xAA);
+        return fileSize;
+      }
+      new Uint8Array(buf, 0, fileSize).fill(0xBB);
+      return fileSize;
+    };
+
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      isHostConnected: () => true,
+      hostById: (id) => ({ id, name: 'Mac' }),
+      botSpaceList: async (hostId, botId) => {
+        listCalls.push({ hostId, botId });
+        return kit.emptyBotSpaceList(`~/bots/${botId}`);
+      },
+      botSpaceAdd: async (hostId, botId, name, bytes) => {
+        uploaded.push({ hostId, botId, name, length: bytes.length, head: bytes[0] });
+        return { name, path: `inbox/${name}`, kind: 'file', size: bytes.length };
+      },
+      botWorkspaceRead: async () => ({ path: 'a.md', content: '', size: 0, binary: false, truncated: false }),
+      botWorkspaceClean: async () => 0,
+      showToast: (title, _sub, _act, icon) => { toasts.push({ title, icon }); },
+    };
+
+    const view = open(BotSpaceView, {
+      store,
+      hostId: 'h1',
+      bot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+      palette,
+      lang: 'zh-CN',
+    });
+    view.getUIContext = () => ({ getHostContext: () => ({}) });
+    textOn(view);
+
+    const firstUpload = view.uploadFile();
+    assert.equal(view.uploading, true, 'uploading must turn true immediately before picker returns');
+    await view.uploadFile();
+    assert.equal(pickCount, 1, 'second tap while picker is open must not open picker twice');
+
+    pickDeferred.resolve(['file:///tmp/from-bot-a.bin']);
+    await readStarted.promise;
+
+    // Switch to Bot B mid-read (triggering ArkUI @Watch('onTargetChanged') via draw/textOn).
+    view.bot = { id: 'b2', hostId: 'h1', name: 'Bot B' };
+    textOn(view);
+    assert.equal(view.uploading, false, 'Bot B upload button must not remain disabled after switching from Bot A');
+
+    // Finish Bot A's in-flight read -> must close fd and NOT send to Bot B (nor Bot A).
+    readDeferred.resolve();
+    await firstUpload;
+    assert.equal(uploaded.length, 0, 'abandoned Bot A read must not upload after switching to Bot B');
+    assert.equal(closeCount, 1, 'abandoned Bot A read must still close its fd');
+    assert.equal(toasts.length, 0, 'abandoned Bot A read must not show a toast on Bot B');
+
+    // Bot B can upload its own file cleanly.
+    pickHandler = async () => ['file:///tmp/for-bot-b.bin'];
+    await view.uploadFile();
+    assert.equal(uploaded.length, 1);
+    assert.equal(uploaded[0].hostId, 'h1');
+    assert.equal(uploaded[0].botId, 'b2');
+    assert.equal(uploaded[0].name, 'for-bot-b.bin');
+    assert.equal(uploaded[0].head, 0xBB);
+    assert.equal(view.uploading, false);
+  }
+
+  // 2. Unmount (aboutToDisappear) mid-read: does not upload, does not toast (on success or error), does not reload.
+  {
+    const uploaded = [];
+    const toasts = [];
+    const listCalls = [];
+    const readStarted = makeDeferred();
+    const readDeferred = makeDeferred();
+    pickCount = 0;
+    closeCount = 0;
+    fileSize = 512;
+    pickHandler = async () => ['file:///tmp/closed-page.bin'];
+
+    const fdReadDone = new Set();
+    activeRead = async (fd, buf) => {
+      if (fdReadDone.has(fd)) return 0;
+      fdReadDone.add(fd);
+      readStarted.resolve();
+      await readDeferred.promise;
+      new Uint8Array(buf, 0, fileSize).fill(0xCC);
+      return fileSize;
+    };
+
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      isHostConnected: () => true,
+      hostById: (id) => ({ id, name: 'Mac' }),
+      botSpaceList: async (hostId, botId) => {
+        listCalls.push({ hostId, botId });
+        return kit.emptyBotSpaceList(`~/bots/${botId}`);
+      },
+      botSpaceAdd: async (hostId, botId, name, bytes) => {
+        uploaded.push({ hostId, botId, name, length: bytes.length });
+        return { name, path: `inbox/${name}`, kind: 'file', size: bytes.length };
+      },
+      showToast: (title, _sub, _act, icon) => { toasts.push({ title, icon }); },
+    };
+
+    const view = open(BotSpaceView, {
+      store,
+      hostId: 'h1',
+      bot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+      palette,
+      lang: 'zh-CN',
+    });
+    view.getUIContext = () => ({ getHostContext: () => ({}) });
+    textOn(view);
+    const initialLists = listCalls.length;
+
+    const pending = view.uploadFile();
+    await readStarted.promise;
+
+    view.aboutToDisappear();
+    readDeferred.resolve();
+    await pending;
+
+    assert.equal(uploaded.length, 0, 'unmounted view must not upload');
+    assert.equal(toasts.length, 0, 'unmounted view must not show any toast');
+    assert.equal(closeCount, 1, 'unmounted view must still close fd');
+    assert.equal(listCalls.length, initialLists, 'unmounted view must not reload space');
+
+    // Error after unmount must also stay silent.
+    const errStarted = makeDeferred();
+    const errDeferred = makeDeferred();
+    activeRead = async () => {
+      errStarted.resolve();
+      return errDeferred.promise;
+    };
+    const view2 = open(BotSpaceView, {
+      store,
+      hostId: 'h1',
+      bot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+      palette,
+      lang: 'zh-CN',
+    });
+    view2.getUIContext = () => ({ getHostContext: () => ({}) });
+    textOn(view2);
+    const failing = view2.uploadFile();
+    await errStarted.promise;
+    view2.aboutToDisappear();
+    errDeferred.reject(new Error('disk offline'));
+    await failing;
+    assert.equal(toasts.length, 0, 'unmounted view must not toast on read error');
+  }
+
+  // 3. Switch Bot after botSpaceAdd already started: sends to original Bot A, does not reload Bot B,
+  //    and stale reloadSpace / openPreview / cleanTemp results from Bot A must not overwrite Bot B.
+  {
+    const listA = makeDeferred();
+    const listB = makeDeferred();
+    const previewA = makeDeferred();
+    const cleanA = makeDeferred();
+    const addStarted = makeDeferred();
+    const addA = makeDeferred();
+    const uploaded = [];
+    const listTargets = [];
+    const toasts = [];
+    const spaceA = {
+      botId: 'b1',
+      displayPath: '~/bots/b1',
+      notes: [{ name: 'secret-a.md', path: 'notes/secret-a.md', kind: 'file', size: 10, updatedAt: 0 }],
+      inbox: [],
+      temp: [],
+      totalBytes: 10,
+    };
+    const spaceB = {
+      botId: 'b2',
+      displayPath: '~/bots/b2',
+      notes: [{ name: 'public-b.md', path: 'notes/public-b.md', kind: 'file', size: 20, updatedAt: 0 }],
+      inbox: [],
+      temp: [],
+      totalBytes: 20,
+    };
+
+    fileSize = 64;
+    pickHandler = async () => ['file:///tmp/in-flight-a.txt'];
+    const fdReadDone = new Set();
+    activeRead = async (fd, buf) => {
+      if (fdReadDone.has(fd)) return 0;
+      fdReadDone.add(fd);
+      new Uint8Array(buf, 0, fileSize).fill(0x5A);
+      return fileSize;
+    };
+
+    const store = {
+      textSizeIndex: 2,
+      reduceMotion: true,
+      isHostConnected: () => true,
+      hostById: (id) => ({ id, name: 'Mac' }),
+      botSpaceList: async (hostId, botId) => {
+        listTargets.push({ hostId, botId });
+        return botId === 'b1' ? listA.promise : listB.promise;
+      },
+      botSpaceAdd: async (hostId, botId, name, bytes) => {
+        uploaded.push({ hostId, botId, name, length: bytes.length });
+        addStarted.resolve();
+        await addA.promise;
+        return { name, path: `inbox/${name}`, kind: 'file', size: bytes.length };
+      },
+      botWorkspaceRead: async () => previewA.promise,
+      botWorkspaceClean: async () => cleanA.promise,
+      showToast: (title, _sub, _act, icon) => { toasts.push({ title, icon }); },
+    };
+
+    const view = open(BotSpaceView, {
+      store,
+      hostId: 'h1',
+      bot: { id: 'b1', hostId: 'h1', name: 'Bot A' },
+      palette,
+      lang: 'en',
+    });
+    view.getUIContext = () => ({ getHostContext: () => ({}) });
+    textOn(view);
+
+    const previewJob = view.openPreview({ name: 'secret-a.md', path: 'notes/secret-a.md', kind: 'file', size: 10, updatedAt: 0 });
+    const cleanJob = view.cleanTemp();
+    const uploadJob = view.uploadFile();
+    await addStarted.promise;
+    assert.equal(uploaded.length, 1);
+    assert.equal(uploaded[0].botId, 'b1');
+    assert.equal(view.cleaning, true);
+    assert.equal(view.uploading, true);
+
+    // Switch to Bot B while Bot A's list, preview, clean, and botSpaceAdd are in flight.
+    view.bot = { id: 'b2', hostId: 'h1', name: 'Bot B' };
+    textOn(view);
+    assert.equal(view.uploading, false, 'Bot B must not stay stuck in uploading state');
+    assert.equal(view.cleaning, false, 'Bot B must not stay stuck in cleaning state');
+    assert.equal(view.previewEntry, null, 'Bot A preview must close when switching to Bot B');
+
+    listB.resolve(spaceB);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(view.space.botId, 'b2');
+
+    // Now Bot A's late responses arrive.
+    const listsBeforeLate = listTargets.length;
+    listA.resolve(spaceA);
+    previewA.resolve({ path: 'notes/secret-a.md', content: 'TOP SECRET', size: 10, binary: false, truncated: false });
+    cleanA.resolve(2);
+    addA.resolve();
+    await Promise.all([previewJob, cleanJob, uploadJob]);
+    await new Promise((r) => setImmediate(r));
+
+    assert.equal(view.space.botId, 'b2', 'late Bot A space list must not overwrite Bot B');
+    assert.equal(view.previewContent, null, 'late Bot A preview content must not leak into Bot B');
+    assert.equal(listTargets.length, listsBeforeLate, 'late Bot A cleanTemp/upload must not reload Bot B');
+  }
+});
