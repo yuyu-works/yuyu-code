@@ -11,7 +11,7 @@ import { classifyMissingKeptEntry, classifyRereadEntry } from '@shared/thread-sy
 import type { Item } from '@shared/thread-items'
 import { isEntryWaiting } from '@shared/thread-waiting'
 import { errorCode, host } from '@renderer/lib/host'
-import type { HistoryGap, Replica } from './threads'
+import type { HistoryGap, Replica } from './thread-replica'
 
 // Joins the latest page of a thread to what the window had loaded before it, so a refresh asks for
 // that page alone, however far back the reader went. The host makes this safe: it takes entries
@@ -39,8 +39,20 @@ const viewports = new Map<string, Set<Viewport>>()
 /** One queue per snapshot, shared by all panes showing the same session. */
 export const rereads = new Map<
   string,
-  { pending: Set<string>; waiting: Set<string>; schedule?: () => void }
+  { pending: Set<string>; waiting: Set<string>; running?: boolean; schedule?: () => void }
 >()
+
+/** Offscreen entries can wait indefinitely for a viewport. Release them with their page. */
+export function pruneRereads(sessionId: string, state: ThreadState): void {
+  const queue = rereads.get(sessionId)
+  if (!queue) return
+  for (const id of queue.pending) {
+    if (id in state.byId) continue
+    queue.pending.delete(id)
+    queue.waiting.delete(id)
+  }
+  if (!queue.pending.size) rereads.delete(sessionId)
+}
 
 export function registerThreadViewport(
   sessionId: string,
@@ -96,13 +108,13 @@ function prioritize(
 
 /** Waiting cards also drive the inbox and shortcuts, even when no pane shows the thread. */
 export function startRereads(sessionId: string, read: (batch: string[]) => Promise<void>): void {
-  const queue = rereads.get(sessionId)
-  if (!queue) return
+  const current = rereads.get(sessionId)
+  if (!current) return
+  const queue = current
   const { pending, waiting } = queue
   let timer: ReturnType<typeof setTimeout> | undefined
-  let running = false
   function schedule(delay = SCROLL_SETTLE_MS): void {
-    if (running || (!waiting.size && !viewports.has(sessionId))) return
+    if (queue.running || (!waiting.size && !viewports.has(sessionId))) return
     if (waiting.size && timer !== undefined) return
     clearTimeout(timer)
     timer = setTimeout(() => void run(true), delay)
@@ -123,11 +135,11 @@ export function startRereads(sessionId: string, read: (batch: string[]) => Promi
     }
     if (!batch.size) return
     const before = pending.size
-    running = true
+    queue.running = true
     try {
       await read([...batch])
     } finally {
-      running = false
+      queue.running = false
     }
     if (rereads.get(sessionId) !== queue || !queue.schedule) return
     for (const id of batch) if (!pending.has(id)) waiting.delete(id)
