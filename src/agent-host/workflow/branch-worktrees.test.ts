@@ -195,7 +195,104 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     },
   )
 
-  it.each(['empty', 'undone', 'reset', 'squash reverted', 'pick reverted', 'merge reverted'])(
+  it.each(['--no-ff', '--ff-only'])(
+    'removes a lane after a %s merge and a later task edit to the same file',
+    async (mode) => {
+      const main = worktree('task')
+      const parallel = worktree('parallel', 'task')
+      const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+      await writeFile(path.join(parallel.path, 'a.txt'), 'lane edit\n')
+      git(parallel.path, 'commit', '-qam', 'lane edit')
+      const tip = git(parallel.path, 'rev-parse', 'HEAD')
+      git(main.path, 'merge', '-q', mode, '-m', 'merge lane', parallel.branch)
+      await writeFile(path.join(main.path, 'a.txt'), 'later edit\n')
+      git(main.path, 'commit', '-qam', 'later edit')
+
+      expect(await branches.inspect(record, 'l1')).toMatchObject({ merged: true })
+      await branches.clean(record)
+      expect(await isThere(parallel.path)).toBe(false)
+      expect(git(repo, 'branch', '--list', parallel.branch)).toBe('')
+      expect(git(repo, 'merge-base', tip, main.branch)).toBe(tip)
+      expect(git(repo, 'show', 'task:a.txt')).toBe('later edit')
+    },
+  )
+
+  it.each(['merge reverted', 'merged empty commit'])(
+    'removes a lane whose commit remains in task history (%s)',
+    async (how) => {
+      const main = worktree('task')
+      const parallel = worktree('parallel', 'task')
+      const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+      if (how === 'merge reverted') await commit(parallel.path, 'work.txt')
+      else git(parallel.path, 'commit', '-q', '--allow-empty', '-m', 'checkpoint')
+      const tip = git(parallel.path, 'rev-parse', 'HEAD')
+      git(main.path, 'merge', '-q', '--ff-only', parallel.branch)
+      if (how === 'merge reverted') git(main.path, 'revert', '--no-edit', 'HEAD')
+
+      expect(await branches.inspect(record, 'l1')).toMatchObject({ merged: true })
+      await branches.clean(record)
+      expect(await isThere(parallel.path)).toBe(false)
+      expect(git(repo, 'branch', '--list', parallel.branch)).toBe('')
+      expect(git(repo, 'merge-base', tip, main.branch)).toBe(tip)
+      if (how === 'merge reverted') expect(git(repo, 'show', 'task^:work.txt')).toBe('work.txt')
+    },
+  )
+
+  it('saves the lane when only a remote descendant retains its original edit', async () => {
+    const main = worktree('task')
+    const parallel = worktree('parallel', 'task')
+    const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+    await commit(parallel.path, 'work.txt')
+    const tip = git(parallel.path, 'rev-parse', 'HEAD')
+    const remote = path.join(dir, 'remote')
+    git(dir, 'init', '-q', '--bare', remote)
+    git(repo, 'remote', 'add', 'origin', remote)
+    git(repo, 'merge', '--ff-only', parallel.branch)
+    await writeFile(path.join(repo, 'work.txt'), 'later edit\n')
+    git(repo, 'commit', '-qam', 'later edit')
+    git(repo, 'push', '-q', 'origin', 'main')
+    git(repo, 'reset', '--hard', main.baseOid)
+
+    expect(await branches.inspect(record, 'l1')).toMatchObject({ merged: true })
+    await branches.clean(record)
+    expect(await isThere(parallel.path)).toBe(false)
+    expect(git(repo, 'branch', '--list', parallel.branch)).toBe('')
+    const ref = git(repo, 'for-each-ref', '--format=%(refname)', 'refs/yuyu/removed/')
+    expect(ref).toMatch(/^refs\/yuyu\/removed\//)
+    expect(git(repo, 'rev-parse', ref)).toBe(tip)
+    expect(git(repo, 'show', ref + ':work.txt')).toBe('work.txt')
+  })
+
+  it.each(['timeout', 'truncated'])('keeps the lane on ancestry read failure (%s)', async (how) => {
+    const main = worktree('task')
+    const parallel = worktree('parallel', 'task')
+    await commit(parallel.path, 'work.txt')
+    git(main.path, 'merge', '--ff-only', parallel.branch)
+    const tip = git(repo, 'rev-parse', parallel.branch)
+    const run = createExec(() => ({ ...process.env, ...ENV })).exec
+    const manager = createWorktreeGit({
+      exec: async (file, args, options) => {
+        const result = await run(file, args, options)
+        if (!args.includes('--contains=' + tip)) return result
+        return how === 'timeout'
+          ? { ...result, code: null, failure: 'timeout' }
+          : { ...result, stdout: result.stdout.slice(0, -1) }
+      },
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+    })
+    const removal = taskWorktreeRemoval(manager, {
+      worktreeUsers: () => [],
+      usersBesideTask: () => [],
+      closeUsers: async () => {},
+    })
+    const target = { projectPath: repo, record: parallel, into: [main.branch] }
+    expect(await removal.remove(target, 'delete')).toMatchObject({ removed: false })
+    expect(await isThere(parallel.path)).toBe(true)
+    expect(git(repo, 'rev-parse', parallel.branch)).toBe(tip)
+  })
+
+  it.each(['empty', 'undone', 'reset', 'squash reverted', 'pick reverted'])(
     'keeps the lane when its changes are missing (%s)',
     async (how) => {
       const main = worktree('task')
@@ -207,9 +304,6 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
         await commit(parallel.path, 'work.txt')
         if (how === 'undone') {
           git(parallel.path, 'revert', '--no-edit', 'HEAD')
-        } else if (how === 'merge reverted') {
-          git(main.path, 'merge', '-q', '--ff-only', parallel.branch)
-          git(main.path, 'revert', '--no-edit', 'HEAD')
         } else {
           await commit(main.path, 'unrelated.txt')
           if (how === 'pick reverted') git(main.path, 'cherry-pick', parallel.branch)

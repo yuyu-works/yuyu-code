@@ -111,13 +111,6 @@ export function taskWorktreeRemoval(
         if (!expected && worktreeHeld(state) !== null) {
           return { removed: false, kept: worktreeHolds(projectPath, record, state) }
         }
-        // A reverted merge can leave no unpushed commits but still need the lane.
-        if (!expected && target.into.length && state.branchExists && !state.merged) {
-          return {
-            removed: false,
-            kept: [{ repo: projectPath, path: record.path, why: 'unpushed' }],
-          }
-        }
         const result = await manager.remove(projectPath, record, {
           branch,
           expected: expected ?? state,
