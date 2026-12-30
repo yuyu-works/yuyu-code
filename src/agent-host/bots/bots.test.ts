@@ -32,6 +32,9 @@ import {
   splitBotRoutinePrompt,
   type Bot,
   type BotChangeOutcome,
+  type BotChannelBindingPatch,
+  type BotGrant,
+  type BotGrantLevel,
   type BotHostTarget,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -6044,6 +6047,46 @@ describe('BotManager & BotTools', () => {
     expect(lastWorkCall?.level).toBe('read')
     expect(lastWorkCall?.mode).toBeUndefined()
     expect(lastWorkCall?.options).toEqual({ service_tier: 'fast' })
+  })
+
+  it('keeps the level of each project when a client from before grants saves them', async () => {
+    const at = (path: string, level: BotGrantLevel): BotGrant => ({
+      kind: 'project',
+      hostId: null,
+      path,
+      level,
+    })
+    const bot = await manager.create({
+      name: 'Two projects',
+      handle: 'twoprojects',
+      agentId: 'codex',
+      grants: [at('/Users/dev/app', 'read'), at('/Users/dev/site', 'full')],
+    })
+    const [shown] = bot.authorizedHosts!
+    const saved = await manager.update(bot.id, {
+      authorizedHosts: [
+        { ...shown!, projects: [...shown!.projects, { path: '/Users/dev/new', name: 'new' }] },
+      ],
+      scope: bot.scope!,
+    })
+    expect(saved.grants).toMatchObject([
+      at('/Users/dev/app', 'read'),
+      at('/Users/dev/site', 'full'),
+      at('/Users/dev/new', 'commands'),
+    ])
+  })
+
+  it('has others ask first once a phone lets a channel change things again', async () => {
+    const key = 'plugin:tg:chat-99'
+    const bot = await manager.create({ name: 'Team', handle: 'team', agentId: 'codex' })
+    const access = async (patch: BotChannelBindingPatch, fromPhone?: boolean) =>
+      (await manager.bindChannel(bot.id, key, patch, fromPhone)).channels?.[key]?.access
+    await access({ maxLevel: 'full', access: { owner: 'act', other: 'act' } })
+    await access({ maxLevel: 'read' })
+    // The desktop shows the others next to the level.
+    expect(await access({ maxLevel: 'full' })).toEqual({ owner: 'act', other: 'act' })
+    expect(await access({ maxLevel: 'read' }, true)).toEqual({ owner: 'ask', other: 'act' })
+    expect(await access({ maxLevel: 'commands' }, true)).toEqual({ owner: 'act', other: 'ask' })
   })
 
   it('saves and persists a channel binding maxLevel and uses it as the dispatch ceiling (#3752)', async () => {
