@@ -1480,4 +1480,72 @@ describe('sendOnce in-flight deduplication', () => {
       'c',
     ])
   })
+
+  it('separates same-bot handoffs across hosts while deduplicating on one host', async () => {
+    const { isSendInFlight, sendOnce, sendOnceKey } = await import('@renderer/lib/send-once')
+    const replyA = Promise.withResolvers<string>()
+    const replyB = Promise.withResolvers<string>()
+    const replyLocal = Promise.withResolvers<string>()
+    const replies = [replyA, replyB, replyLocal]
+    const sentCalls: { hostId: string | null; requestId: string }[] = []
+    const send = (hostId: string | null) =>
+      vi.fn((requestId: string) => {
+        sentCalls.push({ hostId, requestId })
+        return replies[sentCalls.length - 1]!.promise
+      })
+    const payload = ['s1', 'Ship it', []]
+    const sendA = send('host-a')
+    const sendB = send('host-b')
+    const sendLocal = send(null)
+
+    const firstA = sendOnce({
+      place: 'bot-handoff',
+      hostId: 'host-a',
+      scope: 'bot-1',
+      sent: payload,
+      send: sendA,
+    })
+    const secondA = sendOnce({
+      place: 'bot-handoff',
+      hostId: 'host-a',
+      scope: 'bot-1',
+      sent: payload,
+      send: sendA,
+    })
+    const firstB = sendOnce({
+      place: 'bot-handoff',
+      hostId: 'host-b',
+      scope: 'bot-1',
+      sent: payload,
+      send: sendB,
+    })
+    const firstLocal = sendOnce({
+      place: 'bot-handoff',
+      hostId: null,
+      scope: 'bot-1',
+      sent: payload,
+      send: sendLocal,
+    })
+
+    expect(sendA).toHaveBeenCalledTimes(1)
+    expect(sendB).toHaveBeenCalledTimes(1)
+    expect(sendLocal).toHaveBeenCalledTimes(1)
+    expect(new Set(sentCalls.map((call) => call.requestId)).size).toBe(3)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-a', 'bot-1', payload))).toBe(true)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-b', 'bot-1', payload))).toBe(true)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', null, 'bot-1', payload))).toBe(true)
+
+    replyA.resolve('from-a')
+    replyB.resolve('from-b')
+    replyLocal.resolve('from-local')
+    await expect(Promise.all([firstA, secondA, firstB, firstLocal])).resolves.toEqual([
+      'from-a',
+      'from-a',
+      'from-b',
+      'from-local',
+    ])
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-a', 'bot-1', payload))).toBe(false)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', 'host-b', 'bot-1', payload))).toBe(false)
+    expect(isSendInFlight(sendOnceKey('bot-handoff', null, 'bot-1', payload))).toBe(false)
+  })
 })

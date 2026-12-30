@@ -19,7 +19,7 @@ export function sentMessageKey(
   content: UserContent[],
   revision?: string | number,
 ): string {
-  return sendOnceKey(place, sessionId, [content, revision])
+  return sendOnceKey(place, sessionHost(sessionId), sessionId, [content, revision])
 }
 
 /** File drafts stay in their editor until this call succeeds or its own late receipt arrives. */

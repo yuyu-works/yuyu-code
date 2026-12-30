@@ -90,9 +90,24 @@ function notifyInFlight(): void {
   for (const listener of inFlightListeners) listener()
 }
 
+function sendOnceKeyForMessage(
+  place: string,
+  hostId: string | null,
+  scope: string,
+  message: string,
+): string {
+  const host = hostId === null ? '' : `h:${hostId}`
+  return `${place}\0${host}\0${scope}\0${message}`
+}
+
 /** Stable key matching what `sendOnce` uses to group retries and in-flight requests. */
-export function sendOnceKey(place: string, scope: string, sent: unknown): string {
-  return `${place}\0${scope}\0${fingerprint(sent)}`
+export function sendOnceKey(
+  place: string,
+  hostId: string | null,
+  scope: string,
+  sent: unknown,
+): string {
+  return sendOnceKeyForMessage(place, hostId, scope, fingerprint(sent))
 }
 
 /** Whether a `sendOnce` call for `key` is currently waiting on its host reply. */
@@ -126,7 +141,7 @@ export function sendOnce<T>(options: {
 }): Promise<T> {
   const { place, hostId, scope, send } = options
   const message = fingerprint(options.sent)
-  const key = `${place}\0${scope}\0${message}`
+  const key = sendOnceKeyForMessage(place, hostId, scope, message)
   const running = inFlight.get(key)
   if (running) {
     if (options.onArrived) running.onArrived.add(options.onArrived)

@@ -96,7 +96,9 @@ export function DiffAskBar({
   const activeKey = useMemo(() => {
     if (!sessionId || trimmed.length === 0) return null
     const text = formatDiffAskMessage(target, draft)
-    return text ? sendOnceKey('diff-ask', sessionId, [text, revision]) : null
+    return text
+      ? sendOnceKey('diff-ask', sessionHost(sessionId), sessionId, [text, revision])
+      : null
   }, [draft, revision, sessionId, target, trimmed.length])
   const inFlight = useSendInFlight(activeKey)
   const busy = sending || inFlight
