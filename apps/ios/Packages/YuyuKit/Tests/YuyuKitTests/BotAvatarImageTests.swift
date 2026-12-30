@@ -63,7 +63,8 @@ struct BotAvatarImageTests {
   @Test("Upload gate prevents double-tap, invalidates canceled runs, allows subsequent picks, and blocks Done on failed preview")
   func uploadGateLifecycle() throws {
     var gate = BotAvatarUploadGate()
-    let first = try #require(gate.begin())
+    let firstToken = gate.begin()
+    let first = try #require(firstToken)
     #expect(gate.inFlight)
     #expect(gate.isCurrent(first))
     // Double-tap while in flight is rejected.
@@ -78,7 +79,8 @@ struct BotAvatarImageTests {
     #expect(gate.blocksDone(isPhotoMode: true, hasPendingUpload: true))
     #expect(!gate.blocksDone(isPhotoMode: false, hasPendingUpload: true))
 
-    let retry = try #require(gate.begin())
+    let retryToken = gate.begin()
+    let retry = try #require(retryToken)
     #expect(retry != first)
     #expect(!gate.isCurrent(first))
     #expect(gate.isCurrent(retry))
@@ -89,7 +91,8 @@ struct BotAvatarImageTests {
     #expect(!gate.isCurrent(retry))
     #expect(!gate.inFlight)
 
-    let afterCancel = try #require(gate.begin())
+    let afterCancelToken = gate.begin()
+    let afterCancel = try #require(afterCancelToken)
     #expect(afterCancel != retry)
     #expect(!gate.isCurrent(retry))
     #expect(gate.isCurrent(afterCancel))
