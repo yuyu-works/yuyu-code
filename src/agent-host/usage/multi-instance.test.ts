@@ -903,6 +903,175 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
     },
   )
 
+  it('keeps unlogged later turns of a handed-off Codex session', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const work = path.join(root, 'work')
+    mkdirSync(path.join(home, '.codex', 'sessions'), { recursive: true })
+    const sessionId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    const day1Ts = '2026-12-10T14:00:00.000Z'
+    const day2Ts = '2026-12-11T15:00:00.000Z'
+    const day1At = Date.parse(day1Ts)
+    const day2At = Date.parse(day2Ts)
+    const day1Start = Date.UTC(2026, 11, 10)
+    const day2Start = Date.UTC(2026, 11, 11)
+    const day2End = Date.UTC(2026, 11, 12)
+    const turn = { model: 'gpt-5.4', input: 900, output: 0 }
+    writeCodexRollout(work, sessionId, { timestamp: day1Ts, ...turn })
+
+    const { manager, store } = createHarness({
+      root,
+      home,
+      addedAgents: ['codex~work'],
+      customLogPaths: { codex: [path.join(work, 'sessions')] },
+      envMap: () => ({ 'codex~work': { CODEX_HOME: work } }),
+    })
+    try {
+      await store.ready
+      // Turn 1's app record is timestamped at turn end, slightly after the log's token_count line.
+      await store.write([
+        {
+          ...turn,
+          key: `ob:${sessionId}:turn-1:gpt-5.4`,
+          source: 'kettu',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          at: day1At + 2_000,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+      expect(await manager.total(day1Start, day2Start)).toMatchObject({
+        total: 900,
+        requests: 1,
+        byAgent: { 'codex~work': 900 },
+      })
+
+      await manager.setLogOptions(['codex~work'], { codex: [path.join(work, 'sessions')] })
+      await manager.sync()
+      await manager.setLogOptions(['codex~work'], {})
+      await manager.sync()
+      expect(await manager.total(day1Start, day2Start)).toMatchObject({
+        total: 900,
+        requests: 1,
+        byAgent: { codex: 900 },
+      })
+
+      // Turn 2 continues the same session the next day under codex~work with app-only usage.
+      await store.write([
+        {
+          ...turn,
+          input: 100,
+          key: `ob:${sessionId}:turn-2:gpt-5.4`,
+          source: 'kettu',
+          agentId: 'codex~work',
+          sessionId,
+          project: '/repo/demo',
+          at: day2At,
+          reasoning: null,
+          cacheRead: 0,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+      await manager.sync()
+
+      expect(await manager.total(day1Start, day2End)).toMatchObject({
+        total: 1000,
+        requests: 2,
+        byAgent: { codex: 900, 'codex~work': 100 },
+      })
+      expect(await manager.total(day2Start, day2End)).toMatchObject({
+        total: 100,
+        requests: 1,
+        byAgent: { 'codex~work': 100 },
+      })
+
+      const twoDays = await manager.summary(
+        [day1Start, day2Start, day2End],
+        day1Start,
+        day2End,
+        'computer',
+        { from: day1Start, to: day2End, zones: [{ from: day1Start, offset: 0 }] },
+      )
+      expect(twoDays.days).toHaveLength(2)
+      expect(twoDays.days).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ day: 0, agentId: 'codex', input: 900, requests: 1 }),
+          expect.objectContaining({ day: 1, agentId: 'codex~work', input: 100, requests: 1 }),
+        ]),
+      )
+      expect(twoDays.projects).toHaveLength(2)
+      expect(twoDays.projects).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            agentId: 'codex',
+            project: '/repo/demo',
+            input: 900,
+            requests: 1,
+          }),
+          expect.objectContaining({
+            agentId: 'codex~work',
+            project: '/repo/demo',
+            input: 100,
+            requests: 1,
+          }),
+        ]),
+      )
+      expect(twoDays.clock).toHaveLength(2)
+      expect(twoDays.clock).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ hour: 14, agentId: 'codex', input: 900, requests: 1 }),
+          expect.objectContaining({ hour: 15, agentId: 'codex~work', input: 100, requests: 1 }),
+        ]),
+      )
+
+      const day2Filtered = await manager.summary(
+        [day2Start, day2End],
+        day2Start,
+        day2End,
+        'computer',
+        { from: day2Start, to: day2End, zones: [{ from: day2Start, offset: 0 }] },
+        { project: '/repo/demo' },
+      )
+      expect(day2Filtered.days).toMatchObject([
+        { day: 0, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+      expect(day2Filtered.projects).toMatchObject([
+        { agentId: 'codex~work', project: '/repo/demo', input: 100, requests: 1 },
+      ])
+      expect(day2Filtered.clock).toMatchObject([
+        { hour: 15, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+
+      const appTwoDays = await manager.summary(
+        [day1Start, day2Start, day2End],
+        day1Start,
+        day2End,
+        'kettu',
+      )
+      expect(appTwoDays.days).toMatchObject([
+        { day: 0, agentId: 'codex~work', input: 900, requests: 1 },
+        { day: 1, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+      expect(appTwoDays.projects).toMatchObject([
+        { agentId: 'codex~work', project: '/repo/demo', input: 1000, requests: 2 },
+      ])
+      const appDay2 = await manager.summary([day2Start, day2End], day2Start, day2End, 'kettu')
+      expect(appDay2.days).toMatchObject([
+        { day: 0, agentId: 'codex~work', input: 100, requests: 1 },
+      ])
+    } finally {
+      await manager.close()
+    }
+  })
+
   it('preserves auto-discovered Codex history when an added account hands it back and resumes', async () => {
     const root = tempDir()
     const home = path.join(root, 'home')
