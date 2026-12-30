@@ -13,6 +13,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SessionStartFailureTest {
+    private data class Flags(val online: Boolean, val archived: Boolean, val unreadable: Boolean, val removed: Boolean)
+
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
@@ -159,7 +161,6 @@ class SessionStartFailureTest {
         )
 
         // Offline, archived, unreadable worktree, removed agent keep card without buttons
-        data class Flags(val online: Boolean, val archived: Boolean, val unreadable: Boolean, val removed: Boolean)
         val startOverErr = SessionError(message = "Folder moved", canStartOver = true)
         for ((online, archived, unreadable, removed) in listOf(
             Flags(online = false, archived = false, unreadable = false, removed = false),

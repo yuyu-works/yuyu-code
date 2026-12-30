@@ -400,8 +400,8 @@ fun SessionScreen(
             host.refreshSshLeases(sessionRef.sessionId)
         }
     }
-    val currentAgent = remember(hostState.agents, agentId) {
-        hostState.agents.firstOrNull { it.id == agentId }
+    val currentAgent = remember(hostState.enabledAgents, agentId) {
+        hostState.enabledAgents.firstOrNull { it.id == agentId }
     }
     val editableEntryIds = remember(sessionState.entries, view, currentAgent, isArchived, isOnline) {
         if (!isOnline) emptySet()

@@ -481,6 +481,8 @@ data class HostUiState(
     // Cached project data can outlive the connection that advertised pin support.
     val sidebarPinsEpoch: Long? = null,
     val agents: List<AgentStatus> = emptyList(),
+    /** Enabled agents including hidden ones, so existing sessions keep recognizing hidden agents. */
+    val enabledAgents: List<AgentStatus> = agents,
     /** Connection that supplied the last complete agent list. Cached rows alone cannot establish a sole account. */
     val agentsEpoch: Long? = null,
     val agentOptions: List<AgentOptions> = emptyList(),
@@ -3736,7 +3738,8 @@ class HostModel(
 
     private fun publishCache(agentsEpoch: Long? = null) {
         syncCacheGuardSnapshot()
-        val visibleAgents = hostCache.agents.filter { it.disabled != true && it.hidden != true }
+        val enabledAgents = hostCache.agents.filter { it.disabled != true }
+        val visibleAgents = enabledAgents.filter { it.hidden != true }
         val limits = visibleAgents.flatMap { it.limits }
         val orderedBots = BotView.homeOrdered(hostCache.bots.values.toList())
         for (bot in orderedBots) {
@@ -3760,6 +3763,7 @@ class HostModel(
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
+                enabledAgents = enabledAgents,
                 agentsEpoch = agentsEpoch ?: it.agentsEpoch,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,

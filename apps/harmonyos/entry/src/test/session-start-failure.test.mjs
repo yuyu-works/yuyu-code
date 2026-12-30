@@ -19,9 +19,6 @@ function noticeCard(overrides = {}) {
       createData: (_mime, text) => ({ text }),
       getSystemPasteboard: () => ({ setData: async () => {} }),
     },
-    YuyuIcon: () => {},
-    TurnDots: () => {},
-    MarkdownText: () => {},
     ...overrides,
   };
   return load('components/NoticeCard.ets', parts).NoticeCard;
@@ -210,7 +207,7 @@ test('LiveSessions.retrySession and AppStore.retrySessionTurn send sessions.retr
 
   const { store, calls } = openApp();
   const current = store.qualifySession('h1', {
-    id: 's1', title: 'Test', agentId: 'codex', agentName: 'Codex', projectPath: '/p',
+    id: 's1', hostId: 'h1', title: 'Test', agentId: 'codex', agentName: 'Codex', projectPath: '/p',
     status: 'failed', origin: 'user', updatedAt: Date.now(), supportsTargetedRetry: true,
   });
   store.sessions = [current];
