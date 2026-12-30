@@ -18,15 +18,22 @@ struct GenUiCardView: View {
   @State private var expanded = false
   @State private var promotedArtifactId: String?
   @State private var promoting = false
-  @State private var saveTask: Task<Void, Never>?
+  @State private var draftSession: GenUiDraftSession?
+  @State private var settledLocally: Bool
 
   init(entry: GenUiEntry, model: SessionModel) {
     self.entry = entry
     self.model = model
-    _draftState = State(initialValue: entry.state)
+    let key = GenUiDraftKey(hostId: model.host.id, sessionId: model.id, entryId: entry.id)
+    _draftState = State(initialValue: model.host.genUiDrafts.currentDraft(for: key) ?? entry.state)
+    _settledLocally = State(initialValue: model.host.genUiDrafts.isTerminalSettled(for: key))
   }
 
-  private var readOnly: Bool { entry.isSettled }
+  private var draftKey: GenUiDraftKey {
+    GenUiDraftKey(hostId: model.host.id, sessionId: model.id, entryId: entry.id)
+  }
+
+  private var readOnly: Bool { entry.isSettled || settledLocally }
   private var isWaiting: Bool { entry.status == .waiting }
   private var connected: Bool { model.host.state.isConnected }
   private var effectiveArtifactId: String? { promotedArtifactId ?? entry.artifactId }
@@ -54,15 +61,38 @@ struct GenUiCardView: View {
         activeCard
       }
     }
-    .onChange(of: entry.state) { _, nextRemote in
-      // Sync local state when the agent updates the card in place via `render_ui(id, patchState)`.
-      if draftState != nextRemote {
-        draftState = nextRemote
+    .onAppear {
+      let active = ensureSession()
+      active.setSave(makeSaveHandler())
+      active.setOnline(connected)
+      active.attach()
+      if let reconciled = active.syncRemote(entry.state, status: entry.status) {
+        draftState = reconciled
+      } else {
+        draftState = active.currentDraft()
       }
+      settledLocally = active.isTerminalSettled
+    }
+    .onChange(of: entry.state) { _, nextRemote in
+      let active = ensureSession()
+      if let reconciled = active.syncRemote(nextRemote, status: entry.status) {
+        draftState = reconciled
+      }
+      settledLocally = active.isTerminalSettled
+    }
+    .onChange(of: entry.status) { _, nextStatus in
+      let active = ensureSession()
+      if let reconciled = active.syncRemote(entry.state, status: nextStatus) {
+        draftState = reconciled
+      }
+      settledLocally = active.isTerminalSettled
+    }
+    .onChange(of: connected) { _, isConnected in
+      draftSession?.setOnline(isConnected)
     }
     .onDisappear {
-      saveTask?.cancel()
-      saveTask = nil
+      draftSession?.dispose()
+      draftSession = nil
     }
   }
 
@@ -219,7 +249,7 @@ struct GenUiCardView: View {
             html: html,
             state: draftState,
             readOnly: readOnly || !connected,
-            isSettled: entry.isSettled,
+            isSettled: readOnly,
             initialHeight: entry.height,
             onStatePatch: { patch in handleStatePatch(patch) },
             onSubmit: { action, label, summary, submittedState, payload in
@@ -264,7 +294,7 @@ struct GenUiCardView: View {
               Text("Dismiss")
             }
             .buttonStyle(YuyuButtonStyle(kind: .ghost, size: .small))
-            .disabled(busy || !connected)
+            .disabled(busy || readOnly || !connected)
           } else if let footerSummary, !footerSummary.isEmpty {
             Text(verbatim: footerSummary)
               .threadFont(12.5, relativeTo: .caption)
@@ -331,38 +361,62 @@ struct GenUiCardView: View {
 
   // MARK: - Actions & Debounced State Sync
 
-  private func scheduleSave(_ nextState: GenUiState) {
-    saveTask?.cancel()
-    guard connected else { return }
-    saveTask = Task {
-      try? await Task.sleep(for: .milliseconds(400))
-      guard !Task.isCancelled else { return }
-      await model.genUiSaveState(entryId: entry.id, state: nextState)
+  private func makeSaveHandler() -> GenUiDraftSave {
+    let host = model.host
+    let sessionId = model.id
+    let entryId = entry.id
+    return { [weak host] state in
+      guard let host else {
+        throw HostRequestError(code: "not_found", message: "Host removed")
+      }
+      try await host.client.genUiSaveState(sessionId, entryId: entryId, state: state)
     }
+  }
+
+  private func ensureSession() -> GenUiDraftSession {
+    if let existing = draftSession, existing.key == draftKey {
+      return existing
+    }
+    draftSession?.dispose()
+    let opened = model.host.genUiDrafts.open(
+      key: draftKey,
+      initialState: entry.state,
+      status: entry.status,
+      online: connected,
+      save: makeSaveHandler()
+    )
+    draftSession = opened
+    return opened
   }
 
   private func handleFieldChange(key: String, value: GenUiValue) {
     guard !readOnly, connected else { return }
     errorMessage = nil
-    draftState[key] = value
-    scheduleSave(draftState)
+    let active = ensureSession()
+    if let next = active.editField(key, value: value) {
+      draftState = next
+    }
   }
 
   private func handleStatePatch(_ patch: GenUiState) {
     guard !readOnly, connected else { return }
     errorMessage = nil
-    for (key, value) in patch {
-      draftState[key] = value
+    let active = ensureSession()
+    if let next = active.patchState(patch) {
+      draftState = next
     }
-    scheduleSave(draftState)
   }
 
   private func handleReset() {
     guard !readOnly, connected else { return }
     let base = entry.initialState ?? entry.state
-    draftState = base
     errorMessage = nil
-    scheduleSave(base)
+    let active = ensureSession()
+    if let next = active.replaceState(base) {
+      draftState = next
+    } else {
+      draftState = active.currentDraft()
+    }
   }
 
   private func handleButton(_ button: GenUiButtonNode) {
@@ -371,34 +425,38 @@ struct GenUiCardView: View {
     case .reset:
       handleReset()
     case .copy:
+      let latest = draftSession?.currentDraft() ?? draftState
       let text: String
       if let expr = button.copyExpr {
-        text = GenUiEvaluator.evaluate(expr, state: draftState)?.displayString ?? ""
+        text = GenUiEvaluator.evaluate(expr, state: latest)?.displayString ?? ""
       } else if let copyText = button.copyText {
-        text = GenUiEvaluator.interpolate(copyText, state: draftState)
+        text = GenUiEvaluator.interpolate(copyText, state: latest)
       } else {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         text =
-          (try? String(decoding: encoder.encode(JSONValue.object(draftState.jsonObject)), as: UTF8.self))
+          (try? String(decoding: encoder.encode(JSONValue.object(latest.jsonObject)), as: UTF8.self))
           ?? "{}"
       }
       UIPasteboard.general.string = text
       model.flash(String(localized: "Copied"))
     case .submit:
       guard !readOnly, !busy, connected else { return }
-      saveTask?.cancel()
-      saveTask = nil
+      let active = ensureSession()
+      let stateSnapshot = active.currentDraft()
+      active.beginTerminalAction()
       busy = true
       errorMessage = nil
       let summarySource = button.summaryTemplate ?? entry.spec?.footer?.summaryTemplate
       let summary = summarySource.map {
-        GenUiEvaluator.interpolate($0, state: draftState).trimmingCharacters(in: .whitespacesAndNewlines)
+        GenUiEvaluator.interpolate($0, state: stateSnapshot).trimmingCharacters(in: .whitespacesAndNewlines)
       }
-      let label = GenUiEvaluator.interpolate(button.label, state: draftState)
-      let stateSnapshot = draftState
+      let label = GenUiEvaluator.interpolate(button.label, state: stateSnapshot)
       Task {
-        defer { busy = false }
+        defer {
+          settledLocally = active.isTerminalSettled
+          busy = false
+        }
         do {
           try await model.genUiSubmit(
             entryId: entry.id,
@@ -418,12 +476,15 @@ struct GenUiCardView: View {
     action: String, label: String?, summary: String?, state: GenUiState, payload: GenUiState?
   ) {
     guard !readOnly, !busy, connected else { return }
-    saveTask?.cancel()
-    saveTask = nil
+    let active = ensureSession()
+    active.beginTerminalAction()
     busy = true
     errorMessage = nil
     Task {
-      defer { busy = false }
+      defer {
+        settledLocally = active.isTerminalSettled
+        busy = false
+      }
       do {
         try await model.genUiSubmit(
           entryId: entry.id,
@@ -440,12 +501,15 @@ struct GenUiCardView: View {
 
   private func handleDismiss() {
     guard !readOnly, !busy, connected else { return }
-    saveTask?.cancel()
-    saveTask = nil
+    let active = ensureSession()
+    active.beginTerminalAction()
     busy = true
     errorMessage = nil
     Task {
-      defer { busy = false }
+      defer {
+        settledLocally = active.isTerminalSettled
+        busy = false
+      }
       do {
         try await model.genUiDismiss(entryId: entry.id)
       } catch {
@@ -456,11 +520,13 @@ struct GenUiCardView: View {
 
   private func handlePromote() {
     guard !promoting, connected else { return }
+    let active = ensureSession()
     promoting = true
     errorMessage = nil
     Task {
       defer { promoting = false }
       do {
+        await active.flushIfOwed()
         let result = try await model.genUiPromote(entryId: entry.id)
         promotedArtifactId = result.artifactId
         app.open(.artifact(hostId: model.host.id, id: result.artifactId, sheet: nil))

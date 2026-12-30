@@ -3037,8 +3037,8 @@ final class SessionModel {
   }
 
   /// Persists debounced local state edits on an inline GenUI card without interrupting interaction.
-  func genUiSaveState(entryId: String, state: GenUiState) async {
-    try? await host.client.genUiSaveState(id, entryId: entryId, state: state)
+  func genUiSaveState(entryId: String, state: GenUiState) async throws {
+    try await host.client.genUiSaveState(id, entryId: entryId, state: state)
   }
 
   /// Submits a GenUI card action to the host.
@@ -3046,14 +3046,24 @@ final class SessionModel {
     entryId: String, action: String, label: String?, summary: String?, state: GenUiState,
     payload: GenUiState?
   ) async throws {
+    let key = GenUiDraftKey(hostId: host.id, sessionId: id, entryId: entryId)
+    host.genUiDrafts.beginTerminalAction(for: key)
+    var succeeded = false
+    defer { host.genUiDrafts.endTerminalAction(for: key, succeeded: succeeded) }
     try await host.client.genUiSubmit(
       id, entryId: entryId, action: action, label: label, summary: summary, state: state,
       payload: payload)
+    succeeded = true
   }
 
   /// Dismisses a blocking GenUI card without submitting.
   func genUiDismiss(entryId: String) async throws {
+    let key = GenUiDraftKey(hostId: host.id, sessionId: id, entryId: entryId)
+    host.genUiDrafts.beginTerminalAction(for: key)
+    var succeeded = false
+    defer { host.genUiDrafts.endTerminalAction(for: key, succeeded: succeeded) }
     try await host.client.genUiDismiss(id, entryId: entryId)
+    succeeded = true
   }
 
   /// Promotes an inline GenUI card into a versioned project Artifact.
