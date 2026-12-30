@@ -52,7 +52,7 @@ import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delive
 import { cleanSubmodules, findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
-import { parallelTargets, retainedBranches } from './retained-branches'
+import { laneMerged, parallelTargets, retainedBranches } from './retained-branches'
 import { gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
@@ -2272,9 +2272,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
+    const run = (args: string[]) => git(repoPath, args)
     const retained =
       into || head === baseOid
-        ? await retainedBranches((args) => git(repoPath, args), branch, into, fold)
+        ? await retainedBranches(run, branch, into, fold, baseRefName, baseOid)
         : null
     const targets = into && retained ? retained.task : await mergeTargets(repoPath, baseRefName)
     const delivered =
@@ -2293,18 +2294,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ])
       if (!uncertainDelivery) targets.push(delivered.oid)
     }
-    // Any other branch can keep an unchanged fork. New work must reach a task or remote branch.
     let unpushed = 0
     if (head !== null) {
-      const refs = retained
-        ? head === baseOid
-          ? retained.all
-          : retained.task
-        : ['--remotes', ...targets]
-      const count = await git(repoPath, ['rev-list', '--count', head, '--not', ...refs])
-      if (!ok(count)) throw gitError('git rev-list', count)
+      const refs = retained?.[head === baseOid ? 'all' : 'task'] ?? ['--remotes', ...targets]
+      const count = await run(['rev-list', '--count', head, '--not', ...refs])
+      if (!ok(count) || !/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
       unpushed = Number(count.stdout.trim())
-      if (!/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
     }
     const checkout = own?.head ?? null
     // The branch's own commits are counted with the branch.
@@ -2322,7 +2317,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       head !== null &&
       !unsavedHead &&
       !headUnmerged &&
-      (retained ? unpushed === 0 : await mergedInto(repoPath, head, targets))
+      (head === baseOid
+        ? unpushed === 0
+        : into
+          ? await laneMerged(exec, repoPath, baseOid, head, targets)
+          : await mergedInto(repoPath, head, targets))
     const merged = result === true
     const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     const unreachable =
