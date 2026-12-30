@@ -57,6 +57,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -1233,6 +1234,7 @@ internal fun ServerKeysSheet(
 ) {
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val hostName by host.state.collectSliceAsState { it.name }
     val form = remember(host, server.id) { ServerKeyForm(server, expectedTargetVersion) }
 
     ModalBottomSheet(
@@ -1249,6 +1251,14 @@ internal fun ServerKeysSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(text = YuyuStrings.tf("%@ keys", server.title.ifBlank { server.name }), style = YuyuType.navTitle, color = colors.ink)
+            Text(
+                text = YuyuStrings.tf(
+                    "Sent to %@ over the encrypted channel and kept in its keychain. Leave a field empty to keep what is there.",
+                    hostName,
+                ),
+                style = YuyuType.facts,
+                color = colors.ink2,
+            )
             server.spec.inputs.forEach { inp ->
                 val state = when (inp.name) {
                     in heldKeys -> " (${YuyuStrings.t("not confirmed")})"

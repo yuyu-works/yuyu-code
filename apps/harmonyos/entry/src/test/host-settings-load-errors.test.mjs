@@ -1673,6 +1673,44 @@ test('HostSharingSettingsPage keeps explicit host message on code unavailable in
 });
 
 
+for (const held of [true, undefined]) {
+  test(`an updated provider offers key re-entry without device confirmation (held=${held})`, async () => {
+    const provider = { ...PROVIDER, key: { set: true }, endpoints: { anthropic: 'https://old.example' } };
+    let keyParams;
+    const mac = paired({
+      'providers.list': [provider], 'providers.presets': [], 'providers.discover': [], 'providers.bindings': [],
+      'providers.update': ({ patch }) => {
+        provider.endpoints = patch.endpoints;
+        provider.key = { set: false, held, unconfirmed: true };
+        return provider;
+      },
+      'providers.confirmKey': rpcError('forbidden', 'Confirm on the computer'),
+      'providers.setKey': params => {
+        keyParams = params;
+        provider.key = { set: true };
+        return provider;
+      },
+    });
+    const page = await openPage(ModelProvidersPage, mac);
+    mac.store.showToast = () => {};
+    page.openDetail(page.providers[0]);
+    page.endpointAnthropic = 'https://new.example';
+    await page.saveEndpoints(page.detail());
+    assert.equal(provider.endpoints.anthropic, 'https://new.example');
+    const words = parts.providersThemesStrings('en');
+    assert.equal(page.detail().keyUnconfirmed, true);
+    assert.ok(!controls(page).some(c => c.label === words.providersKeyUseSaved));
+    assert.match(textOn(page), /enter.*key again.*computer/i);
+    page.apiKeyDraft = 'replacement';
+    await press(page, words.providersReplaceKey);
+    assert.deepEqual(keyParams, { providerId: provider.id, apiKey: 'replacement' });
+    assert.equal(page.detail().keyUnconfirmed, false);
+    assert.equal(page.apiKeyDraft, '');
+    assert.equal(mac.asked.includes('providers.confirmKey'), false);
+    assert.equal(mac.asked.filter(m => m === 'providers.setKey').length, 1);
+  });
+}
+
 test('ModelProvidersPage keeps unsaved detail and wizard drafts across reconnect reload', async () => {
   const initial = {
     id: 'prov-1',

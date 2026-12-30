@@ -285,6 +285,12 @@ for (const [table, key, en, zh] of [
   ],
   ['RequestStrings', 'setupStepAccessibility', `Allow ${MAC_CONTROL.en}`, `允许${MAC_CONTROL.zh}`],
   ['RequestStrings', 'setupStepScreenRecording', `Allow ${MAC_SCREEN.en}`, `允许${MAC_SCREEN.zh}`],
+  [
+    'ProvidersThemesStrings',
+    'providersKeyUnconfirmedBody',
+    'Enter the key again here, or confirm on that computer that the saved key can be used for the addresses below.',
+    '请在这里重新填写密钥，或到那台电脑上确认已保存的密钥可用于以下地址。',
+  ],
   // Worded as the desktop's agentPicker.noModelSourcesDesc in composer.json.
   [
     'ProvidersThemesStrings',
