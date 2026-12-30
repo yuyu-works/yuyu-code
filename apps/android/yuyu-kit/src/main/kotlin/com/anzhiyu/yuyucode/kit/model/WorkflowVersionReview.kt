@@ -183,7 +183,7 @@ data class WorkflowVersionDiff(
             )
         }
 
-        internal fun normalizedHost(host: String?): String? {
+        fun normalizedHost(host: String?): String? {
             val trimmed = host?.trim().orEmpty()
             val lower = trimmed.lowercase()
             if (lower.isEmpty() || lower == "local" || lower == "self" || lower == "this") return null

@@ -51,6 +51,11 @@ public struct WorkflowOutcome: Codable, Hashable, Sendable {
 public struct StepTools: Codable, Hashable, Sendable {
   public var mcp: [String]
   public var skills: [String]
+
+  public init(mcp: [String] = [], skills: [String] = []) {
+    self.mcp = mcp
+    self.skills = skills
+  }
 }
 
 public struct WorkflowStep: Codable, Hashable, Sendable, Identifiable {
