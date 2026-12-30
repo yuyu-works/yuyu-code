@@ -107,6 +107,18 @@ private let settings: JSONValue = [
     ]
     #expect(channel.requests.map(\.method) == ["settings.update"])
     #expect(channel.requests.first?.params == expected)
+
+    let offPatch = HostSettingsPatch().proxy(.off)
+    #expect(offPatch.json == ["proxy": ["mode": "off"]])
+
+    let plainCustomPatch = HostSettingsPatch().proxy(.custom(url: "http://proxy:8080", noProxy: "localhost"))
+    #expect(plainCustomPatch.json == ["proxy": ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost"]])
+
+    let browserCustomPatch = HostSettingsPatch().proxy(
+      .custom(url: "http://proxy:8080", noProxy: "localhost", applyToBrowser: true))
+    #expect(
+      browserCustomPatch.json
+        == ["proxy": ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost", "applyToBrowser": true]])
   }
 
   @Test func namesThePairingAndTheDeviceAsTheHostChecksThem() async throws {
@@ -248,6 +260,45 @@ private let settings: JSONValue = [
     let withWebOff = try JSONValue.object(["enabled": true, "port": 51760, "addresses": [], "web": false])
       .decode(as: HostSettings.Remote.Direct.self)
     #expect(withWebOff.web == false && !withWebOff.webEnabled)
+
+    let offProxy = try JSONValue.object(["mode": "off"]).decode(as: HostSettings.Proxy.self)
+    #expect(offProxy == .off)
+    #expect(try JSONValue(encoding: offProxy) == ["mode": "off"])
+
+    let browserProxy = try JSONValue.object([
+      "mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost", "applyToBrowser": true,
+    ]).decode(as: HostSettings.Proxy.self)
+    #expect(browserProxy == .custom(url: "http://proxy:8080", noProxy: "localhost", applyToBrowser: true))
+    #expect(
+      try JSONValue(encoding: browserProxy)
+        == ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost", "applyToBrowser": true])
+
+    let omittedBrowserProxy = try JSONValue.object([
+      "mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost",
+    ]).decode(as: HostSettings.Proxy.self)
+    #expect(omittedBrowserProxy == .custom(url: "http://proxy:8080", noProxy: "localhost", applyToBrowser: false))
+    #expect(
+      try JSONValue(encoding: omittedBrowserProxy)
+        == ["mode": "custom", "url": "http://proxy:8080", "noProxy": "localhost"])
+
+    let badBrowserFlagProxy = try JSONValue.object([
+      "mode": "custom", "url": "http://proxy:8080", "noProxy": "", "applyToBrowser": "true",
+    ]).decode(as: HostSettings.Proxy.self)
+    #expect(badBrowserFlagProxy == .custom(url: "http://proxy:8080", noProxy: "", applyToBrowser: false))
+
+    let unknownModeProxy = try JSONValue.object(["mode": "future"]).decode(as: HostSettings.Proxy.self)
+    #expect(unknownModeProxy == .environment)
+  }
+
+  @Test func automaticUpdateSwitchLeavesMatchingComputersAlone() {
+    #expect(HostSettings.Updates.automaticMode(from: "download", enabling: true) == nil)
+    #expect(HostSettings.Updates.automaticMode(from: "download", enabling: false) == "notify")
+    #expect(HostSettings.Updates.automaticMode(from: "restart", enabling: true) == nil)
+    #expect(HostSettings.Updates.automaticMode(from: "restart", enabling: false) == "notify")
+    #expect(HostSettings.Updates.automaticMode(from: "notify", enabling: true) == "download")
+    #expect(HostSettings.Updates.automaticMode(from: "notify", enabling: false) == nil)
+    #expect(HostSettings.Updates.automaticMode(from: "off", enabling: true) == "download")
+    #expect(HostSettings.Updates.automaticMode(from: "off", enabling: false) == nil)
   }
 
   @Test func readsRemoteAccessWithItsRoutes() throws {
