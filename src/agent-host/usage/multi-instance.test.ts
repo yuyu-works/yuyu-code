@@ -1634,15 +1634,20 @@ describe('Codex sessions no log is left of', () => {
     const byAgent = async () => (await manager.total(day, day + 86_400_000)).byAgent
     try {
       await store.ready
-      await store.write([recorded(old, 1, 90), recorded(old, 1, 40, 2)])
-      await manager.sync()
-      expect(await byAgent()).toEqual({ codex: 100, [old]: 40 })
-
-      await store.write([recorded(old, 2, 50)])
-      for (let pass = 0; pass < 2; pass++) {
-        await manager.sync()
-        expect(await byAgent()).toEqual({ codex: 100, [old]: 40 + 50 })
-        expect(manager.sources('computer')).toMatchObject({ codex: 'log', [old]: 'kettu' })
+      // Asked while the session went on, whose log never has it.
+      const side = { ...recorded(old, 1, 3, 0), key: 'ob:app-1:side-1:gpt-5.4', turn: 0 }
+      const steps: [UsageRow[], number][] = [
+        [[recorded(old, 1, 90), side], 3],
+        [[recorded(old, 1, 40, 2)], 3 + 40],
+        [[recorded(old, 2, 50)], 3 + 40 + 50],
+      ]
+      for (const [rows, input] of steps) {
+        await store.write(rows)
+        for (let pass = 0; pass < 2; pass++) {
+          await manager.sync()
+          expect(await byAgent()).toEqual({ codex: 100, [old]: input })
+          expect(manager.sources('computer')).toMatchObject({ codex: 'log', [old]: 'kettu' })
+        }
       }
     } finally {
       await manager.close()
@@ -1674,7 +1679,7 @@ describe('Codex sessions no log is left of', () => {
     try {
       await reopened.store.ready
       reopened.manager.rowsChanged()
-      await vi.waitFor(() => expect(reopened.manager.sources('kettu')).toHaveProperty([twin]))
+      await vi.waitFor(() => expect(reopened.manager.status().recordSince).not.toBeNull())
       await reopened.manager.sync()
       expect(scan).toHaveBeenCalledOnce()
       expect(scan.mock.calls[0]![0].ignoreCursors).toBeUndefined()

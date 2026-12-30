@@ -715,7 +715,12 @@ describe('Antigravity fallback & custom/third-party paths', () => {
     writeFileSync(path.join(logs, 'transcript.jsonl'), JSON.stringify(step) + '\n')
     try {
       await store.ready
-      await store.write([recorded(old.agentId, 2, 190, { sessionId: id.toUpperCase() })])
+      const inLog = { sessionId: id.toUpperCase() }
+      await store.write([
+        recorded(old.agentId, 2, 190, inLog),
+        // Antigravity logs what Kettu asks for itself as well.
+        recorded(old.agentId, 2, 5, { ...inLog, key: 'ob:kettu:task-1:gemini-3-pro', turn: 0 }),
+      ])
       await manager.sync()
       expect(await inputs()).toEqual({ [work.agentId]: 200 })
       await removeOld()

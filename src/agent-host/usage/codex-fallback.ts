@@ -6,7 +6,7 @@
 
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
 import type { SourceMap } from './db'
-import { HIDDEN_PREFIX } from './gaps'
+import { HIDDEN_PREFIX, hiddenKeySql } from './gaps'
 import { QUARTER_MS } from './model'
 
 // Kettu stamps a turn's row at turn end (matching turnLogRows's upper bound), whereas
@@ -30,14 +30,15 @@ const MIXED = `
       k.cache_write_1h, k.turn, COALESCE(k.cost, 0), COALESCE(k.saved, 0), k.model_turn
     FROM usage k
     WHERE k.source = 'kettu' AND k.agent_id IN (SELECT value FROM json_each(?))
-      AND NOT EXISTS (
+      -- No Codex log holds Kettu's own requests, even one recorded under a session that it holds.
+      AND (k.agent_id GLOB 'codex*' AND ${hiddenKeySql('k.key')} OR NOT EXISTS (
         SELECT 1 FROM usage l INDEXED BY usage_log_sessions
         WHERE l.source = 'log' AND l.session_id IN (k.session_id, LOWER(k.session_id))
           AND l.at >= ${COVERED_FROM}
           AND l.agent_id IN (SELECT value FROM json_each(?))
           -- What stands in for another account's turns covers none of these.
           AND l.key NOT GLOB '${HIDDEN_PREFIX}*'
-      )
+      ))
   )`
 
 export function bucketQuery(db: DatabaseSync, query: string) {
