@@ -665,13 +665,25 @@ export class JsonFile<T> {
     return this.persistedGeneration
   }
 
-  /** `flush`, resolving to whether the last write reached the disk. */
-  flushWritten(): Promise<boolean> {
-    if (this.timer) {
+  /**
+   * Cancels any scheduled debounce or retry timer without dropping dirty data (`this.pending`),
+   * so an upcoming `save()` or `flush()` can coalesce additional changes into one disk write.
+   */
+  deferPendingSave(): void {
+    if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
       this.timerDueAt = 0
     }
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  }
+
+  /** `flush`, resolving to whether the last write reached the disk. */
+  flushWritten(): Promise<boolean> {
+    this.deferPendingSave()
     return this.writePending()
   }
 }

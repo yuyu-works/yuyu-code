@@ -3187,6 +3187,144 @@ describe('a device name', () => {
     ])
   })
 
+  async function openTerminalWithPendingSave(options?: { startRename?: boolean }) {
+    const t = await setup()
+    const [port, terminal] = memoryPorts()
+    const created = Promise.withResolvers<void>()
+    t.server.options.openTerminalPort = async () => port
+    terminal.onMessage((message) => {
+      const { id, method } = message as { id: number; method: string }
+      const result = method === 'terminals.list' ? [] : { id: 'term', projectPath: t.dir }
+      terminal.send({ type: 'response', id, result })
+      if (method === 'terminals.create') created.resolve()
+    })
+    const device = await t.connect()
+    await device.first
+    await t.devices.flush()
+    await t.activity.flush()
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const snapshots: Array<Array<{ kind: string; from?: string; to?: string }>> = []
+    fileOptions(t.activity).writeFile = async (file, contents) => {
+      const parsed = JSON.parse(contents) as {
+        logs: Record<string, Array<{ kind: string; from?: string; to?: string }>>
+      }
+      snapshots.push(parsed.logs[t.phone.id] ?? [])
+      await writeFileAtomic(file, contents)
+    }
+
+    await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
+    await created.promise
+    for (let i = 0; i < 8 && t.activity.list(t.phone.id)[0]?.kind !== 'terminal-opened'; i++) {
+      await Promise.resolve()
+    }
+    expect(t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(snapshots).toHaveLength(0)
+
+    let release = (): void => {}
+    if (options?.startRename !== false) {
+      const writing = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      release = () => gate.resolve()
+      fileOptions(t.devices).writeFile = async (file, contents) => {
+        writing.resolve()
+        await gate.promise
+        await writeFileAtomic(file, contents)
+      }
+      await device.send({ type: 'rename', name: 'Pocket' })
+      await writing.promise
+    }
+    return { t, snapshots, release }
+  }
+
+  it('merges pending open, quick rename, and terminal closure into one first activity write on shutdown', async () => {
+    const { t, snapshots, release } = await openTerminalWithPendingSave()
+    try {
+      const stopped = t.server.stop('remote_off')
+      // Advances past the 500ms timer from terminal-opened (100ms left) while rename still runs.
+      await vi.advanceTimersByTimeAsync(150)
+      expect(snapshots).toHaveLength(0)
+      release()
+      await stopped
+    } finally {
+      release()
+      vi.useRealTimers()
+      delete fileOptions(t.devices).writeFile
+      delete fileOptions(t.activity).writeFile
+    }
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]?.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'renamed', 'terminal-closed']),
+    )
+    const persisted = (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)
+    expect(persisted.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'renamed', 'terminal-closed']),
+    )
+  })
+
+  it('still flushes dirty activity when rename wait times out, stop throws, or stop is called concurrently', async () => {
+    // 1. Slow rename times out at 500ms after pausing the scheduled save.
+    const timedOut = await openTerminalWithPendingSave()
+    try {
+      const stopped = timedOut.t.server.stop('remote_off')
+      await vi.advanceTimersByTimeAsync(500)
+      for (let i = 0; i < 8 && timedOut.snapshots.length === 0; i++) await Promise.resolve()
+      expect(timedOut.snapshots).toHaveLength(1)
+      expect(timedOut.snapshots[0]?.map((event) => event.kind)).toEqual(
+        expect.arrayContaining(['terminal-opened', 'terminal-closed']),
+      )
+      timedOut.release()
+      await stopped
+    } finally {
+      timedOut.release()
+      vi.useRealTimers()
+      delete fileOptions(timedOut.t.devices).writeFile
+      delete fileOptions(timedOut.t.activity).writeFile
+    }
+    const afterTimeout = (await ActivityLog.load(timedOut.t.dir, () => {})).list(timedOut.t.phone.id)
+    expect(afterTimeout.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'terminal-closed', 'renamed']),
+    )
+
+    // 2. An error thrown during stop() still flushes paused dirty activity in finally.
+    const failed = await openTerminalWithPendingSave({ startRename: false })
+    try {
+      failed.t.server.options.pairing.stop = () => {
+        throw new Error('pairing stop failed')
+      }
+      await expect(failed.t.server.stop('remote_off')).rejects.toThrow('pairing stop failed')
+    } finally {
+      vi.useRealTimers()
+      delete fileOptions(failed.t.activity).writeFile
+    }
+    expect(failed.snapshots).toHaveLength(1)
+    const afterThrow = (await ActivityLog.load(failed.t.dir, () => {})).list(failed.t.phone.id)
+    expect(afterThrow.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'terminal-closed']),
+    )
+
+    // 3. Concurrent stop() calls share shutdown and flush once without retiring before rename completes.
+    const repeated = await openTerminalWithPendingSave()
+    try {
+      const first = repeated.t.server.stop('remote_off')
+      const second = repeated.t.server.stop('stopping')
+      await vi.advanceTimersByTimeAsync(150)
+      expect(repeated.snapshots).toHaveLength(0)
+      repeated.release()
+      await Promise.all([first, second])
+    } finally {
+      repeated.release()
+      vi.useRealTimers()
+      delete fileOptions(repeated.t.devices).writeFile
+      delete fileOptions(repeated.t.activity).writeFile
+    }
+    expect(repeated.snapshots).toHaveLength(1)
+    expect(repeated.snapshots[0]?.map((event) => event.kind)).toEqual(
+      expect.arrayContaining(['terminal-opened', 'renamed', 'terminal-closed']),
+    )
+  })
+
   it('changes from the owner and from the device, each telling the device', async () => {
     const t = await setup()
     const device = await t.connect()
