@@ -876,6 +876,7 @@ test('duplicate requests an off copy and only disables it separately on older ho
     assert.equal('enabled' in client.wire.createRoutine({ ...row, schedule: row.trigger.schedule,
       enabled: undefined }).params, false);
     assert.equal('botId' in writes[0][1], false);
+    assert.equal('inheritBotAgent' in writes[0][1], false);
     assert.equal('botFullAccess' in writes[0][1], false);
     assert.equal('permissionMode' in writes[0][1], false);
     assert.equal('allowSubsessions' in writes[0][1], false);
@@ -892,7 +893,7 @@ test('duplicate preserves Bot ownership, timezone, folders, and settings while s
   };
   const source = protocol.parseRoutine({
     id: 'r-bot',
-    name: 'a'.repeat(80),
+    name: 'a'.repeat(kit.ROUTINE_NAME_CHARS),
     prompt: 'Check status',
     agentId: 'claude-code',
     projectPath: '/repo',
@@ -928,7 +929,7 @@ test('duplicate preserves Bot ownership, timezone, folders, and settings while s
   assert.equal('botFullAccess' in sent, false);
   assert.equal(sent.trigger.schedule.timeZone, 'Asia/Tokyo');
   assert.equal(sent.name.endsWith(' copy'), true);
-  assert.ok(sent.name.length <= kit.ROUTINE_NAME_CHARS);
+  assert.equal(sent.name.length, kit.ROUTINE_NAME_CHARS);
 
   // 120-char name clamps while preserving suffix (including Chinese suffix and emoji).
   const maxCopy = protocol.parseRoutine({ id: 'r-max', name: 'x'.repeat(120), prompt: 'Run', agentId: 'claude-code',
@@ -938,14 +939,16 @@ test('duplicate preserves Bot ownership, timezone, folders, and settings while s
   assert.equal(writes[1].name.length, kit.ROUTINE_NAME_CHARS);
   assert.equal(writes[1].name.endsWith(' 副本'), true);
 
-  // Standalone full-access permissionMode is stripped.
+  // Standalone full-access permissionMode is stripped and inheritBotAgent without botId is dropped.
   const standaloneFull = protocol.parseRoutine({
     id: 'r-full', name: 'Full', prompt: 'Run', agentId: 'claude-code',
-    permissionMode: 'full-access',
+    inheritBotAgent: true, permissionMode: 'full-access',
     trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
     scope: { level: 'commands', web: true },
   }, 'h1');
   await store.duplicateRoutine('h1', standaloneFull, 'copy', () => true);
+  assert.equal('botId' in writes[2], false);
+  assert.equal('inheritBotAgent' in writes[2], false);
   assert.equal('permissionMode' in writes[2], false);
   assert.equal('botFullAccess' in writes[2], false);
 

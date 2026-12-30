@@ -559,8 +559,11 @@ test('buildDuplicateRoutineDraft and resolveNewRoutineSubmitDraft clamp emoji na
   const emojiName = duplicateRoutineName('\uD83D\uDE80'.repeat(65), '副本');
   assert.ok(emojiName.length <= ROUTINE_NAME_CHARS);
   assert.equal(emojiName.endsWith(' 副本'), true);
-  const last = emojiName.charCodeAt(emojiName.length - 1);
-  assert.ok(last < 0xd800 || last > 0xdbff);
+  assert.equal(emojiName.isWellFormed(), true);
+  const emojiPrefix = emojiName.slice(0, -' 副本'.length);
+  assert.ok(emojiPrefix.length > 0);
+  const prefixLast = emojiPrefix.charCodeAt(emojiPrefix.length - 1);
+  assert.ok(prefixLast < 0xd800 || prefixLast > 0xdbff);
 
   const writeHeld = parseRoutine({
     id: 'r-w', name: 'WriteHold', prompt: 'Run', agentId: 'claude-code',

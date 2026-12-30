@@ -314,10 +314,12 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     const standaloneFull = duplicateRoutineDraft({
       ...base,
       botId: undefined,
-      inheritBotAgent: undefined,
+      inheritBotAgent: true,
       botFullAccess: undefined,
       permissionMode: 'full-access',
     })
+    expect(standaloneFull.botId).toBeUndefined()
+    expect(standaloneFull.inheritBotAgent).toBeUndefined()
     expect(standaloneFull.permissionMode).toBeUndefined()
     expect(standaloneFull.botFullAccess).toBeUndefined()
 
@@ -347,6 +349,12 @@ describe('schedule field Escape after invalid time (#11483)', () => {
     expect(heldUnread.allowSubsessions).toBeUndefined()
     expect(heldUnread.readRoots).toBeUndefined()
 
-    expect(duplicateRoutineName('x'.repeat(80)).length).toBeLessThanOrEqual(ROUTINE_NAME_CHARS)
+    const clamped = duplicateRoutineName('x'.repeat(ROUTINE_NAME_CHARS))
+    expect(clamped.length).toBe(ROUTINE_NAME_CHARS)
+    expect(clamped.endsWith('(Copy)')).toBe(true)
+    const emojiClamped = duplicateRoutineName('\uD83D\uDE80'.repeat(65))
+    expect(emojiClamped.length).toBeLessThanOrEqual(ROUTINE_NAME_CHARS)
+    expect(emojiClamped.endsWith('(Copy)')).toBe(true)
+    expect(emojiClamped.isWellFormed()).toBe(true)
   })
 })

@@ -18,11 +18,11 @@ class RoutineDuplicateDraftTest {
 
     @Test
     fun `duplicates Bot routine with timezone, folders, and settings while stripping full access`() {
-        val longName80 = "a".repeat(80)
+        val maxLengthName = "a".repeat(Routine.MAX_NAME_CHARS)
         val raw = """
             {
               "id": "r-0123456789ab",
-              "name": "$longName80",
+              "name": "$maxLengthName",
               "prompt": "Check status",
               "agentId": "claude-code",
               "projectPath": "/repo",
@@ -77,7 +77,7 @@ class RoutineDuplicateDraftTest {
             json["trigger"]?.jsonObject?.get("schedule")?.jsonObject?.get("timeZone")?.jsonPrimitive?.content,
         )
         assertTrue(submitted.name.endsWith("(copy)"))
-        assertTrue(submitted.name.length <= Routine.MAX_NAME_CHARS)
+        assertEquals(Routine.MAX_NAME_CHARS, submitted.name.length)
 
         // Switching host drops host-bound botId, inheritBotAgent, reportPolicy, and readRoots.
         val crossHost = RoutineDraft.resolveForNewRoutineSubmit(
@@ -196,8 +196,21 @@ class RoutineDuplicateDraftTest {
 
         val emojiName = Routine.duplicateName("\uD83D\uDE80".repeat(65)) { "$it (copy)" }
         assertTrue(emojiName.length <= Routine.MAX_NAME_CHARS)
-        assertTrue(emojiName.endsWith("(copy)"))
-        assertFalse(Character.isHighSurrogate(emojiName[emojiName.length - 1]))
+        assertTrue(emojiName.endsWith(" (copy)"))
+        val emojiPrefix = emojiName.removeSuffix(" (copy)")
+        assertTrue(emojiPrefix.isNotEmpty())
+        assertFalse(Character.isHighSurrogate(emojiPrefix[emojiPrefix.length - 1]))
+        var idx = 0
+        while (idx < emojiName.length) {
+            val ch = emojiName[idx]
+            if (Character.isHighSurrogate(ch)) {
+                assertTrue(idx + 1 < emojiName.length && Character.isLowSurrogate(emojiName[idx + 1]))
+                idx += 2
+            } else {
+                assertFalse(Character.isLowSurrogate(ch))
+                idx += 1
+            }
+        }
 
         val plain = YuyuJson.decodeFromString<Routine>(
             """
@@ -206,6 +219,7 @@ class RoutineDuplicateDraftTest {
               "name": "Plain",
               "prompt": "Check",
               "agentId": "claude-code",
+              "inheritBotAgent": true,
               "trigger": {"kind": "schedule", "schedule": {"kind": "weekly", "days": [1], "time": "09:00"}},
               "scope": {"level": "read", "web": false}
             }

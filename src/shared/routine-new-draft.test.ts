@@ -718,6 +718,7 @@ describe('routine-new-draft copy (duplicate) mode', () => {
     const copyA = makeDuplicate(HOST_A, {
       inheritBotAgent: true,
       reportPolicy: 'on_error',
+      botFullAccess: true,
       permissionMode: 'full-access',
       trigger: {
         kind: 'schedule',
