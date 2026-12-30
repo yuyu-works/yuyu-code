@@ -25850,17 +25850,20 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
-      it('uses only a scoped stop for an acknowledged ID without a capability flag', async () => {
-        const { fleet, request } = await setupBatch('downloadOnly')
+      it('warns without sending a stop when an older host omits remoteCancelByRequest', async () => {
+        const { fleet, request } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+          hostInfos: { pc: { ...makeHostInfo('PC', '0.2.14'), remoteUpdateFlow: true } },
         })
         request.mockResolvedValueOnce(transfer('B', 'stage'))
         await fleet.startFleetUpdateAll()
+        toastMock.mockClear()
         await fleet.cancelFleetBatch()
-        expect(request).toHaveBeenLastCalledWith('pc', 'updates.cancelRequest', {
-          requestId: 'stage',
+        expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
+        expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+          tone: 'warning',
         })
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
       })
 
       it('keeps a replacement package ready when the host rejects a stale stop', async () => {
@@ -25905,25 +25908,24 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         expect(request).toHaveBeenCalledExactlyOnceWith('pc', 'updates.download', undefined)
       })
 
-      it('never falls back to an unscoped stop when the host lacks the new method', async () => {
+      it('warns without sending a delayed stop when the host omits remoteCancelByRequest', async () => {
         const { fleet, request, changed } = await setupBatch()
         fleet.useFleetUpdatesStore.setState({
-          hostInfos: { pc: { ...info, remoteCancelByRequest: undefined } },
+          hostInfos: { pc: { ...makeHostInfo('PC', '0.2.14'), remoteUpdateFlow: true } },
         })
         const pending = Promise.withResolvers<import('@shared/updates').UpdateStatus>()
-        request
-          .mockReturnValueOnce(pending.promise)
-          .mockRejectedValueOnce(new Error('Unknown method'))
+        request.mockReturnValueOnce(pending.promise)
         const start = fleet.startFleetUpdateAll()
         changed(transfer('B', 'own'))
+        toastMock.mockClear()
         await fleet.cancelFleetBatch()
         pending.resolve(transfer('B', 'own'))
         await start
-        expect(request.mock.calls).toEqual([
-          ['pc', 'updates.download', undefined],
-          ['pc', 'updates.cancelRequest', { requestId: 'own' }],
-        ])
-        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBe('Unknown method')
+        expect(request.mock.calls).toEqual([['pc', 'updates.download', undefined]])
+        expect(toastMock).toHaveBeenCalledWith(expect.stringContaining('PC'), undefined, {
+          tone: 'warning',
+        })
+        expect(fleet.useFleetUpdatesStore.getState().localErrors.pc).toBeUndefined()
       })
 
       it('waits for the matching download reply before acting on an early ready event', async () => {
