@@ -277,42 +277,55 @@ final class VoiceInputController {
     let words = pausedTranscript.take() ?? transcript.trimmingCharacters(in: .whitespacesAndNewlines)
     let destination = draft
     let interrupted = phase.isActive && !words.isEmpty
+    let speaker = interrupted && !switching && canContinue ? owner : nil
+    // Stop the recognizer without cancelling the original editor's one use of these words.
+    let attempt = speaker == nil ? nil : recording
+    if attempt != nil { recording = nil }
     cancel()
-    guard interrupted, let app, destination != nil || app.teamInstancesEnabled || (requiresDraft && !app.isSample)
+    guard interrupted, let app,
+      attempt != nil || destination != nil || app.teamInstancesEnabled || (requiresDraft && !app.isSample)
     else { return }
-    keepInterrupted(words, in: discarding ? nil : destination, switching: switching)
+    keepInterrupted(
+      words, in: discarding ? nil : destination, switching: switching, attempt: attempt, speaker: speaker)
   }
 
   private func keepInterrupted(
-    _ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool, attempt: VoiceDraftRecording? = nil
+    _ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool, attempt: VoiceDraftRecording?,
+    speaker: PairingAccount?
   ) {
     guard let app else { return }
-    let editing =
-      !switching && onAutoFinish != nil && attempt?.isCurrent != false
-      && destination?.belongs(to: app.account.pairingAccount) == true
-      && app.account.pairingAccount.isCurrent
-    let receipt = destination?.keep(words, editing: editing)
-    // An upload can advance the draft while the same editor is dictating. Only that live
-    // recording may use its normal insertion path, never an editor after an account change.
-    if receipt == nil, editing, let attempt, attempt.isCurrent,
-      destination?.belongs(to: app.account.pairingAccount) == true, app.account.pairingAccount.isCurrent
-    {
-      attempt.interrupt(words)
-      return
+    func sameSpeaker(_ app: AppModel) -> Bool {
+      !switching && speaker === app.account.pairingAccount && app.account.pairingAccount.isCurrent
     }
-    attempt?.cancel()
-    if editing, receipt != nil, destination?.belongs(to: app.account.pairingAccount) == true,
-      app.account.pairingAccount.isCurrent
-    {
+    let editing = sameSpeaker(app) && onAutoFinish != nil && attempt?.isCurrent == true
+    let receipt = destination?.keep(words, editing: editing)
+    let displayed =
+      receipt != nil && editing && sameSpeaker(app) && destination?.belongs(to: app.account.pairingAccount) == true
+    if displayed {
+      // The editor already has the words even if the file write later fails. Never insert them twice.
+      attempt?.cancel()
       onAutoFinish?(words)
     }
-    Task { [weak app] in
-      if let receipt, await receipt.value {
-        // The live composer may already contain newer edits when the disk acknowledges the insertion.
-        if !switching && !editing { app?.interruptedVoiceRevision += 1 }
-      } else if let app {
+
+    let insert = editing ? onAutoFinish : nil
+    func resolve(_ app: AppModel, saved: Bool) {
+      if displayed && sameSpeaker(app) { return }
+      let route = VoiceInterruptionRoute.choose(
+        hasDraft: destination != nil, saved: saved, sameSpeaker: sameSpeaker(app) && attempt != nil,
+        editorIsCurrent: insert != nil && attempt?.isCurrent == true)
+      route.deliver(words, to: attempt, onAutoFinish: insert)
+      if route == .notKept {
         Self.reportInterruptedText(in: app)
+      } else if route == .originalDraft {
+        if !switching && !editing { app.interruptedVoiceRevision += 1 }
       }
+    }
+
+    guard let receipt else { return resolve(app, saved: false) }
+    Task { [weak app] in
+      let saved = await receipt.value
+      // A different account may have opened the same editor while the disk was busy.
+      if let app { resolve(app, saved: saved) }
     }
   }
 
@@ -388,6 +401,11 @@ final class VoiceInputController {
       transcript = partial
       return interrupt()
     }
+    if phase == .finalizing, recording != nil,
+      !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      return interrupt()
+    }
     // Keep words from an active editor, but clear preparation and consent state on early failures.
     if phase.isActive { leavePage() } else { cancel() }
     phase = .error(issue)
@@ -401,14 +419,15 @@ final class VoiceInputController {
     }
     guard phase == .recording else { return }
     // The app can go to the background before it learns that the speaker has changed.
+    let speaker = owner
     let destination = pausing ? draft : nil
     let attempt = recording
-    // A separate prompt or an unconfirmed first send cannot use the ordinary draft on pause.
+    // Preserve the speaker even when a separate prompt or a pending first send has no draft slot.
     let keep = destination != nil || (pausing && requiresDraft && app?.isSample == false)
     let text = await finish(keepingPartial: keep, using: onAutoFinish)
     guard !text.isEmpty else { return }
     if keep {
-      keepInterrupted(text, in: destination, switching: false, attempt: attempt)
+      keepInterrupted(text, in: destination, switching: false, attempt: attempt, speaker: speaker)
     } else {
       onAutoFinish?(text)
     }

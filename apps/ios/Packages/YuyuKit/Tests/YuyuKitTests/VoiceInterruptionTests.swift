@@ -459,6 +459,56 @@ import Testing
     #expect(cancel.contains("pausedTranscript.cancel()"))
   }
 
+  @MainActor
+  @Test(arguments: [false, true])
+  func interruptedSpeechUsesOnlyTheSpeakersEditor(failedFinish: Bool) throws {
+    typealias Route = VoiceInterruptionRoute
+    // Each row has two editor states. No slot always overrides a supposed success.
+    let cases: [(slot: Bool, saved: Bool, same: Bool, open: Route, closed: Route)] = [
+      (false, false, false, .notKept, .notKept),
+      (false, false, true, .editor, .recording),
+      (false, true, false, .notKept, .notKept),
+      (false, true, true, .editor, .recording),
+      (true, false, false, .notKept, .notKept),
+      (true, false, true, .editor, .recording),
+      (true, true, false, .originalDraft, .originalDraft),
+      (true, true, true, .originalDraft, .originalDraft),
+    ]
+    for row in cases {
+      for open in [false, true] {
+        let target = VoiceDraftRecording.Target.newSession(UUID())
+        var kept: [String] = []
+        var inserted: [String] = []
+        let attempt = VoiceDraftRecording(
+          target: target, current: { open ? target : nil }, keep: { kept.append($0) })
+        var paused = PausedVoiceTranscript()
+        paused.begin("preview")
+        paused.observe("spoken")
+        paused.observe("")
+        let preview = paused.take()
+        let words = failedFinish ? try #require(preview) : "final"
+        let route = Route.choose(
+          hasDraft: row.slot, saved: row.saved, sameSpeaker: row.same, editorIsCurrent: attempt.isCurrent)
+        let expected = open ? row.open : row.closed
+        #expect(route == expected)
+        route.deliver(words, to: attempt, onAutoFinish: { inserted.append($0) })
+        attempt.finish("late", using: { _ in Issue.record("Sent after interruption") })
+        #expect(inserted == (expected == .editor ? [words] : []))
+        #expect(kept == (expected == .recording ? [words] : []))
+      }
+    }
+  }
+
+  @Test func pauseAndFailurePreserveTheRecordingUntilItsDestinationIsKnown() throws {
+    let interrupted = try controller(from: "func interrupt(switching:", to: "private func keepInterrupted(")
+    let detach = try #require(interrupted.range(of: "recording = nil"))
+    let cancellation = try #require(interrupted.range(of: "cancel()"))
+    #expect(detach.upperBound <= cancellation.lowerBound)
+    #expect(interrupted.contains("attempt: attempt"))
+    let pause = try controller(from: "private func autoFinish(", to: "#if DEBUG")
+    #expect(pause.contains("speaker: speaker"))
+  }
+
   @Test func aVisibleVoiceInsertionIsNotReopenedByItsDiskReceipt() throws {
     let keep = try controller(from: "private func keepInterrupted(", to: "static func reportInterruptedText(")
     #expect(keep.contains("keep(words, editing: editing)"))
