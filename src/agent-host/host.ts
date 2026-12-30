@@ -217,7 +217,7 @@ import {
   unrankedModeAllowed,
   type ModeRank,
 } from './started-mode'
-import { workflowPermissionRank } from '@shared/permission-modes'
+import { normalizeModeAlias, workflowPermissionRank } from '@shared/permission-modes'
 import {
   offered,
   offeredEffortOptionId,
@@ -9266,14 +9266,13 @@ export class AgentHost {
   }
 
   /** Cached options as a window reads them: with the start mode, worded in the current language. */
-  private optionsShown(
-    agentId: AgentId,
-    kept: AgentOptions | null = this.agentOptions.get(agentId),
-  ): AgentOptions | null {
-    const options = shownOptions(agentId, kept)
+  private optionsShown(agentId: AgentId, kept?: AgentOptions | null): AgentOptions | null {
+    const options = shownOptions(agentId, kept ?? this.agentOptions.get(agentId))
     if (!options) return null
-    const config = localizeModeChoices(harnessOf(options.agentId), options.config)
-    const startMode = startModeIn(this.settings, agentId)
+    const harness = harnessOf(options.agentId)
+    const config = localizeModeChoices(harness, options.config)
+    const raw = startModeIn(this.settings, agentId)
+    const startMode = raw && isRanked(harness) ? normalizeModeAlias(harness, raw) : raw
     return { ...options, config, ...(startMode === undefined ? {} : { startMode }) }
   }
 

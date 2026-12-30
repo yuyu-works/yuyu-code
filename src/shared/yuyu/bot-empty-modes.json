@@ -1,0 +1,4511 @@
+{
+  "cases": [
+    {
+      "name": "claude-code: level=unset, no startMode",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=unset, startMode=bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "claude-code: level=read, no startMode",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=read, startMode=bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=write, no startMode",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=write, startMode=bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=commands, no startMode",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=commands, startMode=bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: level=full, no startMode",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "claude-code: level=full, startMode=bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "codex: level=unset, no startMode",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "codex: level=unset, startMode=agent-full-access",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "agent-full-access"
+    },
+    {
+      "name": "codex: level=read, no startMode",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "codex: level=read, startMode=agent-full-access",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "codex: level=write, no startMode",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "codex: level=write, startMode=agent-full-access",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "codex: level=commands, no startMode",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "codex: level=commands, startMode=agent-full-access",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "codex: level=full, no startMode",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "agent-full-access"
+    },
+    {
+      "name": "codex: level=full, startMode=agent-full-access",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "agent-full-access"
+    },
+    {
+      "name": "pi: level=unset, no startMode",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=unset, startMode=full-access",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "pi: level=read, no startMode",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=read, startMode=full-access",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=write, no startMode",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=write, startMode=full-access",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=commands, no startMode",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=commands, startMode=full-access",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "pi: level=full, no startMode",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "pi: level=full, startMode=full-access",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "deepseek: level=unset, no startMode",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "deepseek: level=unset, startMode=danger-full-access",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "danger-full-access"
+    },
+    {
+      "name": "deepseek: level=read, no startMode",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "deepseek: level=read, startMode=danger-full-access",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "deepseek: level=write, no startMode",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "deepseek: level=write, startMode=danger-full-access",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "deepseek: level=commands, no startMode",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "deepseek: level=commands, startMode=danger-full-access",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "deepseek: level=full, no startMode",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "danger-full-access"
+    },
+    {
+      "name": "deepseek: level=full, startMode=danger-full-access",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "danger-full-access"
+    },
+    {
+      "name": "qoder: level=unset, no startMode",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder: level=unset, startMode=yolo",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "qoder: level=read, no startMode",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "qoder: level=read, startMode=yolo",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "qoder: level=write, no startMode",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "qoder: level=write, startMode=yolo",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "qoder: level=commands, no startMode",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder: level=commands, startMode=yolo",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder: level=full, no startMode",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "qoder: level=full, startMode=yolo",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "qoder-cn: level=unset, no startMode",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder-cn: level=unset, startMode=acceptEdits",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "acceptEdits",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "qoder-cn: level=read, no startMode",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "qoder-cn: level=read, startMode=acceptEdits",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "acceptEdits",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "qoder-cn: level=write, no startMode",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "qoder-cn: level=write, startMode=acceptEdits",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "acceptEdits",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "qoder-cn: level=commands, no startMode",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder-cn: level=commands, startMode=acceptEdits",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "acceptEdits",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder-cn: level=full, no startMode",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "qoder-cn: level=full, startMode=acceptEdits",
+      "agentId": "qoder-cn",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "acceptEdits",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "codebuddy: level=unset, no startMode",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "codebuddy: level=unset, startMode=bypassPermissions",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "codebuddy: level=read, no startMode",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codebuddy: level=read, startMode=bypassPermissions",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codebuddy: level=write, no startMode",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "codebuddy: level=write, startMode=bypassPermissions",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "codebuddy: level=commands, no startMode",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "codebuddy: level=commands, startMode=bypassPermissions",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "codebuddy: level=full, no startMode",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "codebuddy: level=full, startMode=bypassPermissions",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "antigravity: level=unset, no startMode",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "antigravity: level=unset, startMode=dangerously-skip-permissions",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "dangerously-skip-permissions"
+    },
+    {
+      "name": "antigravity: level=read, no startMode",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "antigravity: level=read, startMode=dangerously-skip-permissions",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "antigravity: level=write, no startMode",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "accept-edits"
+    },
+    {
+      "name": "antigravity: level=write, startMode=dangerously-skip-permissions",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "accept-edits"
+    },
+    {
+      "name": "antigravity: level=commands, no startMode",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "antigravity: level=commands, startMode=dangerously-skip-permissions",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "antigravity: level=full, no startMode",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "dangerously-skip-permissions"
+    },
+    {
+      "name": "antigravity: level=full, startMode=dangerously-skip-permissions",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "dangerously-skip-permissions"
+    },
+    {
+      "name": "grok: level=unset, no startMode",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "grok: level=unset, startMode=bypassPermissions",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "grok: level=read, no startMode",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "grok: level=read, startMode=bypassPermissions",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "grok: level=write, no startMode",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "grok: level=write, startMode=bypassPermissions",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "grok: level=commands, no startMode",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "grok: level=commands, startMode=bypassPermissions",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "grok: level=full, no startMode",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "grok: level=full, startMode=bypassPermissions",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "omp: level=unset, no startMode",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "omp: level=unset, startMode=full-access",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "omp: level=read, no startMode",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "omp: level=read, startMode=full-access",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "omp: level=write, no startMode",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "omp: level=write, startMode=full-access",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "omp: level=commands, no startMode",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "omp: level=commands, startMode=full-access",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "omp: level=full, no startMode",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "omp: level=full, startMode=full-access",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "opencode: level=unset, no startMode",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: level=unset, startMode=plan",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "opencode: level=read, no startMode",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "opencode: level=read, startMode=plan",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "opencode: level=write, no startMode",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: level=write, startMode=plan",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: level=commands, no startMode",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: level=commands, startMode=plan",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: level=full, no startMode",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: level=full, startMode=plan",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "zcode: level=unset, no startMode",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "zcode: level=unset, startMode=plan",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "zcode: level=read, no startMode",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "zcode: level=read, startMode=plan",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "zcode: level=write, no startMode",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "edit"
+    },
+    {
+      "name": "zcode: level=write, startMode=plan",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "edit"
+    },
+    {
+      "name": "zcode: level=commands, no startMode",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "zcode: level=commands, startMode=plan",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "zcode: level=full, no startMode",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "zcode: level=full, startMode=plan",
+      "agentId": "zcode",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "yolo"
+      ],
+      "fallbackValue": "build",
+      "startMode": "plan",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "trae: level=unset, no startMode",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "trae: level=unset, startMode=full-access",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "trae: level=read, no startMode",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "trae: level=read, startMode=full-access",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "trae: level=write, no startMode",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "trae: level=write, startMode=full-access",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "trae: level=commands, no startMode",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "trae: level=commands, startMode=full-access",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "trae: level=full, no startMode",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "trae: level=full, startMode=full-access",
+      "agentId": "trae",
+      "choices": [
+        "plan",
+        "default",
+        "full-access"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "cline: level=unset, no startMode",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: level=unset, startMode=plan",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": "plan",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "cline: level=read, no startMode",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "cline: level=read, startMode=plan",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": "plan",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "cline: level=write, no startMode",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: level=write, startMode=plan",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": "plan",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: level=commands, no startMode",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: level=commands, startMode=plan",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": "plan",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: level=full, no startMode",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: level=full, startMode=plan",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": "plan",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "fake-agent: level=unset, no startMode",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=unset, startMode=full-access",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "fake-agent: level=read, no startMode",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=read, startMode=full-access",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=write, no startMode",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=write, startMode=full-access",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=commands, no startMode",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=commands, startMode=full-access",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "fake-agent: level=full, no startMode",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "fake-agent: level=full, startMode=full-access",
+      "agentId": "fake-agent",
+      "choices": [
+        "ask",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "kimi: level=unset, no startMode",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=unset, startMode=yolo",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "kimi: level=read, no startMode",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=read, startMode=yolo",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=write, no startMode",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=write, startMode=yolo",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=commands, no startMode",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=commands, startMode=yolo",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=full, no startMode",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "kimi: level=full, startMode=yolo",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "cursor: level=unset, no startMode",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "cursor: level=unset, startMode=full-access",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "cursor: level=read, no startMode",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "cursor: level=read, startMode=full-access",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": "full-access",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "ask"
+    },
+    {
+      "name": "cursor: level=write, no startMode",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "accept-edits"
+    },
+    {
+      "name": "cursor: level=write, startMode=full-access",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": "full-access",
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "accept-edits"
+    },
+    {
+      "name": "cursor: level=commands, no startMode",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "cursor: level=commands, startMode=full-access",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": "full-access",
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "cursor: level=full, no startMode",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "cursor: level=full, startMode=full-access",
+      "agentId": "cursor",
+      "choices": [
+        "ask",
+        "accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "fallbackValue": "ask",
+      "startMode": "full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "full-access"
+    },
+    {
+      "name": "claude-code~work: chatLevel=write overrides unset bot + full startMode",
+      "agentId": "claude-code~work",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": "write",
+      "chatKind": "user",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codex~team: chatLevel=read overrides botLevel=full",
+      "agentId": "codex~team",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "full",
+      "chatLevel": "read",
+      "chatKind": "user",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "antigravity: chatKind=none inherits startMode",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "accept-edits",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "none",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "accept-edits"
+    },
+    {
+      "name": "deepseek: chatLevel=full overrides botLevel=read",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "read-only",
+      "botChatLevel": "read",
+      "chatLevel": "full",
+      "chatKind": "user",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "danger-full-access"
+    },
+    {
+      "name": "opencode: chatLevel=read overrides fallback build",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": "read",
+      "chatKind": "user",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "claude-code: no full choice + full startMode -> clamp",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "claude-code: no full choice + botChatLevel=full -> clamp",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "codex: no full choice + full startMode -> clamp",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "agent-full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "agent"
+    },
+    {
+      "name": "codex: no full choice + botChatLevel=full -> clamp",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "agent"
+    },
+    {
+      "name": "pi: no full choice + full startMode -> clamp",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "pi: no full choice + botChatLevel=full -> clamp",
+      "agentId": "pi",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "deepseek: no full choice + full startMode -> clamp",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "deepseek: no full choice + botChatLevel=full -> clamp",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "qoder: no full choice + full startMode -> clamp",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": "yolo",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "qoder: no full choice + botChatLevel=full -> clamp",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "codebuddy: no full choice + full startMode -> clamp",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "codebuddy: no full choice + botChatLevel=full -> clamp",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "antigravity: no full choice + full startMode -> clamp",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "antigravity: no full choice + botChatLevel=full -> clamp",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "grok: no full choice + full startMode -> clamp",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "grok: no full choice + botChatLevel=full -> clamp",
+      "agentId": "grok",
+      "choices": [
+        "default",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "omp: no full choice + full startMode -> clamp",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "omp: no full choice + botChatLevel=full -> clamp",
+      "agentId": "omp",
+      "choices": [
+        "default",
+        "auto",
+        "plan"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "opencode: no full choice + full startMode -> clamp",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "opencode: no full choice + botChatLevel=full -> clamp",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "codex: startMode alias ask -> read-only",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "ask",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "codex: startMode alias accept-edits -> workspace-write",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "accept-edits",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "claude-code: startMode alias always-approve -> bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "always-approve",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "claude-code: startMode alias always_approve -> bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "always_approve",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "claude-code: no full choice + startMode alias always-approve -> auto",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto"
+      ],
+      "fallbackValue": "default",
+      "startMode": "always-approve",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "antigravity: startMode alias full-access -> dangerously-skip-permissions",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "dangerously-skip-permissions"
+    },
+    {
+      "name": "qoder: startMode alias full_access -> yolo",
+      "agentId": "qoder",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": "full_access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "yolo"
+    },
+    {
+      "name": "claude-code: unrecognized startMode containing full does not guess bypassPermissions",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "careful-full-check",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codex: unrecognized startMode containing danger falls back to workspace-write",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "custom-danger-label",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "claude-code: whitespace startMode falls back to default",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "   ",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codex: danger-full-access-ask offered in choices is inherited directly",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "danger-full-access-ask",
+        "agent-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access-ask",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "danger-full-access-ask"
+    },
+    {
+      "name": "claude-code: explicit acceptEdits overrides bot read and startMode full",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": "acceptEdits",
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "codex: explicit alias ask normalizes to read-only",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": "ask",
+      "expected": "read-only"
+    },
+    {
+      "name": "claude-code: explicit unlisted mode ignored",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": "does-not-exist",
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "kimi~work: keeps fallback auto when unpicked",
+      "agentId": "kimi~work",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "auto",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "kimi~work: explicit auto wins over fallback default",
+      "agentId": "kimi~work",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": "auto",
+      "expected": "auto"
+    },
+    {
+      "name": "kimi: explicit yolo wins over fallback default",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": "yolo",
+      "expected": "yolo"
+    },
+    {
+      "name": "claude-code: channel DM ignores full startMode and uses gated default",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": true,
+      "channelMaxLevel": "read",
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "deepseek: channel DM ignores startMode and uses botLevel=commands -> workspace-write",
+      "agentId": "deepseek",
+      "choices": [
+        "plan",
+        "read-only",
+        "workspace-write",
+        "danger-full-access"
+      ],
+      "fallbackValue": "read-only",
+      "startMode": "danger-full-access",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": true,
+      "channelMaxLevel": "read",
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "claude-code: outside group ceiling=read",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "read",
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codex: outside group ceiling=read",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "read",
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "antigravity: outside group ceiling=read",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "read",
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: outside group ceiling=write",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "write",
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codex: outside group ceiling=write",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "write",
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "antigravity: outside group ceiling=write",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "write",
+      "explicitMode": null,
+      "expected": "accept-edits"
+    },
+    {
+      "name": "claude-code: outside group ceiling=commands",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "commands",
+      "explicitMode": null,
+      "expected": "default"
+    },
+    {
+      "name": "codex: outside group ceiling=commands",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "commands",
+      "explicitMode": null,
+      "expected": "workspace-write"
+    },
+    {
+      "name": "antigravity: outside group ceiling=commands",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "commands",
+      "explicitMode": null,
+      "expected": "auto"
+    },
+    {
+      "name": "claude-code: outside group ceiling=full",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "full",
+      "explicitMode": null,
+      "expected": "bypassPermissions"
+    },
+    {
+      "name": "codex: outside group ceiling=full",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": "agent-full-access",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "full",
+      "explicitMode": null,
+      "expected": "agent-full-access"
+    },
+    {
+      "name": "antigravity: outside group ceiling=full",
+      "agentId": "antigravity",
+      "choices": [
+        "default",
+        "accept-edits",
+        "auto",
+        "plan",
+        "dangerously-skip-permissions"
+      ],
+      "fallbackValue": "default",
+      "startMode": "dangerously-skip-permissions",
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "full",
+      "explicitMode": null,
+      "expected": "dangerously-skip-permissions"
+    },
+    {
+      "name": "claude-code: outside group rejects explicit bypassPermissions above write ceiling",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "write",
+      "explicitMode": "bypassPermissions",
+      "expected": "default"
+    },
+    {
+      "name": "claude-code: outside group allows explicit acceptEdits within write ceiling",
+      "agentId": "claude-code",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "plan",
+        "auto",
+        "bypassPermissions"
+      ],
+      "fallbackValue": "auto",
+      "startMode": "bypassPermissions",
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "write",
+      "explicitMode": "acceptEdits",
+      "expected": "acceptEdits"
+    },
+    {
+      "name": "codex: outside group rejects explicit danger-full-access-ask under commands ceiling",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "danger-full-access-ask",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "commands",
+      "explicitMode": "danger-full-access-ask",
+      "expected": "workspace-write"
+    },
+    {
+      "name": "codex: outside group chatLevel=read narrower than ceiling=commands",
+      "agentId": "codex",
+      "choices": [
+        "read-only",
+        "workspace-write",
+        "agent",
+        "agent-full-access"
+      ],
+      "fallbackValue": "agent",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": "read",
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "commands",
+      "explicitMode": null,
+      "expected": "read-only"
+    },
+    {
+      "name": "kimi: outside group rejects explicit auto under commands ceiling",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "commands",
+      "explicitMode": "auto",
+      "expected": "default"
+    },
+    {
+      "name": "kimi: outside group allows explicit default under read ceiling",
+      "agentId": "kimi",
+      "choices": [
+        "default",
+        "auto",
+        "yolo"
+      ],
+      "fallbackValue": "yolo",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "read",
+      "explicitMode": "default",
+      "expected": "default"
+    },
+    {
+      "name": "opencode: outside group ceiling=read uses plan",
+      "agentId": "opencode",
+      "choices": [
+        "plan",
+        "build"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": null,
+      "chatLevel": null,
+      "chatKind": "channel",
+      "channelDirect": false,
+      "channelMaxLevel": "read",
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "cline: write falls back to fallbackValue act when only plan/act offered",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "act"
+    },
+    {
+      "name": "cline: write picks edit when offered",
+      "agentId": "cline",
+      "choices": [
+        "plan",
+        "edit",
+        "act"
+      ],
+      "fallbackValue": "act",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "edit"
+    },
+    {
+      "name": "hermes: unranked fallback candidates across all levels",
+      "agentId": "hermes",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "full-access"
+      ],
+      "fallbackValue": "plan",
+      "startMode": null,
+      "botChatLevel": "write",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "edit"
+    },
+    {
+      "name": "hermes: unranked commands fallback picks build",
+      "agentId": "hermes",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "full-access"
+      ],
+      "fallbackValue": "plan",
+      "startMode": null,
+      "botChatLevel": "commands",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "build"
+    },
+    {
+      "name": "hermes: unranked read fallback picks plan",
+      "agentId": "hermes",
+      "choices": [
+        "plan",
+        "edit",
+        "build",
+        "full-access"
+      ],
+      "fallbackValue": "build",
+      "startMode": null,
+      "botChatLevel": "read",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "plan"
+    },
+    {
+      "name": "codebuddy: fullAccess choice recognized when bypassPermissions absent",
+      "agentId": "codebuddy",
+      "choices": [
+        "default",
+        "acceptEdits",
+        "auto",
+        "fullAccess"
+      ],
+      "fallbackValue": "default",
+      "startMode": null,
+      "botChatLevel": "full",
+      "chatLevel": null,
+      "chatKind": "main",
+      "channelDirect": null,
+      "channelMaxLevel": null,
+      "explicitMode": null,
+      "expected": "fullAccess"
+    }
+  ]
+}

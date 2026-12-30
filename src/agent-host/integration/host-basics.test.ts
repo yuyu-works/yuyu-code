@@ -1467,6 +1467,76 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     })
   })
 
+  it('normalizes ranked startMode aliases in agents.options and agent.options broadcasts', async () => {
+    const baseSettings: HostSettings = {
+      checkAgentUpdates: false,
+      locale: 'en',
+      agents: { 'fake-agent': { enabled: true } },
+      addedAgents: DEFAULT_SETTINGS.addedAgents,
+      disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: {
+        omp: 'always-approve',
+        grok: 'always_approve',
+      },
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      localizeUpstreamTitles: true,
+      sessionTitleConstraints: '',
+      thinkingTranslationModel: { mode: 'follow' },
+      initialSetupDone: true,
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const host = await startTestHost({ settings: baseSettings })
+    hosts.push(host)
+    const window = host.connect()
+
+    const initial = await window.request('agents.options', undefined)
+    expect(initial.find((entry) => entry.agentId === 'omp')?.startMode).toBe('full-access')
+    expect(initial.find((entry) => entry.agentId === 'grok')?.startMode).toBe('bypassPermissions')
+
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: {
+        omp: 'ask',
+        grok: 'agent',
+      },
+    })
+    const ompEvent = () =>
+      window.events.findLast(
+        (event) =>
+          event.type === 'agent.options' &&
+          event.options.agentId === 'omp' &&
+          event.options.startMode === 'default',
+      )
+    await window.until(() => ompEvent() !== undefined)
+
+    const updated = await window.request('agents.options', undefined)
+    expect(updated.find((entry) => entry.agentId === 'omp')?.startMode).toBe('default')
+    expect(updated.find((entry) => entry.agentId === 'grok')?.startMode).toBe('auto')
+
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: {
+        omp: 'custom-unrecognized',
+      },
+    })
+    const custom = await window.request('agents.options', undefined)
+    expect(custom.find((entry) => entry.agentId === 'omp')?.startMode).toBe('custom-unrecognized')
+  })
+
   it('inherits local Codex config when startModes.codex is unset and preserves explicit overrides and restricted ceilings', async () => {
     const server = new FakeAppServer()
     let threadCount = 0
