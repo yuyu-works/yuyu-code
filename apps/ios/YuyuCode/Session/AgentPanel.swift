@@ -177,7 +177,7 @@ struct AgentPanel: View {
     let short = sources.short(all)
     let total = all.reduce(0) { $0 + $1.entries.count }
     let online = host.state.isConnected
-    let isLoading = id == agentId && loading
+    let isLoading = id == agentId ? loading : (host.readingLists && !host.known.contains(.agentOptions))
     let noModelsNotice = ModelPickerNoModelsNotice.resolve(
       hasModels: !all.isEmpty,
       loading: isLoading,

@@ -39,6 +39,8 @@ export struct NewSubSessionPage {
   @State private failure: string = '';
   @State private card: ComposerCardKind = 'none';
   @State private geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
+  @State private optionsLoading: boolean = false;
+  private optionsLoadSeq: number = 0;
   private draft?: AttachmentDraft;
   private visible: boolean = false;
 
@@ -147,12 +149,35 @@ export struct NewSubSessionPage {
     this.draftProvider = provider;
   }
 
+  private async loadAgentOptions(hostId: string): Promise<void> {
+    const seq = ++this.optionsLoadSeq;
+    if (this.store.agentOptionsByHost[hostId] === undefined && this.store.hostOnline(hostId)) {
+      this.optionsLoading = true;
+    }
+    try {
+      await this.store.refreshAgentOptions(hostId);
+    } finally {
+      if (this.optionsLoadSeq === seq) {
+        this.optionsLoading = false;
+      }
+    }
+  }
+
+  private subSessionModelOnline(): boolean {
+    return this.store.hostOnline(this.hostId());
+  }
+
+  private subSessionModelLoading(): boolean {
+    return this.optionsLoading && this.store.agentOptionsByHost[this.hostId()] === undefined;
+  }
+
   aboutToAppear(): void {
     this.visible = true;
-    this.draft = this.store.makeAttachmentDraft(this.hostId(), [], (): void => { this.items = this.draft?.items ?? []; });
-    void this.store.refreshHostAgents(this.hostId());
-    void this.store.refreshAgentOptions(this.hostId());
-    void this.store.refreshHostModelProviders(this.hostId());
+    const hostId = this.hostId();
+    this.draft = this.store.makeAttachmentDraft(hostId, [], (): void => { this.items = this.draft?.items ?? []; });
+    void this.store.refreshHostAgents(hostId);
+    void this.loadAgentOptions(hostId);
+    void this.store.refreshHostModelProviders(hostId);
   }
 
   aboutToDisappear(): void {
@@ -293,7 +318,13 @@ export struct NewSubSessionPage {
           onText: (s: string): void => { this.prompt = s; },
           onRemoveAttachment: (key: string): void => { this.draft?.remove(key); },
           onCardToggle: (kind: ComposerCardKind): void => {
-            if (kind === 'model') this.getUIContext().getFocusController().clearFocus();
+            if (kind === 'model') {
+              this.getUIContext().getFocusController().clearFocus();
+              if (this.card !== 'model' && this.store.agentOptionsByHost[this.hostId()] === undefined &&
+                !this.optionsLoading && this.store.hostOnline(this.hostId())) {
+                void this.loadAgentOptions(this.hostId());
+              }
+            }
             this.card = this.card === kind ? 'none' : kind;
           },
           onGeometry: (g: ComposerGeometry): void => { this.geometry = g; },
@@ -309,8 +340,8 @@ export struct NewSubSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
-        modelOnline: this.host() !== undefined,
-        modelLoading: false,
+        modelOnline: this.subSessionModelOnline(),
+        modelLoading: this.subSessionModelLoading(),
         modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&
           (this.store.allAgentsByHost[this.hostId()] ?? [])
             .find((a: LiveAgentStatus): boolean => a.id === this.agentId())?.signIn === 'required',

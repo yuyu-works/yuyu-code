@@ -121,6 +121,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -716,7 +717,6 @@ fun BotChatScreen(
     var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
-    var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     val workflows = if (sessionModel == null || sessionState == null) null else {
         rememberWorkflowThread(
@@ -918,12 +918,21 @@ fun BotChatScreen(
     val composerAgentId = switchTargetId ?: preSessionAgentId ?: sessionAgentId
     val activeAgentId = sessionAgentId
 
+    var loadingModelOptions by remember(host.id, bot.id, composerAgentId, host.isOnline) {
+        mutableStateOf(
+            host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId },
+        )
+    }
+
     // Ensure agent options are loaded for pre-session overrides and staged target agent switches.
     LaunchedEffect(host.id, composerAgentId, host.isOnline, hostState.agentOptions) {
         if (host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId }) {
             loadingModelOptions = true
-            host.refreshAgentOptions()
-            loadingModelOptions = false
+            try {
+                host.refreshAgentOptions()
+            } finally {
+                if (isActive) loadingModelOptions = false
+            }
         } else {
             loadingModelOptions = false
         }
@@ -1569,8 +1578,11 @@ fun BotChatScreen(
         if (resolvedModelOptions.isEmpty() && host.isOnline && !loadingModelOptions) {
             loadingModelOptions = true
             scope.launch {
-                host.refreshAgentOptions()
-                loadingModelOptions = false
+                try {
+                    host.refreshAgentOptions()
+                } finally {
+                    loadingModelOptions = false
+                }
             }
         }
     }
@@ -3322,7 +3334,14 @@ fun BotChatScreen(
             options = resolvedModelOptions,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isOnline = host.isOnline,
-            loading = loadingModelOptions,
+            loading = if (hasMainSession && switchTargetId == null) {
+                val view = sessionState?.sessionView
+                sessionState?.loading == true ||
+                    (view == null && sessionState?.error == null) ||
+                    view?.status == SessionStatus.STARTING
+            } else {
+                loadingModelOptions
+            },
             footerNote = YuyuStrings.t("Applies to this conversation only"),
             activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
             switchAgentFooterNote = if (!hasMainSession) YuyuStrings.t("Applies to this conversation only") else null,

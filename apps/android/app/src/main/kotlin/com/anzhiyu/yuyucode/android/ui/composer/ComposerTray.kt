@@ -118,6 +118,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -499,7 +500,13 @@ fun ComposerTray(
             AgentProviderRouting.displayModelName(ap.model, entry?.name)
         }
     }
-    var loadingSwitchOptions by remember(switchTargetId) { mutableStateOf(false) }
+    var loadingSwitchOptions by remember(switchTargetId, isOnline) {
+        mutableStateOf(
+            switchTargetId != null &&
+                isOnline &&
+                hostState.agentOptions.none { it.agentId == switchTargetId },
+        )
+    }
     val pendingSwitchConfig = remember(
         stagedAgentId,
         sessionState.pendingSwitchOptions,
@@ -921,8 +928,11 @@ fun ComposerTray(
         }
         if (isOnline && hostState.agentOptions.none { it.agentId == targetId }) {
             loadingSwitchOptions = true
-            host.refreshAgentOptions()
-            loadingSwitchOptions = false
+            try {
+                host.refreshAgentOptions()
+            } finally {
+                if (isActive) loadingSwitchOptions = false
+            }
         } else {
             loadingSwitchOptions = false
         }
@@ -1703,8 +1713,8 @@ fun ComposerTray(
                 loadingSwitchOptions
             } else {
                 sessionState.loading ||
-                    view == null ||
-                    view.status == SessionStatus.STARTING
+                    (view == null && sessionState.error == null) ||
+                    view?.status == SessionStatus.STARTING
             },
             activeSwitchSourceAgentId = if (switchTargetId != null) agentId else null,
             activeProvider = activeProvider,

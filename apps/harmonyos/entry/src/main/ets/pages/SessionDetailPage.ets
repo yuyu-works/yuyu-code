@@ -459,6 +459,17 @@ export struct SessionDetailPage {
     return slash > 0 ? this.sessionId.substring(0, slash) : '';
   }
 
+  private sessionModelOnline(): boolean {
+    return this.store.hostOnline(this.resolvedHostId());
+  }
+
+  private sessionModelLoading(): boolean {
+    if (this.store.threadError === this.sessionId) return false;
+    return !this.store.isLive(this.sessionId) ||
+      this.store.activeThread.sessionId !== this.sessionId ||
+      this.store.activeThread.status === 'starting';
+  }
+
   private resolvedFolder(): string {
     const summary = this.store.activeSummary;
     const wt = summary?.worktree;
@@ -4134,8 +4145,8 @@ export struct SessionDetailPage {
         hasTurns: this.sessionHasTurns(),
         commands: this.composerCommands(),
         modelRefreshFailed: this.modelRefreshFailed,
-        modelOnline: this.store.isLive(this.sessionId),
-        modelLoading: this.store.activeThread.sessionId !== this.sessionId || this.store.activeThread.status === 'starting',
+        modelOnline: this.sessionModelOnline(),
+        modelLoading: this.sessionModelLoading(),
         modelSignedOut: this.store.activeThread.status === 'auth_required' ||
           (!this.sessionOfficialDisabled() && this.sessionBoundProviders().length === 0 &&
             (this.store.allAgentsByHost[this.resolvedHostId()] ?? [])
