@@ -204,7 +204,8 @@ struct NewSubSessionPage: View {
         .buttonStyle(ComposerChipStyle(open: choosingModel))
         .drawer(isPresented: $choosingModel) {
           AgentPanel(
-            host: host, agentId: agent, options: options, activeProvider: activeProv,
+            host: host, agentId: agent, options: options,
+            loading: host.readingLists && !host.known.contains(.agentOptions), activeProvider: activeProv,
             set: { values[$0] = $1 }, pickProvider: { pickProvider($0, for: agent) },
             choose: { picked, chosen, selection in
               agentId = picked

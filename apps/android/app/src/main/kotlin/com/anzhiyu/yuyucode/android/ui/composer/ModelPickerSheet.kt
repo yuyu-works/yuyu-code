@@ -158,6 +158,8 @@ import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.HarnessSearch
 import com.anzhiyu.yuyucode.kit.model.HostModelProvider
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
+import com.anzhiyu.yuyucode.kit.model.ModelPickerNoModelsNotice
+import com.anzhiyu.yuyucode.kit.model.resolveModelPickerNoModelsNotice
 import com.anzhiyu.yuyucode.kit.model.ModelRating
 import com.anzhiyu.yuyucode.kit.model.ModelRequestsOverview
 import com.anzhiyu.yuyucode.kit.model.OutputSpeed
@@ -387,6 +389,7 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
     isOnline: Boolean = true,
     loading: Boolean = false,
+    loadError: String? = null,
     footerNote: String? = null,
     activeSwitchSourceAgentId: String? = null,
     switchAgentFooterNote: String? = null,
@@ -759,7 +762,29 @@ fun ModelPickerSheet(
                         val hasMainModels = if (useGroupedMenu) {
                             mainGroupedEntries.isNotEmpty() || moreGroupedTotalCount > 0
                         } else {
-                            shownModels.isNotEmpty()
+                            modelOption != null && shownModels.isNotEmpty()
+                        }
+                        val activeSignedOut = activeAgent?.signIn == "required" &&
+                            boundProviders.isEmpty() &&
+                            !officialDisabled
+                        val hasLoadError = !loadError.isNullOrBlank()
+                        val noModelsNotice = resolveModelPickerNoModelsNotice(
+                            hasModels = hasMainModels,
+                            loading = loading,
+                            isOnline = isOnline,
+                            signedOut = activeSignedOut,
+                            officialDisabled = noModelSources,
+                            loadFailed = hasLoadError,
+                            agentId = agentId,
+                            harnessId = activeAgent?.harnessId,
+                            hostVersion = hostState.effectiveVersion,
+                        )
+                        val noModelsText = when (noModelsNotice) {
+                            ModelPickerNoModelsNotice.UPDATE_HOST ->
+                                YuyuStrings.t("Update Yuyu Code on this computer to pick a model here.")
+                            ModelPickerNoModelsNotice.AGENT_MANAGED ->
+                                YuyuStrings.t("No models to pick here. It uses the one set in the agent itself.")
+                            ModelPickerNoModelsNotice.NONE -> null
                         }
                         val hasControls = hasMainModels ||
                             noModelSources ||
@@ -828,13 +853,19 @@ fun ModelPickerSheet(
                                         )
                                     } else {
                                         Text(
-                                            text = if (!isOnline) {
-                                                YuyuStrings.t("Computer is offline")
-                                            } else {
-                                                YuyuStrings.t("No selectable models are available yet.")
+                                            text = when {
+                                                !isOnline -> YuyuStrings.t("Computer is offline")
+                                                activeSignedOut -> YuyuStrings.t("Sign in to list its models here.")
+                                                hasLoadError -> loadError.orEmpty()
+                                                else -> noModelsText
+                                                    ?: YuyuStrings.t("No models to pick here. It uses the one set in the agent itself.")
                                             },
                                             style = YuyuType.body.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
+                                            color = if (isOnline && !activeSignedOut && hasLoadError) {
+                                                colors.dangerStrong
+                                            } else {
+                                                colors.ink
+                                            },
                                             textAlign = TextAlign.Center,
                                         )
                                         if (!isOnline) {
@@ -846,6 +877,53 @@ fun ModelPickerSheet(
                                             )
                                         }
                                     }
+                                }
+                            } else if (!hasMainModels && !noModelSources) {
+                                if (loading && isOnline) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        DotMatrix(
+                                            size = 14.dp,
+                                            color = colors.ink3,
+                                        )
+                                        Text(
+                                            text = YuyuStrings.t("Loading models…"),
+                                            style = YuyuType.facts,
+                                            color = colors.ink3,
+                                        )
+                                    }
+                                } else if (activeSignedOut && isOnline) {
+                                    Text(
+                                        text = YuyuStrings.t("Sign in to list its models here."),
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                } else if (hasLoadError && isOnline) {
+                                    Text(
+                                        text = loadError.orEmpty(),
+                                        style = YuyuType.facts,
+                                        color = colors.dangerStrong,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                } else if (noModelsText != null) {
+                                    Text(
+                                        text = noModelsText,
+                                        style = YuyuType.facts,
+                                        color = colors.ink3,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
                                 }
                             }
 
@@ -1097,7 +1175,15 @@ fun ModelPickerSheet(
                                 effectiveSwitchOptions.isNotEmpty() ||
                                 showCodexSpeedNotice ||
                                 onSwitchAgent != null
-                            if ((hasMainModels || noModelSources) && hasSettingsSection) {
+                            val hasModelArea = hasMainModels ||
+                                noModelSources ||
+                                (hasControls && (
+                                    (loading && isOnline) ||
+                                        (activeSignedOut && isOnline) ||
+                                        (hasLoadError && isOnline) ||
+                                        noModelsText != null
+                                    ))
+                            if (hasModelArea && hasSettingsSection) {
                                 HorizontalDivider(
                                     color = colors.lineSubtle,
                                     thickness = 0.5.dp,

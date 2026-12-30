@@ -121,6 +121,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -716,7 +717,6 @@ fun BotChatScreen(
     var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
-    var loadingModelOptions by remember(bot.id) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     val workflows = if (sessionModel == null || sessionState == null) null else {
         rememberWorkflowThread(
@@ -918,14 +918,34 @@ fun BotChatScreen(
     val composerAgentId = switchTargetId ?: preSessionAgentId ?: sessionAgentId
     val activeAgentId = sessionAgentId
 
+    var loadingModelOptions by remember(host.id, composerAgentId, host.isOnline) {
+        mutableStateOf(
+            host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId },
+        )
+    }
+    var modelOptionsLoadFailed by remember(host.id, composerAgentId, host.isOnline) {
+        mutableStateOf(false)
+    }
+
     // Ensure agent options are loaded for pre-session overrides and staged target agent switches.
     LaunchedEffect(host.id, composerAgentId, host.isOnline, hostState.agentOptions) {
         if (host.isOnline && hostState.agentOptions.none { it.agentId == composerAgentId }) {
             loadingModelOptions = true
-            host.refreshAgentOptions()
-            loadingModelOptions = false
+            modelOptionsLoadFailed = false
+            var failed = false
+            try {
+                failed = host.refreshAgentOptions().isFailure
+            } finally {
+                if (isActive) {
+                    loadingModelOptions = false
+                    modelOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == composerAgentId }
+                }
+            }
         } else {
             loadingModelOptions = false
+            modelOptionsLoadFailed = false
         }
     }
 
@@ -1568,9 +1588,17 @@ fun BotChatScreen(
         showModelPicker = true
         if (resolvedModelOptions.isEmpty() && host.isOnline && !loadingModelOptions) {
             loadingModelOptions = true
+            modelOptionsLoadFailed = false
             scope.launch {
-                host.refreshAgentOptions()
-                loadingModelOptions = false
+                var failed = false
+                try {
+                    failed = host.refreshAgentOptions().isFailure
+                } finally {
+                    loadingModelOptions = false
+                    modelOptionsLoadFailed = failed &&
+                        host.isOnline &&
+                        host.state.value.agentOptions.none { it.agentId == composerAgentId }
+                }
             }
         }
     }
@@ -3326,13 +3354,29 @@ fun BotChatScreen(
 
     // Model picker sheet (scoped to this Bot conversation; never mutates global Bot settings)
     if (showModelPicker) {
+        val usingMainSession = hasMainSession && switchTargetId == null
+        val mainSessionView = sessionState?.sessionView
+        val modelLoadError = if (usingMainSession) {
+            if (mainSessionView == null) sessionState?.error else null
+        } else if (modelOptionsLoadFailed && hostState.agentOptions.none { it.agentId == composerAgentId }) {
+            YuyuStrings.t("Could not refresh models. Reopen to retry.")
+        } else {
+            null
+        }
         ModelPickerSheet(
             agentId = composerAgentId,
             host = host,
             options = resolvedModelOptions,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isOnline = host.isOnline,
-            loading = loadingModelOptions,
+            loading = if (usingMainSession) {
+                sessionState?.loading == true ||
+                    (mainSessionView == null && sessionState?.error == null) ||
+                    mainSessionView?.status == SessionStatus.STARTING
+            } else {
+                loadingModelOptions
+            },
+            loadError = modelLoadError,
             footerNote = YuyuStrings.t("Applies to this conversation only"),
             activeSwitchSourceAgentId = if (switchTargetId != null) sessionAgentId else null,
             switchAgentFooterNote = if (!hasMainSession) YuyuStrings.t("Applies to this conversation only") else null,

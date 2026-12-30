@@ -267,6 +267,9 @@ export struct NewSessionPage {
   // The account prompt first renders before the list arrives. Observe readiness so it can
   // start tracking the chosen account once loading finishes.
   @State private optionsReady: boolean = false;
+  @State private agentOptionsLoading: boolean = false;
+  @State private agentOptionsFailed: boolean = false;
+  private agentOptionsSeq: number = 0;
   private initialWorkflowApplied: boolean = false;
   private workflowOwner: string = '';
   private hostOnline: boolean = false;
@@ -766,9 +769,43 @@ export struct NewSessionPage {
       this.store.commandsByHost[this.hostId] ?? []);
   }
 
+  private async loadHostAgentOptions(hostId: string): Promise<void> {
+    const seq = ++this.agentOptionsSeq;
+    this.agentOptionsFailed = false;
+    if (this.store.agentOptionsByHost[hostId] === undefined && this.store.hostOnline(hostId)) {
+      this.agentOptionsLoading = true;
+    }
+    let ok = false;
+    try {
+      ok = await this.store.refreshAgentOptions(hostId);
+    } finally {
+      if (this.agentOptionsSeq === seq && this.hostId === hostId) {
+        this.agentOptionsLoading = false;
+        this.agentOptionsFailed = !ok &&
+          this.store.agentOptionsByHost[hostId] === undefined &&
+          this.store.hostOnline(hostId);
+      }
+    }
+  }
+
+  private newSessionModelLoading(): boolean {
+    if (this.loading || (!this.optionsReady && !this.failed)) return true;
+    return this.agentOptionsLoading && this.store.agentOptionsByHost[this.hostId] === undefined;
+  }
+
+  private newSessionModelRefreshFailed(): boolean {
+    return this.agentOptionsFailed &&
+      this.store.agentOptionsByHost[this.hostId] === undefined &&
+      this.host() !== undefined;
+  }
+
   private toggleCard(kind: ComposerCardKind): void {
     if (this.card !== kind && kind === 'model') {
       this.getUIContext().getFocusController().clearFocus();
+      if (this.hostId.length > 0 && this.store.agentOptionsByHost[this.hostId] === undefined &&
+        !this.agentOptionsLoading && this.host() !== undefined) {
+        void this.loadHostAgentOptions(this.hostId);
+      }
     }
     animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
       this.card = this.card === kind ? 'none' : kind;
@@ -875,6 +912,9 @@ export struct NewSessionPage {
       this.showAgentSheet = false;
     }
     this.hostId = id;
+    this.agentOptionsSeq++;
+    this.agentOptionsLoading = false;
+    this.agentOptionsFailed = false;
     this.hostOnline = this.host() !== undefined;
     if (isRealSwitch) {
       this.clearAttachmentsOnHostSwitch();
@@ -937,7 +977,7 @@ export struct NewSessionPage {
       const settings = this.store.hostSettingsByHost[id] === undefined
         ? this.store.refreshHostSettings(id) : undefined;
       const agents = await this.store.availableAgents(id);
-      void this.store.refreshAgentOptions(id);
+      void this.loadHostAgentOptions(id);
       let projects: LiveProject[] = [];
       try {
         projects = await this.store.listProjects(id);
@@ -1317,7 +1357,7 @@ export struct NewSessionPage {
     if (sameAgent && !this.accountUnavailable() && !this.shareId) {
       this.selectAccount(agentId);
       this.keepOptions();
-      if (!this.draftModeReady()) void this.store.refreshAgentOptions(this.hostId);
+      if (!this.draftModeReady()) void this.loadHostAgentOptions(this.hostId);
       return true;
     }
     if (this.shareId) {
@@ -1347,7 +1387,7 @@ export struct NewSessionPage {
     }
     this.keepOptions();
     if (this.picks.get('mode') === 'read-only' && !this.knownAgentOptions()) {
-      void this.store.refreshAgentOptions(this.hostId);
+      void this.loadHostAgentOptions(this.hostId);
     }
     void this.prepare();
     return true;
@@ -2419,6 +2459,12 @@ export struct NewSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
+        modelRefreshFailed: this.newSessionModelRefreshFailed(),
+        modelOnline: this.host() !== undefined,
+        modelLoading: this.newSessionModelLoading(),
+        modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&
+          (this.store.allAgentsByHost[this.hostId] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.agentId)?.signIn === 'required',
         commands: this.availableSlashCommands(),
         onPick: (id: string, value: string | boolean): void => { void this.pick(id, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
