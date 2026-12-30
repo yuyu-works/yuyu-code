@@ -56,14 +56,8 @@ export function withStartMode(
     changed = true
     const entry = { value: FULL_ACCESS_ASK_MODE_ID, name: FULL_ACCESS_ASK_MODE_ID }
     const fullIndex = option.choices.findIndex((choice) => choice.value === FULL_ACCESS_MODE_ID)
-    const choices =
-      fullIndex === -1
-        ? [...option.choices, entry]
-        : [
-            ...option.choices.slice(0, fullIndex + 1),
-            entry,
-            ...option.choices.slice(fullIndex + 1),
-          ]
+    const choices = [...option.choices]
+    choices.splice(fullIndex === -1 ? choices.length : fullIndex + 1, 0, entry)
     return { ...option, choices }
   })
   return changed ? next : config
