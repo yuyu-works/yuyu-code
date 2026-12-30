@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as market from '../main/ets/state/MarketplaceProtocol.ts';
 import * as yuyuCopy from '../main/ets/yuyu/YuyuUiCopy.ts';
 
@@ -459,4 +459,235 @@ test('MarketplaceListingManagePage allows saving a newly shortened description a
     assert.equal(page.editSheetOpen, false);
     assert.deepEqual(updates[0].wire, { id: 'abcdefgh23', change: { description: validDesc } });
   }
+});
+
+test('MarketplaceListingManagePage.saveDetails updates shown listing so reverting to original value sends a new request', async () => {
+  const { page, updates } = openManagePage({
+    name: 'Report',
+    description: 'Original summary',
+    about: 'Original about',
+    updatedAt: '2026-12-30T10:00:00.000Z',
+  }, {
+    updateMarketListing: async (hostId, listingId, patch) => {
+      updates.push({
+        hostId,
+        listingId,
+        patch,
+        wire: market.buildUpdateListingParams(listingId, patch),
+      });
+      return { id: listingId, updatedAt: '2026-12-30T10:05:00.000Z' };
+    },
+  });
+
+  page.editSheetOpen = true;
+  page.editName = 'Report v2';
+  page.editDesc = 'Updated summary';
+  await page.saveDetails();
+
+  assert.equal(page.editSheetOpen, false);
+  assert.equal(page.listing.name, 'Report v2');
+  assert.equal(page.listing.description, 'Updated summary');
+  const shown = textOn(page);
+  assert.ok(shown.includes('Report v2'), `page should show updated title: ${shown}`);
+  assert.ok(shown.includes('Updated summary'), `page should show updated description: ${shown}`);
+
+  // Reopen edit sheet via the overflow menu and revert name back to "Report".
+  const editItem = controls(page).find((ctrl) => ctrl.label === 'Edit details');
+  assert.ok(editItem, 'Edit details menu item should exist');
+  editItem.press();
+  assert.equal(page.editSheetOpen, true);
+  assert.equal(page.editName, 'Report v2');
+  assert.equal(page.editDesc, 'Updated summary');
+
+  page.editName = 'Report';
+  await page.saveDetails();
+  assert.equal(page.editSheetOpen, false);
+  assert.equal(updates.length, 2);
+  assert.deepEqual(updates[1].wire, { id: 'abcdefgh23', change: { name: 'Report' } });
+  assert.equal(page.listing.name, 'Report');
+  assert.equal(page.listing.description, 'Updated summary');
+});
+
+test('MarketplaceListingManagePage.saveDetails keeps sheet open and preserves typed fields on save failure', async () => {
+  const { page, toasts } = openManagePage({
+    name: 'Report',
+    description: 'Original summary',
+    about: 'Original about',
+  }, {
+    updateMarketListing: async () => {
+      throw new Error('network failed');
+    },
+  });
+
+  page.editSheetOpen = true;
+  page.editName = 'Unsaved Title';
+  page.editDesc = 'Unsaved summary';
+  page.editAbout = 'Unsaved about';
+
+  await page.saveDetails();
+  assert.equal(page.editSheetOpen, true);
+  assert.equal(page.editName, 'Unsaved Title');
+  assert.equal(page.editDesc, 'Unsaved summary');
+  assert.equal(page.editAbout, 'Unsaved about');
+  assert.equal(page.listing.name, 'Report');
+  assert.equal(page.listing.description, 'Original summary');
+  assert.deepEqual(toasts, ['network failed']);
+});
+
+test('MarketplaceYouPage syncs selectedListing on reload without letting stale lists overwrite a just-saved edit', async () => {
+  const { MarketplaceYouPage } = load('pages/MarketplaceYouPage.ets', {
+    ...baseParts,
+    MarketplaceListingManagePage,
+    MarketplacePublishSheet,
+  });
+  const makePublished = (listings) => kit.parseMarketplacePublished({
+    account: { name: 'Alex', email: 'alex@example.org', publishing: true },
+    listings,
+  });
+  const initialList = makePublished([{
+    id: 'abcdefgh23',
+    kind: 'skill',
+    name: 'Report',
+    description: 'Old summary',
+    about: 'Old about',
+    handle: 'alex',
+    slug: 'report',
+    visibility: 'public',
+    installs: { total: 5, week: 1 },
+    updatedAt: '2026-12-30T10:00:00.000Z',
+  }]);
+
+  let replyPayload = { id: 'abcdefgh23', updatedAt: '2026-12-30T10:05:00.000Z' };
+  const you = open(MarketplaceYouPage, {
+    hostId: 'h1',
+    hostName: 'Mac',
+    publishedResult: initialList,
+    publishingState: 'ready',
+    palette: baseParts.DARK_PALETTE,
+    strings: { language: 'en' },
+    verifyPublisher: async () => true,
+    onReload: async () => {},
+    store: {
+      updateMarketListing: async () => replyPayload,
+      showToast: () => {},
+    },
+  });
+
+  you.selectListing(initialList.items[0]);
+  // Mount the real MarketplaceListingManagePage child and save through saveDetails().
+  assert.ok(textOn(you).includes('Report'));
+  const child = mountedComponent(you, MarketplaceListingManagePage);
+  assert.ok(child, 'MarketplaceListingManagePage should be mounted');
+  child.editSheetOpen = true;
+  child.editName = 'Report v2';
+  await child.saveDetails();
+  assert.equal(you.selectedListing.name, 'Report v2');
+
+  // Stale list with older updatedAt must NOT overwrite the just-saved name.
+  you.publishedResult = makePublished([{
+    id: 'abcdefgh23',
+    kind: 'skill',
+    name: 'Report',
+    description: 'Old summary',
+    about: 'Old about',
+    handle: 'alex',
+    slug: 'report',
+    visibility: 'public',
+    installs: { total: 5, week: 1 },
+    updatedAt: '2026-12-30T10:00:00.000Z',
+  }]);
+  assert.ok(textOn(you).includes('Report v2'));
+  assert.equal(you.selectedListing.name, 'Report v2');
+
+  // Fresh list with matching updatedAt and matching value replaces selectedListing (picks up new installs).
+  you.publishedResult = makePublished([{
+    id: 'abcdefgh23',
+    kind: 'skill',
+    name: 'Report v2',
+    description: 'Old summary',
+    about: 'Old about',
+    handle: 'alex',
+    slug: 'report',
+    visibility: 'public',
+    installs: { total: 9, week: 3 },
+    updatedAt: '2026-12-30T10:05:00.000Z',
+  }]);
+  assert.ok(textOn(you).includes('Report v2'));
+  assert.equal(you.selectedListing.installsTotal, 9);
+
+  // Without updatedAt from host: save via child.saveDetails(), then stale list must not overwrite.
+  replyPayload = {};
+  child.editSheetOpen = true;
+  child.editDesc = 'New summary';
+  await child.saveDetails();
+  assert.equal(you.selectedListing.description, 'New summary');
+  you.publishedResult = makePublished([{
+    id: 'abcdefgh23',
+    kind: 'skill',
+    name: 'Report v2',
+    description: 'Old summary',
+    about: 'Old about',
+    handle: 'alex',
+    slug: 'report',
+    visibility: 'public',
+    installs: { total: 9, week: 3 },
+  }]);
+  assert.ok(textOn(you).includes('New summary'));
+  assert.equal(you.selectedListing.description, 'New summary');
+
+  you.publishedResult = makePublished([{
+    id: 'abcdefgh23',
+    kind: 'skill',
+    name: 'Report v2',
+    description: 'New summary',
+    about: 'Old about',
+    handle: 'alex',
+    slug: 'report',
+    visibility: 'public',
+    installs: { total: 12, week: 4 },
+  }]);
+  assert.ok(textOn(you).includes('New summary'));
+  assert.equal(you.selectedListing.installsTotal, 12);
+
+  // If the listing is missing from the refreshed list, keep selectedListing open instead of jumping away.
+  you.publishedResult = makePublished([]);
+  assert.ok(textOn(you).includes('Report v2'));
+  assert.equal(you.selectedListing?.id, 'abcdefgh23');
+});
+
+test('MarketplacePublishSheet disables Back on step 2 while converting, checking, or publishing', () => {
+  const sheet = open(MarketplacePublishSheet, {
+    hostId: 'h1',
+    hostName: 'Mac',
+    initialPath: '',
+    existingHandle: 'alex',
+    palette: baseParts.DARK_PALETTE,
+    strings: { language: 'en' },
+    verifyPublisher: async () => true,
+    store: {},
+  });
+  sheet.step = 2;
+  sheet.plan = publishPlan({ hasAsk: true, problems: [] });
+
+  assert.equal(controls(sheet).some((ctrl) => ctrl.label === 'Back'), true);
+
+  for (const field of ['converting', 'checking', 'publishing']) {
+    sheet.converting = false;
+    sheet.checking = false;
+    sheet.publishing = false;
+    sheet[field] = true;
+    assert.equal(
+      controls(sheet).some((ctrl) => ctrl.label === 'Back'),
+      false,
+      `Back must be disabled while ${field}`,
+    );
+  }
+
+  sheet.converting = false;
+  sheet.checking = false;
+  sheet.publishing = false;
+  const backBtn = controls(sheet).find((ctrl) => ctrl.label === 'Back');
+  assert.ok(backBtn, 'Back should re-enable once idle');
+  backBtn.press();
+  assert.equal(sheet.step, 1);
 });

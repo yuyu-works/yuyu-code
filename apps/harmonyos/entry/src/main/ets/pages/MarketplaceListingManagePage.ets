@@ -65,6 +65,60 @@ function isLineUnchanged(draft: string, original: string): boolean {
   return draft.trim() === original.trim();
 }
 
+function replyUpdatedAt(raw: Object | null | undefined): string {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return '';
+  }
+  const rec = raw as Record<string, Object>;
+  const direct: Object | undefined = rec['updatedAt'];
+  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim();
+  const nested: Object | undefined = rec['listing'];
+  if (nested !== null && nested !== undefined && typeof nested === 'object' && !Array.isArray(nested)) {
+    const nestedRec = nested as Record<string, Object>;
+    const nestedAt: Object | undefined = nestedRec['updatedAt'];
+    if (typeof nestedAt === 'string' && nestedAt.trim().length > 0) return nestedAt.trim();
+  }
+  return '';
+}
+
+function withListingPatch(
+  item: MarketplacePublishedItem,
+  patch: ListingChangePayload,
+  nextUpdatedAt: string,
+): MarketplacePublishedItem {
+  return {
+    id: item.id,
+    kind: item.kind,
+    name: patch.name !== undefined ? patch.name : item.name,
+    description: patch.description !== undefined ? patch.description : item.description,
+    handle: item.handle,
+    slug: item.slug,
+    official: item.official,
+    visibility: patch.visibility !== undefined ? patch.visibility : item.visibility,
+    reviewStatus: item.reviewStatus,
+    reviewDetail: item.reviewDetail,
+    currentVersion: item.currentVersion,
+    latestVersion: item.latestVersion,
+    installsTotal: item.installsTotal,
+    installsWeek: item.installsWeek,
+    updatedAt: nextUpdatedAt.length > 0 ? nextUpdatedAt : item.updatedAt,
+    iconDataUrl: item.iconDataUrl,
+    locales: item.locales,
+    isDraft: item.isDraft,
+    about: patch.about !== undefined ? patch.about : item.about,
+    installsDays: item.installsDays,
+    versions: item.versions,
+    draftId: item.draftId,
+    draftPath: item.draftPath,
+    draftSessionId: item.draftSessionId,
+    draftSessionTitle: item.draftSessionTitle,
+    draftAgentId: item.draftAgentId,
+    originPath: item.originPath,
+    originSessions: item.originSessions,
+    installable: item.installable,
+  };
+}
+
 function copyListingLink(text: string): void {
   try {
     const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text);
@@ -82,12 +136,13 @@ export struct MarketplaceListingManagePage {
   verifyPublisher: (revision: number) => Promise<boolean> = async () => false;
   @Prop hostId: string = '';
   @Prop hostName: string = '';
-  @Prop listing: MarketplacePublishedItem;
+  @Prop @Watch('syncFromListing') listing: MarketplacePublishedItem;
   @Prop palette: ThemePalette = DARK_PALETTE;
   @Prop strings: YuyuStrings;
   @Prop textSizeIndex: number = 2;
   onBack: () => void = () => {};
   onChanged: () => void = () => {};
+  onListingUpdated: (updated: MarketplacePublishedItem, patch: ListingChangePayload, savedAt: string) => void = () => {};
   onPublishNewVersion: (originPath: string) => void = () => {};
   onFixInSession: (hostId: string, prompt: string, projectPath?: string) => void = () => {};
 
@@ -104,10 +159,16 @@ export struct MarketplaceListingManagePage {
   @State private deleteConfirmOpen: boolean = false;
 
   aboutToAppear(): void {
+    this.syncFromListing();
+  }
+
+  private syncFromListing(): void {
     this.listingVisibility = this.listing.visibility;
-    this.editName = this.listing.name;
-    this.editDesc = this.listing.description;
-    this.editAbout = this.listing.about ?? '';
+    if (!this.editSheetOpen) {
+      this.editName = this.listing.name;
+      this.editDesc = this.listing.description;
+      this.editAbout = this.listing.about ?? '';
+    }
   }
 
   private ms(): MarketplaceStrings {
@@ -155,8 +216,12 @@ export struct MarketplaceListingManagePage {
     try {
       const patch: ListingChangePayload = { visibility: nextVis };
       if (!await this.verifyPublisher(this.revision)) return;
-      await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
+      const reply = await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
+      const savedAt = replyUpdatedAt(reply);
+      const updated = withListingPatch(this.listing, patch, savedAt);
+      this.listing = updated;
       this.listingVisibility = nextVis;
+      this.onListingUpdated(updated, patch, savedAt);
       this.onChanged();
       this.store.showToast(this.ms().manageSavedToast);
     } catch (err) {
@@ -259,8 +324,15 @@ export struct MarketplaceListingManagePage {
     this.saving = true;
     try {
       if (!await this.verifyPublisher(this.revision)) return;
-      await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
+      const reply = await this.store.updateMarketListing(this.hostId, this.listing.id, patch);
+      const savedAt = replyUpdatedAt(reply);
+      const updated = withListingPatch(this.listing, patch, savedAt);
+      this.listing = updated;
+      this.editName = updated.name;
+      this.editDesc = updated.description;
+      this.editAbout = updated.about ?? '';
       this.editSheetOpen = false;
+      this.onListingUpdated(updated, patch, savedAt);
       this.onChanged();
       this.store.showToast(this.ms().manageSavedToast);
     } catch (err) {

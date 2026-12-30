@@ -131,6 +131,10 @@ export struct MarketplacePublishSheet {
     }
   }
 
+  private isStep2Busy(): boolean {
+    return this.converting || this.checking || this.publishing;
+  }
+
   private canPublish(): boolean {
     if (this.publishing || this.plan === null || !this.plan.hasAsk) return false;
     if (this.plan.problems.length > 0) return false;
@@ -541,9 +545,12 @@ export struct MarketplacePublishSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.isStep2Busy() ? this.palette.ink3 : this.palette.control)
               .backgroundColor(this.palette.subtle)
+              .opacity(this.isStep2Busy() ? 0.5 : 1)
+              .enabled(!this.isStep2Busy())
               .onClick((): void => {
+                if (this.isStep2Busy()) return;
                 this.step = 1;
               });
           }
