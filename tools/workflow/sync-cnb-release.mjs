@@ -516,7 +516,7 @@ export async function syncReleaseToCnb(options) {
   }
   const releaseTitle = cnbTitlePrefix
     ? `${cnbTitlePrefix}${version}`
-    : ghRelease.name || `Kettu ${version}`
+    : ghRelease.name || `Yuyu Code ${version}`
   const targetCommitish = cnbTargetCommitish || ghRelease.target_commitish || 'main'
 
   console.log(

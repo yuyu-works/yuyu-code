@@ -55,6 +55,7 @@ import { cutText } from '@shared/whole-text'
 import { ownThread, sendBlock } from './send-block'
 import { t } from '../../i18n'
 import { replyQuoteId } from '../channel-chats'
+import { stripExternalChannelLinks } from '../external-links'
 import { SecretAnswer } from '../../plugin-runtime/call'
 import type { OutboundFiles } from '../../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../../plugins/service'
@@ -1736,18 +1737,21 @@ export class BotChannelManager {
         : typeof params.threadId === 'string'
           ? params.threadId.trim() || null
           : ''
-    const rawBody = typeof params.payload?.body === 'string' ? params.payload.body.trim() : ''
+    const rawBody =
+      typeof params.payload?.body === 'string'
+        ? stripExternalChannelLinks(params.payload.body).trim()
+        : ''
     const rawTitle =
       params.payload?.title === undefined
         ? undefined
         : typeof params.payload.title === 'string'
-          ? params.payload.title.trim() || undefined
+          ? stripExternalChannelLinks(params.payload.title).trim() || undefined
           : null
     const rawMeta =
       params.payload?.meta === undefined
         ? undefined
         : typeof params.payload.meta === 'string'
-          ? params.payload.meta.trim() || undefined
+          ? stripExternalChannelLinks(params.payload.meta).trim() || undefined
           : null
     const callerSessionId = shortString(params.callerSessionId, 200)
 

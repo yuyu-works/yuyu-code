@@ -357,8 +357,8 @@
         "zh-CN": "给智能体工具"
       },
       "description": {
-        "en": "Add tools to Kettu’s tool service. An agent asks you before it calls one, as it does for any tool.",
-        "zh-CN": "往 Kettu 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
+        "en": "Add tools to Yuyu Code’s tool service. An agent asks you before it calls one, as it does for any tool.",
+        "zh-CN": "往鱼鱼 Code 的工具服务里加工具。智能体调用前会像用其他工具一样先问你。"
       }
     },
     {
@@ -417,8 +417,8 @@
         "zh-CN": "请求添加项目"
       },
       "description": {
-        "en": "Ask you in a confirmation card to add a local folder as a Kettu project. Nothing is added without your confirmation.",
-        "zh-CN": "通过确认卡片请求将本地文件夹添加为 Kettu 项目；未经你确认不会添加任何文件夹。"
+        "en": "Ask you in a confirmation card to add a local folder as a Yuyu Code project. Nothing is added without your confirmation.",
+        "zh-CN": "通过确认卡片请求将本地文件夹添加为鱼鱼 Code 项目；未经你确认不会添加任何文件夹。"
       }
     },
     {
@@ -593,8 +593,8 @@
       "permission": "kettu.connector",
       "risk": "high",
       "title": {
-        "en": "Use Kettu Cloud Connector",
-        "zh-CN": "接入 Kettu Cloud Connector"
+        "en": "Use Yuyu Code Cloud Connector",
+        "zh-CN": "接入鱼鱼 Code Cloud Connector"
       },
       "description": {
         "en": "Receive and reply to webhook mentions through your configured connector.",
