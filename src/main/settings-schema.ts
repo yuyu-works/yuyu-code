@@ -200,7 +200,6 @@ import {
   MAX_SKILL_DISPLAY_NAME,
   MCP_RUN_LIMITS,
   MCP_RUN_MODES,
-  retainSkillFields,
   SKILL_COPY,
   specInputs,
   type MarketServer,
@@ -214,7 +213,7 @@ import { MAX_TOOLS_OFF } from '@shared/mcp-insight'
 import { mcpProjectRevision, type McpSwitchEdit } from '@shared/mcp-server-edit'
 import { withParts } from '@shared/mcp-switch'
 import { PLUGIN_NAME, pluginItem } from '@shared/plugins'
-import { withProjects } from '@shared/project-scope'
+import { retainSkillFields, withProjects } from '@shared/project-scope'
 import { addressKey, isPort, MAX_OWN_ADDRESSES, parseDirectAddress } from '@shared/remote/address'
 import { checkListen, readListen } from '@shared/remote/listen'
 import type { DirectAddress } from '@shared/remote/protocol'
@@ -3081,10 +3080,9 @@ export function mergeSettings(
     marketplace.mcp = own ? whole : settledPluginItems(marketplace.mcp, whole)
   }
   if (patch.marketplace?.skills) {
-    const marketplace = edit('marketplace')
-    let whole = structuredClone(patch.marketplace.skills)
-    if (!own && !options.synced) whole = retainSkillFields(marketplace.skills, whole)
-    marketplace.skills = own ? whole : settledPluginItems(marketplace.skills, whole)
+    const market = edit('marketplace')
+    const whole = retainSkillFields(market.skills, patch.marketplace.skills, own || options.synced)
+    market.skills = own ? whole : settledPluginItems(market.skills, whole)
   }
   if (patch.marketplace?.mcpEdit) {
     const marketplace = edit('marketplace')
