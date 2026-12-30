@@ -184,6 +184,7 @@ class HostClient(
         worktree: NewWorktree? = null,
         role: String? = null,
         provider: SessionProviderArg? = null,
+        requestId: String? = null,
     ): SessionSummary {
         val params = buildJsonObject {
             put("agentId", agentId)
@@ -195,6 +196,7 @@ class HostClient(
             if (worktree != null) put("worktree", worktree.toJson())
             if (role != null) put("role", role)
             if (provider != null) put("provider", provider.toJsonElement())
+            if (requestId != null) put("requestId", requestId)
         }
         return call<SessionSummary>("sessions.create", params).also { sent(prompt, it.id) }
     }

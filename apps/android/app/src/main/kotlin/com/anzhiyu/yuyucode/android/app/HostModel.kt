@@ -68,6 +68,7 @@ import com.anzhiyu.yuyucode.kit.client.SessionWatchCoordinator
 import com.anzhiyu.yuyucode.kit.client.TerminalClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowNote
 import com.anzhiyu.yuyucode.kit.client.remoteStatus
+import com.anzhiyu.yuyucode.kit.client.removeAttachment
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelGroup
 import com.anzhiyu.yuyucode.kit.client.answerBotChannelReply
 import com.anzhiyu.yuyucode.kit.client.answerBotMemoryProposal
@@ -6989,6 +6990,11 @@ class HostModel(
         PendingSend.mayHaveArrived(error) ->
             YuyuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)
         else -> error.message
+    }
+
+    /** Removes an abandoned staged attachment on this host's scope so screen disposal does not cancel it. */
+    internal fun discardAttachment(attachmentId: String) {
+        scope.launch { runCatching { client.removeAttachment(attachmentId) } }
     }
 
     fun reportActionError(message: String?) {

@@ -119,6 +119,7 @@ internal data class NewSessionDraftOptions(
 internal data class NewSessionStartOptions(
     val options: Map<String, ConfigValue>,
     val preparedId: String?,
+    val pickedOptions: Map<String, ConfigValue> = emptyMap(),
 )
 
 /** Only the draft sees role hints. Resolve the model before looking up its effort choices. */
@@ -805,7 +806,12 @@ internal class NewSessionPreparedSessionController(
         val state = host.state.value
         val draft = resolveDraftOptions(state, latest, key, agentId, newSessionProvider(provider, state, agentId), hints)
         val options = draft.config.filterNot { it.id == draft.cachedEffortId }.startValues(draft.picks)
-        return NewSessionStartOptions(options, latest.matchedPreparedId(key))
+        val pickedOptions = if (key == latest.targetKey) {
+            LinkedHashMap(latest.manualPicks).apply { putAll(latest.optionPicks) }
+        } else {
+            emptyMap()
+        }
+        return NewSessionStartOptions(options, latest.matchedPreparedId(key), pickedOptions)
     }
 
     /** Waits until all queued `sessions.setConfigOption` and recovery calls settle. */

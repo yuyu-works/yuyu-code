@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.anzhiyu.yuyucode.android.app.serverCacheDir
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,7 +72,9 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
+import com.anzhiyu.yuyucode.android.app.SESSION_CREATE_SCOPE
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.sessionCreateSent
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -121,7 +124,6 @@ import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 // ============================================================================
 // 1. Session Outline Sheet (`g3-session/outline.html`)
@@ -988,6 +990,74 @@ private fun ForkChoiceRow(
     }
 }
 
+internal suspend fun delegateViaCreateSession(
+    originHost: HostModel,
+    originOnline: () -> Boolean = { originHost.state.value.linkVisual == HostLinkVisual.Online },
+    sessionId: String,
+    destHost: HostModel,
+    destHostName: String,
+    destHostPlatform: String?,
+    agentId: String,
+    agentName: String,
+    projectPath: String?,
+    projectName: String?,
+    promptText: String,
+    sessionTitle: String,
+    separateWorktree: Boolean,
+): SessionSummary {
+    val content = listOf<UserContent>(UserContent.Text(promptText))
+    val worktreeSpec = if (separateWorktree && !projectPath.isNullOrBlank()) {
+        NewWorktree(base = "HEAD")
+    } else {
+        null
+    }
+    val sent = sessionCreateSent(
+        agentId = agentId,
+        projectPath = projectPath,
+        prompt = content,
+        worktree = worktreeSpec,
+        pickedWorktreeBase = worktreeSpec?.base,
+        origin = "${originHost.id}/$sessionId",
+    )
+    val (started, requestId) = destHost.sendOnce.send(
+        place = "delegate",
+        to = SESSION_CREATE_SCOPE,
+        sent = sent,
+        untilAnswered = true,
+    ) { id ->
+        destHost.client.createSession(
+            agentId = agentId,
+            projectPath = projectPath,
+            prompt = content,
+            worktree = worktreeSpec,
+            requestId = id,
+        ) to id
+    }
+    if (originOnline()) {
+        runCatching {
+            originHost.client.recordRemoteDelegation(
+                RemoteDelegationRecord(
+                    sessionId = sessionId,
+                    delegationId = requestId,
+                    phase = "started",
+                    targetHostId = destHost.id,
+                    targetHostName = destHostName,
+                    targetHostPlatform = destHostPlatform,
+                    targetSessionId = started.id,
+                    targetProjectPath = projectPath,
+                    targetProjectName = projectName,
+                    targetAgentId = agentId,
+                    targetAgentName = agentName,
+                    targetTitle = started.title ?: sessionTitle,
+                    promptPreview = promptText.take(200),
+                    at = System.currentTimeMillis().toDouble(),
+                ),
+            )
+        }
+    }
+    return started
+}
+
 // ============================================================================
 // 5. Continue on Another Computer / Delegate Sheet (`g3-session/offline-continue.html`)
 // ============================================================================
@@ -1131,52 +1201,34 @@ internal fun SessionDelegateSheet(
                         )
                     }
                 } else {
-                    val worktreeSpec = if (separateWorktree && !selectedProjectPath.isNullOrBlank()) {
-                        NewWorktree(base = "HEAD")
-                    } else {
-                        null
+                    val destProjectName = selectedProjectPath?.let { p ->
+                        destState.projects.firstOrNull { it.path == p }?.name
+                            ?: p.trimEnd('/', '\\').substringAfterLast('/')
                     }
-                    val started = destHost.client.createSession(
+                    val destAgentName = targetAgents.firstOrNull { it.first == selectedAgentId }?.second
+                        ?: selectedAgentId
+                    delegateViaCreateSession(
+                        originHost = originHost,
+                        originOnline = { originHost.state.value.linkVisual == HostLinkVisual.Online },
+                        sessionId = sessionId,
+                        destHost = destHost,
+                        destHostName = destState.name,
+                        destHostPlatform = destState.platform,
                         agentId = selectedAgentId,
+                        agentName = destAgentName,
                         projectPath = selectedProjectPath,
-                        prompt = content,
-                        worktree = worktreeSpec,
+                        projectName = destProjectName,
+                        promptText = promptText,
+                        sessionTitle = sessionTitleStr,
+                        separateWorktree = separateWorktree,
                     )
-                    if (originHostState.linkVisual == HostLinkVisual.Online) {
-                        val destProjectName = selectedProjectPath?.let { p ->
-                            destState.projects.firstOrNull { it.path == p }?.name
-                                ?: p.trimEnd('/', '\\').substringAfterLast('/')
-                        }
-                        val destAgentName = targetAgents.firstOrNull { it.first == selectedAgentId }?.second
-                            ?: selectedAgentId
-                        runCatching {
-                            originHost.client.recordRemoteDelegation(
-                                RemoteDelegationRecord(
-                                    sessionId = sessionId,
-                                    delegationId = UUID.randomUUID().toString(),
-                                    phase = "started",
-                                    targetHostId = destHost.id,
-                                    targetHostName = destState.name,
-                                    targetHostPlatform = destState.platform,
-                                    targetSessionId = started.id,
-                                    targetProjectPath = selectedProjectPath,
-                                    targetProjectName = destProjectName,
-                                    targetAgentId = selectedAgentId,
-                                    targetAgentName = destAgentName,
-                                    targetTitle = started.title ?: sessionTitleStr,
-                                    promptPreview = promptText.take(200),
-                                    at = System.currentTimeMillis().toDouble(),
-                                ),
-                            )
-                        }
-                    }
-                    started
                 }
                 destHost.refreshAll()
                 onDismiss()
                 onOpened(SessionRef(destHost.id, created.id))
             } catch (e: Throwable) {
-                errorText = (if (sameHostDirect) originHost.sendFailureWords(e) else e.message)
+                if (e is CancellationException) throw e
+                errorText = (if (sameHostDirect) originHost.sendFailureWords(e) else destHost.sendFailureWords(e))
                     ?: YuyuStrings.t("Couldn't continue on target computer")
             } finally {
                 submitting = false
