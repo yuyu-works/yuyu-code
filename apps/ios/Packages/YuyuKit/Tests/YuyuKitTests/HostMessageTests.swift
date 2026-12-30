@@ -552,7 +552,7 @@ import Testing
     ]
     for (why, expectedWhy, expectedAction) in cases {
       let raw: JSONObject = [
-        "kind": "notice", "id": "n-\(why)", "severity": "warning", "title": "MCP notice",
+        "kind": "notice", "id": .string("n-\(why)"), "severity": "warning", "title": "MCP notice",
         "mcpServer": ["id": "io.github.upstash/context7", "why": .string(why)],
       ]
       let decoded = ThreadEntry(json: raw)
