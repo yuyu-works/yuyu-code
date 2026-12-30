@@ -275,8 +275,7 @@ struct UsageView: View {
     show(.stats)
   }
 
-  /// Opens the page on the account it was opened for: its fullest window shows its details, and
-  /// the statistics keep to it.
+  /// Open the requested account and keep the statistics focused on it.
   private func find(_ quota: QuotaBoard) {
     guard let agent = wanted, let hostId,
       let card = quota.cards.first(where: { card in
@@ -285,14 +284,7 @@ struct UsageView: View {
     else { return }
     wanted = nil
     model.choose(focus: .account(card.card))
-    if YuyuBrand.SUBSCRIPTION_DATES {
-      opened = card.id
-      return
-    }
-    let first = card.windows.filter { $0.tone != .idle }.max { a, b in
-      a.reached == b.reached ? a.percent < b.percent : !a.reached
-    }
-    if let first { opened = "\(card.id)/\(first.id)" }
+    opened = card.id
   }
 
   private struct ExpiredRead: Hashable {

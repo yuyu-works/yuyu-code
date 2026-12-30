@@ -60,6 +60,9 @@ struct QuotaPanel: View {
       content
         .padding(.horizontal, small ? 12 : 14).padding(.vertical, 13)
         .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background {
+          Color.clear.contentShape(Rectangle()).onTapGesture(perform: show).accessibilityHidden(true)
+        }
         .modifier(UsageSurface())
         .onGeometryChange(for: Bool.self) {
           $0.size.width < 174
@@ -171,7 +174,7 @@ struct QuotaPanel: View {
   private var panel: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 7) {
-        AgentMark(card.card.agentId, size: 19)
+        AgentMark(card.card.agentId, size: few ? 22 : 19)
         name
         if across && !stacked && !card.blocked {
           Spacer(minLength: 0)
@@ -221,9 +224,10 @@ struct QuotaPanel: View {
           }.padding(.top, 8)
           ForEach(others.dropFirst(others.first?.group == nil ? 1 : 0), id: \.window.id) { other in
             HStack(spacing: 8) {
-              secondary(other).layoutPriority(1)
+              Text(verbatim: other.name).lineLimit(1).minimumScaleFactor(0.7).layoutPriority(1)
               bar(other)
-              if !failed { status(other).layoutPriority(1) }
+              Text(verbatim: "\(other.percent)%").lineLimit(1).fontWeight(.semibold)
+                .foregroundStyle(other.ink(Palette.ink)).layoutPriority(1)
             }.padding(.top, 11)
           }
         } else {

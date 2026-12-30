@@ -352,41 +352,6 @@ struct UsageBoard {
   }
 }
 
-/// One of a card's small bars: a stretch of time and its amount.
-struct SparkBar: Hashable {
-  var from: Double
-  var to: Double
-  var value: Double
-  var cost: Double?
-  var currencyCosts: [UsageCurrencyParts] = []
-}
-
-/// The statistics tile: today and the last 30 days of every agent, whatever the filters.
-struct UsageTile {
-  var today: Int
-  var month: Int
-  var cost: Double?
-  var currencyCosts: [UsageCurrencyParts]
-  var spark: [SparkBar]
-
-  init(_ page: UsagePage, now: Double) {
-    let today = page.calendar.day(of: now)
-    let from = page.calendar.add(days: -29, to: today)
-    let days = page.days(agent: nil).filter { $0.day >= from }
-    self.today = days.last { $0.day == today }?.total ?? 0
-    month = days.reduce(0) { $0 + $1.total }
-    let summed = days.reduce(into: TokenParts()) { $0.add($1.parts) }
-    currencyCosts = summed.pricedCurrencies
-    cost = summed.cost.flatMap { $0.isFinite ? $0 : nil }
-    spark = days.map {
-      SparkBar(
-        from: $0.day, to: page.calendar.add(days: 1, to: $0.day), value: Double($0.total),
-        cost: $0.parts.cost.flatMap { $0.isFinite ? $0 : nil },
-        currencyCosts: $0.parts.pricedCurrencies)
-    }
-  }
-}
-
 /// The statistics' own words.
 enum UsageWords {
   static func vendor(_ agentId: String) -> String {

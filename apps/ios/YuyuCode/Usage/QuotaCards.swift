@@ -234,7 +234,7 @@ extension PlanCard.Failure {
 // MARK: Other sources
 
 /// The plan windows and balances the computers read outside their agents, and which of them count
-/// in Plan quota's rings, a choice of this device.
+/// in the overview, a choice of this device.
 @Observable
 final class QuotaSources {
   static let shared = QuotaSources()
@@ -351,10 +351,6 @@ struct QuotaCard: Identifiable {
     return "\(name) · \(label)"
   }
   var windows: [QuotaWindow] { groups.flatMap(\.windows) }
-  var credits: ProviderBalance? { card.balances.first { $0.amount > 0 } }
-  /// All positive balances held by this account, kept separate per currency.
-  var positiveBalances: [ProviderBalance] { card.balances.filter { $0.amount > 0 } }
-
   /// Balances to display under the account's windows, including zero-amount wallets that carry an
   /// expiry date (such as expired add-on packs).
   func shownBalances(now: Double) -> [ProviderBalance] {
@@ -445,13 +441,13 @@ struct QuotaBoard {
     var names: Set<String> = []
     silent = found.unreported.filter { names.insert($0).inserted }
 
-    let duplicates = Dictionary(grouping: cards, by: \.name)
+    let duplicates = Dictionary(grouping: cards, by: \.card.name)
     for index in cards.indices {
       let card = cards[index]
-      if duplicates[card.name]?.contains(where: { $0.card.hostId != card.card.hostId }) == true,
+      if duplicates[card.card.name]?.contains(where: { $0.card.hostId != card.card.hostId }) == true,
         let host = card.card.hostNames.first
       {
-        cards[index].name += " · \(host)"
+        cards[index].name = "\(card.card.name) · \(host)"
       }
     }
     if hosts.contains(where: { $0.mayAnswer && !$0.known.contains(.agents) && $0.gaps[.agents] == nil }) {

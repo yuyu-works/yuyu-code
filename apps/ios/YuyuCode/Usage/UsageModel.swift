@@ -1,7 +1,7 @@
 import SwiftUI
 import YuyuKit
 
-/// The page's two parts, which its two tiles switch.
+/// The two tabs of the usage page.
 enum UsagePart: Hashable { case stats, quota }
 
 /// The agents the statistics keep to: one agent on every computer that has it, or the agents
@@ -43,7 +43,7 @@ struct UsageAsk: Hashable {
 struct UsageReading {
   var ask: UsageAsk
   var page: UsagePage
-  /// Every agent's last 53 weeks, whatever the filters, for the tile.
+  /// Every agent's last 53 weeks, whatever the filters, for the agent list.
   var base: UsagePage
   /// The same as `page` without the model, for the list of models, and without the project.
   var models: UsagePage?
@@ -91,7 +91,6 @@ final class UsagePageModel {
   private(set) var board: UsageBoard? {
     didSet { updateImporting() }
   }
-  private(set) var tile: UsageTile?
   /// The answers `board` was made of, added up, for the export.
   @ObservationIgnored private(set) var page: UsagePage?
   private(set) var status: UsageStatus?
@@ -279,7 +278,6 @@ final class UsagePageModel {
     if (switched || scopeChanged) && !self.hosts.isEmpty { resetFiltersForHostChange() }
     if switched || scopeChanged || !active || connected.contains(where: { next[$0.key] != $0.value }) {
       board = nil
-      tile = nil
       page = nil
       used = [:]
       missing = []
@@ -881,7 +879,6 @@ final class UsagePageModel {
       if let hours = page.hours { page.hours = .init(starts: hours.starts, summary: hours.summary.only(ids)) }
       return page
     }
-    tile = all.page.map { UsageTile($0, now: Self.now) }
     guard let rawPage = merge({ own($0, $1.page) }).page, let rawWide = merge({ $1.page }).page else {
       board = nil
       self.page = nil

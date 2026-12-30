@@ -17,6 +17,7 @@ struct UsageSurface: ViewModifier {
 struct QuotaOverview: View {
   let plan: QuotaBoardPlan
   let cards: [String: QuotaCard]
+  let sources: [QuotaSource]
   let now: Double
   let left: Bool
   let select: (String) -> Void
@@ -38,6 +39,12 @@ struct QuotaOverview: View {
           let column = plan.columns[read]
           title(column.reading.map { "\($0.percent)%" } ?? "", Text(verbatim: card.name))
           subtitle(status(card, column))
+        } else if let read, plan.columns.indices.contains(read),
+          let source = sources.first(where: { $0.id == plan.columns[read].id })
+        {
+          let reading = plan.columns[read].reading
+          title(reading.map { "\($0.percent)%" } ?? "", Text(verbatim: source.card.title))
+          subtitle(reading.map { QuotaWindowRow.status($0.window, now: now, symbols: symbols) } ?? "")
         } else {
           headline
           subtitle(summary)
@@ -133,7 +140,7 @@ struct QuotaOverview: View {
           : String(localized: "Tightest plan: \(share) used", table: "Yuyu"),
         at.map { String(localized: "Resets in \(UsageFormat.left($0 - now))") },
       ]
-    case nil: return ""
+    case nil: return cards.isEmpty ? String(localized: "Sign in with a plan") : ""
     }
     return parts.compactMap { $0 }.reduce("") { result, next in
       result.isEmpty ? next : String(localized: "\(result), \(next)")
@@ -184,6 +191,12 @@ struct QuotaOverview: View {
           if marks, let card = cards[column.id] {
             AgentMark(card.card.agentId, size: 15).grayscale(column.blocked ? 1 : 0)
               .opacity(column.blocked ? 0.42 : 1)
+          } else if marks {
+            if let brand = sources.first(where: { $0.id == column.id })?.card.brand, AgentMark.hasMark(brand) {
+              AgentMark(brand, size: 15)
+            } else {
+              Image(icon: .serverStack).font(Typography.icon(15)).foregroundStyle(Palette.iconInk)
+            }
           }
         }
         .frame(width: marks ? 16 : width)

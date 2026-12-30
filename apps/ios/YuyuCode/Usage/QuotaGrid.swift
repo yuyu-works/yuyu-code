@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct QuotaSpan: LayoutValueKey {
+nonisolated struct QuotaSpan: LayoutValueKey {
   static let defaultValue = false
 }
 

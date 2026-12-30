@@ -8,8 +8,9 @@
   /// every filter. A Debug build launched with `-KettuGallery usage` opens on them; `usage-out`,
   /// `usage-workspaces` (one email in two workspaces),
   /// `usage-dates` (subscription status and privacy), `usage-states`, `usage-calm`, `usage-none`, `usage-first`, `usage-reading`, `usage-fail` (a reset that fails
-  /// once) and `usage-old` (a computer without the newer methods) show the other states. None of
-  /// it is in a Release build.
+  /// once) and `usage-old` (a computer without the newer methods) show the other states.
+  /// `usage-many`, `usage-need`, `usage-few` and `usage-one` exercise the account layouts.
+  /// None of it is in a Release build.
   enum UsageGallery {
     nonisolated static var page: String? {
       if UserDefaults.standard.string(forKey: "KettuBench") == "usage" { return "usage" }
@@ -19,11 +20,16 @@
 
     static var isOn: Bool { page != nil }
 
+    nonisolated private static let board = ["usage-many", "usage-need", "usage-few", "usage-one"]
+      .contains(page ?? "")
+
     /// What the page sets up once it shows, launched with `-KettuUsageStage`: `stats`,
-    /// `stats-dates`, or `limit`, as a limit's notice opens it.
+    /// `quota`, `stats-dates`, or `limit`, as a limit's notice opens it.
     static var stage: String? {
       if SessionBench.isUsage { return "stats" }
-      return UserDefaults.standard.string(forKey: "KettuUsageStage") ?? (reading ? "stats" : nil)
+      if let requested = UserDefaults.standard.string(forKey: "KettuUsageStage") { return requested }
+      if board { return "quota" }
+      return reading ? "stats" : nil
     }
     /// The first computer's, through which the usage bench sends events.
     private(set) static var channel: Channel?
@@ -43,6 +49,7 @@
       let mac = HostModel(
         info: HostInfo(id: "gallery-macbook", name: "MacBook Pro", kind: .laptop, system: "macOS", version: "0.2.4"),
         channel: macChannel)
+      if page == "usage-one" { return [mac] }
       let box = HostModel(
         info: HostInfo(
           id: "gallery-box", name: page == "usage-dates" ? "MacBook Air" : "build-box",
@@ -50,6 +57,7 @@
           version: "0.2.4"),
         channel: Channel(
           base: base, agents: none ? [] : agents(now, box: true), usage: Usage(host: "box"), offline: false))
+      if board { return [mac, box] }
       let studio = HostModel(
         info: HostInfo(id: "gallery-studio", name: "Studio PC", kind: .desktop, system: "Windows", version: "0.2.4"),
         channel: Channel(base: base, agents: [], usage: Usage(host: "pc"), offline: true))
@@ -149,8 +157,93 @@
       ]
     }
 
+    /// The laptop has Claude and Antigravity, the server Codex and Gemini. Keep each
+    /// harness in first-seen order so the privacy labels match the visible names.
+    private static func boardAgents(_ now: Double, box: Bool) -> [JSONValue] {
+      let trouble = page == "usage-need"
+      let small = page == "usage-few" || page == "usage-one"
+      func weekly(_ percent: Double, _ hours: Double) -> JSONValue {
+        limit("seven_day", "Weekly", percent, in: hours * hour, now: now)
+      }
+      func recent(_ percent: Double, _ minutes: Double) -> JSONValue {
+        limit("five_hour", "5-hour", percent, in: minutes * minute, now: now)
+      }
+      func fable(_ percent: Double, _ hours: Double) -> JSONValue {
+        limit("seven_day_fable", "Weekly · Fable", percent, in: hours * hour, now: now)
+      }
+      func plan(
+        _ id: String, _ name: String, _ label: String, _ limits: [JSONValue], due: Int? = nil,
+        stopped: Bool = false, login: Bool = false
+      ) -> JSONValue {
+        var extra: JSONObject = [:]
+        if stopped {
+          extra["subscription"] = ["renews": true, "stopped": ["at": .double(now - day)]]
+        } else if login {
+          extra["credentialExpired"] = true
+          extra["signIn"] = "required"
+        } else if let due {
+          let renews = id.hasPrefix("claude-code")
+          let date = Date(timeIntervalSince1970: (now + Double(due) * day) / 1000)
+          extra["subscription"] = [
+            "renews": .bool(renews),
+            "date": [
+              "day": .string(SubscriptionDay.string(date)), "source": .string(renews ? "estimated" : "exact"),
+              "checkedAt": .double(now),
+            ],
+          ]
+        }
+        return agent(
+          id, name, account: account(label, email: "\(id)@example.com"), limits: stopped || login ? [] : limits,
+          extra: extra)
+      }
+      if small {
+        if box {
+          return [plan("codex", "Codex", "ChatGPT Plus", [weekly(21, 90), recent(8, 186)], due: 35)]
+        }
+        return [
+          plan("claude-code", "Claude Code", "Claude Max", [recent(62, 90), weekly(34, 89), fable(12, 89)], due: 12)
+        ]
+      }
+      if box {
+        return [
+          plan("codex", "Codex 1", "ChatGPT Pro 200", [weekly(49, 76)], due: 31),
+          plan("codex~two", "Codex 2", "ChatGPT Pro 200", trouble ? [weekly(100, 43)] : [weekly(26, 111)], due: 43),
+          plan("codex~three", "Codex 3", "ChatGPT Pro 200", [weekly(100, 32)], due: 19),
+          plan("codex~four", "Codex 4", "ChatGPT Pro 200", trouble ? [weekly(100, 72)] : [weekly(8, 148)], due: 28),
+          plan("codex~five", "Codex 5", "ChatGPT Plus", [weekly(38, 90), recent(24, 186)], due: 35),
+          plan("codex~six", "Codex 6", "ChatGPT Pro", [weekly(19, 120), recent(11, 234)], due: 24),
+          plan("codex~seven", "Codex 7", "ChatGPT Pro 200", trouble ? [weekly(100, 107)] : [weekly(0, 166)], due: 48),
+          plan("codex~eight", "Codex 8", "ChatGPT Pro 200", [weekly(16, 133)], due: trouble ? 3 : 14),
+          plan("codex~nine", "Codex 9", "ChatGPT Pro", [weekly(4, 152), recent(2, 210)], due: 40, login: trouble),
+          plan("gemini", "Gemini CLI", "Google AI Pro", [limit("daily", "Daily", 14, in: 865 * minute, now: now)]),
+        ]
+      }
+      return [
+        plan(
+          "claude-code", "Claude Code 1", "Claude Max", [weekly(74, 82.5), recent(41, 140), fable(18, 48)], due: 12),
+        plan(
+          "claude-code~two", "Claude Code 2", "Claude Max",
+          [limit("seven_day", "Weekly", 100, in: 565 * minute, now: now)], due: 22),
+        plan(
+          "claude-code~three", "Claude Code 3", "Claude Max", [weekly(31, 101), recent(16, 120), fable(7, 101)], due: 10
+        ),
+        plan(
+          "claude-code~four", "Claude Code 4", "Claude Pro", [weekly(11, 138), recent(6, 264)], due: 29,
+          stopped: trouble),
+        plan(
+          "antigravity", "Google Antigravity", "Google AI Ultra",
+          [
+            limit("seven_day_gemini_models", "Weekly · Gemini Models", 36, in: 60 * hour, now: now),
+            limit("five_hour_gemini_models", "5-hour · Gemini Models", 58, in: 90 * minute, now: now),
+            limit("seven_day_claude_and_gpt_models", "Weekly · Claude and GPT models", 22, in: 60 * hour, now: now),
+            limit("five_hour_claude_and_gpt_models", "5-hour · Claude and GPT models", 9, in: 90 * minute, now: now),
+          ]),
+      ]
+    }
+
     /// The agents of one of the two computers; the same accounts are signed in on both.
     private static func agents(_ now: Double, box: Bool) -> [JSONValue] {
+      if board { return boardAgents(now, box: box) }
       if page == "usage-dates" { return datedAgents(now, box: box) }
       let out = page == "usage-out"
       let calm = page == "usage-calm"
@@ -284,7 +377,8 @@
 
       let host: String
       static let since = 414
-      private static let agents = [
+      private static let agents: [Agent] = UsageGallery.board ? boardSeries : sampleAgents
+      private static let sampleAgents = [
         Agent(
           id: "claude-code", base: 88e6, each: 231e3, kettu: 0.74, hosts: ["mac": 0.61, "box": 0.39],
           models: [
@@ -308,6 +402,37 @@
           models: [("deepseek-chat", 1, 31)], projects: [0.5, 0.05, 0.05, 0.1, 0.05, 0.15, 0.1],
           kinds: [0.862, 0, 0.112, 0.026, 0]),
       ]
+      /// Each channel answers from the same series, even when narrowing to a model or project.
+      private static let boardSeries: [Agent] = {
+        let kinds = [115.0, 4.9, 2.3, 1.3, 0.5].map { $0 / 124 }
+        let claude = Agent(
+          id: "claude-code", base: 2.56e9 / 30, each: 73_840, kettu: 0.74, hosts: ["mac": 1],
+          models: [
+            ("claude-opus-5-6", 21.3 / 25.6, 1_480 / 2.13),
+            ("claude-sonnet-5-6", 3.7 / 25.6, 221 / 0.37),
+            ("claude-haiku-5-5", 0.6 / 25.6, 33 / 0.06),
+          ], projects: sampleAgents[0].projects, kinds: kinds)
+        if UsageGallery.page == "usage-one" { return [claude] }
+        let codex = Agent(
+          id: "codex", base: 8.86e9 / 30, each: 73_840, kettu: 0.66, hosts: ["box": 1],
+          models: [("gpt-6.3-astra", 1, 5_210 / 8.86)], projects: sampleAgents[1].projects, kinds: kinds)
+        if UsageGallery.page == "usage-few" { return [claude, codex] }
+        let google = Agent(
+          id: "antigravity", base: 0.98e9 / 30, each: 73_840, kettu: 0.58, hosts: ["mac": 1],
+          models: [("gemini-4-neon", 1, 402 / 0.98)], projects: sampleAgents[2].projects, kinds: kinds)
+        return [claude, codex, google]
+      }()
+      private static let dailyWeights: [[Double]] = [
+        [8, 6, 9, 5, 10, 7, 8, 9, 4, 5, 7, 11, 8, 8, 9, 10, 7, 10, 11, 9, 8, 12, 12, 10, 9, 12, 14, 11, 13, 9],
+        [
+          21, 18, 24, 14, 29, 22, 17, 28, 12, 10, 26, 32, 23, 29, 37,
+          31, 24, 28, 44, 34, 26, 41, 52, 46, 36, 58, 70, 50, 64, 39,
+        ],
+        [1, 1, 0, 1, 2, 1, 1, 2, 0, 1, 1, 1, 1, 2, 1, 2, 1, 1, 2, 2, 1, 1, 3, 2, 1, 3, 3, 2, 3, 2],
+      ]
+      private static let boardHours: [Double] = [
+        10, 7, 4, 2, 1, 1, 2, 6, 18, 34, 46, 52, 38, 44, 58, 66, 61, 55, 40, 48, 70, 86, 100, 62,
+      ]
       private static let projects: [String?] =
         ["habit-tracker", "kettu-ios", "kettu-web", "website", "relay-node", "habits-web"].map { "/Users/me/Dev/\($0)" }
         + [nil]
@@ -328,6 +453,11 @@
 
       /// An agent's tokens on the day `ago` days before today, on every computer.
       private static func tokens(_ k: Int, ago: Int, weekday: Int) -> Double {
+        if UsageGallery.board, (0..<60).contains(ago) {
+          let weights = dailyWeights[k]
+          let total = agents[k].base * 30 / (ago < 30 ? 1 : 1.12)
+          return total * weights[29 - ago % 30] / weights.reduce(0, +)
+        }
         let off = ago == 46 || (ago > 46 && hash(ago, 91) < (weekday % 6 == 0 ? 0.66 : 0.2))
         if off || ago < 0 || ago > since || (k > 2 && hash(ago, k + 40) < 0.16) || (k == 2 && ago > 210)
           || (k == 3 && ago > 120)
@@ -357,6 +487,8 @@
           let ago = calendar.days(from: day, to: today)
           let weekday = calendar.calendar.component(.weekday, from: Date(timeIntervalSince1970: day / 1000)) - 1
           let whole = from <= day && to >= next
+          let count = min(24, max(1, Int((now - day) / 3_600_000) + 1))
+          let weight = UsageGallery.board ? Self.boardHours.prefix(count).reduce(0, +) : 0
           for k in Self.agents.indices {
             let total = Self.tokens(k, ago: ago, weekday: weekday)
             guard total > 0 else { continue }
@@ -364,7 +496,8 @@
               let start = day + Double(hour) * 3_600_000
               guard start <= now else { break }
               let share = whole ? 1 : max(0, min(to, start + 3_600_000) - max(from, start)) / 3_600_000
-              let value = total * Self.part(hour, ago: ago) * share
+              let fraction = weight > 0 ? Self.boardHours[hour] / weight : Self.part(hour, ago: ago)
+              let value = total * fraction * share
               sums[k].all += value
               sums[k].hours[hour] += value
             }
@@ -388,7 +521,7 @@
         let share = models.reduce(0) { $0 + $1.share }
         let price = share > 0 ? models.reduce(0) { $0 + $1.share * $1.price } / share : 0
         parts.cost = tokens * price / 1e9
-        parts.cacheSaved = tokens * price / 1e9 * 9.4
+        parts.cacheSaved = UsageGallery.board ? tokens * 31_200 / 12.4e9 : tokens * price / 1e9 * 9.4
         return parts
       }
 
@@ -467,10 +600,14 @@
         case "usage-reading": scan = ["files": 64, "bytes": 310_000_000, "doneFiles": 41, "doneBytes": 198_000_000]
         default: scan = nil
         }
-        let ids =
-          scan == nil
-          ? ["claude-code", "codex", "opencode"]
-          : ["claude-code", "codex", "antigravity", "claude-code~work"] + extraAccounts
+        let ids: [String]
+        if UsageGallery.board {
+          ids = Self.agents.filter { $0.hosts[host] != nil }.map(\.id)
+        } else if scan == nil {
+          ids = ["claude-code", "codex", "opencode"]
+        } else {
+          ids = ["claude-code", "codex", "antigravity", "claude-code~work"] + extraAccounts
+        }
         return try JSONValue(
           encoding: UsageStatus(
             fromComputer: page != "usage-none", scanning: try scan?.decode(), recordSince: nil,
@@ -521,7 +658,7 @@
         case "usage.status": return try usage.status(now: now, page: page)
         case "usage.sync": return .null
         case "usage.externalQuotas" where page != "usage-old", "usage.refreshExternalQuotas" where page != "usage-old":
-          return usage.host == "mac" && page != "usage-none"
+          return usage.host == "mac" && page != "usage-none" && !UsageGallery.board
             ? UsageGallery.external(now) : ["sources": [], "cards": []]
         case "agents.refreshLimits":
           if page == "usage-states", agentId == "codex" { try await Task.sleep(for: .seconds(3600)) }

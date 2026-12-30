@@ -76,41 +76,6 @@ extension View {
   }
 }
 
-/// Values as small bars on one line, the last in blue while it is still under way.
-struct UsageSpark: View {
-  let values: [Double]
-  var current = true
-  var height: CGFloat = 36
-  /// The bar a finger is on.
-  var read: Int?
-
-  var body: some View {
-    Canvas { context, size in
-      guard !values.isEmpty else { return }
-      let gap: CGFloat = values.count > 45 ? 1 : 1.5
-      let width = max(0.5, (size.width - gap * CGFloat(values.count - 1)) / CGFloat(values.count))
-      let most = max(values.max() ?? 0, .leastNonzeroMagnitude)
-      for (index, value) in values.enumerated() {
-        let share = value > 0 ? max(0.07, value / most) : 0.03
-        let tall = max(1, size.height * share)
-        let rect = CGRect(x: CGFloat(index) * (width + gap), y: size.height - tall, width: width, height: tall)
-        let last = current && index == values.count - 1
-        if index == read {
-          let column = CGRect(x: rect.minX - gap / 2, y: 0, width: width + gap, height: size.height)
-          context.fill(Path(roundedRect: column, cornerRadius: 1.5), with: .color(Palette.usageNow.opacity(0.14)))
-        }
-        context.fill(
-          Path(roundedRect: rect, cornerRadius: min(1.5, width / 2)),
-          with: .color(
-            index == read ? Palette.usageNow : last ? Palette.usageNow.opacity(read == nil ? 1 : 0.4) : Palette.usageInk
-          ))
-      }
-    }
-    .frame(height: height)
-    .accessibilityHidden(true)
-  }
-}
-
 /// A control of the row over the lists: its icon, what is chosen and a chevron.
 struct UsagePick: View {
   let icon: ImageResource
@@ -413,17 +378,5 @@ struct UsageReader<Part: Equatable>: ViewModifier {
       }
       .sensoryFeedback(.selection, trigger: read) { $1 != nil }
       .animation(.easeOut(duration: 0.12), value: read)
-  }
-}
-
-extension View {
-  /// Reads one of `count` bars that lie `inset` from the card's sides.
-  func usageReading(_ read: Binding<Int?>, count: Int, width: CGFloat, inset: CGFloat = 14) -> some View {
-    modifier(
-      UsageReader(read: read) { point in
-        let room = width - inset * 2
-        guard count > 0, room > 0 else { return nil }
-        return min(count - 1, max(0, Int((point.x - inset) / room * CGFloat(count))))
-      })
   }
 }

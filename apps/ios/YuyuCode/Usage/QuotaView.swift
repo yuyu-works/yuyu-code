@@ -20,13 +20,12 @@ struct QuotaView: View {
       if board.empty {
         nothing
       } else {
+        accountList
         if board.cards.isEmpty {
           tools(nil)
           (oneHost ? Text("No plan account is signed in on this computer.") : Text("No plan account is signed in."))
             .font(Typography.scaled(14, relativeTo: .subheadline)).foregroundStyle(Palette.ink3)
             .padding(.bottom, 4)
-        } else {
-          accountList
         }
         if !board.sources.isEmpty || !board.money.isEmpty { others }
         note
@@ -123,16 +122,23 @@ struct QuotaView: View {
     let detail = board.cards.first { $0.id == opened }
     let cards = Dictionary(board.cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let left = displayMode.showsRemaining
+    let included = QuotaSources.shared.ring
+    let providers = board.sources.filter {
+      !$0.card.limits.isEmpty && included.contains(QuotaSources.key($0.hostId, $0.card.sourceKey))
+    }
     let plan = QuotaBoardPlan(
-      accounts: board.cards.map { .init(id: $0.id, risk: $0.risk, groups: $0.groups) }, sort: sort, left: left)
+      accounts: board.cards.map { .init(id: $0.id, risk: $0.risk, groups: $0.groups) }, sort: sort, left: left,
+      sources: providers.map { ($0.id, $0.card.limits.quotaGroups(now: board.now)) })
     return VStack(alignment: .leading, spacing: 10) {
-      QuotaOverview(plan: plan, cards: cards, now: board.now, left: left) { id in
-        if plan.sections.contains(where: { $0.id == .used && $0.ids.dropFirst(3).contains(id) }) {
-          expanded = true
+      if !plan.columns.isEmpty {
+        QuotaOverview(plan: plan, cards: cards, sources: providers, now: board.now, left: left) { id in
+          if plan.sections.contains(where: { $0.id == .used && $0.ids.dropFirst(3).contains(id) }) {
+            expanded = true
+          }
+          highlight = id
         }
-        highlight = id
       }
-      ForEach(plan.sections) { section in
+      ForEach(plan.sections.filter { !$0.ids.isEmpty }) { section in
         let titled = section.id != plan.sections.first?.id || section.id == .usable
         if section.id == plan.sections.last?.id {
           tools(titled ? section : nil).padding(.top, 12)
@@ -240,6 +246,11 @@ struct QuotaView: View {
       QuotaColumns {
         ForEach(board.sources) { source in
           QuotaSourceView(source: source, now: board.now, displayMode: displayMode, opened: $opened)
+            .overlay {
+              RoundedRectangle(cornerRadius: 22).strokeBorder(Palette.primaryInk, lineWidth: 2)
+                .opacity(highlight == source.id ? 1 : 0).allowsHitTesting(false)
+            }
+            .id(source.id)
         }
         ForEach(board.money) { card in
           QuotaMoneyView(card: card, now: board.now) { app.open(.manage(card.card.hostId, .agent(card.card.agentId))) }
@@ -272,7 +283,7 @@ struct QuotaView: View {
         + String(
           localized: "A date with ~ is estimated from the start date. Tap an account to change it.", table: "Yuyu")
       : ""
-    return UsageEndNote(text: Text(verbatim: lead + rest + estimate))
+    return UsageEndNote(text: Text(verbatim: lead + rest + estimate)).padding(.top, 14)
   }
 
   @ViewBuilder private var nothing: some View {
@@ -373,12 +384,17 @@ private struct QuotaReorder: ViewModifier {
   /// How far the lifted card is drawn from its own place.
   @State private var offset = CGSize.zero
   @State private var start: CGRect?
+  /// The touch can start anywhere on a wide card, including over either narrow column.
   @State private var origin = CGPoint.zero
   @State private var way = CGSize.zero
   @Environment(\.quotaFrames) private var frames
 
   func body(content: Content) -> some View {
     content
+      .shadow(color: .black.opacity(held ? 0.16 : 0), radius: 17, y: 12)
+      .scaleEffect(held ? 1.015 : 1)
+      .offset(held ? offset : .zero)
+      .zIndex(held ? 1 : 0)
       .onGeometryChange(for: CGRect.self) {
         $0.frame(in: .named(Self.space))
       } action: { next in
@@ -386,10 +402,6 @@ private struct QuotaReorder: ViewModifier {
         frames.all[id] = next
         keep()
       }
-      .shadow(color: .black.opacity(held ? 0.16 : 0), radius: 17, y: 12)
-      .scaleEffect(held ? 1.015 : 1)
-      .offset(held ? offset : .zero)
-      .zIndex(held ? 1 : 0)
       .gesture(QuotaHold(on: on, follow: follow))
       .sensoryFeedback(.impact(weight: .light), trigger: held) { _, now in now }
       .accessibilityActions {
@@ -509,13 +521,12 @@ extension EnvironmentValues {
 
 /// The ground of a card: the page's white with a hairline, a shade up in the dark.
 struct QuotaGround: ViewModifier {
-  var bottom: CGFloat = 6
   @Environment(\.colorScheme) private var scheme
 
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     content
-      .padding(.horizontal, 14).padding(.bottom, bottom)
+      .padding(.horizontal, 14).padding(.bottom, 6)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(scheme == .dark ? Palette.usageWell : Palette.app, in: shape)
       .overlay(shape.strokeBorder(Palette.line, lineWidth: 1))
@@ -586,28 +597,14 @@ struct QuotaCardView: View {
   let card: QuotaCard
   let now: Double
   let displayMode: PlanLimitDisplayMode
-  let place: String
-  let custom: Bool
-  @Binding var opened: String?
-  let open: () -> Void
   let retry: () -> Void
   let spend: () -> Void
-  var detailed = false
 
   private var failed: Bool { card.card.state == .failed }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      if !detailed {
-        Button(action: open) {
-          QuotaHead(name: card.heading, tier: card.card.tier, trail: place, icon: custom ? .drag : .chevronRight) {
-            AgentMark(card.card.agentId, size: 22)
-          }
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Shows this account’s statistics"))
-      }
-      if detailed && card.blocked {
+      if card.blocked {
         if let last = card.card.lastRead(in: app, now: now) {
           let readings = card.windows.map { window in
             let percent = displayMode.shownPercent(usedPercent: window.percent)
@@ -623,7 +620,7 @@ struct QuotaCardView: View {
       if let resets = card.card.resets { resetsRow(resets) }
       ForEach(Array(card.shownBalances(now: now).enumerated()), id: \.offset) { _, credits in creditsRow(credits) }
     }
-    .padding(.top, detailed ? 14 : 0)
+    .padding(.top, 14)
     .modifier(QuotaGround())
   }
 
@@ -638,7 +635,7 @@ struct QuotaCardView: View {
     default: windows
     }
     if let failure = card.card.failure, failed {
-      QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, inDrawer: detailed)
+      QuotaFailureRow(failure: failure, card: card, now: now, retry: retry, inDrawer: true)
     }
   }
 
@@ -656,18 +653,13 @@ struct QuotaCardView: View {
         ForEach(group.windows) { window in
           QuotaWindowRow(
             window: window, scope: headed ? Self.name(group.kind) : nil, now: now, displayMode: displayMode,
-            open: detailed ? .constant(true) : binding(window), detailed: detailed
+            open: .constant(true), detailed: true
           )
           .opacity(failed ? 0.42 : 1)
         }
       }
     }
     .padding(.top, headed ? 0 : -5)
-  }
-
-  private func binding(_ window: QuotaWindow) -> Binding<Bool> {
-    let key = "\(card.id)/\(window.id)"
-    return Binding(get: { opened == key }, set: { opened = $0 ? key : nil })
   }
 
   static func name(_ kind: QuotaGroup.Kind) -> String {

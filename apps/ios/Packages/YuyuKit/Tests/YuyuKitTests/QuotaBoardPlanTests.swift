@@ -120,6 +120,18 @@ import Testing
     }
   }
 
+  @Test func includedProviderAddsAColumnWithoutChangingAccountOrder() {
+    let limit = PlanLimit(
+      window: "monthly", label: "Monthly", usedPercent: 62, resetsAt: nil, state: .ok,
+      observedAt: 0, amount: .init(used: 24.8, total: 40, unit: "USD"))
+    let plan = Plan(
+      accounts: [.init(id: "account", risk: .other, groups: [])], sort: .custom, left: true,
+      sources: [("provider", [limit].quotaGroups(now: 0))])
+    #expect(plan.sections.first?.ids == ["account"])
+    #expect(plan.columns.map(\.id) == ["account", "provider"])
+    #expect(plan.columns.last?.reading?.percent == 38)
+  }
+
   @Test(arguments: 0..<21)
   func sharedCases(_ index: Int) throws {
     let url = try #require(

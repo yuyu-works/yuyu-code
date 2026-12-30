@@ -70,7 +70,10 @@ public struct QuotaBoardPlan: Sendable {
   public let columns: [Column]
   public let cards: [String: Card]
 
-  public init(accounts: [Account], sort: QuotaSort, left: Bool) {
+  public init(
+    accounts: [Account], sort: QuotaSort, left: Bool,
+    sources: [(id: String, groups: [QuotaGroup])] = []
+  ) {
     func reading(_ window: QuotaWindow, group: QuotaGroup.Kind? = nil) -> Reading {
       Reading(window: window, percent: left ? 100 - window.percent : window.percent, group: group)
     }
@@ -108,12 +111,20 @@ public struct QuotaBoardPlan: Sendable {
         Section(id: .usable, ids: rest.map(\.id)),
       ].filter { !$0.ids.isEmpty }
       : [Section(id: .all, ids: accounts.map(\.id))]
-    columns = (grouped ? need + used + rest : accounts).map { account in
-      let blocked = account.risk == .stopped || account.risk == .login
-      return Column(
-        id: account.id, blocked: blocked,
-        reading: blocked ? nil : account.tightest.map { reading($0) })
+    // Providers explicitly included on this device follow the accounts, as in the list.
+    // Some report only a monetary budget with a percentage, never an account window.
+    let included = sources.map { source in
+      let account = Account(id: source.id, risk: .other, groups: source.groups)
+      let window = account.tightest ?? source.groups.flatMap(\.windows).max { $0.percent < $1.percent }
+      return Column(id: source.id, blocked: false, reading: window.map { reading($0) })
     }
+    columns =
+      (grouped ? need + used + rest : accounts).map { account in
+        let blocked = account.risk == .stopped || account.risk == .login
+        return Column(
+          id: account.id, blocked: blocked,
+          reading: blocked ? nil : account.tightest.map { reading($0) })
+      } + included
 
     func card(_ account: Account) -> Card {
       let plans = account.groups.filter { $0.kind != .extraUsage }

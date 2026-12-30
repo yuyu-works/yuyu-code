@@ -127,8 +127,7 @@ struct QuotaAccountDrawer: View {
           }
           if !card.blocked || card.card.readAt != nil || card.card.resets != nil || !card.card.balances.isEmpty {
             QuotaCardView(
-              card: card, now: now, displayMode: displayMode, place: "", custom: false, opened: .constant(nil),
-              open: statistics, retry: retry, spend: { spending = card }, detailed: true)
+              card: card, now: now, displayMode: displayMode, retry: retry, spend: { spending = card })
           }
           if let result { Text(verbatim: result).font(Typography.scaled(13, relativeTo: .footnote)) }
           VStack(spacing: 0) {
