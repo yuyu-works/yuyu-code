@@ -251,7 +251,6 @@ class MarketSkillInstall(private val client: HostClient) {
 
     suspend fun install(
         source: SkillSource,
-        settings: MarketSettings,
         isCurrent: () -> Boolean,
     ): Pair<MarketSettings, MarketSkill> {
         suspend fun checkCurrent() {
@@ -263,20 +262,22 @@ class MarketSkillInstall(private val client: HostClient) {
             if (source is SkillSource.Local) local = source to it
         }
         checkCurrent()
-        val previous = settings.skills.firstOrNull { it.id == added.id }
-        val skill = added.copy(
-            agents = previous?.agents ?: MarketAgents.All,
-            on = previous?.on ?: true,
-            rest = previous?.rest.orEmpty() + added.rest,
-        )
         val updated = try {
-            client.editMarketSkills(put = listOf(skill), isCurrent = isCurrent)
+            // On reinstall the host has already saved the skill with its current restrictions.
+            val latest = client.marketplace()
+            checkCurrent()
+            if (latest.skills.any { it.id == added.id }) {
+                latest
+            } else {
+                val skill = added.copy(agents = MarketAgents.All, on = true)
+                client.editMarketSkills(put = listOf(skill), isCurrent = isCurrent)
+            }
         } catch (error: Exception) {
             checkCurrent()
             throw SkillSaveFailed(error)
         }
         checkCurrent()
-        val saved = updated.skills.firstOrNull { it.id == skill.id } ?: throw SkillSaveFailed()
+        val saved = updated.skills.firstOrNull { it.id == added.id } ?: throw SkillSaveFailed()
         if (source is SkillSource.Local) local = null
         return updated to saved
     }

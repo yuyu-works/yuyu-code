@@ -1053,7 +1053,7 @@ fun MarketPublisherScreen(
                                             scope.launch {
                                                 runCatching {
                                                     val (updated, _) = MarketSkillInstall(host.client).install(
-                                                        SkillSource.Yuyu(entry.itemId), settings,
+                                                        SkillSource.Yuyu(entry.itemId),
                                                     ) { host.state.value.marketRoutes === routes }
                                                     settings = updated
                                                     host.marketplaceState.markInstalledDirty()

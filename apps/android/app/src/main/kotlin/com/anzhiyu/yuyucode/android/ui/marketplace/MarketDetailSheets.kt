@@ -1311,7 +1311,6 @@ internal fun ServerKeysSheet(
 internal fun AddMarketItemSheet(
     host: HostModel,
     defaultMode: String,
-    settings: MarketSettings,
     onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     currentServers: List<MarketServer>,
     onDismiss: () -> Unit,
@@ -1492,7 +1491,7 @@ internal fun AddMarketItemSheet(
                                     } else {
                                         SkillSource.Local(raw)
                                     }
-                                    val (updated, saved) = skillInstall.install(src, settings) {
+                                    val (updated, saved) = skillInstall.install(src) {
                                         host.state.value.marketRoutes === routes
                                     }
                                     onSkillAdded(updated, saved)

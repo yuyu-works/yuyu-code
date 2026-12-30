@@ -447,7 +447,7 @@ fun MarketplaceScreen(
         marketStore.updateFor(routes) { it.copy(installingKeys = it.installingKeys + entry.key, error = null) }
         scope.launch {
             try {
-                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source, settings, ::current)
+                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source, ::current)
                 marketStore.updateFor(routes) { it.copy(settings = updated) }
                 modals.snackbarState = saved.installedMessage(entry.title) to { modals.skillAgentsTargetId = saved.id }
             } catch (error: Exception) {
@@ -1536,7 +1536,6 @@ private fun MarketplaceModalHost(
         AddMarketItemSheet(
             host = activeHost,
             defaultMode = mode,
-            settings = settings,
             onSkillAdded = { updated, saved ->
                 modals.addSheetMode = null
                 skillAdded(updated, saved)
@@ -1570,7 +1569,6 @@ private fun MarketplaceModalHost(
         AddFromFolderSheet(
             host = activeHost,
             hostName = hostName,
-            settings = settings,
             onSkillAdded = ::skillAdded,
             onPluginPlanReady = { plan -> modals.pluginPlan = plan },
             onBundlePlanReady = { item, plan -> modals.bundlePlan = item to plan },

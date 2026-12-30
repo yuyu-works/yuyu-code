@@ -4,8 +4,6 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.bool
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
-import com.anzhiyu.yuyucode.kit.model.MarketSettings
-import com.anzhiyu.yuyucode.kit.model.MarketSkill
 import com.anzhiyu.yuyucode.kit.model.SkillSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
@@ -33,10 +31,10 @@ class MarketSkillInstallTest {
         val channel = FixtureChannel().respondJson(
             "market.addSkill",
             """{"id":"github:returned","name":"Demo","source":"github","on":false,"agents":[]}""",
-        ).acceptEdit()
+        ).respondJson("settings.get", """{"marketplace":{}}""").acceptEdit()
         val source = SkillSource.GitHub("https://example.org/demo")
-        val (settings, installed) = MarketSkillInstall(HostClient(channel)).install(source, MarketSettings()) { true }
-        assertEquals(listOf("market.addSkill", "settings.update"), channel.recorded.map { it.method })
+        val (settings, installed) = MarketSkillInstall(HostClient(channel)).install(source) { true }
+        assertEquals(listOf("market.addSkill", "settings.get", "settings.update"), channel.recorded.map { it.method })
         assertEquals(source.toJson(), channel.recorded.first().params["source"])
         val edit = patch(channel.recorded.last().params)["skillsEdit"]!!.jsonObject
         val row = edit["put"]!!.jsonArray.single().jsonObject
@@ -48,28 +46,64 @@ class MarketSkillInstallTest {
     }
 
     @Test
-    fun `reinstall keeps the saved switch and agent scope for the returned id`() = runTest {
-        val old = MarketSkill("saved", "Demo", source = "catalog", agents = MarketAgents.Some(listOf("one")), on = false)
+    fun `reinstall uses the restricted host row even with an empty or stale page`() = runTest {
+        for (cached in listOf("[]", """[{"id":"saved","name":"Demo","agents":"all","on":true}]""")) {
+            val channel = FixtureChannel().respondJson("settings.get", """{"marketplace":{"skills":$cached}}""")
+            val client = HostClient(channel)
+            val page = client.marketplace()
+            assertTrue(page.skills.none { !it.on || it.agents != MarketAgents.All })
+            channel.clearRecorded()
+            channel.respondJson("market.addSkill", """{"id":"saved","name":"Demo","source":"github"}""")
+                .respondJson(
+                    "settings.get",
+                    """{"marketplace":{"skills":[
+                        {"id":"saved","name":"Demo","source":"github","agents":["one"],"on":false,"projects":["project"]}
+                    ]}}""",
+                )
+
+            val (next, skill) = MarketSkillInstall(client).install(SkillSource.GitHub("https://example.org/demo")) { true }
+            assertEquals(listOf("market.addSkill", "settings.get"), channel.recorded.map { it.method })
+            assertEquals("saved", skill.id)
+            assertEquals(false, skill.on)
+            assertEquals(MarketAgents.Some(listOf("one")), skill.agents)
+            assertEquals(JsonArray(listOf(JsonPrimitive("project"))), skill.rest["projects"])
+            assertEquals(skill, next.skills.single())
+        }
+    }
+
+    @Test
+    fun `failed read keeps the local download and retries verification before saving`() = runTest {
         val channel = FixtureChannel()
-            .respondJson("market.addSkill", """{"id":"saved","name":"Updated","source":"catalog"}""")
+            .respondJson("market.addSkill", """{"id":"local:returned","name":"Demo","source":"local"}""")
+            .fail("settings.get", "offline")
             .acceptEdit()
-        val settings = MarketSettings(skills = listOf(old))
-        val (next, skill) = MarketSkillInstall(HostClient(channel)).install(SkillSource.Catalog(old.id), settings) { true }
-        assertEquals(old.copy(name = "Updated"), next.skills.single())
-        assertEquals(next.skills.single(), skill)
+        val form = MarketSkillInstall(HostClient(channel))
+        suspend fun submit() = form.install(SkillSource.Local("/work/demo")) { true }
+        assertTrue(runCatching { submit() }.exceptionOrNull() is SkillSaveFailed)
+        assertEquals(listOf("market.addSkill", "settings.get"), channel.recorded.map { it.method })
+        channel.respondJson("settings.get", """{"marketplace":{}}""")
+        assertEquals("local:returned", submit().second.id)
+        assertEquals(
+            listOf("market.addSkill", "settings.get", "settings.get", "settings.update"),
+            channel.recorded.map { it.method },
+        )
     }
 
     @Test
     fun `a failed settings write is not success and retry reuses the local id`() = runTest {
         val channel = FixtureChannel()
             .respondJson("market.addSkill", """{"id":"local:returned","name":"Demo","source":"local"}""")
+            .respondJson("settings.get", """{"marketplace":{}}""")
             .fail("settings.update", "forbidden")
         val form = MarketSkillInstall(HostClient(channel))
-        suspend fun submit() = form.install(SkillSource.Local("/work/demo"), MarketSettings()) { true }
+        suspend fun submit() = form.install(SkillSource.Local("/work/demo")) { true }
         assertTrue(runCatching { submit() }.isFailure)
         channel.acceptEdit()
         val (next, installed) = submit()
-        assertEquals(listOf("market.addSkill", "settings.update", "settings.update"), channel.recorded.map { it.method })
+        assertEquals(
+            listOf("market.addSkill", "settings.get", "settings.update", "settings.get", "settings.update"),
+            channel.recorded.map { it.method },
+        )
         assertEquals("local:returned", installed.id)
         assertEquals(installed, next.skills.single())
     }
@@ -89,33 +123,36 @@ class MarketSkillInstallTest {
                 buildJsonObject { put("marketplace", market) }
             }
         val form = MarketSkillInstall(HostClient(channel))
-        val (settings, _) = form.install(SkillSource.Catalog("new"), MarketSettings()) { true }
+        val (settings, _) = form.install(SkillSource.Catalog("new")) { true }
         assertEquals(listOf("other", "new"), settings.skills.map { it.id })
         assertEquals(
-            listOf("market.addSkill", "settings.update", "settings.get", "settings.update"),
+            listOf("market.addSkill", "settings.get", "settings.update", "settings.get", "settings.update"),
             channel.recorded.map { it.method },
         )
     }
 
     @Test
     fun `changing accounts stops a pending install before the next write`() = runTest {
-        for (stopAt in listOf("before", "market.addSkill", "settings.get")) {
-            var current = stopAt != "before"
+        val methods = listOf("market.addSkill", "settings.get", "settings.update", "settings.get")
+        for (stopAt in 0..methods.size) {
+            var calls = 0
             val channel = FixtureChannel()
                 .handle("market.addSkill") {
-                    if (stopAt == "market.addSkill") current = false
+                    calls++
                     buildJsonObject { put("id", "demo"); put("name", "Demo") }
                 }
-                .fail("settings.update", "invalid_params", "Unknown key marketplace.skillsEdit")
+                .handle("settings.update") {
+                    calls++
+                    throw HostRpcException("invalid_params", "Unknown key marketplace.skillsEdit")
+                }
                 .handle("settings.get") {
-                    current = false
+                    calls++
                     buildJsonObject { put("marketplace", buildJsonObject { put("skills", JsonArray(emptyList())) }) }
                 }
             val form = MarketSkillInstall(HostClient(channel))
-            val attempt = runCatching { form.install(SkillSource.Catalog("demo"), MarketSettings()) { current } }
+            val attempt = runCatching { form.install(SkillSource.Catalog("demo")) { calls < stopAt } }
             assertTrue(attempt.exceptionOrNull() is CancellationException)
-            val methods = listOf("market.addSkill", "settings.update", "settings.get")
-            assertEquals(methods.take(methods.indexOf(stopAt) + 1), channel.recorded.map { it.method })
+            assertEquals(methods.take(stopAt), channel.recorded.map { it.method })
         }
     }
 }

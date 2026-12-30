@@ -88,8 +88,9 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
     val nextCommunityInstalled = runCatchingActive { host.client.communityInstalled(refresh = false) }
         .getOrDefault(prev.communityInstalledState)
     updateScoped(routes) { cur ->
+        val settingsChanged = cur.settings !== prev.settings
         cur.copy(
-            settings = nextSettings,
+            settings = if (settingsChanged) cur.settings else nextSettings,
             connections = nextConnections,
             keyNames = nextKeyNames,
             installedPlugins = nextPlugins,
@@ -98,7 +99,7 @@ internal suspend fun MarketplaceStateHolder.loadInstalled(
             builtInSkills = nextBuiltInSkills,
             skillUpdates = nextSkillUpdates,
             communityInstalledState = nextCommunityInstalled,
-            installedDirty = false,
+            installedDirty = settingsChanged && cur.installedDirty,
             lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
         )
     }
@@ -173,8 +174,9 @@ internal suspend fun MarketplaceStateHolder.loadAll(
             updateScoped(routes) { cur ->
                 // Another search or kind was picked meanwhile: its own fetch brings its listings.
                 val asked = cur.asksFor(trimmedQuery, activeDiscoverFilter)
+                val settingsChanged = cur.settings !== prev.settings
                 cur.copy(
-                    settings = nextSettings,
+                    settings = if (settingsChanged) cur.settings else nextSettings,
                     connections = nextConnections,
                     keyNames = nextKeyNames,
                     installedPlugins = nextPlugins,
@@ -195,8 +197,7 @@ internal suspend fun MarketplaceStateHolder.loadAll(
                     hasLoadedOnce = true,
                     loading = false,
                     refreshing = false,
-                    error = null,
-                    installedDirty = false,
+                    installedDirty = settingsChanged && cur.installedDirty,
                     catalogDirty = false,
                     lastLoadedConnectionEpoch = host.state.value.connectionEpoch,
                     // Without the page, the list is still the one an earlier category returned.

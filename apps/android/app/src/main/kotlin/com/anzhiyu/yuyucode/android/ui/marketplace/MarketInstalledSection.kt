@@ -1347,7 +1347,6 @@ internal fun ImportFromAgentsSheet(
 internal fun AddFromFolderSheet(
     host: HostModel,
     hostName: String,
-    settings: MarketSettings,
     onSkillAdded: (MarketSettings, MarketSkill) -> Unit,
     onPluginPlanReady: (PluginPlan) -> Unit,
     onBundlePlanReady: (CommunityItem, BundlePlan) -> Unit,
@@ -1543,7 +1542,7 @@ internal fun AddFromFolderSheet(
                                         onBundlePlanReady(item, plan)
                                     }
                                     else -> {
-                                        val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed), settings) {
+                                        val (updated, saved) = skillInstall.install(SkillSource.Local(trimmed)) {
                                             host.state.value.marketRoutes === routes
                                         }
                                         onSkillAdded(updated, saved)

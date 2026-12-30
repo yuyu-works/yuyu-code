@@ -18,6 +18,8 @@ import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.runCatchingActive
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.MarketSkillInstall
+import com.anzhiyu.yuyucode.kit.model.SkillSource
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 /** Leaving Marketplace while it loads stores nothing, so the next visit loads it. */
@@ -61,6 +63,50 @@ class MarketplaceCancelledLoadTest {
             pausedMethod = null
             holder.loadAll(host, refreshRemote = false) {}
             assertTrue(holder.state.value.hasLoadedOnce, method)
+        }
+    }
+
+    @Test
+    fun `a late refresh keeps the installed skill by id and the newer notice`() = runTest {
+        for (full in listOf(false, true)) {
+            val holder = MarketplaceStateHolder()
+            holder.markInstalledDirty()
+            val read = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            channel.respondJson("settings.get", """{"marketplace":{"skills":[]}}""")
+            val load = launch {
+                val pause: suspend () -> Unit = {
+                    read.complete(Unit)
+                    resume.await()
+                }
+                if (full) holder.loadAll(host, refreshRemote = true, refreshThemes = pause)
+                else holder.loadInstalled(host, refreshThemes = pause)
+            }
+            read.await()
+            val row = """{"id":"saved","name":"Demo","source":"catalog"}"""
+            channel.respondJson("market.addSkill", row)
+                .respondJson("settings.update", """{"marketplace":{"skills":[$row]}}""")
+            val (settings, added) = MarketSkillInstall(host.client).install(SkillSource.Catalog("demo")) { true }
+            holder.update { it.copy(settings = settings, error = "New notice") }
+            resume.complete(Unit)
+            load.join()
+
+            val after = holder.state.value
+            assertEquals(added, after.settings.skills.single { it.id == added.id })
+            assertEquals("New notice", after.error)
+            assertTrue(after.installedDirty)
+        }
+    }
+
+    @Test
+    fun `an uninterrupted refresh publishes the host settings and clears the dirty flag`() = runTest {
+        channel.respondJson("settings.get", """{"marketplace":{"skills":[{"id":"saved","name":"Demo"}]}}""")
+        for (full in listOf(false, true)) {
+            val holder = MarketplaceStateHolder()
+            holder.markInstalledDirty()
+            if (full) holder.loadAll(host, refreshRemote = true) {} else holder.loadInstalled(host) {}
+            assertEquals("saved", holder.state.value.settings.skills.single().id)
+            assertFalse(holder.state.value.installedDirty)
         }
     }
 

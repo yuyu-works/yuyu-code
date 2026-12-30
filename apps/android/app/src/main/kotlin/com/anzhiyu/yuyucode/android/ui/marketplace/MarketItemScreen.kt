@@ -493,7 +493,7 @@ private fun MarketItemContent(
         error = null
         scope.launch {
             runCatchingActive {
-                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source, settings) {
+                val (updated, saved) = MarketSkillInstall(activeHost.client).install(source) {
                     activeHost.state.value.marketRoutes === routes
                 }
                 settings = updated
