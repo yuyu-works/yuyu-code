@@ -7,6 +7,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec } from '../git/exec'
+import { completeIgnoredList } from '../git/ignored-files'
 
 /** An index that is new knows no file yet, so git reads every one of them. */
 const READ_TIMEOUT_MS = 120_000
@@ -50,12 +51,7 @@ async function withIndex<T>(
     if (!ran || /could not open directory/i.test(result.stderr)) {
       throw new HostError('git_error', commandFailureText(`git ${args[0]}`, result))
     }
-    if (
-      args.includes('--ignored=matching') &&
-      (result.stderr.trim() ||
-        result.stdout.includes('\uFFFD') ||
-        (result.stdout && !result.stdout.endsWith('\0')))
-    ) {
+    if (args.includes('--ignored=matching') && !completeIgnoredList(result, folder)) {
       throw new Error('Incomplete ignored file list')
     }
     return result.stdout.split('\0').filter((item) => item !== '')

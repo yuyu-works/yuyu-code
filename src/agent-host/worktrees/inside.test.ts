@@ -1573,7 +1573,7 @@ describe('linked worktrees of a submodule', () => {
 describe('local file retention', () => {
   async function setup(
     names = ['app'],
-    intercept?: (args: readonly string[], cwd: string) => void | Promise<void>,
+    intercept?: (args: readonly string[], cwd: string) => string | void | Promise<void>,
   ) {
     const data = await mkdtemp(path.join(dir, 'data-'))
     const files = path.join(data, 'worktree-files')
@@ -1588,8 +1588,9 @@ describe('local file retention', () => {
       now: () => now,
       log,
       exec: async (file, args, opts) => {
-        await intercept?.(args, opts.cwd!)
-        return run(file, args, opts)
+        const note = await intercept?.(args, opts.cwd!)
+        const result = await run(file, args, opts)
+        return note ? { ...result, stderr: result.stderr + note } : result
       },
     })
     const manager = new WorktreeManager({
@@ -1672,6 +1673,27 @@ describe('local file retention', () => {
     await writeFile(file, 'before')
     await manager.recreate(project, record)
     expect(await readdir(files)).toEqual([])
+  })
+
+  it.each([
+    ['warning: optional setting ignored\nhint: git version 2.48\n', true],
+    ["warning: unable to access '/etc/gitconfig': Permission denied\n", true],
+    ["warning: could not open directory 'private/': Permission denied\n", false],
+    ["warning: unable to access '.gitignore': Permission denied\n", false],
+    ['fatal: incomplete list\n', false],
+  ] as const)('checks the ignored list despite %s', async (diagnostic, complete) => {
+    const { at, remove, files } = await setup(['app'], (args) => {
+      if (args.includes('--ignored=matching') || args.includes('--show-toplevel')) return diagnostic
+    })
+    await writeFile(path.join(at, '.env'), 'draft')
+    if (complete) {
+      await remove()
+      expect(await isThere(at)).toBe(false)
+      expect(await readdir(files)).toHaveLength(1)
+    } else {
+      await expect(remove()).rejects.toMatchObject({ code: 'conflict' })
+      expect(await readFile(path.join(at, '.env'), 'utf8')).toBe('draft')
+    }
   })
 
   it('restores a private draft over the project copy when reopening the branch', async () => {

@@ -13,7 +13,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { commandFailureText, type Exec, type ExecResult } from '../git/exec'
-import { ignoredFiles } from '../git/ignored-files'
+import { completeIgnoredList, ignoredFiles } from '../git/ignored-files'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, RemoveWorktreeOptions, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
@@ -134,8 +134,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (
       result.failure !== null ||
       result.code !== 0 ||
-      (args.includes('--ignored=matching') &&
-        (result.stderr.trim() || result.stdout.includes('\uFFFD')))
+      (args.includes('--ignored=matching') && !completeIgnoredList(result, cwd))
     ) {
       throw new HostError('git_error', commandFailureText('git', result))
     }

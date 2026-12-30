@@ -1,5 +1,29 @@
 import { lstat, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import type { ExecResult } from './exec'
+
+/** Git reports some omitted directories only on stderr, even on success. CHILD_ENV
+ * sets LC_ALL=C. Wrappers and global config diagnostics need not imply a partial list. */
+export function completeIgnoredList(result: ExecResult, folder: string): boolean {
+  const { stdout, stderr } = result
+  if (result.failure !== null || result.code !== 0 || stdout.includes('\uFFFD')) return false
+  if (stdout && !stdout.endsWith('\0')) return false
+  if (stdout) {
+    for (const line of stdout.slice(0, -1).split('\0')) {
+      if (!/^(?:!!|\?\?|[ MADRCUT][ MADRCUT]) [\s\S]/.test(line)) return false
+    }
+  }
+  for (const line of stderr.split(/\r?\n/)) {
+    if (/\b(?:error|fatal):/i.test(line)) return false
+    const config = /^warning: unable to access '([^']+)': (?:Permission denied|Operation not permitted)$/i.exec(line)?.[1]
+    if (config && path.isAbsolute(config) && /(?:^|[\\/])(?:\.?gitconfig|git[\\/]config)$/i.test(config)) {
+      const rel = path.relative(folder, config)
+      if (rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue
+    }
+    if (/(?:could not|cannot|can't|failed to|unable to) (?:open|read|access|stat|lstat|enumerate)|permission denied|operation not permitted|input\/output error|truncated/i.test(line)) return false
+  }
+  return true
+}
 
 /** Files a system writes on its own, by their names in lower case. */
 const SYSTEM_FILES = new Set([

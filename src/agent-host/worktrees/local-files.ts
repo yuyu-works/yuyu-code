@@ -2,7 +2,7 @@ import { devNull } from 'node:os'
 import path from 'node:path'
 import { HostError } from '../errors'
 import type { WorktreeRecord } from '../storage'
-import { ignoredFiles } from '../git/ignored-files'
+import { completeIgnoredList, ignoredFiles } from '../git/ignored-files'
 import { t } from '../i18n'
 import type { WorktreeGitDeps } from './git'
 import type { HiddenWorkReview } from './inside'
@@ -72,12 +72,8 @@ export class LocalFiles {
       ],
       { cwd, timeoutMs: 120000, env: { GIT_ALLOW_PROTOCOL: 'none', GIT_OPTIONAL_LOCKS: '0' } },
     )
-    requireSafe(
-      result.failure === null &&
-        result.code === 0 &&
-        !result.stderr.trim() &&
-        !result.stdout.includes('\uFFFD'),
-    )
+    if (args.includes('--ignored=matching')) requireSafe(completeIgnoredList(result, cwd))
+    else requireSafe(result.failure === null && result.code === 0 && !result.stdout.includes('\uFFFD'))
     return result.stdout
   }
 
@@ -105,10 +101,8 @@ export class LocalFiles {
       '--ignore-submodules=dirty',
     ])
     if (!raw) return []
-    requireSafe(raw.endsWith('\0'))
     const names = []
     for (const line of raw.slice(0, -1).split('\0')) {
-      requireSafe(line.length > 3 && line[2] === ' ')
       if (line.startsWith('!! ')) names.push(line.slice(3))
     }
     return names
@@ -119,7 +113,7 @@ export class LocalFiles {
     if (!names.length) return []
     const top = await this.git(part.repo, ['rev-parse', '--show-toplevel'])
     const root = top.replace(/\r?\n$/, '')
-    requireSafe(path.isAbsolute(root))
+    requireSafe(path.isAbsolute(root) && !/[\r\n]/.test(root) && !root.includes('\0'))
     const entries = []
     for (const name of names.sort()) {
       const source = await localPath(part.path, name)
