@@ -22,6 +22,7 @@ import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
@@ -48,7 +49,10 @@ sealed class CertificateProbeResult {
 
 /** Result of fetching and validating `GET /api/v1/instance`. */
 sealed class InstanceDiscoveryResult {
-    data class Success(val discovery: InstanceDiscovery) : InstanceDiscoveryResult()
+    data class Success(
+        val discovery: InstanceDiscovery,
+        internal val requestNumber: Long = InstanceDiscoveryClient.nextRequestNumber(),
+    ) : InstanceDiscoveryResult()
     data object RedirectRejected : InstanceDiscoveryResult()
     data class HttpError(val statusCode: Int) : InstanceDiscoveryResult()
     data class InvalidDocument(val error: DiscoveryError) : InstanceDiscoveryResult()
@@ -359,6 +363,9 @@ object InstanceTlsClientFactory {
 object InstanceDiscoveryClient {
     const val DISCOVERY_PATH: String = "/api/v1/instance"
     private val strictJson = Json { ignoreUnknownKeys = true; isLenient = false }
+    // Only overlapping requests in this process need ordering. Never send or persist this number.
+    private val requests = AtomicLong()
+    internal fun nextRequestNumber(): Long = requests.incrementAndGet()
 
     /** Asks a company server. */
     suspend fun fetch(origin: String, fetcher: AccountHttpFetcher): InstanceDiscoveryResult =
@@ -372,6 +379,7 @@ object InstanceDiscoveryClient {
     ): InstanceDiscoveryResult {
         val canonicalOrigin = InstanceOrigin.canonicalize(origin, allowLoopbackHttp = true)
             ?: return InstanceDiscoveryResult.InvalidDocument(DiscoveryError.ORIGIN_MISMATCH)
+        val requestNumber = nextRequestNumber()
         val response = try {
             fetcher.fetch(
                 AccountHttpRequest(
@@ -404,7 +412,7 @@ object InstanceDiscoveryClient {
 
         return when (val result = InstanceDiscovery.parse(parsed, expectedOrigin = canonicalOrigin)) {
             is DiscoveryParseResult.Success -> when (result.discovery.mode) {
-                mode -> InstanceDiscoveryResult.Success(result.discovery)
+                mode -> InstanceDiscoveryResult.Success(result.discovery, requestNumber)
                 else -> InstanceDiscoveryResult.InvalidDocument(DiscoveryError.INVALID_RESPONSE)
             }
             is DiscoveryParseResult.Failure -> InstanceDiscoveryResult.InvalidDocument(result.error)

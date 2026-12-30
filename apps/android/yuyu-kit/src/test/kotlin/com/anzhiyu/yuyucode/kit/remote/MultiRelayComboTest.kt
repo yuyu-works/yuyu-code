@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -868,6 +869,36 @@ class MultiRelayComboTest {
     // ------------------------------------------------------------------------
     // 8. Discovery.ownRelayHostsMany key isolation & deduplication
     // ------------------------------------------------------------------------
+
+    @Test
+    fun `a relay withdrawn while another answers contributes neither computers nor merged origins`() = runBlocking {
+        val a = OwnRelay.Link(url = "https://nas.example.com", key = "krk_secret_key_for_nas_1")
+        val b = OwnRelay.Link(url = "https://vps.example.com", key = "krk_secret_key_for_vps_2")
+        val shared = ByteArray(32) { 0x77 }
+        val removed = ByteArray(32) { 0x55 }
+        fun row(key: ByteArray) =
+            """{"id":"${Relay.hostId(key)}","key":"${Base64Url.encode(key)}","name":"Test","platform":"linux"}"""
+        val firstReply = CompletableDeferred<Unit>()
+        var allowed = true
+        val result = Discovery.ownRelayHostsMany(
+            links = listOf(a, b),
+            allowsOwnRelay = { it == b.url || allowed },
+            fetch = { endpoint, _, _ ->
+                if (endpoint.origin == a.url) {
+                    firstReply.complete(Unit)
+                    200 to """{"hosts":[${row(shared)},${row(removed)}]}""".toByteArray()
+                } else {
+                    firstReply.await()
+                    allowed = false
+                    200 to """{"hosts":[${row(shared)}]}""".toByteArray()
+                }
+            },
+        )
+        val host = (result as OwnRelayHosts.Listed).hosts.single()
+        assertEquals(Relay.hostId(shared), host.relayId)
+        assertEquals(listOf(b.url), host.relays)
+        assertEquals(b.url, host.ownRelay?.url)
+    }
 
     @Test
     fun `Discovery ownRelayHostsMany isolates access keys per relay and deduplicates hosts by relayId`() = runBlocking {

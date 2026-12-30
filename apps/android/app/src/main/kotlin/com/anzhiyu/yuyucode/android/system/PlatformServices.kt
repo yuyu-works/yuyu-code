@@ -80,14 +80,16 @@ class AndroidSecureStore(
         check(alias != DEFAULT_ALIAS && vaultName != VAULT_NAME) {
             "Refusing to destroy the default official keystore vault"
         }
-        runCatching { prefs.edit().clear().commit() }
-        runCatching { context.deleteSharedPreferences(vaultName) }
-        runCatching {
+        val cleared = runCatching { prefs.edit().clear().commit() }.getOrDefault(false)
+        val deleted = runCatching { context.deleteSharedPreferences(vaultName) }.getOrDefault(false)
+        val keyRemoved = runCatching {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             if (ks.containsAlias(alias)) {
                 ks.deleteEntry(alias)
             }
-        }
+            !ks.containsAlias(alias)
+        }.getOrDefault(false)
+        cleared && deleted && keyRemoved
     }
 
     /**
@@ -324,7 +326,9 @@ open class AndroidInstanceSecretStoreFactory(
                 vaults -= setOf(layout.secureVaultName, layout.teamVaultName)
             }
         }
-        destroyed.forEach { it.destroyIsolatedVault() }
+        // Attempt both vaults even when only one can be cleared on this pass.
+        val results = destroyed.map { it.destroyIsolatedVault() }
+        check(results.all { it }) { "Company vault cleanup is pending" }
     }
 }
 
