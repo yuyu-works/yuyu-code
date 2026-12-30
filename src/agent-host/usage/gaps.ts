@@ -10,7 +10,7 @@ import type { ModelTotal, RunningTotal, UsageRow } from './model'
 
 /** Starts the key of every row that fills a gap in Claude Code's logs. */
 export const GAP_PREFIX = 'claude-gap:'
-/** Starts the key of a row that shows one of Kettu's own small requests among the logs. */
+/** Starts the key of a row of Kettu's record that is shown among the logs, which do not hold it. */
 export const HIDDEN_PREFIX = 'hidden-gap:'
 
 /** Kettu's own requests: a suggestion, a side question, or a small task such as a commit message. */

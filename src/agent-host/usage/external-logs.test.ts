@@ -609,6 +609,132 @@ describe('Antigravity fallback & custom/third-party paths', () => {
     }
   })
 
+  // What Kettu recorded of a session `write` gives the conversation of, by the same index.
+  const recorded = (agentId: AgentId, index: number, input: number, more = {}): UsageRow => ({
+    key: `ob:app-${index}:turn:gemini-3-pro`,
+    source: 'kettu',
+    agentId,
+    sessionId: `11111111-2222-3333-4444-55555555555${index}`,
+    project: null,
+    model: 'gemini-3-pro',
+    at: Date.parse('2026-12-18T11:05:00.000Z'),
+    input,
+    output: 0,
+    reasoning: null,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    turn: 1,
+    ...more,
+  })
+  const forget = (dir: string, index: number) =>
+    rmSync(
+      path.join(
+        dir,
+        '.gemini/antigravity-cli/brain',
+        `11111111-2222-3333-4444-55555555555${index}`,
+      ),
+      { recursive: true },
+    )
+
+  it("counts Kettu's record of an Antigravity session while its conversation is gone", async () => {
+    const { home, work, write, store, manager, inputs } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(work.home, 3, 300)
+    try {
+      await store.ready
+      await store.write([recorded(work.agentId, 2, 190), recorded(work.agentId, 3, 290)])
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 500 })
+
+      forget(work.home, 3)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200 + 290 })
+      await store.write([recorded(work.agentId, 3, 40, { key: 'ob:app-3:next:gemini-3-pro' })])
+      await manager.sync()
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200 + 290 + 40 })
+
+      write(work.home, 3, 300)
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 500 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('counts Antigravity accounts and subagents no conversation is left of', async () => {
+    const { home, work, old, write, store, manager, inputs, removeOld } = antigravityAccounts()
+    write(home, 1, 100)
+    write(old.home, 3, 300)
+    const child = `ob-sub:${work.agentId}:11111111-2222-3333-4444-555555555555:0`
+    try {
+      await store.ready
+      await store.write([
+        recorded(work.agentId, 2, 190),
+        recorded(work.agentId, 5, 7, { key: child, turn: 0 }),
+        recorded(old.agentId, 3, 290),
+        recorded(old.agentId, 4, 390),
+      ])
+      await manager.sync()
+      const all = { antigravity: 100, [work.agentId]: 197, [old.agentId]: 300 + 390 }
+      expect(await inputs()).toEqual(all)
+      await removeOld()
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual(all)
+
+      await manager.clearRecord()
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 100, [old.agentId]: 300 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('counts an Antigravity session once when another account has its conversation', async () => {
+    const { work, old, store, manager, inputs } = antigravityAccounts()
+    const id = 'aaaaaaaa-2222-3333-4444-555555555555'
+    const logs = path.join(work.home, '.gemini/antigravity-cli/brain', id, '.system_generated/logs')
+    mkdirSync(logs, { recursive: true })
+    const step = {
+      created_at: '2026-12-18T11:00:00.000Z',
+      model: 'gemini-3-pro',
+      input_tokens: 200,
+    }
+    writeFileSync(path.join(logs, 'transcript.jsonl'), JSON.stringify(step) + '\n')
+    try {
+      await store.ready
+      await store.write([recorded(old.agentId, 2, 190, { sessionId: id.toUpperCase() })])
+      await manager.sync()
+      expect(await inputs()).toEqual({ [work.agentId]: 200 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it("goes back to Kettu's record when no Antigravity conversation is left", async () => {
+    const { home, work, write, store, manager, inputs } = antigravityAccounts()
+    mkdirSync(path.join(home, '.gemini/antigravity-cli/brain'), { recursive: true })
+    write(work.home, 2, 200)
+    try {
+      await store.ready
+      await store.write([recorded('antigravity', 1, 90), recorded(work.agentId, 2, 190)])
+      await manager.sync()
+      expect(await inputs()).toEqual({ antigravity: 90, [work.agentId]: 200 })
+      expect(manager.sources('computer')).toMatchObject({ [work.agentId]: 'log' })
+
+      // The default account's folder is offline, so importing again leaves its rows alone.
+      renameSync(path.join(home, '.gemini'), path.join(home, 'offline'))
+      forget(work.home, 2)
+      await manager.reimport('antigravity')
+      expect(await inputs()).toEqual({ antigravity: 90, [work.agentId]: 190 })
+      expect(manager.sources('computer')).toMatchObject({ [work.agentId]: 'kettu' })
+    } finally {
+      await manager.close()
+    }
+  })
+
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'preserves Antigravity history when an account directory denies access',
     async () => {

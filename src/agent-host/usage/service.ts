@@ -170,7 +170,7 @@ export function startUsageService(
     signal?: AbortSignal,
   ): Promise<void> {
     try {
-      for (const agentId of agents) if (store.settleHidden(agentId) > 0) changed.call()
+      for (const agentId of agents) if (store.settleUnlogged(agentId) > 0) changed.call()
       for (;;) {
         if (closed || signal?.aborted) return
         const { changed: rows, more } = store.settle(SETTLE_SESSIONS)

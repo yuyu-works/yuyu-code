@@ -21,14 +21,8 @@ import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
 import { foldWal, foldWalToClose } from '../wal'
 import { bucketQuery } from './codex-fallback'
-import {
-  GAP_PREFIX,
-  HIDDEN_PREFIX,
-  isHiddenKey,
-  leavesNoLog,
-  sessionGaps,
-  type SessionUsage,
-} from './gaps'
+import { GAP_PREFIX, HIDDEN_PREFIX, isHiddenKey, sessionGaps, type SessionUsage } from './gaps'
+import { unloggedRecord } from './unlogged'
 import {
   canonicalModel,
   normalizeModel,
@@ -1089,16 +1083,11 @@ function prepareAll(db: DatabaseSync) {
     moveRow: sql('UPDATE usage SET session_id = ? WHERE key = ?'),
     claudeRows: sql(`SELECT * FROM usage WHERE ${CLAUDE_KEYS} AND session_id = ?`),
     kettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND session_id = ?"),
-    agentKettuRows: sql("SELECT * FROM usage WHERE source = 'kettu' AND agent_id = ?"),
     // A row an agent's log gave, not one worked out beside it.
     logRow: sql(`
       SELECT 1 FROM usage WHERE source = 'log' AND agent_id = ?
         AND key NOT GLOB '${GAP_PREFIX}*' AND key NOT GLOB '${HIDDEN_PREFIX}*' LIMIT 1`),
-    // The sessions Kettu has a record of that the agent's own log holds as well.
-    recordedLogSessions: sql(`
-      SELECT DISTINCT session_id FROM usage WHERE source = 'log' AND agent_id = ?
-        AND key NOT GLOB '${HIDDEN_PREFIX}*'
-        AND session_id IN (SELECT session_id FROM usage WHERE source = 'kettu' AND agent_id = ?)`),
+    unlogged: unloggedRecord(db),
     hiddenRows: sql(`SELECT * FROM usage WHERE key GLOB '${HIDDEN_PREFIX}*'`),
     addKin: sql('INSERT OR IGNORE INTO kin (session_id, other) VALUES (?, ?)'),
     dropKin: sql('DELETE FROM kin WHERE session_id = ? AND other = ?'),
@@ -1988,33 +1977,18 @@ export class UsageDb {
   }
 
   /**
-   * Shows the requests Kettu made of an agent for itself among the agent's logs, where those do not
-   * hold them. An agent that keeps such a session until Kettu removes it may have it read before or
-   * after the record is shown; its log counts then. Returns how many rows changed.
+   * Shows what Kettu recorded of an agent among its logs, where those do not hold it. A session may
+   * be read before or after its record is shown; its log counts then. Returns how many rows changed.
    */
-  settleHidden(agentId: AgentId): number {
+  settleUnlogged(agentId: AgentId): number {
     return this.guard((sql, db) => {
-      if (!sql.logRow.get(agentId)) return 0
-      const hidden = sql.agentKettuRows
-        .all(agentId)
-        .map(fromRow)
-        .filter((row) => isHiddenKey(row.key))
-      if (hidden.length === 0) return 0
-      const logged = new Set(
-        leavesNoLog(agentId)
-          ? []
-          : sql.recordedLogSessions.all(agentId, agentId).map((row) => String(row.session_id)),
-      )
-      let changed = 0
+      const { missing, stale } = sql.unlogged(agentId)
+      const changed = missing.size + stale.length
+      if (changed === 0) return 0
       this.transaction(db, () => {
-        for (const row of hidden) {
-          const key = `${HIDDEN_PREFIX}${row.key}`
-          const shown = sql.row.get(key)
-          const inLog = row.sessionId !== null && logged.has(row.sessionId)
-          if (inLog === !shown) continue
-          if (shown) this.remove(sql, fromRow(shown))
-          else this.insert(sql, { ...row, key, source: 'log', turn: 0, modelTurn: 0 })
-          changed++
+        for (const row of stale) this.remove(sql, fromRow(row))
+        for (const [key, row] of missing) {
+          this.insert(sql, { ...fromRow(row), key, source: 'log', turn: 0, modelTurn: 0 })
         }
       })
       return changed
