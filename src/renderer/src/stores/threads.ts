@@ -652,6 +652,7 @@ function receiveSnapshot(
     plan: snapshot.plan,
     writingStalled,
     clockOffset: clockOffsetOf(snapshot),
+    ...(overflowed ? { stale: true as const } : {}),
   })
   reconcilePendingSwitch(sessionId, state.session)
   // The snapshot does not say which tools finished since this window last followed the thread.

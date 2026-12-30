@@ -23,6 +23,7 @@ import {
   isReplicaFresh,
   pickFresherRequestEntry,
   reconcileWaitingEntries,
+  shouldIncludeReplicaOnlyWaiting,
   sortInboxItems,
   suggestionToInboxItem,
   type InboxEntryItem,
@@ -310,11 +311,17 @@ export function openRequestSession(item: InboxRequestItem): void {
 /** Recheck the same sources as useInboxRequests in case a click precedes the next render. */
 export function isCurrentBatchRequest(item: InboxEntryItem): boolean {
   const { sessionId, entryId, batchOptions } = item
-  const replicaEntry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
-  const bucketEntry = useInboxRequestsStore
-    .getState()
-    .bySession[sessionId]?.entries.find((e) => e.id === entryId)
-  const entry = bucketEntry ? pickFresherRequestEntry(bucketEntry, replicaEntry) : replicaEntry
+  const replica = useThreadsStore.getState().replicas[sessionId]
+  const replicaEntry = replica?.state?.byId[entryId]
+  const inbox = useInboxRequestsStore.getState()
+  const bucket = inbox.bySession[sessionId]
+  const bucketEntry = bucket?.entries.find((e) => e.id === entryId)
+  const version = inbox.versions[sessionId] ?? 0
+  const entry = bucketEntry
+    ? pickFresherRequestEntry(bucketEntry, replicaEntry)
+    : shouldIncludeReplicaOnlyWaiting(bucket, isReplicaFresh(replica), version)
+      ? replicaEntry
+      : undefined
   return (
     batchOptions !== null &&
     (entry?.kind === 'tool' || entry?.kind === 'bot_work_request') &&
