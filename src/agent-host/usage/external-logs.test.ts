@@ -763,7 +763,7 @@ describe('Antigravity fallback & custom/third-party paths', () => {
           key: 'ob:main:turn-1:gemini-3-pro',
           source: 'kettu',
           agentId: 'antigravity',
-          sessionId: 'main',
+          sessionId: '11111111-2222-3333-4444-555555555551',
           project: null,
           model: 'gemini-3-pro',
           at,
