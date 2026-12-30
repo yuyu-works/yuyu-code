@@ -811,13 +811,15 @@ describe('a Marketplace server whose key waits for its user', () => {
       const expected = confirmed ? ['notes'] : []
       expect(window.thread(id).session.mcpChanged ?? []).toEqual(expected)
       // Creation can finish before the port subscribes, so count the initial view as well.
-      const hints = window.events.slice(watchedFrom).flatMap((event) =>
-        event.type === 'session.patches' && event.batch.sessionId === id
-          ? event.batch.patches.flatMap((patch) =>
-              patch.op === 'session.update' ? (patch.changes.mcpChanged ?? []) : [],
-            )
-          : [],
-      )
+      const hints = window.events
+        .slice(watchedFrom)
+        .flatMap((event) =>
+          event.type === 'session.patches' && event.batch.sessionId === id
+            ? event.batch.patches.flatMap((patch) =>
+                patch.op === 'session.update' ? (patch.changes.mcpChanged ?? []) : [],
+              )
+            : [],
+        )
       expect([...(snapshot.session.mcpChanged ?? []), ...hints]).toEqual(expected)
     },
   )
