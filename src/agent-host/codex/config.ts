@@ -45,6 +45,9 @@ const WORKSPACE_WRITE: SandboxPolicy = {
   excludeSlashTmp: false,
 }
 
+export const FULL_ACCESS_MODE_ID: ModeId = 'agent-full-access'
+export const FULL_ACCESS_ASK_MODE_ID: ModeId = 'danger-full-access-ask'
+
 export const MODES: readonly Mode[] = [
   {
     id: 'read-only',
@@ -65,7 +68,7 @@ export const MODES: readonly Mode[] = [
     sandbox: WORKSPACE_WRITE,
   },
   {
-    id: 'agent-full-access',
+    id: FULL_ACCESS_MODE_ID,
     approvalPolicy: 'never',
     approvalsReviewer: 'user',
     sandbox: { type: 'dangerFullAccess' },
@@ -73,7 +76,7 @@ export const MODES: readonly Mode[] = [
 ]
 
 const FULL_ACCESS_ASK_MODE: Mode = {
-  id: 'danger-full-access-ask',
+  id: FULL_ACCESS_ASK_MODE_ID,
   approvalPolicy: 'on-request',
   approvalsReviewer: 'user',
   sandbox: { type: 'dangerFullAccess' },

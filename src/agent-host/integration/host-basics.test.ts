@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStatus, HostEvent } from '@shared/agent-host'
+import { resolveBotEmptyPermissionMode } from '@shared/bots'
 import { retryContext } from '@shared/continue-turn'
 import { encodeProviderModelChoice } from '@shared/agent-providers'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
@@ -1535,6 +1536,231 @@ describe('Follow Codex permission mode end-to-end (#7378)', () => {
     })
     const custom = await window.request('agents.options', undefined)
     expect(custom.find((entry) => entry.agentId === 'omp')?.startMode).toBe('custom-unrecognized')
+  })
+
+  it('lists Codex danger-full-access-ask when saved as startMode', async () => {
+    const server = new FakeAppServer()
+    let threadCount = 0
+    let localSandbox: 'workspace-write' | 'danger-full-access' = 'workspace-write'
+    server.on('thread/start', (params) => {
+      const id = `thread-2391-${++threadCount}`
+      const sandbox: ReturnType<typeof threadResponse>['sandbox'] =
+        params.sandbox === 'read-only'
+          ? { type: 'readOnly', networkAccess: false }
+          : params.sandbox === 'danger-full-access' ||
+              (params.sandbox === undefined && localSandbox === 'danger-full-access')
+            ? { type: 'dangerFullAccess' }
+            : {
+                type: 'workspaceWrite',
+                writableRoots: [],
+                networkAccess: false,
+                excludeTmpdirEnvVar: false,
+                excludeSlashTmp: false,
+              }
+      return threadResponse(id, {
+        cwd: params.cwd as string,
+        approvalPolicy: (params.approvalPolicy as 'on-request' | 'never') ?? 'on-request',
+        approvalsReviewer: (params.approvalsReviewer as 'user' | 'auto_review') ?? 'user',
+        sandbox,
+        thread: {
+          ...threadResponse('x').thread,
+          id,
+          ephemeral: !!params.ephemeral,
+        },
+      })
+    })
+    server.on('config/read', () => ({
+      config: { sandbox_mode: localSandbox, approval_policy: 'on-request' },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: { sandbox_mode: localSandbox, approval_policy: 'on-request' },
+        },
+      ],
+    }))
+
+    const baseSettings: HostSettings = {
+      checkAgentUpdates: false,
+      locale: 'en',
+      agents: { 'fake-agent': { enabled: true }, codex: { enabled: true } },
+      addedAgents: DEFAULT_SETTINGS.addedAgents,
+      disabledAgents: DEFAULT_SETTINGS.disabledAgents,
+      proxy: DEFAULT_SETTINGS.proxy,
+      git: DEFAULT_SETTINGS.git,
+      mcp: DEFAULT_SETTINGS.mcp,
+      marketplace: DEFAULT_SETTINGS.marketplace,
+      startModes: {},
+      idleSessions: DEFAULT_SETTINGS.idleSessions,
+      workflow: DEFAULT_SETTINGS.workflow,
+      startedSessions: DEFAULT_SETTINGS.startedSessions,
+      usage: { fromComputer: false },
+      sessionTitles: true,
+      promptSuggestions: true,
+      continueAfterLimit: true,
+      agentPasswords: false,
+      lightModel: { mode: 'small' },
+      localizeUpstreamTitles: true,
+      sessionTitleConstraints: '',
+      thinkingTranslationModel: { mode: 'follow' },
+      initialSetupDone: true,
+      defaultAgent: null,
+      computerUse: DEFAULT_SETTINGS.computerUse,
+      downloadService: false,
+    }
+    const host = await startTestHost({
+      fakeAppServer: server,
+      settings: baseSettings,
+      sessionTimings: { flushMs: 0 },
+    })
+    hosts.push(host)
+    const window = host.connect()
+    const optionsOf = (event: HostEvent | undefined) =>
+      event?.type === 'agent.options' ? event.options : undefined
+
+    // Populate Codex cached options with ordinary local config (no danger-full-access-ask).
+    await window.request('sessions.prepare', { agentId: 'codex', projectPath: host.project })
+    const beforeList = await window.request('agents.options', undefined)
+    const beforeCodex = beforeList.find((entry) => entry.agentId === 'codex')
+    const beforeMode = beforeCodex?.config.find((option) => option.category === 'mode')
+    expect(beforeMode?.value).toBe('workspace-write')
+    expect(beforeMode?.choices?.map((c) => c.value)).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'agent-full-access',
+    ])
+
+    // Saving startModes.codex = danger-full-access-ask lists it in both exits, keeps value
+    // unchanged, localizes its label, and does not inject it into other harnesses.
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: {
+        codex: 'danger-full-access-ask',
+        omp: 'danger-full-access-ask',
+      },
+    })
+    const codexAskEvent = () =>
+      window.events.findLast(
+        (event) =>
+          event.type === 'agent.options' &&
+          event.options.agentId === 'codex' &&
+          event.options.startMode === 'danger-full-access-ask',
+      )
+    await window.until(() => codexAskEvent() !== undefined)
+
+    const listAfterAsk = await window.request('agents.options', undefined)
+    const queriedCodex = listAfterAsk.find((entry) => entry.agentId === 'codex')
+    for (const entry of [optionsOf(codexAskEvent()), queriedCodex]) {
+      expect(entry?.startMode).toBe('danger-full-access-ask')
+      const mode = entry?.config.find((option) => option.category === 'mode')
+      expect(mode?.value).toBe('workspace-write')
+      expect(mode?.choices?.map((c) => c.value)).toEqual([
+        'read-only',
+        'workspace-write',
+        'agent',
+        'danger-full-access-ask',
+        'agent-full-access',
+      ])
+      const askChoice = mode?.choices?.find((c) => c.value === 'danger-full-access-ask')
+      expect(askChoice?.name).toBe('Full access (on request)')
+      expect(askChoice?.description).toBeTruthy()
+    }
+
+    // Other harnesses storing the same string never gain danger-full-access-ask.
+    const ompAfter = listAfterAsk.find((entry) => entry.agentId === 'omp')
+    expect(ompAfter?.startMode).toBe('danger-full-access-ask')
+    expect(
+      ompAfter?.config
+        .find((option) => option.category === 'mode')
+        ?.choices?.some((c) => c.value === 'danger-full-access-ask'),
+    ).toBe(false)
+
+    // Feeding the returned Codex options to Bot empty-mode resolution returns it.
+    const queriedMode = queriedCodex?.config.find((option) => option.category === 'mode')
+    expect(
+      resolveBotEmptyPermissionMode({
+        agentId: 'codex',
+        bot: {},
+        chat: { kind: 'main' },
+        choices: queriedMode?.choices ?? [],
+        agentStartMode: queriedCodex?.startMode,
+        fallbackValue: String(queriedMode?.value ?? ''),
+      }),
+    ).toBe('danger-full-access-ask')
+
+    // Changing Codex startMode stops listing danger-full-access-ask in both exits.
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: { codex: 'read-only' },
+    })
+    const codexReadEvent = () =>
+      window.events.findLast(
+        (event) =>
+          event.type === 'agent.options' &&
+          event.options.agentId === 'codex' &&
+          event.options.startMode === 'read-only',
+      )
+    await window.until(() => codexReadEvent() !== undefined)
+    const listAfterRead = await window.request('agents.options', undefined)
+    for (const entry of [
+      optionsOf(codexReadEvent()),
+      listAfterRead.find((item) => item.agentId === 'codex'),
+    ]) {
+      expect(entry?.startMode).toBe('read-only')
+      expect(
+        entry?.config.find((option) => option.category === 'mode')?.choices?.map((c) => c.value),
+      ).toEqual(['read-only', 'workspace-write', 'agent', 'agent-full-access'])
+    }
+
+    // When cached choices already include danger-full-access-ask, saving it does not duplicate.
+    localSandbox = 'danger-full-access'
+    await host.host.updateSettings({ ...baseSettings, startModes: {} })
+    await window.request('sessions.prepare', { agentId: 'codex', projectPath: host.project })
+    const beforeDupList = await window.request('agents.options', undefined)
+    expect(
+      beforeDupList
+        .find((item) => item.agentId === 'codex')
+        ?.config.find((option) => option.category === 'mode')
+        ?.choices?.map((c) => c.value),
+    ).toEqual([
+      'read-only',
+      'workspace-write',
+      'agent',
+      'danger-full-access-ask',
+      'agent-full-access',
+    ])
+
+    const eventCountBeforeDup = window.events.length
+    await host.host.updateSettings({
+      ...baseSettings,
+      startModes: { codex: 'danger-full-access-ask' },
+    })
+    const codexDupEvent = () =>
+      window.events
+        .slice(eventCountBeforeDup)
+        .findLast(
+          (event) =>
+            event.type === 'agent.options' &&
+            event.options.agentId === 'codex' &&
+            event.options.startMode === 'danger-full-access-ask',
+        )
+    await window.until(() => codexDupEvent() !== undefined)
+    const listAfterDup = await window.request('agents.options', undefined)
+    for (const entry of [
+      optionsOf(codexDupEvent()),
+      listAfterDup.find((item) => item.agentId === 'codex'),
+    ]) {
+      const choices =
+        entry?.config.find((option) => option.category === 'mode')?.choices?.map((c) => c.value) ??
+        []
+      expect(choices).toEqual([
+        'read-only',
+        'workspace-write',
+        'agent',
+        'danger-full-access-ask',
+        'agent-full-access',
+      ])
+    }
   })
 
   it('inherits local Codex config when startModes.codex is unset and preserves explicit overrides and restricted ceilings', async () => {
