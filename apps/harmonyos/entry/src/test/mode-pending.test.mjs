@@ -1941,3 +1941,150 @@ test('#2334: BotSettingsPage.saveIdentity sends only fields modified by the user
   assert.equal(sent.length, 3);
   assert.deepEqual(sent[2][2], { description: '' });
 });
+
+
+test('BotChatPage clears picked options on target switch when the new Bot list has not arrived', async () => {
+  const lock = gate();
+  lock.verified = true;
+  const bots = new Map([
+    ['h1/bot-a', { id: 'bot-a', name: 'Bot A', agentId: 'claude-code', model: 'sonnet', effort: 'medium' }],
+  ]);
+  const optionsByDraft = new Map([
+    ['h1/bot-chat/bot-c/main', { agentId: 'codex', model: 'o3', effort: 'low', mode: 'auto' }],
+  ]);
+  const textsByDraft = new Map();
+  const sent = [];
+  const mode = wireModeOption('default');
+  const box = {
+    items: [],
+    room: 4,
+    ready: true,
+    records: () => [],
+    take: () => [],
+    releaseTiles: () => {},
+    putBack: () => {},
+    confirm: async () => {},
+  };
+  const store = {
+    activeSessionId: '',
+    activeThread: {},
+    activeHost: {},
+    agentOptionsByHost: {
+      h1: [{ agentId: 'claude-code', config: [mode] }, { agentId: 'codex', config: [mode] }],
+      h2: [{ agentId: 'codex', config: [mode] }],
+    },
+    botById: (hostId, botId) => bots.get(`${hostId}/${botId}`),
+    firstSendGuard: () => () => true,
+    firstDraftKey: (id) => id,
+    draftOptions: (id) => optionsByDraft.get(id),
+    setDraftOptions: (id, opts) => { optionsByDraft.set(id, { ...opts }); },
+    draftText: (id) => textsByDraft.get(id) ?? '',
+    setDraft: (id, text) => { textsByDraft.set(id, text); },
+    openDraftBox: () => box,
+    closeDraftBox: () => {},
+    draftIsUnsure: () => false,
+    isHostConnected: () => true,
+    checkPendingSend: () => {},
+    botAppear: () => {},
+    pendingBotShareSave: () => undefined,
+    botFirstDraft: () => undefined,
+    waitingBotWorkItems: () => [],
+    refreshAgentOptions: async () => {},
+    refreshPendingBotAsks: () => {},
+    canUpload: () => false,
+    prepareDraftSend: () => true,
+    startSend: () => ({ send: { requestId: 'req-1' } }),
+    consumeBotShare: () => {},
+    sendBotMain: async (hostId, botId, text, _records, start) => {
+      sent.push({ hostId, botId, text, start });
+      return { sessionId: 's-1' };
+    },
+    sendBotChat: async (hostId, botId, _chatId, text, _records, start) => {
+      sent.push({ hostId, botId, text, start });
+      return { sessionId: 's-1' };
+    },
+    firstSendAnswered: () => {},
+    openSession: async () => {},
+    moveFirstDraft: async () => {},
+    moveBotFirstDraft: async () => {},
+  };
+
+  const page = modePage('BotChatPage', lock, {
+    store,
+    hostId: 'h1',
+    botId: 'bot-a',
+    chatId: 'main',
+  }, {
+    firstMessageDraftId: (hostId, botId, chatId) => `${hostId}/bot-chat/${botId}/${chatId}`,
+    PendingActionTracker: class {
+      isGroupPending() { return false; }
+      async run(_key, fn) { await fn(); return { status: 'completed' }; }
+      dispose() {}
+    },
+  });
+
+  // 1. Open Bot A and explicitly pick Full access + custom model/effort.
+  page.aboutToAppear();
+  page.pickedAgentId = 'claude-code';
+  page.pickedModel = 'opus';
+  page.pickedEffort = 'high';
+  await page.pickFirstMode({ value: 'dangerously-skip-permissions', name: 'Full access' });
+  assert.equal(page.pickedMode, 'dangerously-skip-permissions');
+
+  // 2. Switch to Bot B on another host before Bot B's list arrives (no saved draft options).
+  page.hostId = 'h2';
+  page.botId = 'bot-b';
+  page.onTargetChanged();
+  assert.equal(page.pickedAgentId, '');
+  assert.equal(page.pickedModel, '');
+  assert.equal(page.pickedEffort, '');
+  assert.equal(page.pickedMode, '');
+
+  // 3. When Bot B's list arrives late without a manual pick, defaults seed with empty mode and send omits mode.
+  bots.set('h2/bot-b', { id: 'bot-b', name: 'Bot B', agentId: 'codex', model: 'gpt-5', effort: 'high' });
+  page.onStoreChanged();
+  assert.equal(page.pickedAgentId, 'codex');
+  assert.equal(page.pickedModel, 'gpt-5');
+  assert.equal(page.pickedEffort, 'high');
+  assert.equal(page.pickedMode, '');
+  await page.sendFirstMessage('hello bot b');
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].botId, 'bot-b');
+  assert.equal(sent[0].start.mode, undefined);
+
+  // 4. Switch to Bot D before its list arrives, manually pick a mode, then Bot D's list arrives late:
+  //    the manual pick must not be overwritten.
+  page.hostId = 'h2';
+  page.botId = 'bot-d';
+  page.onTargetChanged();
+  assert.equal(page.pickedMode, '');
+  await page.pickFirstMode({ value: 'auto', name: 'Auto' });
+  assert.equal(page.pickedMode, 'auto');
+  bots.set('h2/bot-d', { id: 'bot-d', name: 'Bot D', agentId: 'codex', model: 'gpt-5', effort: 'medium' });
+  page.onStoreChanged();
+  assert.equal(page.pickedMode, 'auto');
+
+  // 5. Switch to Bot C (which has its own saved draft options, even before its list arrives):
+  //    its own draft options restore and survive the late list arrival.
+  page.hostId = 'h1';
+  page.botId = 'bot-c';
+  page.onTargetChanged();
+  assert.equal(page.pickedAgentId, 'codex');
+  assert.equal(page.pickedModel, 'o3');
+  assert.equal(page.pickedEffort, 'low');
+  assert.equal(page.pickedMode, 'auto');
+  bots.set('h1/bot-c', { id: 'bot-c', name: 'Bot C', agentId: 'claude-code', model: 'sonnet', effort: 'medium' });
+  page.onStoreChanged();
+  assert.equal(page.pickedAgentId, 'codex');
+  assert.equal(page.pickedModel, 'o3');
+  assert.equal(page.pickedEffort, 'low');
+  assert.equal(page.pickedMode, 'auto');
+
+  // 6. Switching only hostId (same botId/chatId) with BotChatPage's @Watch also clears prior picks.
+  const botChatSrc = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  assert.match(botChatSrc, /@Prop\s+@Watch\('onTargetChanged'\)\s+hostId:\s*string;/);
+  page.hostId = 'h2';
+  page.onTargetChanged();
+  assert.equal(page.pickedAgentId, '');
+  assert.equal(page.pickedMode, '');
+});

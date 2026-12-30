@@ -108,12 +108,18 @@ import { ModelMenuItem, ModelNameLine } from '../components/ComposerParts';
 let botChatScreenSeq: number = 0;
 const LONG_PASTE_THRESHOLD: number = 10000;
 
+function hasDraftOptions(options?: DraftOptions): boolean {
+  if (options === undefined) return false;
+  return (options.agentId ?? '').length > 0 || (options.model ?? '').length > 0 ||
+    (options.effort ?? '').length > 0 || (options.mode ?? '').length > 0;
+}
+
 @Component
 export struct BotChatPage {
   private closed: boolean = false;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
-  @Prop hostId: string;
+  @Prop @Watch('onTargetChanged') hostId: string;
   @Prop @Watch('onTargetChanged') botId: string;
   @Prop @Watch('onTargetChanged') chatId: string = 'main';
   @Prop @Watch('onDraftQuoteChanged') draftQuote: string = '';
@@ -169,6 +175,8 @@ export struct BotChatPage {
   @State pickedModel: string = '';
   @State pickedEffort: string = '';
   @State pickedMode: string = '';
+  private botDefaultsSeeded: boolean = false;
+  private firstOptionsTouched: boolean = false;
 
   private screenId: string = '';
   /** The chat the page is on, as `chatInView` gives it; empty once the page is gone. */
@@ -226,6 +234,7 @@ export struct BotChatPage {
     this.currentChatId = this.chatId.length > 0 ? this.chatId : 'main';
     this.shownChat = this.chatInView();
     this.syncRouteChat();
+    this.firstOptionsTouched = false;
     this.seedDefaultsFromBot();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
@@ -329,6 +338,7 @@ export struct BotChatPage {
     this.activeSessionId = '';
     this.appliedDraftQuote = '';
     this.sessionActionSignal = '';
+    this.firstOptionsTouched = false;
     this.seedDefaultsFromBot();
     this.restoreFirstDraft();
     this.syncSessionAndVisibility();
@@ -357,11 +367,13 @@ export struct BotChatPage {
     this.firstCaret = -1;
     const options = this.store.draftOptions(id);
     this.firstDraft = this.store.draftText(id);
-    if (options !== undefined) {
-      this.pickedAgentId = options.agentId ?? this.pickedAgentId;
+    if (options !== undefined && hasDraftOptions(options)) {
+      const savedAgentId = options.agentId ?? '';
+      this.pickedAgentId = savedAgentId.length > 0 ? savedAgentId : this.pickedAgentId;
       this.pickedModel = options.model ?? '';
       this.pickedEffort = options.effort ?? '';
       this.pickedMode = options.mode ?? '';
+      this.firstOptionsTouched = true;
     }
     const box = this.store.openDraftBox(id, this.hostId, this.firstTilesChanged, (): void => this.leaveVoice?.());
     this.firstBox = box;
@@ -540,13 +552,29 @@ export struct BotChatPage {
     this.store.setDraft(full, current.length > 0 ? `${current}\n${snippet}` : snippet);
   }
 
+  private clearPickedOptions(): void {
+    this.pickedAgentId = '';
+    this.pickedModel = '';
+    this.pickedEffort = '';
+    this.pickedMode = '';
+  }
+
+  private hasPickedOptions(): boolean {
+    return this.pickedAgentId.length > 0 || this.pickedModel.length > 0 ||
+      this.pickedEffort.length > 0 || this.pickedMode.length > 0;
+  }
+
   private seedDefaultsFromBot(): void {
+    this.clearPickedOptions();
     const bot = this.liveBot();
-    if (bot === undefined) return;
+    if (bot === undefined) {
+      this.botDefaultsSeeded = false;
+      return;
+    }
     this.pickedAgentId = bot.agentId;
     this.pickedModel = bot.model ?? '';
     this.pickedEffort = bot.effort ?? '';
-    this.pickedMode = '';
+    this.botDefaultsSeeded = true;
   }
 
   onDraftQuoteChanged(): void {
@@ -653,6 +681,10 @@ export struct BotChatPage {
     if (this.shownChat.length > 0 && (!this.firstDraftCurrent() ||
       (this.liveBot() !== undefined && this.chatInView() !== this.shownChat))) {
       this.resetForChatSwitch();
+    }
+    if (!this.botDefaultsSeeded && !this.firstOptionsTouched && !this.hasPickedOptions() &&
+      this.liveBot() !== undefined) {
+      this.seedDefaultsFromBot();
     }
     this.syncDockPlace();
     if (this.terminalOf.length > 0 && (!this.hostConnected() || !this.canOpenTerminal() || this.terminalOf !== this.resolvedFullSessionId())) {
@@ -1239,6 +1271,7 @@ export struct BotChatPage {
         this.effectiveModeValue() !== current || this.isModeChoiceLocked(choice)) return;
     }
     this.pickedMode = choice.value;
+    this.firstOptionsTouched = true;
     this.keepFirstOptions();
   }
 
@@ -1271,6 +1304,7 @@ export struct BotChatPage {
       selected: this.pickedEffort === choice.value || (this.pickedEffort.length === 0 && cfg.value === choice.value),
       action: (): void => {
         this.pickedEffort = choice.value;
+        this.firstOptionsTouched = true;
         this.keepFirstOptions();
       },
     }));
@@ -1308,6 +1342,7 @@ export struct BotChatPage {
             this.pickedModel = '';
             this.pickedEffort = '';
             this.pickedMode = '';
+            this.firstOptionsTouched = true;
             this.keepFirstOptions();
           });
 
@@ -1327,6 +1362,7 @@ export struct BotChatPage {
                 if (agentOpt?.noLevels?.includes(choice.value) === true) {
                   this.pickedEffort = '';
                 }
+                this.firstOptionsTouched = true;
                 this.keepFirstOptions();
               });
           },
