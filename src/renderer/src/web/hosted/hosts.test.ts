@@ -12,6 +12,8 @@ vi.mock('./config', () => ({
 }))
 
 const { RelayMiss, prioritizeRelays, relayDial } = await import('./hosts')
+import type { HostedAccount } from './account'
+import { HostedRelay } from './relay-regions'
 import type { DialRegions } from './hosts'
 
 const MAIN = 'https://relay.kettu.sh'
@@ -23,6 +25,49 @@ afterEach(() => {
 })
 
 describe('hosted relayDial when signed out', () => {
+  it('waits for renewal on the first retry with only an unverified node', async () => {
+    const expiresAt = Date.now() + 3_600_000
+    const validUntil = expiresAt + 3_600_000
+    const node = { token: 'kr2.eyJuIjoiaGstMSJ9.sig', expiresAt, validUntil }
+    const pending = Promise.withResolvers<Response>()
+    const exchange = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ token: 'first', expiresAt, validUntil, nodeTokens: { 'hk-1': node } }),
+      )
+      .mockReturnValueOnce(pending.promise)
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.endsWith('/v1')
+        ? Response.json({ relay: 'kettu', protocol: 1, features: ['relay-tokens'], regions: [] })
+        : exchange(),
+    )
+    const opened = vi.fn()
+    class BrowserSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url)
+        opened()
+        this.onSend = () => this.closed(4401)
+        queueMicrotask(() => this.opened())
+      }
+    }
+    vi.stubGlobal('WebSocket', BrowserSocket)
+    const account = { accessToken: async () => 'access' } as unknown as HostedAccount
+    const regions = new HostedRelay(account, MAIN, 'https://account.test', {}, null)
+    expect(await regions.token()).toBe('first')
+    regions.refused(MAIN, 'first')
+    const dial = relayDial(
+      { id: 'a'.repeat(26), urls: [MAIN] },
+      () => regions.token(),
+      () => {},
+      prioritizeRelays(regions, [MAIN]),
+    )
+    const result = expect(dial()).rejects.toThrow(RelayMiss)
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
+    pending.resolve(Response.json({ token: 'second', expiresAt, validUntil }))
+    await result
+    expect(opened).toHaveBeenCalledOnce()
+  })
+
   it('never borrows another login for a dial waiting on renewal', async () => {
     let login = 'first'
     const opened = vi.fn()

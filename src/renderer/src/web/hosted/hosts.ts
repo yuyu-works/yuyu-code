@@ -142,6 +142,7 @@ export class RelayMiss extends Error {
 export interface DialRegions {
   credentials?(token: () => string | null): {
     current?(): boolean
+    renewal?(): Promise<string | null> | null
     peer?: RelayPeer
     tokenFor(url: string): string | null
     refused(url: string, sent?: string): void
@@ -202,11 +203,20 @@ export function relayDial(
     access = await token()
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     // Asked after the token, which says which relays may get it.
-    const endpoints = regions.endpoints(relay.id, named)
     // A node grant may outlive the main grant. Own relays always dial without either one.
-    const usable = endpoints.filter(
-      ({ url, token }) => token === null || (credentials ? credentials.tokenFor(url) : access),
-    )
+    const candidates = () =>
+      regions
+        .endpoints(relay.id, named)
+        .filter(
+          ({ url, token }) => token === null || (credentials ? credentials.tokenFor(url) : access),
+        )
+    let usable = candidates()
+    const pending = usable.length === 0 && credentials?.renewal?.()
+    if (pending) {
+      access = await pending
+      if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
+      usable = candidates()
+    }
     if (!access && usable.length === 0) {
       missed('signed_out')
       throw new RelayMiss('signed_out')

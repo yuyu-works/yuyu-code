@@ -483,6 +483,7 @@ export class HostedRelay {
     const current = () => epoch === this.relayEpoch && this.account.accountId === this.poolAccountId
     return {
       current,
+      renewal: () => (current() ? this.exchanging : null),
       peer: (url: string) => {
         const region = this.source.regionByUrl(url)
         return { login: this.relayEpoch, id: region?.id, pin: region?.pin ?? undefined }
