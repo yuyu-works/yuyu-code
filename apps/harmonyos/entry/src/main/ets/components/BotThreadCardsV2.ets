@@ -21,6 +21,7 @@ import {
   botJobEnding,
   botTargetAccessAllowedUnknownText,
   botTargetAccessReceipt,
+  botTargetAccessRegistrationReceiptText,
   botTargetAccessRequestedLevel,
   minBotGrantLevel,
   visibleInlineText,
@@ -783,6 +784,8 @@ export struct BotTargetAccessCard {
     const out = this.entry.outcome;
     if (out === undefined) return '';
     if (out.kind === 'allowed') {
+      const incomplete = botTargetAccessRegistrationReceiptText(this.entry, out, this.lang);
+      if (incomplete !== undefined) return incomplete;
       const receipt = botTargetAccessReceipt(this.entry, out);
       if (receipt.level === undefined) {
         return botTargetAccessAllowedUnknownText(target, this.lang);
@@ -852,18 +855,29 @@ export struct BotTargetAccessCard {
     ChoiceMenu({ items: this.levelMenuItems(), lang: this.lang });
   }
 
+  private isRegistrationIncomplete(): boolean {
+    return this.entry.unregisterProjectOnly !== true &&
+      this.entry.handoff === undefined &&
+      this.entry.outcome?.kind === 'allowed' &&
+      this.entry.outcome.registrationIncomplete === true;
+  }
+
   build() {
     if (this.entry.outcome !== undefined) {
       Row({ space: 6 }) {
-        YuyuIcon({ icon: 'shield', iconSize: 13, tint: this.palette.ink3 });
+        YuyuIcon({
+          icon: this.isRegistrationIncomplete() ? 'x-circle' : 'shield',
+          iconSize: 13,
+          tint: this.isRegistrationIncomplete() ? this.palette.danger : this.palette.ink3,
+        });
         Text(this.settledText())
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-          .fontColor(this.palette.ink3)
+          .fontColor(this.isRegistrationIncomplete() ? this.palette.danger : this.palette.ink3)
           .layoutWeight(1);
       }
       .width('100%')
       .padding({ top: 3, bottom: 3 })
-      .alignItems(VerticalAlign.Center);
+      .alignItems(this.isRegistrationIncomplete() ? VerticalAlign.Top : VerticalAlign.Center);
     } else {
       Column({ space: 10 }) {
         if (this.entry.unregisterProjectOnly === true) {

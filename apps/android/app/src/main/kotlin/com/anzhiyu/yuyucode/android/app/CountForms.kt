@@ -280,4 +280,6 @@ internal val COUNT_FORMS: Map<String, String> = mapOf(
     "Ends in %lld days" to "Ends in %lld {day|days}",
     "Plan: %lld days left" to "%lld {day|days} left",
     "is still running, with no activity for %lld minutes" to "is still running, with no activity for %lld {minute|minutes}",
+    "%lld needs you" to "%lld {needs|need} you",
+    "^[%lld request](inflect: true) need your OK" to "%lld {request needs|requests need} your OK",
 )

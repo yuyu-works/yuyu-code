@@ -19,6 +19,7 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
+import { MarketKeyVersions } from './market-key-version'
 import { answerSettingsCall } from './settings-call'
 import { AgentFolders } from './agent-folders'
 import { SettingsStore } from './settings'
@@ -44,7 +45,10 @@ vi.mock('@shared/yuyu/features', async (original) => ({
 }))
 
 /** The key store of a host whose test changes other settings. */
-const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
+const marketKeys = {
+  versions: new MarketKeyVersions(),
+  editedBy: <T>(_from: string, edit: () => T): T => edit(),
+}
 
 describe('host-admin-cloud', () => {
   const DEVICE_ID = '0123456789abcdef0123456789abcdef'
@@ -2648,6 +2652,9 @@ describe('host-admin-remote', () => {
         result: {},
       })
       expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const expectedTargetVersion = 'a'.repeat(64)
+      await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch, expectedTargetVersion })
+      expect(set).toHaveBeenLastCalledWith(patch, CALLER_ID, expectedTargetVersion)
       const name = 'Workshop'
       await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
       expect(settings.get().remote.name).toBe(name)
@@ -2691,7 +2698,11 @@ describe('host-admin-remote', () => {
       const own = kept().keyTargets
       expect([own, held()]).toEqual([{ '--notes-key': [first] }, ['--notes-key']])
 
-      const [shown] = await ask('settings.get')
+      const answer = await admin.answer(CALLER_ID, 'settings.get', undefined)
+      const part = (answer as { result: HostSettingsPart }).result
+      expect(part.mcpKeyTargetVersions?.[kept().id]).toMatch(/^[a-f0-9]{64}$/)
+      expect(part.mcpServerRevisions?.[kept().id]).toBe(marketKeys.versions.revision(kept()))
+      const [shown] = part.marketplace.mcp
       expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
       expect(JSON.stringify(events)).toContain(JSON.stringify(shown))
       expect(JSON.stringify(events)).not.toContain(JSON.stringify(first).slice(1, -1))

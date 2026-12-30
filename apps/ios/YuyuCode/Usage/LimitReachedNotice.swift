@@ -67,7 +67,7 @@ struct LimitReachedNotice: View {
     case "five_hour": String(localized: "5-hour")
     case "seven_day", "weekly": String(localized: "weekly")
     case "monthly": String(localized: "monthly")
-    default: limit.label
+    default: limit.localizedLengthWindowName ?? limit.label
     }
   }
 

@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -953,5 +954,68 @@ class BotTypesV2Test {
         assertEquals(longPrompt, ho.text)
         assertEquals("Security Bot (@sec)", ho.targetLabel)
         assertTrue(entry.toPendingRequest() is ThreadRequest.BotTargetAccess)
+    }
+
+    @Test
+    fun `decodes and round-trips incomplete registration outcome fields with strict fault tolerance`() {
+        val archivedEntry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-inc-arch","botId":"b1","hostName":"Mac","registerProjectOnly":true,"level":"write","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":null,"archived":true}}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        val archivedOut = archivedEntry.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertTrue(archivedOut.registrationIncomplete)
+        assertEquals(BotRegistrationStatus(availableLevel = null, archived = true), archivedOut.registrationStatus)
+        val archivedRoundTrip = ModelJson.decodeFromString<BotTargetAccessOutcome>(
+            ModelJson.encodeToString<BotTargetAccessOutcome>(archivedOut),
+        ) as BotTargetAccessOutcome.Allowed
+        assertEquals(archivedOut, archivedRoundTrip)
+
+        val availableEntry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-inc-avail","botId":"b1","hostName":"Mac","registerProjectOnly":true,"level":"write","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":"commands"}}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        val availableOut = availableEntry.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertTrue(availableOut.registrationIncomplete)
+        assertEquals(BotRegistrationStatus(availableLevel = BotGrantLevel.COMMANDS, archived = false), availableOut.registrationStatus)
+        val availableRoundTrip = ModelJson.decodeFromString<BotTargetAccessOutcome>(
+            ModelJson.encodeToString<BotTargetAccessOutcome>(availableOut),
+        ) as BotTargetAccessOutcome.Allowed
+        assertEquals(availableOut, availableRoundTrip)
+
+        // Legacy host without registrationIncomplete / registrationStatus stays unaffected.
+        val legacyEntry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-legacy","botId":"b1","hostName":"Mac","registerProjectOnly":true,"level":"write","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write"}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        val legacyOut = legacyEntry.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertFalse(legacyOut.registrationIncomplete)
+        assertNull(legacyOut.registrationStatus)
+
+        // Malformed field types never drop the card and fall back to absent.
+        for (badFlag in listOf("\"true\"", "1", "null", "{}", "[]", "false")) {
+            val bad = ThreadEntry.fromJson(
+                parseObj(
+                    """{"kind":"bot_target_access","id":"e-bad-flag","botId":"b1","hostName":"Mac","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":$badFlag,"registrationStatus":{"availableLevel":"read"}}}""",
+                ),
+            )
+            assertTrue(bad is ThreadEntry.BotTargetAccess, "Card dropped for registrationIncomplete=$badFlag")
+            val out = (bad as ThreadEntry.BotTargetAccess).entry.outcome as BotTargetAccessOutcome.Allowed
+            assertFalse(out.registrationIncomplete)
+            assertNull(out.registrationStatus)
+        }
+        for (badStatus in listOf("\"bad\"", "123", "null", "[]", "{}", """{"availableLevel":"admin"}""", """{"availableLevel":123}""", """{"availableLevel":null,"archived":"true"}""", """{"availableLevel":null,"archived":1}""")) {
+            val bad = ThreadEntry.fromJson(
+                parseObj(
+                    """{"kind":"bot_target_access","id":"e-bad-status","botId":"b1","hostName":"Mac","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":true,"registrationStatus":$badStatus}}""",
+                ),
+            )
+            assertTrue(bad is ThreadEntry.BotTargetAccess, "Card dropped for registrationStatus=$badStatus")
+            val out = (bad as ThreadEntry.BotTargetAccess).entry.outcome as BotTargetAccessOutcome.Allowed
+            assertTrue(out.registrationIncomplete)
+            assertNull(out.registrationStatus)
+        }
     }
 }

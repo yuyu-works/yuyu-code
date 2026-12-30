@@ -12748,6 +12748,7 @@ export class SessionManager {
     this.syncIdleRelease()
     connection.register(live.record.acpSessionId, live.target)
     this.syncPromptSuggestionsPaused(live)
+    this.libraryChanges.checkMcp(live)
     // An agent that reports background tasks says so with a list, empty until it has any.
     if (
       reportsTasks(connection) &&
@@ -14038,12 +14039,7 @@ export class SessionManager {
   ): Promise<McpServer[]> {
     if (!this.deps.mcp || !runtime) return []
     const live = this.live.get(sessionId)
-    if (live && !aside) {
-      live.libraryPrint = this.deps.mcp.libraryPrint?.(record)
-      live.extensionPrint = this.deps.mcp.extensionPrint?.(record)
-      if (live.thread.session.mcpChanged?.length) this.update(live, { mcpChanged: [] })
-      this.libraryChanges.clearHint(live)
-    }
+    const select = live && !aside ? this.libraryChanges.starting(live, record) : undefined
     const servers = await this.deps.mcp.library(
       sessionId,
       record,
@@ -14054,6 +14050,7 @@ export class SessionManager {
       own.map((server) => server.name),
       project,
       aside,
+      select,
     )
     // Remembered while they are in the library, to count what a restart takes away.
     this.deps.mcp.toolNames?.(sessionId)

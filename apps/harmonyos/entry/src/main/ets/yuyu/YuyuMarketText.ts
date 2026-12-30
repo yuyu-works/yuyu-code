@@ -114,6 +114,9 @@ export interface MarketControls {
   range30d: string;
   noComparableVersion: string;
   serverChanged: string;
+  keyDestinationChanged: string;
+  keyDestinationChecked: string;
+  checkKeyDestination: string;
   restoreFailed: string;
   restoreLater: string;
   restoreChanged: string;
@@ -186,6 +189,9 @@ const CONTROLS_EN: MarketControls = {
   range30d: "30d",
   noComparableVersion: "No comparable version is available for this server.",
   serverChanged: "Couldn’t verify the MCP configuration. Check the computer and try again.",
+  keyDestinationChanged: "The key destination changed. Check it before saving again.",
+  keyDestinationChecked: "I've checked",
+  checkKeyDestination: "Your phone can’t show the new destination. Check it on your computer.",
   restoreLater: "The previous settings haven’t been restored yet. We’ll try again when the computer reconnects. Keep the app running until then.",
   restoreChanged: "The MCP settings changed on the computer. The current settings were kept.",
   restoreCheckKeys: "The original server was restored. Please check your keys or sign-in details.",
@@ -258,6 +264,9 @@ const CONTROLS_ZH: MarketControls = {
   range30d: "30 天",
   noComparableVersion: "这个服务没有可供比较的版本。",
   serverChanged: "无法核对 MCP 配置，请检查电脑后重试。",
+  keyDestinationChanged: "密钥去处已变，请核对后再保存。",
+  keyDestinationChecked: "已核对",
+  checkKeyDestination: "新的去处在手机上看不出来，请到电脑上核对。",
   restoreLater: "原来的设置还没恢复，连上电脑以后会接着恢复。在此之前请别退出应用。",
   restoreChanged: "电脑上的 MCP 设置已被修改，已保留当前设置。",
   restoreCheckKeys: "原来的服务已经放回，密钥或登录信息请核对一遍。",

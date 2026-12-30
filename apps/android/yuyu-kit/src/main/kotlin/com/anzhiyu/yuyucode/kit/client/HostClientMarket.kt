@@ -120,16 +120,21 @@ suspend fun HostClient.skillRepository(id: String, refresh: Boolean = false): Ma
         if (refresh) put("refresh", true)
     })
 
-suspend fun HostClient.marketplace(): MarketSettings {
-    val settings = channel.request("settings.get") as? JsonObject
+private fun marketSettings(settings: JsonObject?, method: String): MarketSettings {
     val el = settings?.get("marketplace")
         ?: throw HostRpcException(
             "internal",
-            "Host settings.get response is missing marketplace",
+            "Host $method response is missing marketplace",
             reason = HostRpcException.REASON_MALFORMED_RESPONSE,
         )
-    return ModelJson.decodeFromJsonElement(el)
+    val versions = settings["mcpKeyTargetVersions"]?.takeUnless { it is JsonNull }?.let {
+        ModelJson.decodeFromJsonElement<Map<String, String>>(it)
+    }.orEmpty()
+    return ModelJson.decodeFromJsonElement<MarketSettings>(el).copy(mcpKeyTargetVersions = versions)
 }
+
+suspend fun HostClient.marketplace(): MarketSettings =
+    marketSettings(channel.request("settings.get") as? JsonObject, "settings.get")
 
 private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSettings {
     val answer = channel.request(
@@ -138,13 +143,7 @@ private suspend fun HostClient.updateMarketplace(section: JsonObject): MarketSet
             put("patch", buildJsonObject { put("marketplace", section) })
         },
     ) as? JsonObject
-    val el = answer?.get("marketplace")
-        ?: throw HostRpcException(
-            "internal",
-            "Host settings.update response is missing marketplace",
-            reason = HostRpcException.REASON_MALFORMED_RESPONSE,
-        )
-    return ModelJson.decodeFromJsonElement(el)
+    return marketSettings(answer, "settings.update")
 }
 
 suspend fun HostClient.editMarketServers(
@@ -200,8 +199,13 @@ private suspend fun HostClient.editMarketplace(
 suspend fun HostClient.setBuiltInSkillsOff(names: List<String>): MarketSettings =
     updateMarketplace(buildJsonObject { put("disabledBuiltinSkills", JsonArray(names.map { JsonPrimitive(it) })) })
 
-suspend fun HostClient.setMarketKeys(serverId: String, values: Map<String, String?>): Map<String, List<String>> =
+suspend fun HostClient.setMarketKeys(
+    serverId: String,
+    values: Map<String, String?>,
+    expectedTargetVersion: String? = null,
+): Map<String, List<String>> =
     call("marketplace.setKeys", buildJsonObject {
+        if (expectedTargetVersion != null) put("expectedTargetVersion", expectedTargetVersion)
         put("patch", buildJsonObject {
             put("serverId", serverId)
             put("values", JsonObject(values.mapValues { it.value?.let { v -> JsonPrimitive(v) } ?: JsonNull }))
