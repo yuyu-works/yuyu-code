@@ -1092,7 +1092,9 @@ export struct NewBotPage {
                       .height(34)
                       .padding(0)
                       .onChange((v: string): void => {
-                        this.handle = sanitizeBotHandleInput(v);
+                        const next = sanitizeBotHandleInput(v);
+                        if (next === this.handle) return;
+                        this.handle = next;
                         this.autoDerivedHandle = '';
                         this.handleEditedManually = true;
                       });

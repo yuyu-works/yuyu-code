@@ -1736,3 +1736,66 @@ test('#2433: Chinese-only Bot name derives valid bot handle, deduplicates -2/-3 
   assert.equal(created[2].hostId, 'host-b');
   assert.equal(created[2].draft.handle, 'my_helper');
 });
+
+test('#2433: programmatic TextInput handle onChange echo does not lock handle as manually edited', () => {
+  const { NewBotPage } = loadNewBotPage();
+  const store = makeStore(
+    [
+      { id: 'host-a', name: 'Mac A', online: true },
+      { id: 'host-b', name: 'Mac B', online: true },
+    ],
+    {
+      'host-a': [{ id: 'claude-code', name: 'Claude Code' }],
+      'host-b': [{ id: 'claude-code', name: 'Claude Code' }],
+    },
+  );
+  store.bots = [{ id: 'existing-1', hostId: 'host-b', name: 'Reviewer', handle: 'reviewer' }];
+
+  const page = open(NewBotPage, {
+    store,
+    initialHostId: 'host-a',
+    prefill: null,
+    palette,
+    strings: { language: 'zh-CN' },
+  });
+  page.startBlank();
+
+  // Type "reviewer" letter by letter; after every programmatic handle update,
+  // emulate HarmonyOS TextInput firing onChange with the updated handle text.
+  const target = 'reviewer';
+  for (let i = 1; i <= target.length; i++) {
+    const [nameInput] = all(page, 'TextInput');
+    const prevHandle = page.handle;
+    nameInput.onChange[0](target.slice(0, i));
+    assert.equal(page.handle, target.slice(0, i));
+    if (page.handle !== prevHandle) {
+      const [, handleInput] = all(page, 'TextInput');
+      handleInput.onChange[0](page.handle);
+    }
+  }
+  assert.equal(page.handle, 'reviewer');
+  assert.equal(page.handleEditedManually, false);
+
+  // Switching host and store refresh still auto-deduplicate after programmatic echoes.
+  page.selectHomeHost({ id: 'host-b', name: 'Mac B' });
+  assert.equal(page.handle, 'reviewer-2');
+  all(page, 'TextInput')[1].onChange[0](page.handle);
+  assert.equal(page.handleEditedManually, false);
+
+  store.bots = store.bots.concat([{ id: 'existing-2', hostId: 'host-b', name: 'Reviewer 2', handle: 'reviewer-2' }]);
+  page.onStoreChanged();
+  assert.equal(page.handle, 'reviewer-3');
+  all(page, 'TextInput')[1].onChange[0](page.handle);
+  assert.equal(page.handleEditedManually, false);
+
+  // Once the user actually edits the handle, later name changes leave it untouched.
+  all(page, 'TextInput')[1].onChange[0]('custom_reviewer');
+  all(page, 'TextInput')[1].onChange[0](page.handle);
+  assert.equal(page.handle, 'custom_reviewer');
+  assert.equal(page.handleEditedManually, true);
+
+  all(page, 'TextInput')[0].onChange[0]('Totally Different Name');
+  assert.equal(page.handle, 'custom_reviewer');
+  all(page, 'TextInput')[0].onChange[0]('小助手');
+  assert.equal(page.handle, 'custom_reviewer');
+});
