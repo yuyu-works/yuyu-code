@@ -40,6 +40,7 @@ import {
   MAC_SCREEN,
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
+  OLD_HEATMAP_GRAY_KEYS,
   OLD_ROUTINE_LIMIT_KEYS,
   updateProxyHint,
 } from './ios-strings.mjs'
@@ -1654,6 +1655,7 @@ function brandTable(source) {
   for (const key of [
     ...STALE_DEVICE_KEYS,
     ...STALE_ROUTINE_KEYS,
+    ...OLD_HEATMAP_GRAY_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
     'Direct chats start at this default permission level; dispatched project work stays within Access.',
     'New chats of your own start at this level. Project work never goes beyond what you granted.',

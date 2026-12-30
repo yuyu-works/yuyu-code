@@ -19,7 +19,7 @@ import {
   type PlanLimitReadWay,
   type RequestedPlanLimitReads,
 } from '@shared/plan-accounts'
-import { isResourcePackLimit } from '@shared/plan-limits'
+import { isResourcePackLimit, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   analyzeQuotaWindow,
   groupQuotaWindows,
@@ -172,6 +172,13 @@ export function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
     percent: ring.percent,
     resetsAt: ring.limit.resetsAt,
   }))
+  const mainIds = new Set(
+    summarizeAgentPlanLimits(
+      windows.map((item) => item.ring.limit),
+      { harnessId: card.harnessId, now, keepExpired: true },
+    ).poolWindows.map((limit) => limit.window),
+  )
+  const main = windows.filter((item) => mainIds.has(item.ring.limit.window))
   const groups = groupQuotaWindows(
     windows,
     (item) => item.ring.limit,
@@ -186,6 +193,7 @@ export function analyzeCardModel(card: UsageCard, now: number): QuotaCardModel {
     state: card.state,
     card,
     windows,
+    main,
     groups,
     showGroupHeadings: showQuotaGroupHeadings(groups),
   }
@@ -220,6 +228,7 @@ export interface QuotaCardModel {
   state: UsageCard['state']
   card: UsageCard
   windows: QuotaWindowItem[]
+  main: QuotaWindowItem[]
   groups: QuotaWindowGroup<QuotaWindowItem>[]
   showGroupHeadings: boolean
 }

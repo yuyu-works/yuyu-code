@@ -95,6 +95,21 @@ struct QuotaAccountRow: View {
     "\(displayMode.shownPercent(usedPercent: window.percent, reached: window.reached))%"
   }
 
+  private func otherGroupLine(_ kind: QuotaGroup.Kind, windows: some Sequence<QuotaWindow>) -> AttributedString {
+    var line = AttributedString(QuotaCardView.name(kind))
+    for window in windows {
+      line += AttributedString("  \(QuotaWindowRow.name(window.limit)) ")
+      var value = AttributedString(share(window))
+      if window.tone == .bad {
+        value.foregroundColor = Palette.usageBad
+      } else if window.tone == .warn {
+        value.foregroundColor = Palette.usageWarn
+      }
+      line += value
+    }
+    return line
+  }
+
   @ViewBuilder private var readings: some View {
     if card.card.state == .reading, card.windows.isEmpty {
       Text("Reading…")
@@ -132,8 +147,7 @@ struct QuotaAccountRow: View {
         ForEach(Array(card.groups.enumerated()), id: \.offset) { index, group in
           let others = group.windows.dropFirst(index == 0 ? 2 : 0)
           if !others.isEmpty {
-            let amounts = others.map { QuotaWindowRow.name($0.limit) + " " + share($0) }
-            Text(verbatim: ([QuotaCardView.name(group.kind)] + amounts).joined(separator: "  "))
+            Text(otherGroupLine(group.kind, windows: others))
           }
         }
       }.monospacedDigit().opacity(card.card.state == .failed ? 0.42 : 1)

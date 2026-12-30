@@ -174,17 +174,45 @@ extension [PlanLimit] {
     return groups
   }
 
-  /// The rings of an account, the longest window outermost: the fullest window of each length.
+  /// The rings of an account, the longest window outermost: the fullest window of each length
+  /// within the account's primary percentage-based group (`quotaGroups(now:).primaryQuotaGroup`).
   /// Extra usage and other amounts are money, not a share of the plan.
   public func quotaRings(now: Double) -> [QuotaWindow] {
+    guard let group = quotaGroups(now: now).primaryQuotaGroup else { return [] }
     var rings: [Double: QuotaWindow] = [:]
-    for limit in self where limit.usedPercent != nil && limit.amount == nil && !limit.isExtraUsage {
-      let window = QuotaWindow(limit, now: now)
-      let length = limit.length ?? 0
+    for window in group.windows where window.limit.usedPercent != nil && window.limit.amount == nil {
+      let length = window.limit.length ?? 0
       if let known = rings[length], known.percent >= window.percent { continue }
       rings[length] = window
     }
     return rings.sorted { $0.key > $1.key }.map(\.value)
+  }
+}
+
+extension [QuotaGroup] {
+  /// The first non-extra-usage group that holds at least one percentage-based plan window.
+  /// Rings, top bars, and account ordering all use this same group.
+  public var primaryQuotaGroup: QuotaGroup? {
+    first { group in
+      group.kind != .extraUsage
+        && group.windows.contains { $0.limit.usedPercent != nil && $0.limit.amount == nil }
+    }
+  }
+
+  /// The windows used by `QuotaSort`: the primary group's windows, falling back to every window
+  /// when no percentage-based plan group exists.
+  public var sortWindows: [QuotaWindow] {
+    primaryQuotaGroup?.windows ?? flatMap(\.windows)
+  }
+}
+
+extension [QuotaWindow] {
+  /// The earliest future reset time for the Plan quota summary tile: among reached windows when
+  /// any window is used up, otherwise among windows projected to run out early.
+  public func nextSummaryReset(now: Double) -> Double? {
+    let reached = filter(\.reached)
+    let pool = reached.isEmpty ? filter { $0.runsOutAt != nil } : reached
+    return pool.compactMap(\.resetsAt).filter { $0 > now }.min()
   }
 }
 

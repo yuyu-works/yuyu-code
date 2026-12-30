@@ -475,16 +475,7 @@
       "average": "Daily average",
       "onActive": "on active days"
     },
-    "span": "Last 12 months",
-    "spanGray": "Last 12 months · days outside {{range}} are gray",
-    "ranges": {
-      "1": "today",
-      "7": "the last 7 days",
-      "30": "the last 30 days",
-      "90": "the last 90 days",
-      "365": "the last year",
-      "all": "all time"
-    }
+    "span": "Last 12 months"
   },
   "parts": {
     "input": "Input",
