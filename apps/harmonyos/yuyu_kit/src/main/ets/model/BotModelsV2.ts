@@ -876,11 +876,10 @@ export function isBotPermissionModeAllowed(
   if (isExactBotFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false;
   const unrankedAllowed = ceiling !== 'read' ||
     mode === 'plan' || mode === 'read-only' || mode === 'ask' || mode === 'default';
-  if (rankedModesOfHarness(harnessId) !== undefined) {
+  if (rankedModesOfHarness(harnessId) !== undefined && usesHarnessModeRules(harnessId, hostVersion)) {
     const maxRank = ceiling === 'read' ? 1 : (ceiling === 'write' ? 2 : 3);
     const rank = rankedPermissionModeLevel(harnessId, mode);
-    const rankedAllowed = rank !== undefined ? rank <= maxRank : ceiling !== 'read';
-    return usesHarnessModeRules(harnessId, hostVersion) ? rankedAllowed : (rankedAllowed && unrankedAllowed);
+    return rank !== undefined ? rank <= maxRank : ceiling !== 'read';
   }
   return unrankedAllowed;
 }

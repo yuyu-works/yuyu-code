@@ -1054,7 +1054,7 @@ public enum BotPermissionMode {
     if isExactFullAccess(mode, agentId: agentId) || isUnrestrictedSandbox(mode) { return false }
     let unrankedAllowed =
       ceiling != .read || mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
-    if let table = rankedModes[harnessId] {
+    if let table = rankedModes[harnessId], usesModeRules(harness: harnessId, hostVersion: hostVersion) {
       let maxRank: Int =
         switch ceiling {
         case .read: 1
@@ -1062,11 +1062,7 @@ public enum BotPermissionMode {
         case .commands: 3
         case .full: 4
         }
-      let rankedAllowed = table[mode].map { $0 <= maxRank } ?? (ceiling != .read)
-      if usesModeRules(harness: harnessId, hostVersion: hostVersion) {
-        return rankedAllowed
-      }
-      return rankedAllowed && unrankedAllowed
+      return table[mode].map { $0 <= maxRank } ?? (ceiling != .read)
     }
     return unrankedAllowed
   }

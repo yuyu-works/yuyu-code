@@ -1531,13 +1531,14 @@ class BotTypesV2Test {
         assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS))
         assertFalse(BotPermissionMode.isAllowed("droid", "full-access", BotGrantLevel.COMMANDS))
 
+        // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
         for (oldVersion in listOf("0.2.17", "0.2.18")) {
             assertFalse(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, oldVersion))
             assertFalse(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, oldVersion))
             assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, oldVersion))
             assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, oldVersion))
             assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, oldVersion))
-            assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, oldVersion))
             assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, oldVersion))
             assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, oldVersion))
             assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, oldVersion))

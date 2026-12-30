@@ -834,7 +834,7 @@ object BotPermissionMode {
         val unrankedAllowed = ceiling != BotGrantLevel.READ ||
             mode == "plan" || mode == "read-only" || mode == "ask" || mode == "default"
         val table = rankedModes[harnessId]
-        if (table != null) {
+        if (table != null && usesModeRules(harnessId, hostVersion)) {
             val maxRank = when (ceiling) {
                 BotGrantLevel.READ -> 1
                 BotGrantLevel.WRITE -> 2
@@ -842,8 +842,7 @@ object BotPermissionMode {
                 BotGrantLevel.FULL -> 4
             }
             val rank = table[mode]
-            val rankedAllowed = if (rank != null) rank <= maxRank else ceiling != BotGrantLevel.READ
-            return if (usesModeRules(harnessId, hostVersion)) rankedAllowed else rankedAllowed && unrankedAllowed
+            return if (rank != null) rank <= maxRank else ceiling != BotGrantLevel.READ
         }
         return unrankedAllowed
     }

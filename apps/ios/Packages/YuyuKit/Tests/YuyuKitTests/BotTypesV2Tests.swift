@@ -1826,14 +1826,14 @@ struct BotTypesV2Tests {
     #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands))
     #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "full-access", ceiling: .commands))
 
-    // Older hosts (< 0.2.19) intersect ranked and unranked rules for droid and keep doubao/grok accurate.
+    // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
     for oldVersion in ["0.2.17", "0.2.18"] {
       #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "spec", ceiling: .read, hostVersion: oldVersion))
       #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "normal", ceiling: .read, hostVersion: oldVersion))
       #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .read, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-low", ceiling: .write, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-medium", ceiling: .write, hostVersion: oldVersion))
-      #expect(!BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write, hostVersion: oldVersion))
+      #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .write, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "droid", mode: "auto-high", ceiling: .commands, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "default", ceiling: .read, hostVersion: oldVersion))
       #expect(BotPermissionMode.isAllowed(agentId: "doubao", mode: "plan", ceiling: .read, hostVersion: oldVersion))

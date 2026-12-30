@@ -3551,7 +3551,7 @@
       "olderHost": "normal"
     },
     {
-      "name": "droid: outside group ceiling=write rejects explicit auto-high",
+      "name": "droid: outside group ceiling=write rejects explicit auto-high from 0.2.19",
       "agentId": "droid",
       "choices": ["spec", "normal", "auto-low", "auto-medium", "auto-high"],
       "fallbackValue": "normal",
@@ -3563,7 +3563,7 @@
       "channelMaxLevel": "write",
       "explicitMode": "auto-high",
       "expected": "auto-medium",
-      "olderHost": "normal"
+      "olderHost": "auto-high"
     },
     {
       "name": "droid: outside group ceiling=write allows explicit auto-low",

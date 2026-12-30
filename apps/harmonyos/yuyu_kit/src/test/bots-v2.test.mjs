@@ -1292,13 +1292,14 @@ test('droid ceilings and non-full auto-high match host across old and 0.2.19 hos
   assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands'), true);
   assert.equal(BotPermissionMode.isAllowed('droid', 'full-access', 'commands'), false);
 
+  // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
   for (const oldVersion of ['0.2.17', '0.2.18']) {
     assert.equal(BotPermissionMode.isAllowed('droid', 'spec', 'read', oldVersion), false, `spec@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('droid', 'normal', 'read', oldVersion), false, `normal@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'read', oldVersion), false, `auto-low@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('droid', 'auto-low', 'write', oldVersion), true, `auto-low-w@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('droid', 'auto-medium', 'write', oldVersion), true, `auto-med-w@${oldVersion}`);
-    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write', oldVersion), false, `auto-high-w@${oldVersion}`);
+    assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'write', oldVersion), true, `auto-high-w@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('droid', 'auto-high', 'commands', oldVersion), true, `auto-high-c@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('doubao', 'default', 'read', oldVersion), true, `doubao-def@${oldVersion}`);
     assert.equal(BotPermissionMode.isAllowed('doubao', 'plan', 'read', oldVersion), true, `doubao-plan@${oldVersion}`);
