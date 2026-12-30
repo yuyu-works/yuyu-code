@@ -427,6 +427,7 @@ import {
 } from './agent-manager/timings'
 import { agentError, agentGone, handsOverPage } from './agent-manager/errors'
 import { UsageLimits } from './agent-manager/limits'
+import { WarmPrograms } from './agent-manager/warm-programs'
 import { mergeObserved } from './agent-manager/observed-limits'
 import { agentStatusBroadcastKey } from './agent-manager/status-dedup'
 import {
@@ -520,6 +521,7 @@ export class AgentManager {
   readonly subscriptions: Subscriptions
   private readonly configWatch: ConfigWatch
   private readonly codexSignIns: CodexSignIns
+  private readonly warmPrograms: WarmPrograms
 
   constructor(private readonly deps: AgentManagerDeps) {
     this.timings = { ...AGENT_TIMINGS, ...deps.timings }
@@ -611,6 +613,15 @@ export class AgentManager {
       ensureReady: (agentId) => this.ensureReady(agentId),
       replaceProcess: (slot) => this.configWatch.replaceCodexProcess(slot),
       log: (message) => this.deps.diagnostics.log('warn', message),
+    })
+    this.warmPrograms = new WarmPrograms({
+      slots: this.slots,
+      timings: this.timings,
+      diagnostics: this.deps.diagnostics,
+      hooks: () => this.hooks,
+      stopped: () => this.stopped,
+      isSigningIn: (slot) => this.codexSignIns.pending(slot),
+      stop: (id) => this.stop(id),
     })
     this.pluginTrees = deps.trees
       ? new ProgramKeeper({
@@ -5403,6 +5414,7 @@ export class AgentManager {
   sessionsChanged(agentId: AgentId): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
+    this.warmPrograms.noteSession(slot)
     this.usageLimits.scheduleDeferredLimitsFlush(slot)
     const live = liveSessionCount(slot, this.hooks)
     if (live === 0 && slot.openCodeRestartPending && !this.stopped) {
@@ -5432,20 +5444,7 @@ export class AgentManager {
     if (slot.def.id === 'antigravity' && !this.stopped) {
       this.flushPendingAntigravityOptions(slot)
     }
-    if (live > 0 || !slot.runtime || slot.def.external?.keepRunning()) {
-      if (slot.idleTimer) {
-        clearTimeout(slot.idleTimer)
-        slot.idleTimer = null
-      }
-      return
-    }
-    slot.idleTimer ??= setTimeout(() => {
-      slot.idleTimer = null
-      if (liveSessionCount(slot, this.hooks) === 0 && !slot.signInAbort) {
-        this.deps.diagnostics.event(agentId, 'idle stop')
-        void this.stop(agentId)
-      }
-    }, this.timings.idleMs)
+    this.warmPrograms.sync(slot)
   }
 
   /**
@@ -5747,6 +5746,7 @@ export class AgentManager {
    */
   async stopAll(): Promise<void> {
     this.stopped = true
+    this.warmPrograms.clear()
     this.agyLogin.dispose()
     this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
@@ -6794,10 +6794,13 @@ export class AgentManager {
     agentId: AgentId,
     options?: { force?: boolean; probePlan?: boolean; skipCooldown?: boolean },
   ): Promise<void> {
-    await this.usageLimits.refreshLimits(agentId, options)
+    try {
+      await this.usageLimits.refreshLimits(agentId, options)
+    } finally {
+      this.warmPrograms.onReadFinished(agentId)
+    }
   }
 
-  /** Whether a plan-limits read is currently in flight for `agentId`. */
   isReadingLimits(agentId: AgentId): boolean {
     return Boolean(this.slots.get(agentId)?.limitsRun)
   }

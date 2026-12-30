@@ -132,6 +132,8 @@ async function startFakeCodexHost(options: {
         readLimits: () => options.onReadLimits(agentId),
         newSession: async () => ({ sessionId: `s-${agentId}`, config: [] }),
         closeSession: async () => {},
+        register: () => {},
+        unregister: () => {},
         close: () => {
           closed = true
         },
@@ -169,11 +171,20 @@ describe('host agents.refreshLimits queue integration', () => {
   it('caps concurrent starts and reads across 20 simultaneous RPC requests', async () => {
     let active = 0
     let maxActive = 0
+    const openPrograms = new Set<AgentId>()
+    let maxOpenPrograms = 0
     const pending = new Map<AgentId, Deferred<PlanLimit[]>>()
     const started: AgentId[] = []
 
     const { host, ids } = await startFakeCodexHost({
       cpuCount: 8, // max 4 concurrent
+      onLaunch: (agentId) => {
+        openPrograms.add(agentId)
+        maxOpenPrograms = Math.max(maxOpenPrograms, openPrograms.size)
+      },
+      onStop: (agentId) => {
+        openPrograms.delete(agentId)
+      },
       onReadLimits: async (agentId) => {
         active++
         maxActive = Math.max(maxActive, active)
@@ -211,6 +222,10 @@ describe('host agents.refreshLimits queue integration', () => {
     await Promise.all(requests)
     expect(started).toHaveLength(20)
     expect(maxActive).toBe(4)
+    expect(maxOpenPrograms).toBeLessThanOrEqual(4 + 3)
+    await vi.waitFor(() => {
+      expect(openPrograms.size).toBe(3)
+    })
   })
 
   it('runs post-login checks and Bot pre-run quota checks immediately while the RPC queue is full', async () => {
@@ -277,5 +292,39 @@ describe('host agents.refreshLimits queue integration', () => {
       reads.get(q)!.resolve([sampleLimit(15)])
     }
     await Promise.all(rpcPromises)
+  })
+
+  it('spares an agent that served a user session while capping quota-only programs at 3', async () => {
+    const openPrograms = new Set<AgentId>()
+    const { host, ids } = await startFakeCodexHost({
+      cpuCount: 8,
+      onLaunch: (agentId) => {
+        openPrograms.add(agentId)
+      },
+      onStop: (agentId) => {
+        openPrograms.delete(agentId)
+      },
+      onReadLimits: async () => [sampleLimit(35)],
+    })
+
+    const window = host.connect()
+    // Open and close a real user session on codex so its runtime is marked as session-used.
+    const session = await window.request('sessions.create', {
+      agentId: 'codex',
+      projectPath: host.project,
+    })
+    await window.request('sessions.close', { sessionId: session.id })
+    expect(openPrograms.has('codex')).toBe(true)
+
+    // Run 8 quota-only accounts through the RPC queue.
+    await Promise.all(
+      ids.slice(1, 9).map((agentId) => window.request('agents.refreshLimits', { agentId })),
+    )
+
+    // codex (had a user session) stays warm alongside the 3 newest quota-only programs.
+    await vi.waitFor(() => {
+      expect(openPrograms.size).toBe(4)
+    })
+    expect(openPrograms.has('codex')).toBe(true)
   })
 })
