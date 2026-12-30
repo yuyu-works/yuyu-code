@@ -2,14 +2,17 @@ import { memo, useEffect, useMemo, useRef } from 'react'
 import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
+import { markHidden } from '@shared/hidden-text'
 import type { ToolEntry } from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
 import { hostOfSessionKey, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
+import { hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
 import { agentName as agentLabel } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useResolvedHostLabel } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { openSession } from '@renderer/stores/view'
 import { useEntry, useEntryAnimation } from '../use-thread'
@@ -39,9 +42,9 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   const { t } = useTranslation(['bots', 'session', 'yuyu'])
   const entry = useEntry(sessionId, entryId, 'bot_work_request')
   const animation = useEntryAnimation(sessionId, entryId)
-  const workHostId = entry
-    ? resolveRecordTargetHost(hostOfSessionKey(sessionId), entry.workHostId)
-    : null
+  const home = hostOfSessionKey(sessionId)
+  const workHostId = entry ? resolveRecordTargetHost(home, entry.workHostId) : null
+  const host = useResolvedHostLabel(entry?.workHostId, entry?.workHostName, home)
   const workSessionId = sessionKeyForHost(entry?.workSessionId, workHostId)
   const workSummary = useSessionsStore((s) => (workSessionId ? s.byId[workSessionId] : undefined))
   // A job the assistant handed out asks here in the name of the Bot doing it.
@@ -89,7 +92,16 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
   if (!entry || !synthetic) return null
 
   const workAgentName = askerName ?? agentLabel(entry.workAgentId, workHostId)
-  const workFolder = workSummary ? sessionFolder(workSummary) : ''
+  const workFolder =
+    workSummary && (!entry.workHostId || workHostId)
+      ? hostPath(sessionFolder(workSummary))
+      : (entry.workProjectPath ?? '')
+  const target = (
+    <span className="text-xs wrap-anywhere text-secondary">
+      {markHidden(host || entry.workHostId || home || t('bots:thisComputer'))} ·{' '}
+      {workFolder ? markHidden(workFolder) : t('bots:work.projectUnknown')}
+    </span>
+  )
   const openWork = () => {
     openSession(workSessionId ?? entry.workSessionId, workSummary?.projectPath ?? '')
   }
@@ -123,9 +135,14 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
             key={permission.requestId}
             ref={ref}
             sessionId={sessionId}
-            requestId={permission.requestId}
+            permission={permission}
             asker={from}
-            job={job}
+            job={
+              <>
+                {job}
+                {target}
+              </>
+            }
             question={asks}
           />
         </div>
@@ -238,6 +255,7 @@ export const BotWorkRequestEntry = memo(function BotWorkRequestEntry({
         )}
         {job}
       </div>
+      {target}
       {card}
     </div>
   )

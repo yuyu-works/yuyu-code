@@ -23,7 +23,7 @@ import { GitNotice } from '../parts/bar'
 import { GitButton } from '../parts/button'
 import { fetchedText } from '../popover-keys'
 import { pushNow, runStep } from '../steps'
-import { planSync, PUSHING, stepOf } from '../sync'
+import { planSync, PUSHING, stepOf, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 
 /** The one line under the header for a refused push, with the way past it. */
 export function RefusedPush({ status, onRebase }: { status: GitStatus; onRebase: () => void }) {
@@ -59,6 +59,8 @@ export function SyncButton({
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
   const checkingPush = useGitStore((s) => !!s.checkingPush?.[status.projectPath])
   const { projectPath, upstream, operation, changes, head, remote } = status
+  const supportsResumable = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
 
   if (operation || changes.conflicted > 0) {
     if (
@@ -74,8 +76,8 @@ export function SyncButton({
           label={t('pane.operation.continue')}
           tip={t('pane.operation.continueHint')}
           busy={running === 'continueOperation'}
-          disabled={running !== null && running !== 'continueOperation'}
-          reason={t('sync.waiting')}
+          disabled={!supportsResumable || (running !== null && running !== 'continueOperation')}
+          reason={!supportsResumable ? olderHostReason : t('sync.waiting')}
           onClick={() => void executeContinueOperation(status, resumableKind)}
         />
       )

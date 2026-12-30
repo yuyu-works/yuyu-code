@@ -34,6 +34,7 @@ function workflowPage() {
     store, hosts: store.hosts, visible: true, hostId: 'h1', agentId: 'pi', modeTab: 'workflow', optionsReady: true,
     agents: store.hostAgentsByHost.h1, selectedWorkflowId: 'one', prompt: 'first',
     projectPath: '/p', projects: [{ path: '/p' }],
+    strings: { language: 'en', nsStartFailed: 'Failed to start session' },
     effectiveConfig: () => [], currentPreparedConfig: () => undefined, canPickWorktree: () => false,
   });
   const key = page.draftId();

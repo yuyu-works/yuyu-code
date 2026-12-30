@@ -78,6 +78,7 @@ class VoiceInputController(
 
     private class Session {
         var recognizer: SpeechRecognizer? = null
+        @Volatile var cloud: VolcengineAsrClient? = null
         var job: Job? = null
         var timer: Job? = null
         var focus: AudioFocusRequest? = null
@@ -143,10 +144,13 @@ class VoiceInputController(
         levels = emptyLevels
     }
 
+    // The socket can be ahead of the main thread when the composer is removed or an error arrives.
+    private fun interruptedText() = (current?.cloud?.latestTranscript ?: transcript).trim()
+
     /** Do not let a pending Send action outlive the foreground screen or audio focus. */
     fun interrupt() {
         if (current == null && phase != VoicePhase.CONSENT) return
-        val partial = transcript.trim()
+        val partial = interruptedText()
         cancel()
         if (partial.isNotEmpty()) onResult(partial, false)
     }
@@ -211,7 +215,7 @@ class VoiceInputController(
     }
 
     private fun fail(reason: VoiceIssue) {
-        val partial = transcript.trim()
+        val partial = interruptedText()
         cancel()
         issue = reason
         phase = VoicePhase.ERROR
@@ -346,6 +350,7 @@ class VoiceInputController(
         try {
             val text = withContext(Dispatchers.IO) {
                 val client = VolcengineAsrClient(credentials, polish)
+                session.cloud = client
                 try {
                     client.start(
                         account = account,

@@ -24,7 +24,8 @@ import { newSession, resolveCurrentNewSessionDraft } from '@renderer/app/actions
 import { Icon, type AppShellProps, type ShellNavItem } from '@renderer/components/affect/app-shell'
 import { useLocalMarketplaceSummary } from '@renderer/features/marketplace/hooks'
 import { usePluginSidebarEntries } from '@renderer/features/plugin-pages/use-plugin-sidebar-entries'
-import { useOverviewBadge } from '@renderer/features/overview/use-overview'
+import { lazyPart } from '@renderer/components/lazy-part'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import {
   runningRoutinesCount,
@@ -87,6 +88,7 @@ export interface SidebarNavModel {
   /** Read with `useHasSessionDraft` by the row that marks it, so a draft renders that row alone. */
   newSessionDraftKey: string
   overviewWaiting: number
+  overviewUnread: number
   routineSignal: ReturnType<typeof strongestSignal>
   routineRunningCount: number
   routines: { end: ReactNode; name: string | undefined }
@@ -94,6 +96,12 @@ export interface SidebarNavModel {
   remoteDesktop: ReturnType<typeof useRemoteDesktopAvailability>
   openPage: (page: SidebarPageEntry) => void
 }
+
+export const OverviewBadgeSource = lazyPart(() =>
+  import('@renderer/features/overview/overview-model').then((m) => ({
+    default: m.OverviewBadgeSource,
+  })),
+)
 
 /**
  * Shared navigation state and live signals used by both the Classic sidebar list and the Activity
@@ -104,7 +112,7 @@ export function useSidebarNavModel(): SidebarNavModel {
   const labels = { newSession: t('nav.newSession'), more: t('nav.more') }
   const pages = useSidebarPages()
   const routines = useRoutinesRow()
-  const overviewBadge = useOverviewBadge()
+  const overviewBadge = useOverviewUiStore((s) => s.navBadge)
   const remoteDesktop = useRemoteDesktopAvailability()
   const marketplaceSummary = useLocalMarketplaceSummary()
   const marketplaceSignal = deriveSidebarMarketplaceSignal(marketplaceSummary)
@@ -166,6 +174,7 @@ export function useSidebarNavModel(): SidebarNavModel {
     moreActive,
     newSessionDraftKey,
     overviewWaiting: overviewBadge.waiting,
+    overviewUnread: overviewBadge.unread,
     routineSignal: routines.signal,
     routineRunningCount: routines.runningCount,
     routines: { end: routines.end, name: routines.name },
@@ -200,6 +209,7 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     moreActive,
     newSessionDraftKey,
     overviewWaiting,
+    overviewUnread,
     routines,
     marketplaceSignal,
     remoteDesktop,
@@ -245,11 +255,16 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   }
   const ends: Record<OwnSidebarPage, PageEnd> = {
     overview: {
-      end: overviewWaiting > 0 ? <OverviewBadge waiting={overviewWaiting} /> : undefined,
+      end:
+        overviewWaiting > 0 || overviewUnread > 0 ? (
+          <OverviewBadge waiting={overviewWaiting} unread={overviewUnread} />
+        ) : undefined,
       detail:
         overviewWaiting > 0
           ? t('activityBar.signals.overviewWaiting', { count: overviewWaiting })
-          : undefined,
+          : overviewUnread > 0
+            ? t('activityBar.signals.overviewUnread', { count: overviewUnread })
+            : undefined,
     },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name, detail: routines.name },
@@ -322,16 +337,21 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
       ),
     },
     ...visiblePages.map((page) => {
-      const { key: id, label, icon } = page
+      const { key: id, icon } = page
+      const label = page.title ?? page.label
       const { end, ariaLabel, detail } = endOf(page)
       return {
         id,
         label,
         icon,
         end,
-        ariaLabel,
+        ariaLabel: ariaLabel ?? page.title,
         wrap: (row: ReactElement) => (
-          <NavMenu row={draw(row, { id, label, icon }, end, detail)} page={page} />
+          <NavMenu
+            row={draw(row, { id, label, icon }, end, detail)}
+            page={page}
+            tooltip={page.hostLabel ? label : undefined}
+          />
         ),
       }
     }),

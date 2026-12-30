@@ -846,6 +846,7 @@ export struct ComposerQueue {
         .width(28)
         .height(28)
         .backgroundColor(Color.Transparent)
+        .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
         .accessibilityText(sessionStrings(this.language).queueRemoveAction)
         .onClick((): void => this.onRemoveHeld(item.id));
       }

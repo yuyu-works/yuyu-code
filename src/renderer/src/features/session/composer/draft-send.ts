@@ -4,13 +4,7 @@
 // beside it, only the sent block and its attachments are stripped, leaving the user's new text.
 
 import { browserAnnotationKey } from '@shared/browser'
-import {
-  fingerprint,
-  mayHaveArrived,
-  nextSend,
-  timedOut,
-  type PendingSend,
-} from '@shared/pending-send'
+import { fingerprint, mayHaveArrived, nextSend, type PendingSend } from '@shared/pending-send'
 import { randomId } from '@shared/random-id'
 import type { SessionView } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -44,6 +38,7 @@ import {
   writeDraft,
   writePendingSend,
 } from './drafts'
+import { hydrateDraftHostMentions, setDraftHostMentions } from './host-mentions'
 import { hydrateDraftModelMentions, setDraftModelMentions } from './model-mentions'
 import { hydrateDraftMentions, setDraftMentions } from './plugin-mentions'
 import { normalizeLineBreaks } from './editor-selection'
@@ -111,6 +106,7 @@ export function showRestoredDraft(draft: string, hostId: string): void {
   hydrateDraftQuotes(draft)
   hydrateDraftSessionMentions(draft)
   hydrateDraftModelMentions(draft)
+  hydrateDraftHostMentions(draft)
   hydrateDraftArtifactAttachments(draft)
   hydrateDraftBrowserAnnotations(draft)
   hydrateDraftDelegateTarget(draft)
@@ -209,6 +205,7 @@ function emptyDraft(draft: string): void {
   setDraftQuotes(draft, [])
   setDraftSessionMentions(draft, [])
   setDraftModelMentions(draft, [])
+  setDraftHostMentions(draft, [])
   setDraftArtifactAttachments(draft, [])
   setDraftBrowserAnnotations(draft, [])
   setDraftDelegateTarget(draft, null)
@@ -303,6 +300,7 @@ export function keepDraftSend(
     scope: pending.scope,
     message: pending.message,
     options: pending.options,
+    unsure: true,
   }
   if (
     hostId === null &&
@@ -311,10 +309,9 @@ export function keepDraftSend(
   ) {
     base.localRequestId = pending.requestId
   }
-  const unsure = timedOut(error)
-  writePendingSend(draft, unsure ? { ...base, unsure: true } : base)
+  writePendingSend(draft, base)
   flushDraft(draft)
-  if (unsure) emitAppEvent({ kind: 'send-state', draft, state: 'checking' })
+  emitAppEvent({ kind: 'send-state', draft, state: 'checking' })
   watchDraftSend(draft, hostId, onArrived)
 }
 

@@ -25,7 +25,8 @@ import com.anzhiyu.yuyucode.android.ui.session.NoticeCauses
 import com.anzhiyu.yuyucode.android.ui.session.formatRoutineBannerTime
 import com.anzhiyu.yuyucode.android.ui.session.localizeTurnFailedTitle
 import com.anzhiyu.yuyucode.android.ui.session.localizedHoldReason
-import com.anzhiyu.yuyucode.android.ui.settings.whatsNewHighlights
+import com.anzhiyu.yuyucode.android.ui.settings.formatReleaseNoteDate
+import com.anzhiyu.yuyucode.android.ui.settings.parsePhoneReleaseNotes
 import com.anzhiyu.yuyucode.android.ui.usage.shortWindowLabel
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.LastTurn
@@ -38,6 +39,7 @@ import com.anzhiyu.yuyucode.kit.model.Schedule
 import com.anzhiyu.yuyucode.kit.model.ScheduleField
 import com.anzhiyu.yuyucode.kit.model.ScheduleProblem
 import com.anzhiyu.yuyucode.kit.model.SharingFailureException
+import java.io.File
 import java.time.ZoneOffset
 import java.util.Locale
 import org.junit.jupiter.api.AfterEach
@@ -116,23 +118,77 @@ class AndroidI18nMappingsAndSyncTest {
         assertTrue(describeScheduleProblem(fallback, isZh = false).contains("unknown detail"))
     }
 
-    // ---- A-09: What's new parity without disabled app icon copy ----
+    // ---- A-09: What's new bundled release notes parity, ordering, and current version ----
+
+    private fun releaseNotesAsset(): File {
+        var dir = File(System.getProperty("user.dir") ?: ".").canonicalFile
+        repeat(6) {
+            val candidate = File(dir, "apps/android/app/src/main/assets/release-notes.json")
+            if (candidate.isFile) return candidate
+            dir = dir.parentFile ?: return@repeat
+        }
+        error("Could not locate apps/android/app/src/main/assets/release-notes.json from ${System.getProperty("user.dir")}")
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+        val pa = a.split('.').map { it.toInt() }
+        val pb = b.split('.').map { it.toInt() }
+        for (i in 0 until minOf(pa.size, pb.size)) {
+            if (pa[i] != pb[i]) return pa[i] - pb[i]
+        }
+        return pa.size - pb.size
+    }
 
     @Test
-    fun `A-09 whatsNewHighlights keeps English and Chinese in sync without disabled app icon copy`() {
-        val zh = whatsNewHighlights(isChinese = true)
-        val en = whatsNewHighlights(isChinese = false)
-        assertEquals(en.size, zh.size)
-        assertEquals(7, zh.size)
-        for (i in zh.indices) {
-            assertEquals(en[i].icon, zh[i].icon)
-            assertTrue(zh[i].title.isNotBlank() && zh[i].detail.isNotBlank())
-            assertTrue(en[i].title.isNotBlank() && en[i].detail.isNotBlank())
-            assertFalse(zh[i].title.contains("桌面图标") || zh[i].title.contains("品牌图标"))
-            assertFalse(zh[i].detail.contains("桌面图标") || zh[i].detail.contains("品牌图标"))
-            assertFalse(en[i].title.contains("app icons", ignoreCase = true))
-            assertFalse(en[i].detail.contains("launcher icons", ignoreCase = true))
+    fun `A-09 bundled release notes keep English and Chinese in sync, newest first, and mark current version`() {
+        val releases = parsePhoneReleaseNotes(releaseNotesAsset().readText())
+        assertTrue(releases.isNotEmpty(), "Expected at least one bundled Android release note")
+
+        val issuePattern = Regex("#\\d+")
+        for (i in releases.indices) {
+            val release = releases[i]
+            val en = release.items(isChinese = false)
+            val zh = release.items(isChinese = true)
+            assertEquals(en.size, zh.size, "Release ${release.version} en/zh counts must match")
+            assertTrue(en.isNotEmpty(), "Release ${release.version} must not be empty")
+            for (j in en.indices) {
+                assertTrue(en[j].isNotBlank() && zh[j].isNotBlank())
+                assertFalse(issuePattern.containsMatchIn(en[j]), "Issue number leaked in en: ${en[j]}")
+                assertFalse(issuePattern.containsMatchIn(zh[j]), "Issue number leaked in zh: ${zh[j]}")
+                assertFalse(zh[j].contains("桌面图标") || zh[j].contains("品牌图标"))
+                assertFalse(en[j].contains("app icons", ignoreCase = true))
+                assertFalse(en[j].contains("launcher icons", ignoreCase = true))
+            }
+            if (i > 0) {
+                val prev = releases[i - 1]
+                assertTrue(
+                    compareSemver(prev.version, release.version) > 0,
+                    "Expected newest first: ${prev.version} must be greater than ${release.version}",
+                )
+                assertTrue(
+                    release.date <= prev.date,
+                    "Release dates must not move backward: ${prev.date} followed by ${release.date}",
+                )
+            }
         }
+
+        val latest = releases.first().version
+        assertEquals(1, releases.count { it.isCurrentVersion(latest) })
+        assertTrue(releases.first().isCurrentVersion(latest))
+        assertEquals(0, releases.count { it.isCurrentVersion("0.0.0") })
+
+        assertEquals("12月31日", formatReleaseNoteDate("2026-12-31", isChinese = true))
+        assertEquals("Dec 31", formatReleaseNoteDate("2026-12-31", isChinese = false))
+        assertEquals("1月5日", formatReleaseNoteDate("2026-01-05", isChinese = true))
+        assertEquals("Jan 5", formatReleaseNoteDate("2026-01-05", isChinese = false))
+
+        assertTrue(parsePhoneReleaseNotes("not valid json").isEmpty())
+        assertTrue(parsePhoneReleaseNotes("{}").isEmpty())
+        val deduped = parsePhoneReleaseNotes(
+            """[{"version":"0.2.18","date":"2026-12-31","en":["First"],"zh":["第一条"]},{"version":"0.2.18","date":"2026-12-30","en":["Duplicate"],"zh":["重复"]}]""",
+        )
+        assertEquals(1, deduped.size)
+        assertEquals(listOf("First"), deduped.single().en)
     }
 
     // ---- A-17: System locale change detection ----

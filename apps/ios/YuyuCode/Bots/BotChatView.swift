@@ -264,9 +264,19 @@ struct BotChatView: View {
             }
             .onScrollGeometryChange(for: Bool.self) { scroll in
               // A thread that fits stays at its top, however far a finger pulls it.
-              let insets = scroll.contentInsets.top + scroll.contentInsets.bottom
-              let room = scroll.contentSize.height + insets - scroll.containerSize.height
-              return min(scroll.contentOffset.y + scroll.contentInsets.top, room) < 24
+              let topInset = scroll.contentInsets.top
+              let bottomInset = scroll.contentInsets.bottom
+              let contentHeight = scroll.contentSize.height
+              let containerHeight = scroll.containerSize.height
+              let offsetY = scroll.contentOffset.y
+              guard topInset.isFinite, bottomInset.isFinite, contentHeight.isFinite, containerHeight.isFinite,
+                offsetY.isFinite
+              else {
+                return false
+              }
+              let insets = topInset + bottomInset
+              let room = contentHeight + insets - containerHeight
+              return min(offsetY + topInset, room) < 24
             } action: { _, atTop in
               header.setAtTop(atTop)
             }
@@ -290,6 +300,13 @@ struct BotChatView: View {
               .padding(.horizontal, 14)
               .padding(.vertical, 8)
               .background(Palette.app)
+            }
+          }
+          .onGeometryChange(for: CGFloat.self) {
+            GeometrySafety.nonNegativeFinite($0.size.height)
+          } action: { height in
+            if abs(height - header.insetHeight) > 0.5 || (height == 0 && header.insetHeight != 0) {
+              header.insetHeight = height
             }
           }
         }
@@ -530,6 +547,8 @@ struct BotChatView: View {
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
+    // A fallback, a changed host or an account reload can also replace the writer.
+    firstVoice.leavePage()
     let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
     let attachments = DraftAttachments(host: host, kept: true)
     firstWriter?.active = false
@@ -610,6 +629,7 @@ struct BotChatView: View {
   /// Only the same chat can adopt an unsent first draft. A missing literal "main" may
   /// belong to a closed slot, so never use it as a fallback for an unrelated default.
   private func moveDraftIntoSessionIfEmpty(_ sid: String) {
+    if resolvedSessionId == sid { firstVoice.leavePage() }
     guard !sid.isEmpty, let writer = firstWriter, let attachments = activeFirstAttachments,
       !writer.draft.isEmpty
     else { return }
@@ -667,6 +687,7 @@ struct BotChatView: View {
   }
 
   private func switchToChat(_ nextChatId: String) {
+    firstVoice.leavePage()
     currentChatId = nextChatId
     let nextSeenPopulated = bot?.chat(id: nextChatId)?.sessionId?.isEmpty == false ? nextChatId : nil
     seenPopulatedChatId = nextSeenPopulated
@@ -1257,6 +1278,45 @@ struct BotChatView: View {
     return true
   }
 
+  private func startFirstVoice(engine: VoiceInputEngine? = nil) {
+    guard let writer = firstWriter, writer.isCurrent, writer.target == firstDraftTarget,
+      writer.target == currentFirstMessageTarget, resolvedSessionId == nil
+    else { return }
+    let recording = VoiceDraftRecording(
+      target: .bot(writer.target),
+      current: {
+        guard firstWriter === writer, writer.isCurrent, firstDraftTarget == writer.target, resolvedSessionId == nil
+        else { return nil }
+        return .bot(currentFirstMessageTarget)
+      },
+      keep: { [offset = firstCaret] words in
+        guard writer.isCurrent else { return }
+        if firstWriter === writer, firstDraftTarget == writer.target, currentFirstMessageTarget == writer.target {
+          insertFirstVoice(words)
+        } else {
+          var original = writer.editor
+          original.text = VoiceTranscriptInsertion.insert(words, into: original.text, caretUTF16Offset: offset).text
+          writer.save(original)
+        }
+      })
+    firstVoice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+    if firstVoice.recording === recording {
+      BotChatChanges.shared.recordings.track(recording) { [weak voice = firstVoice] attempt in
+        guard let voice, voice.recording === attempt else { return }
+        voice.leavePage()
+      }
+    }
+  }
+
+  private func insertFirstVoice(_ text: String) {
+    let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+    firstDraft = inserted.text
+    firstCaret = inserted.caretUTF16Offset
+    firstMoveCaret = inserted.caretUTF16Offset
+    // A chat change replaces the editor before SwiftUI can observe the text change.
+    keepFirstDraft()
+  }
+
   private func firstMessageComposer(
     _ bot: BotView,
     header: BotChatHeaderContext,
@@ -1297,7 +1357,7 @@ struct BotChatView: View {
           VoiceErrorBanner(
             issue: issue,
             onFallbackToSystem: {
-              firstVoice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+              startFirstVoice(engine: .system)
             },
             onOpenVoiceSettings: {
               firstVoice.dismissError()
@@ -1307,28 +1367,21 @@ struct BotChatView: View {
           )
           .padding(.horizontal, 6)
         }
-        if firstVoice.phase.isActive {
+        if firstVoice.phase.isActive, let recording = firstVoice.recording {
           let hasAnyText =
             !firstVoice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: firstVoice,
             canSendDirectly: connected && attachmentsReady && !sendingFirst && hasAnyText,
-            onCancel: { firstVoice.cancel() },
+            onCancel: { firstVoice.cancel(recording) },
             onDoneToDraft: {
-              Task { @MainActor in
-                let text = await firstVoice.finish()
-                guard !text.isEmpty else { return }
-                let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
-                firstDraft = inserted.text
-                firstCaret = inserted.caretUTF16Offset
-                firstMoveCaret = inserted.caretUTF16Offset
+              firstVoice.finishDraft(recording) { text in
+                insertFirstVoice(text)
                 firstFocused = true
               }
             },
             onDirectSend: {
-              Task { @MainActor in
-                let text = await firstVoice.finish()
-                guard !text.isEmpty else { return }
+              firstVoice.finishDraft(recording) { text in
                 let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
                 firstDraft = inserted.text
                 firstCaret = inserted.caretUTF16Offset
@@ -1410,6 +1463,7 @@ struct BotChatView: View {
             .drawer(isPresented: $choosingFirstModel) {
               AgentPanel(
                 host: host, agentId: agentId, options: options,
+                loading: host.readingLists && !host.known.contains(.agentOptions),
                 set: { setFirstModelOption($0, value: $1, for: bot) },
                 choose: { picked, values, _ in
                   switchFirstAgent(picked, for: bot)
@@ -1422,7 +1476,7 @@ struct BotChatView: View {
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false
-              firstVoice.start(appLanguage: app.language, isSample: app.isSample)
+              startFirstVoice()
             }
             .layoutPriority(3)
 
@@ -1445,33 +1499,27 @@ struct BotChatView: View {
         }
       }
       .voiceInput(firstVoice, keyboard: firstKeyboard)
-      .onAppear {
-        firstVoice.onAutoFinish = { text in
-          let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
-          firstDraft = inserted.text
-          firstCaret = inserted.caretUTF16Offset
-          firstMoveCaret = inserted.caretUTF16Offset
-        }
-      }
-      .onDisappear {
-        firstVoice.onAutoFinish = nil
-        firstVoice.cancel()
-      }
+      .onDisappear { firstVoice.leavePage() }
     } row: {
       EmptyView()
     }
     .typing(connected ? $firstFocused : nil)
   }
 
+  private var hostVersion: String? {
+    host.admin.details?.version ?? host.info.version
+  }
+
   private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {
     guard let mode = firstOptions(for: bot).first(where: { $0.category == .mode }) else { return [] }
     let ceiling = header.chatCeiling
     let agentId = firstAgentId(for: bot)
+    let version = hostVersion
     let capped = header.isOutsideGroup && ceiling != .full
     return ModeMenu.items(
       mode, agentId: agentId,
       isDisabled: ceiling == .full
-        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling) },
+        ? nil : { !BotPermissionMode.isAllowed(agentId: agentId, mode: $0, ceiling: ceiling, hostVersion: version) },
       limits: capped
         ? (String(localized: "Settings › Triggers"), header.onOpenEntries)
         : (String(localized: "Settings › Access"), header.onOpenProjects)
@@ -1505,20 +1553,18 @@ struct BotChatView: View {
       }
     }
     if let modeOption = entry.config.first(where: { $0.category == .mode && !$0.isBoolean }) {
-      let choices = modeOption.choices ?? []
-      let ceiling = bot.chatCeiling(for: chat)
-      let pickedMode: String? = {
-        if let m = active.mode, !m.isEmpty,
-          choices.contains(where: { $0.value == m }),
-          BotPermissionMode.isAllowed(agentId: active.agentId, mode: m, ceiling: ceiling)
-        {
-          return m
-        }
-        return BotPermissionMode.defaultMode(
-          choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: active.agentId)
-      }()
-      if let pickedMode {
-        picks[modeOption.id] = .string(pickedMode)
+      let resolvedMode = BotPermissionMode.resolveEmptyMode(
+        agentId: active.agentId,
+        bot: bot,
+        chat: chat,
+        choices: modeOption.choices ?? [],
+        explicitMode: active.mode,
+        agentStartMode: entry.startMode,
+        fallbackValue: modeOption.stringValue,
+        hostVersion: hostVersion
+      )
+      if let resolvedMode {
+        picks[modeOption.id] = .string(resolvedMode)
       }
     }
     return entry.startConfig(picks: picks).filter { option in
@@ -1536,7 +1582,7 @@ struct BotChatView: View {
     switch option.category {
     case .mode:
       let ceiling = bot.chatCeiling(for: chat)
-      guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling) else {
+      guard BotPermissionMode.isAllowed(agentId: active.agentId, mode: stringValue, ceiling: ceiling, hostVersion: hostVersion) else {
         return
       }
       pendingModel = PendingBotModel(

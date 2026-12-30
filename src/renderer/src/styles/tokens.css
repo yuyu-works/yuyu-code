@@ -523,6 +523,9 @@
   --brand-cortex: #29b5e8;
   --brand-dimcode: #70c70e;
   --brand-dirac: #f59e0b;
+  --brand-doubao-blue: #1e37fc;
+  --brand-doubao-mint: #37e1be;
+  --brand-doubao-violet: #a569ff;
   --brand-fast-agent: #ffb52e;
   --brand-fast-agent-tile: #082c34;
   --brand-gemini-1: #217bfe;
@@ -3206,11 +3209,6 @@
   --heat-2: color-mix(in srgb, var(--heat-hue) var(--heat-step-2), var(--bg-surface));
   --heat-3: color-mix(in srgb, var(--heat-hue) var(--heat-step-3), var(--bg-surface));
   --heat-4: color-mix(in srgb, var(--heat-hue), var(--fill-ink) var(--heat-step-4));
-  /* A day outside the range keeps its step's lightness in gray. */
-  --heat-out-1: oklch(from var(--heat-1) l 0 h);
-  --heat-out-2: oklch(from var(--heat-2) l 0 h);
-  --heat-out-3: oklch(from var(--heat-3) l 0 h);
-  --heat-out-4: oklch(from var(--heat-4) l 0 h);
 
   /* The autocompact buffer in the context bar: the reserved gray, hatched. */
   --context-hatch: repeating-linear-gradient(135deg, var(--context-7) 0 2px, transparent 2px 4px);

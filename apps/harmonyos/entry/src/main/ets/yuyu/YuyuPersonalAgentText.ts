@@ -200,6 +200,9 @@ export interface YuyuPersonalAgentCopy {
   shareDraftNeedsComputer: string;
   shareDraftFull: string;
   shareDraftUnread: string;
+  closeDraftBody: string;
+  keepDraft: string;
+  closedChatToast: string;
   draftInvalid: string;
   draftOnOtherComputer: string;
   draftUploading: string;
@@ -451,6 +454,9 @@ const ZH_COPY: YuyuPersonalAgentCopy = {
   shareDraftNeedsComputer: '图片和文件要等电脑连上，才能放进草稿',
   shareDraftFull: '一份草稿最多放 20 个文件，这份草稿放不下了',
   shareDraftUnread: '没能读到原来的草稿，请再试一次。',
+  closeDraftBody: '这个对话里还有没发出的草稿。要留下对话，还是丢掉草稿并关闭？',
+  keepDraft: '留下对话',
+  closedChatToast: '已关闭“{title}”',
   draftInvalid: '原来的草稿打不开了，可以重新编辑。',
   draftOnOtherComputer: '另一份草稿的附件在「{host}」上。切换到这台电脑就能查看。',
   draftUploading: '附件正在上传，请等上传完成后再切换电脑。',
@@ -702,6 +708,9 @@ const EN_COPY: YuyuPersonalAgentCopy = {
   shareDraftNeedsComputer: 'Images and files can go into a draft once this computer is connected.',
   shareDraftFull: 'A draft holds up to 20 files, and this one has no room for these.',
   shareDraftUnread: 'Couldn’t read the existing draft. Please try again.',
+  closeDraftBody: 'Closing this chat discards your unsent draft. Keep the chat or discard the draft?',
+  keepDraft: 'Keep chat',
+  closedChatToast: 'Closed “{title}”',
   draftInvalid: 'The previous draft couldn’t be opened. You can start a new draft.',
   draftOnOtherComputer: 'Switch to {host} to see your other draft and its attachments.',
   draftUploading: 'Wait for the attachments to finish uploading before switching computers.',

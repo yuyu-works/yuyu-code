@@ -20,6 +20,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { setCommitAction, useCommitAction } from '@renderer/stores/git-commit-action'
+import { useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { GitButton } from './button'
 import { gitButtonClass } from './button-class'
 import { COMMIT_ACTION_ICON, commitActionLabel } from './commit-action-meta'
@@ -92,8 +93,15 @@ export function CommitSplitButton({
   const commitShortcut = useFormattedShortcut('gitCommit')
   const commitAndPushShortcut = useFormattedShortcut('gitCommitAndPush')
   const remembered = useCommitAction(projectPath)
-  const plan = planCommitActions({ status, pr, gh, glab, remembered })
-  const { active, prKind, items } = plan
+  const supportsAmend = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
+  const basePlan = planCommitActions({ status, pr, gh, glab, remembered })
+  const items = supportsAmend
+    ? basePlan.items
+    : { ...basePlan.items, amend: { enabled: false, reason: null } }
+  const active: CommitAction =
+    !supportsAmend && basePlan.active === 'amend' ? 'commit' : basePlan.active
+  const { prKind } = basePlan
 
   const activeAvailability = items[active]
   // Before an unwatched sub-repo's status finishes loading on an opener surface, keep the main
@@ -125,9 +133,11 @@ export function CommitSplitButton({
     const availability: CommitActionAvailability = items[action]
     const itemLabel = commitActionLabel(action, prKind, t, false)
     const reasonText =
-      !availability.enabled && availability.reason
-        ? t(`commitAction.reason.${availability.reason}`)
-        : null
+      action === 'amend' && !supportsAmend
+        ? olderHostReason
+        : !availability.enabled && availability.reason
+          ? t(`commitAction.reason.${availability.reason}`)
+          : null
     const shortcut = shortcutFor(action)
     return (
       <DropdownMenuItem

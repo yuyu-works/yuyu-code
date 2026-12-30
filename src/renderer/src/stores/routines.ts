@@ -321,8 +321,16 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
   },
 
   async runNow(routineId) {
+    const previous = get().byId[routineId]?.activeRun?.id
     const run = await host('routines.runNow', { routineId })
-    get().receiveRun(run, routineHost(routineId))
+    // Events may already show this run waiting for children, finished, or replaced.
+    const current = get().byId[routineId]
+    if (
+      current?.lastRun?.id !== run.id &&
+      (!current?.activeRun || current.activeRun.id === previous)
+    ) {
+      get().receiveRun(run, routineHost(routineId))
+    }
     return run
   },
 

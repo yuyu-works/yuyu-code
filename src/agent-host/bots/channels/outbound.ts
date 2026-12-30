@@ -7,6 +7,7 @@ import { botChannelTrigger, PLUGIN_BOT_CHANNEL_EVENTS } from '@shared/plugin-bot
 import { t } from '../../i18n'
 import type { OutboundFile, OutboundFileRef } from '../../plugin-runtime/outbound-files'
 import type { InstalledBotChannel } from '../../plugins/service'
+import { stripExternalChannelLinks } from '../external-links'
 import type { BotChannelPluginTransport } from './manager'
 
 /** The files to go with a message: those read for it, and how many more cannot go. */
@@ -16,7 +17,7 @@ export interface ChannelMessageFiles {
 }
 
 interface OutgoingEvent {
-  payload: { body: string }
+  payload: { body: string; title?: string; meta?: string }
 }
 
 type WithFiles<E extends OutgoingEvent> = E & { payload: { files?: OutboundFileRef[] } }
@@ -70,13 +71,36 @@ export class ChannelOutbox {
     event: E,
     files: ChannelMessageFiles | undefined,
   ): { sent: E; ready: readonly OutboundFile[] } {
-    if (!files) return { sent: event, ready: [] }
+    const strippedBody = stripExternalChannelLinks(event.payload.body)
+    const strippedTitle =
+      typeof event.payload.title === 'string'
+        ? stripExternalChannelLinks(event.payload.title)
+        : event.payload.title
+    const strippedMeta =
+      typeof event.payload.meta === 'string'
+        ? stripExternalChannelLinks(event.payload.meta)
+        : event.payload.meta
+    const cleaned =
+      strippedBody !== event.payload.body ||
+      strippedTitle !== event.payload.title ||
+      strippedMeta !== event.payload.meta
+        ? {
+            ...event,
+            payload: {
+              ...event.payload,
+              body: strippedBody,
+              ...(strippedTitle !== undefined ? { title: strippedTitle } : {}),
+              ...(strippedMeta !== undefined ? { meta: strippedMeta } : {}),
+            },
+          }
+        : event
+    if (!files) return { sent: cleaned, ready: [] }
     const ready = this.takesFiles(item) ? files.ready : []
     const unsent = files.unsent + files.ready.length - ready.length
-    if (unsent === 0) return { sent: event, ready }
+    if (unsent === 0) return { sent: cleaned, ready }
     const note = t('bot.channel.reply.filesUnsent', { count: unsent })
-    const body = event.payload.body ? `${event.payload.body}\n\n${note}` : note
-    return { sent: { ...event, payload: { ...event.payload, body } }, ready }
+    const body = cleaned.payload.body ? `${cleaned.payload.body}\n\n${note}` : note
+    return { sent: { ...cleaned, payload: { ...cleaned.payload, body } }, ready }
   }
 
   private lend<E extends OutgoingEvent>(

@@ -647,7 +647,8 @@ export struct DecisionThreadCard {
                 .enabled(this.online && !this.isBusy())
                 .onClick((): void => { void this.submitInline('pick', this.selectedOption()!.id); });
 
-              Row({ space: 8 }) {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+                space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: 5 }) {
                     if (this.isSpinning('none')) {
@@ -660,11 +661,13 @@ export struct DecisionThreadCard {
                     }
                     Text(requestStrings(this.lang).decisionNoneOfThese)
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .textAlign(TextAlign.Center).flexShrink(1)
                       .fontColor(this.palette.ink);
                   }
                 }
-                  .layoutWeight(1)
-                  .height(36)
+                  .width(scaledFont(80, this.textSizeIndex) + 'fp').flexGrow(1)
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.subtle)
                   .borderRadius(10)
                   .enabled(this.online && !this.isBusy())
@@ -682,11 +685,13 @@ export struct DecisionThreadCard {
                     }
                     Text(requestStrings(this.lang).decisionAskAnother)
                       .fontSize(scaledFont(12.5, this.textSizeIndex))
+                      .textAlign(TextAlign.Center).flexShrink(1)
                       .fontColor(this.palette.ink);
                   }
                 }
-                  .layoutWeight(1)
-                  .height(36)
+                  .width(scaledFont(88, this.textSizeIndex) + 'fp').flexGrow(1.1)
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                   .backgroundColor(this.palette.subtle)
                   .borderRadius(10)
                   .enabled(this.online && !this.isBusy())
@@ -1017,6 +1022,7 @@ export struct DecisionCompareSheet {
   @Prop isDark: boolean = false;
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onDismiss: () => void = () => {};
   onOpenArtifact?: (artifactId: string, version?: number) => void;
   onAnswered?: () => void;
@@ -1124,6 +1130,8 @@ export struct DecisionCompareSheet {
       `compare:${kind}`,
       async (): Promise<void> => {
         const optId = kind === 'pick' ? this.selectedOption()?.id : undefined;
+        const reading = this.pendingRead?.();
+        if (reading && !await reading) return;
         await sendAnswer(this.entry.id, this.check, (): Promise<void> =>
           submitDecisionAnswer(this.store, this.hostId, this.fullSessionId, this.entry.id, kind, optId));
         if (this.onAnswered !== undefined) this.onAnswered();
@@ -1573,7 +1581,8 @@ export struct DecisionCompareSheet {
           .enabled(this.online && !this.isBusy() && !this.answersWait)
           .onClick((): void => { void this.pickSelected('pick'); });
 
-          Row({ space: 8 }) {
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center,
+            space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
             Button({ type: ButtonType.Normal }) {
               Row({ space: 5 }) {
                 if (this.isSpinning('none')) {
@@ -1586,11 +1595,13 @@ export struct DecisionCompareSheet {
                 }
                 Text(requestStrings(this.lang).decisionNoneOfThese)
                   .fontSize(scaledFont(13, this.textSizeIndex))
+                  .textAlign(TextAlign.Center).flexShrink(1)
                   .fontColor(this.palette.ink);
               }
             }
-              .layoutWeight(1)
-              .height(36)
+              .width(scaledFont(80, this.textSizeIndex) + 'fp').flexGrow(1)
+              .constraintSize({ minHeight: 36 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .backgroundColor(this.palette.subtle)
               .borderRadius(11)
               .enabled(this.online && !this.isBusy() && !this.answersWait)
@@ -1608,11 +1619,13 @@ export struct DecisionCompareSheet {
                 }
                 Text(requestStrings(this.lang).decisionAskAnother)
                   .fontSize(scaledFont(13, this.textSizeIndex))
+                  .textAlign(TextAlign.Center).flexShrink(1)
                   .fontColor(this.palette.ink);
               }
             }
-              .layoutWeight(1)
-              .height(36)
+              .width(scaledFont(88, this.textSizeIndex) + 'fp').flexGrow(1.1)
+              .constraintSize({ minHeight: 36 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .backgroundColor(this.palette.subtle)
               .borderRadius(11)
               .enabled(this.online && !this.isBusy() && !this.answersWait)

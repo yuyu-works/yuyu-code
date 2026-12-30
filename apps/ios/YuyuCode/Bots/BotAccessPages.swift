@@ -946,7 +946,10 @@ struct BotServersPage: View {
   }
 
   private func change(_ grant: BotGrant) {
-    host.editBot(bot.id) { BotChanges(grants: BotGrant.merging($0.effectiveGrants, with: [grant])) }
+    host.editBot(bot.id) { current in
+      // A removal may have arrived while this level change was waiting for its turn.
+      BotChanges(grants: current.effectiveGrants.map { $0.id == grant.id ? grant : $0 })
+    }
   }
 
   private func unsupportedRow(_ grant: BotGrant) -> some View {

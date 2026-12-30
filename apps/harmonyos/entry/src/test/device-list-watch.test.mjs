@@ -247,6 +247,8 @@ async function deviceList(t, devices = [], sessions = [other, mine], pageName = 
     emptySecuritySnapshot: () => ({ loaded: true }), securityLock: { lockIfDue() {}, snapshot: () => ({ loaded: true }) },
     APPEARANCE_KEY_TERMINAL_SIZE: 'font', APPEARANCE_KEY_TERMINAL_LEFT: 'left',
     loadStoredNumberPref: (_key, fallback) => fallback, writeAppearancePref() {},
+    stringsFor: () => ({ back: 'Back', acctRefresh: 'Refresh' }),
+    ...load('theme/HostAdminStrings.ets'),
   };
   const component = load('pages/' + pageName + '.ets', parts)[pageName];
   const page = open(component, {

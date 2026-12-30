@@ -194,8 +194,8 @@ final class ThemeSoundManager {
     // Switching the shared session to ambient would end a voice recording or mute a clip being played.
     guard !VoiceInputController.holdsAudioSession, !AudioPlayback.shared.playing else { return false }
     do {
-      // Ambient + mixWithOthers respects the hardware Ring/Silent switch and avoids pausing music.
-      try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
+      // Configure ambient + mixWithOthers when idle without downgrading an active `.playback` session.
+      MediaAudioSessionCoordinator.shared.prepareAmbientCue()
       let audioPlayer = try AVAudioPlayer(contentsOf: url)
       // Respect iOS notification cue length cap and avoid looping.
       guard audioPlayer.duration > 0, audioPlayer.duration <= 30 else { return false }

@@ -56,10 +56,15 @@ struct FittedLine {
     let width = 0;
     let height = 0;
     for (let at = 0; at < fitted.length; at++) {
+      if (fitted[at] <= 0) {
+        measure(at * 2, 0);
+        measure(at * 2 + 1, 0);
+        continue;
+      }
       // A text measured to the width it was measured at is cut when that was rounded.
       const free = fitted[at] >= slots[at].width ? texts[at] + 1 : fitted[at] - dots[at];
       const size = measure(at * 2, Math.max(0, free));
-      const dot = measure(at * 2 + 1, fitted[at] > 0 && dots[at] > 0 ? dots[at] : 0);
+      const dot = measure(at * 2 + 1, dots[at] > 0 ? dots[at] : 0);
       if (size.width <= 0) continue;
       width += size.width + (dot.width > 0 ? PART_GAP + dot.width : 0) + (width > 0 ? PART_GAP : 0);
       height = Math.max(height, size.height);

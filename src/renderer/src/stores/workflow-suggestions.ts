@@ -5,7 +5,7 @@
 import { useCallback, useEffect } from 'react'
 import { create } from 'zustand'
 import type { WorkflowSuggestion } from '@shared/workflow'
-import { errorMessage, hostAt } from '@renderer/lib/host'
+import { errorMessage, hostAt, resolveSessionHost } from '@renderer/lib/host'
 
 export interface SessionSuggestionsState {
   status: 'idle' | 'loading' | 'loaded' | 'error'
@@ -229,12 +229,17 @@ export function loadSuggestions(
 
 /** A host reconnected: refresh every session whose workflow suggestions were read from it. */
 export function suggestionsHostOpened(hostId: string | null): void {
+  const { sessions, byId } = useSuggestionsStore.getState()
   const prefix = `${hostId ?? ''}/`
-  const keys = Object.keys(useSuggestionsStore.getState().sessions).filter((key) =>
-    key.startsWith(prefix),
-  )
-  for (const key of keys) {
-    const sessionId = key.slice(prefix.length)
+  const sessionIds = new Set<string>()
+  for (const key of Object.keys(sessions)) {
+    if (key.startsWith(prefix)) sessionIds.add(key.slice(prefix.length))
+  }
+  for (const card of Object.values(byId)) {
+    if (card.answer.kind !== 'waiting' || !card.sessionId) continue
+    if (resolveSessionHost(card.sessionId) === hostId) sessionIds.add(card.sessionId)
+  }
+  for (const sessionId of sessionIds) {
     void loadSuggestions(sessionId, hostId, { force: true })
   }
 }

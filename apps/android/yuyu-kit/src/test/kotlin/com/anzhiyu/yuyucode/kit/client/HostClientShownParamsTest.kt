@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.model.BotChangeEntry
+import com.anzhiyu.yuyucode.kit.model.BotGrantLevel
+import com.anzhiyu.yuyucode.kit.model.BotHostProjectMode
 import com.anzhiyu.yuyucode.kit.model.BotTargetAccessDecision
 import com.anzhiyu.yuyucode.kit.model.ExtensionChangeEntry
 import com.anzhiyu.yuyucode.kit.model.ProjectMcpEntry
@@ -55,6 +57,108 @@ class HostClientShownParamsTest {
 
         client.answerBotTargetAccess("s1", "e1", BotTargetAccessDecision.DECLINE)
         assertFalse("shown" in (channel.lastRequest?.params ?: emptyMap()))
+    }
+
+    @Test
+    fun `answerBotTargetAccess sends handoffFullText only for allow_once all_projects read without paths or registerProject`() = runTest {
+        val channel = FixtureChannel().respondOk("sessions.answerBotTargetAccess")
+        val client = HostClient(channel)
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            level = BotGrantLevel.READ,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff", "handoffFullText"), shownOf(channel))
+        assertFalse("projectPaths" in (channel.lastRequest?.params ?: emptyMap()))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            level = BotGrantLevel.READ,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.SELECTED_PROJECTS,
+            projectPaths = emptyList(),
+            level = BotGrantLevel.READ,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            projectPaths = emptyList(),
+            level = BotGrantLevel.READ,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            projectPaths = listOf("/repo"),
+            level = BotGrantLevel.READ,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_PERMANENT,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            level = BotGrantLevel.READ,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            level = BotGrantLevel.WRITE,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.ALLOW_ONCE,
+            projectMode = BotHostProjectMode.ALL_PROJECTS,
+            level = BotGrantLevel.READ,
+            registerProject = true,
+            handoffFullTextShown = true,
+        )
+        assertEquals(listOf("handoff"), shownOf(channel))
+
+        client.answerBotTargetAccess(
+            sessionId = "s1",
+            entryId = "e1",
+            decision = BotTargetAccessDecision.DECLINE,
+            handoffFullTextShown = true,
+        )
+        val declineParams = channel.lastRequest?.params ?: emptyMap()
+        assertFalse("shown" in declineParams)
+        assertFalse("projectMode" in declineParams)
+        assertFalse("projectPaths" in declineParams)
+        assertFalse("level" in declineParams)
     }
 
     @Test

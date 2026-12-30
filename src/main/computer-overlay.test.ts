@@ -254,8 +254,18 @@ describe('ComputerOverlay', () => {
 
   describe('permission panel boundary', () => {
     let settings = structuredClone(DEFAULT_SETTINGS)
+    let desktop: {
+      getStatus: () => {
+        enabled: boolean
+        permissionsReady: boolean
+        permissions: { screenRecording: boolean; accessibility: boolean }
+      }
+      screenPermissionGranted: () => Promise<void>
+      setPermissionPanelOpen: (open: boolean) => void
+    } | null = null
     beforeEach(() => {
       settings = structuredClone(DEFAULT_SETTINGS)
+      desktop = null
       vi.useFakeTimers()
       vi.stubGlobal(
         'process',
@@ -265,7 +275,7 @@ describe('ComputerOverlay', () => {
         }),
       )
       mocks.monitor.mockReturnValue(mocks.stop)
-      permissionHandlers({ get: () => settings } as never, () => null)
+      permissionHandlers({ get: () => settings } as never, () => desktop as never)
     })
     afterEach(() => {
       mocks.appEmitter.emit('will-quit')
@@ -385,9 +395,18 @@ describe('ComputerOverlay', () => {
       [true, true],
       [true, false],
       [false, true],
-    ])('checks both remote switches before promising control (%s, %s)', async (remote, desktop) => {
+    ])('checks both remote switches before promising control (%s, %s)', async (remote, rdOn) => {
       settings.remote.enabled = remote
-      settings.remoteDesktop.enabled = desktop
+      settings.remoteDesktop.enabled = rdOn
+      desktop = {
+        getStatus: () => ({
+          enabled: rdOn,
+          permissionsReady: true,
+          permissions: { screenRecording: true, accessibility: true },
+        }),
+        screenPermissionGranted: vi.fn(async () => {}),
+        setPermissionPanelOpen: vi.fn(),
+      }
       mocks.trusted.mockReturnValue(true)
       const ready = requestMacPermission({
         permission: 'screen-recording',
@@ -401,8 +420,11 @@ describe('ComputerOverlay', () => {
       await vi.advanceTimersByTimeAsync(3400)
       expect(win.webContents.send).toHaveBeenLastCalledWith(
         PANEL.state,
-        expect.objectContaining({ stage: 'done', remoteDesktop: remote && desktop }),
+        expect.objectContaining({ stage: 'done', remoteDesktop: remote && rdOn }),
       )
+      expect(desktop.setPermissionPanelOpen).toHaveBeenCalledWith(true)
+      mocks.ipcEmitter.emit(PANEL.close, makeEvent(win))
+      expect(desktop.setPermissionPanelOpen).toHaveBeenLastCalledWith(false)
     })
 
     it('keeps the original prompt when the panel cannot render', async () => {
@@ -877,5 +899,53 @@ describe('ComputerOverlay', () => {
       expect(win.setIgnoreMouseEvents).toHaveBeenLastCalledWith(false)
       overlay.setHold(null)
     })
+  })
+
+  it('avoids redundant setBounds and label state IPC spam during window frame polling (#13186)', async () => {
+    vi.useFakeTimers()
+    try {
+      const control = vi.fn()
+      const frame = vi.fn(async () => ({
+        bounds: { x: 200, y: 120, width: 800, height: 600 },
+        visible: true,
+        title: 'Explorer',
+      }))
+      const overlay = new ComputerOverlay({
+        control,
+        frame,
+        appIcon: vi.fn(async () => null),
+        settings: () => structuredClone(DEFAULT_SETTINGS),
+        themes: () => ({ builtIn: [], user: [], active: 'default' }) as never,
+        systemLocale: 'en',
+      })
+
+      overlay.setHold({
+        ...makeHold(),
+        control: 'you',
+        window: { pid: 42, id: 7, title: 'Explorer' },
+      })
+      const labelWin = mocks.createdWindows[0]!
+      labelWin.webContents.emit('did-finish-load')
+      mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(labelWin), 420, 60)
+
+      // Initial resize sets bounds once; repeated identical resize does not churn setBounds.
+      expect(labelWin.setBounds).toHaveBeenCalledTimes(1)
+      mocks.ipcEmitter.emit(CHANNELS.resize, makeEvent(labelWin), 420, 60)
+      expect(labelWin.setBounds).toHaveBeenCalledTimes(1)
+
+      // Run several frame-follow ticks: label window must not be spammed with state updates.
+      labelWin.webContents.send.mockClear()
+      await vi.advanceTimersByTimeAsync(1_200)
+      expect(frame.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(labelWin.webContents.send).not.toHaveBeenCalled()
+
+      // Clicking Hand back on the label dispatches immediately.
+      mocks.ipcEmitter.emit(CHANNELS.action, makeEvent(labelWin), 'hand-back')
+      expect(control).toHaveBeenCalledWith('sess-1', 'hand-back')
+
+      overlay.setHold(null)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -158,6 +158,35 @@ function press(page, label) {
   result.press();
 }
 
+test('opening statistics for one agent starts on its dashboard without changing the global computer', async () => {
+  const usage = await reading([a]);
+  const store = storeFor([a, b], usage);
+  const focus = { account: 'work', places: [{ hostId: 'a', agentId: 'codex' }], window: null };
+  const page = open(usagePage(), { store, initialHostId: 'a', focus, palette: {} });
+  assert.match(textOn(page), /Trend.*Breakdown/s);
+  assert.equal(page.stats, true);
+  assert.equal(page.agent, ''); // The account can include more than one profile.
+  assert.equal(store.selectedHostId, 'unchanged');
+});
+
+test('DevEco token and credit cards show the login label and open the exact local agent', async () => {
+  const usage = await reading([a]);
+  for (const credits of [false, true]) {
+    const data = input([a], usage, 'ready');
+    data.limitHosts = [{ id: a.id, name: a.name, connected: true, agents: [{
+      id: 'deveco~work', name: 'DevEco Code', account: { kind: 'external', label: 'HUAWEI ID' },
+      limits: credits ? [] : [plan], balances: credits ? [{ label: 'Balance', amount: 80, currency: 'credits' }] : [],
+    }] }];
+    data.limits = limits.usageLimitsCards(data.limitHosts);
+    const opened = [];
+    const page = open(usagePage(), { store: storeFor([a], usage), input: data, initialHostId: a.id,
+      palette: {}, onOpenCard: card => opened.push([card.hostId, card.agentId, card.plan, card.tier]) });
+    assert.match(textOn(page), /HUAWEI ID/);
+    press(page, 'HUAWEI ID');
+    assert.deepEqual(opened, [['a', 'deveco~work', null, null]]);
+  }
+});
+
 test('the quota tile dates the newest reading and tracks its computer even outside the filter', async t => {
   const at = new Date(2026, 11, 29, 14, 30).getTime();
   t.mock.timers.enable({ apis: ['Date'], now: at + 60000 });

@@ -12,7 +12,7 @@ import type { TeamTasksApi } from '@shared/teams'
 import { TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
-import { hostTransport, invoke, send, subscribe } from './ipc'
+import { followSilentHost, hostTransport, invoke, send, subscribe } from './ipc'
 import { PortClient, type ClientPort } from './port-client'
 import { openRemoteDesktopBinaryViewer, ownClipboard, systemKeys } from './rd-viewer'
 
@@ -23,6 +23,8 @@ const agents = new PortClient<HostEvent>({
   lazy: false,
   limitMs: hostRequestLimit,
 })
+
+const onSilentHost = followSilentHost()
 
 const requestHost = agents.request.bind(agents) as AgentsApi['request']
 
@@ -79,6 +81,17 @@ ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
   }
   for (const listener of quitListeners) listener(request)
   send('app:confirm-quit-shown', request.id)
+})
+
+const beforeQuitFlushListeners = new Set<() => Promise<void> | void>()
+ipcRenderer.on('app:flush-before-quit', (_, id: number) => {
+  if (beforeQuitFlushListeners.size === 0) {
+    send('app:flush-before-quit-done', id)
+    return
+  }
+  void Promise.allSettled(
+    [...beforeQuitFlushListeners].map((listener) => Promise.resolve().then(() => listener())),
+  ).finally(() => send('app:flush-before-quit-done', id))
 })
 
 // A command can arrive before the page subscribes, for example from a notification that
@@ -148,6 +161,7 @@ const onRemoteInboxAsks = subscribe('remote:inbox-asks')
 const onRemoteTransferEvent = subscribe('remote:transfer-event')
 const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
+const onIslandDisplaysChanged = subscribe('island:displays-changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
@@ -213,6 +227,13 @@ const api: YuyuApi = {
       }
     },
     onConfirmQuitResolved,
+    onBeforeQuitFlush: (listener) => {
+      beforeQuitFlushListeners.add(listener)
+      return () => {
+        beforeQuitFlushListeners.delete(listener)
+      }
+    },
+    setPendingFlush: (pending) => send('app:set-pending-flush', Boolean(pending)),
     onCommand: (listener) => {
       commandListeners.add(listener)
       const held = heldCommands
@@ -639,7 +660,8 @@ const api: YuyuApi = {
     setAgentColor: (agentId, color) => invoke('settings:set-agent-color', agentId, color),
     setAgentSharedConfig: (agentId, sharedConfig) =>
       invoke('settings:set-agent-shared-config', agentId, sharedConfig),
-    removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
+    removeAgent: (agentId, trash, options) =>
+      invoke('settings:remove-agent', agentId, trash, options ?? null),
   },
   shortcuts: {
     globalStatus: (id) => invoke('shortcuts:global-status', id),
@@ -775,6 +797,8 @@ const api: YuyuApi = {
     status: () => invoke('island:status'),
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
+    displays: () => invoke('island:displays'),
+    onDisplaysChanged: onIslandDisplaysChanged,
   },
   pluginProfiles: {
     read: (id) => invoke('plugin-profiles:read', id),
@@ -882,6 +906,7 @@ const api: YuyuApi = {
     externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
     externalFocusTab: (targetId) => invoke('browser:external-focus-tab', targetId),
     externalCloseTab: (id, targetId) => invoke('browser:external-close-tab', id, targetId),
+    externalCloseAllTabs: (id) => invoke('browser:external-close-all-tabs', id),
     externalRegisterHost: () => invoke('browser:external-register-host'),
     externalSetDefaultInstance: (instanceId) =>
       invoke('browser:external-set-default-instance', instanceId),
@@ -951,6 +976,7 @@ const api: YuyuApi = {
     request: (method, params) => agents.request(method, params),
     onEvent: (listener) => agents.onEvent(listener),
     onConnection: (listener) => agents.onConnection(listener),
+    onSilent: onSilentHost,
     restart: () => invoke('agent-host:restart'),
   } as AgentsApi,
   providers: {
@@ -1022,10 +1048,12 @@ const api: YuyuApi = {
   screenWindows: {
     list: () => invoke('screen-windows:list'),
     onChanged: subscribe('screen-windows:changed'),
+    onOpenFailed: subscribe('screen-window:open-failed'),
+    onLastFrame: subscribe('screen-window:last-frame'),
     open: (handover) => send('screen-window:open', handover),
     focus: (hostId) => send('screen-window:focus', hostId),
     askBack: (hostId) => send('screen-window:ask-back', hostId),
-    close: (hostId) => send('screen-window:close', hostId),
+    close: (hostId, requestId) => send('screen-window:close', hostId, requestId),
   },
   caret: { usualBlink: () => invoke('caret:usual-blink') },
   unreadFiles: {

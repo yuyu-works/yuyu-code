@@ -1,6 +1,7 @@
 // What the composers hold and have not sent, by session: kept in memory while the app runs and
 // saved on the device until it is sent or emptied.
 
+import { attachmentFingerprintOf, pruneHostShareSends, SHARE_DRAFT_PREFIX } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
@@ -71,6 +72,8 @@ export interface SessionDraft {
   text: string;
   held: HeldMessage[];
   attachments?: AttachmentRecord[];
+  /** Content fingerprints (name, type, SHA-256) for editor-added attachments, keyed by upload ID. */
+  attachmentDigests?: Record<string, string>;
   attachmentHost?: string;
   /** Index in the private share, even after a tile is removed. Empty entries stay removed on a move. */
   sharedFileIds?: string[];
@@ -99,6 +102,8 @@ export interface DraftStorage {
   forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
+  /** Lists stored draft keys matching a prefix (best-effort; used for share-draft cleanup). */
+  listPrefix?(prefix: string): string[];
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -282,12 +287,51 @@ function savedOptions(value: unknown): DraftOptions | undefined {
 }
 
 // Upload IDs change when returning to a computer. Original files keep their position in the share,
-// while files added in the editor are identified by the computer's own attachment ID.
-export function sharedMessage(text: string, ids: string[], originals: string[]): string {
+// while files added in the editor match by content fingerprint when available, falling back to upload ID.
+export function sharedMessage(
+  text: string,
+  ids: string[],
+  originals: string[],
+  digests?: Record<string, string>,
+): string {
   return JSON.stringify([text.trim(), ids.map((id: string): number | string => {
     const index = originals.indexOf(id);
-    return index >= 0 ? index : id;
+    if (index >= 0) return index;
+    const digest = digests?.[id];
+    return digest && digest.length > 0 ? digest : id;
   })]);
+}
+
+function savedAttachmentDigests(value: unknown, attachments?: AttachmentRecord[]): Record<string, string> | undefined {
+  if (!isObject(value) || !attachments || attachments.length === 0) return undefined;
+  const live = new Set(attachments.map((record: AttachmentRecord): string => record.id));
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    if (typeof entry === 'string' && entry.length > 0 && live.has(key)) {
+      out[key] = entry;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function collectAttachmentDigests(
+  attachments: ReadonlyArray<AttachmentRecord>,
+  primary?: Record<string, string>,
+  fallback?: Record<string, string>,
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const record of attachments) {
+    const fingerprint = attachmentFingerprintOf(record) ?? primary?.[record.id] ?? fallback?.[record.id];
+    if (fingerprint && fingerprint.length > 0) {
+      out[record.id] = fingerprint;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
 }
 
 interface StoredDraft extends SessionDraft {
@@ -351,6 +395,7 @@ function decodeStoredDraft(value: StoredDraft): SessionDraft {
   const saved = (message: HeldMessage): HeldMessage => withSessionChanges(message, {
     refs: message.refs === undefined ? undefined : savedRefs(message.refs), send: savedSend(message.send) });
   return withSessionChanges(value as StoredDraft, {
+    attachmentDigests: savedAttachmentDigests(value.attachmentDigests, value.attachments),
     refs: savedRefs(value.refs),
     options: savedOptions(value.options),
     otherDrafts: value.otherDrafts?.map((other: SessionDraft): SessionDraft => decodeStoredDraft(other)),
@@ -397,10 +442,12 @@ function mergeEdits(saved: SessionDraft, edits: SessionDraft): SessionDraft {
   // Choices made before the first read succeeded cannot authorize a different login
   // or a broader permission mode for the recovered message.
   const restoreAccount = !boxIsEmpty(saved) && !!saved.options?.hostId && !!saved.options.agentId;
+  const mergedAttachments = files.concat(original.filter((file: AttachmentRecord): boolean =>
+    !files.some((item: AttachmentRecord): boolean => item.id === file.id)));
   return withSessionChanges(saved, {
     text: [edits.text, saved.text].filter(Boolean).join('\n\n'),
-    attachments: files.concat(original.filter((file: AttachmentRecord): boolean =>
-      !files.some((item: AttachmentRecord): boolean => item.id === file.id))),
+    attachments: mergedAttachments,
+    attachmentDigests: collectAttachmentDigests(mergedAttachments, edits.attachmentDigests, saved.attachmentDigests),
     attachmentHost: files.length ? edits.attachmentHost ?? saved.attachmentHost : saved.attachmentHost ?? edits.attachmentHost,
     refs: withRefs(edits.refs ?? [], saved.refs ?? []),
     held: saved.held.concat(edits.held),
@@ -512,11 +559,13 @@ export class ComposerDrafts {
 
   /** Keep the old chat key for its owner. A second account can have its own draft on the same host. */
   firstDraftKey(id: string, owner: string): string {
+    if (this.unread.has(id)) this.retryRead(id);
     const draft = this.load(id);
     if (draft.firstOwner === owner) return id;
     const scoped = `${id}/${owner}`;
     if (draft.firstOwner !== undefined) return scoped;
     // The original draft may have been sent while this account was away.
+    if (this.unread.has(scoped)) this.retryRead(scoped);
     const other = this.load(scoped);
     if (this.isUnread(scoped) || draftHasContent(other) || other.pending !== undefined) return scoped;
     this.replace(id, withSessionChanges(draft, { firstOwner: owner }));
@@ -635,9 +684,47 @@ export class ComposerDrafts {
     this.replace(id, withOtherDrafts(draft, kept.concat(restored)));
   }
 
+  /** Edit the original draft even after its page closes. Return true only for a visible text change. */
+  keepVoice(id: string, before: string, text: string, host?: string, caret: number = -1): boolean {
+    const draft = this.drafts.get(id);
+    if (!draft || this.removing(id) || this.moves.has(id)) return false;
+    // New-session drafts share a key across computers. A host switch can park the original
+    // underneath the new one, or leave no entry there if the editor was empty at the time.
+    if (host && draftHost(draft) && draftHost(draft) !== host) {
+      const others = draft.otherDrafts ?? [];
+      const target: SessionDraft = others.find((item: SessionDraft): boolean => draftHost(item) === host) ??
+        { text: '', held: [], attachmentHost: host };
+      if (target.text !== before || target.pending) return false;
+      const kept = others.filter((item: SessionDraft): boolean => item !== target);
+      this.replace(id, withOtherDrafts(draft, kept.concat(withSessionChanges(target, { text }))));
+      this.autoSave(id);
+      return false;
+    }
+    if (draft.text !== before) return false;
+    if (draft.pending) {
+      const delivery = firstBotDelivery(id, draft);
+      if (!delivery || !draft.pending.unsure) return false;
+      const later = delivery.remainingText;
+      // Never insert inside the sent prefix. A cleared or replaced prefix stays gone,
+      // even when the new speech happens to match the original message.
+      const prefix = before.slice(0, before.length - later.length);
+      const at = caret < 0 ? before.length : Math.min(caret, before.length);
+      const words = text.slice(at, at + text.length - before.length);
+      const offset = Math.max(0, at - prefix.length);
+      const followUp = later.slice(0, offset) + words + later.slice(offset);
+      const pending = withSessionChanges(draft.pending, { firstFollowUp: prefix ? followUp : null });
+      this.change(id, { text: prefix ? prefix.trimEnd() + '\n\n' + followUp : followUp, pending });
+    } else {
+      this.change(id, { text });
+    }
+    this.flush(id);
+    return true;
+  }
+
   /** The session whose draft the shared composer state now shows. */
   open(id: string): SessionDraft {
     this.openId = id;
+    if (this.unread.has(id)) this.retryRead(id);
     return this.load(id);
   }
 
@@ -660,7 +747,13 @@ export class ComposerDrafts {
 
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
     if (this.removing(id)) return this.load(id);
-    let next = withSessionChanges(this.load(id), changes);
+    const before = this.load(id);
+    let next = withSessionChanges(before, changes);
+    if (changes.attachments !== undefined && changes.attachmentDigests === undefined) {
+      next = withSessionChanges(next, {
+        attachmentDigests: collectAttachmentDigests(changes.attachments, before.attachmentDigests),
+      });
+    }
     if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
       // The request still needs confirmation, but even an identical retyped message is a new draft.
       const pending = withSessionChanges(next.pending, { firstFollowUp: null });
@@ -750,6 +843,52 @@ export class ComposerDrafts {
     if (!await forget()) return false;
     await this.discardPrefix(prefix);
     return true;
+  }
+
+  /** Removes shareSends entries targeting a forgotten host across all share drafts, preserving other hosts. */
+  async forgetHostShareSends(hostId: string, current?: () => boolean): Promise<void> {
+    if (!hostId) return;
+    const keys = new Set<string>();
+    for (const key of this.drafts.keys()) {
+      if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+    }
+    try {
+      for (const key of this.storage.listPrefix?.(SHARE_DRAFT_PREFIX) ?? []) {
+        if (key.startsWith(SHARE_DRAFT_PREFIX) && !key.endsWith('.unreadable')) keys.add(key);
+      }
+    } catch {
+      // Storage listing failure must not abort host removal.
+    }
+    for (const key of keys) {
+      if (current && !current()) return;
+      if (this.removing(key) || this.moves.has(key)) continue;
+      try {
+        let draft: SessionDraft | undefined;
+        const loaded = this.drafts.has(key);
+        if (loaded) {
+          if (this.unread.has(key) && !this.retryRead(key)) continue;
+          draft = this.drafts.get(key);
+        } else {
+          const encoded = this.storage.read(key);
+          if (!encoded) continue;
+          draft = decodeDraft(encoded);
+        }
+        if (!draft || !draft.shareSends || draft.shareSends.length === 0) continue;
+        const nextSends = pruneHostShareSends(draft.shareSends, hostId);
+        if (nextSends.length === draft.shareSends.length) continue;
+        const next = withSessionChanges(draft, { shareSends: nextSends.length > 0 ? nextSends : undefined });
+        if (this.drafts.has(key)) {
+          this.drafts.set(key, next);
+          await this.save(key);
+        } else {
+          if (current && !current()) return;
+          const keep = draftHasContent(next) || isFirstBotSend(key, next.pending);
+          await this.storage.write(key, keep ? JSON.stringify(next) : null);
+        }
+      } catch {
+        // Failure on one share draft must not stop others or fail host removal.
+      }
+    }
   }
 
   async discardPrefix(prefix: string): Promise<void> {

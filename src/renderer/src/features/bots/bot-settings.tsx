@@ -528,7 +528,7 @@ export default function BotSettings({ botId, page }: { botId: string; page: BotM
 }
 
 /** 立即提交单项修改到 Bot，失败时以 Toast 提示。 */
-function useSave(botId: string) {
+function useSave(botId: string, baseGrants?: BotGrant[]) {
   const update = useBotsStore((s) => s.update)
   return async (
     changes: BotChanges,
@@ -538,7 +538,7 @@ function useSave(botId: string) {
   ): Promise<BotView | null> => {
     ensureBotHostRoute(botId)
     try {
-      return await update(botId, changes)
+      return await update(botId, changes, baseGrants)
     } catch (error) {
       const detail = formatBotHostError(error, changes.handle)
       options?.onError?.(detail)
@@ -994,7 +994,10 @@ function RoleSection({
             onBlur={() => {
               void saveRole()
             }}
-            foot={[t('manage.roleKeepsDescription'), t('manage.roleMarkdown')]}
+            foot={[
+              `${t('manage.roleKeepsDescription')} · ${t('manage.roleWorkRulesHint')}`,
+              t('manage.roleMarkdown'),
+            ]}
           />
         ) : (
           <RowGroup>
@@ -1085,11 +1088,11 @@ function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh
 /** Projects & computers: what waits for you first, then each place at its granted level. */
 function ProjectsPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
-  const save = useSave(bot.id)
   const targetsQuery = useBotTargetsSnapshot(home)
   const { targets } = targetsQuery
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const save = useSave(bot.id, grants)
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const places = grants
     .map((grant, index) => ({ grant, index }))
@@ -1169,10 +1172,10 @@ function ProjectsPage({ bot, home }: { bot: BotView; home: string | null }) {
  */
 function SshPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
-  const save = useSave(bot.id)
   const targets = useCachedBotTargets(home)
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const save = useSave(bot.id, grants)
   const ssh = grants
     .map((grant, index) => ({ grant, index }))
     .filter(

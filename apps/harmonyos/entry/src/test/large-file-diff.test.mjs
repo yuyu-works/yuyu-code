@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as kit from '@yuyu/kit';
+import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { blankComments, closing } from '../../../yuyu_kit/src/test/host-contract.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
@@ -424,4 +425,31 @@ test('dense changes can match the same unchanged passage more than once', () => 
   assert.deepEqual([diff.removed, diff.added], [161, 181]);
   assert.deepEqual(diff.lines.filter(l => l.kind !== 'add').map(l => l.text), old);
   assert.deepEqual(diff.lines.filter(l => l.kind !== 'remove').map(l => l.text), next);
+});
+
+test('DiffBlock uses singular copy when exactly 1 diff line remains', () => {
+  const { DiffBlock } = load('components/DiffBlock.ets', {
+    ...kit,
+    yuyuUiCopy,
+    scaledFont: size => size,
+    MONO_FONT_FAMILY: 'mono',
+  });
+  const makeDiff = (count) => ({
+    path: 'src/app.ts',
+    added: count,
+    removed: 0,
+    lines: Array.from({ length: count }, (_, i) => ({ kind: 'add', newLine: i + 1, text: 'line ' + i })),
+  });
+  const enOne = textOn(open(DiffBlock, { diff: makeDiff(kit.DIFF_BATCH_LINES + 1), palette: {}, language: 'en' }));
+  assert.ok(enOne.includes('Show more (1 line left)'), enOne);
+  assert.ok(!enOne.includes('1 lines left'), enOne);
+
+  const enTwo = textOn(open(DiffBlock, { diff: makeDiff(kit.DIFF_BATCH_LINES + 2), palette: {}, language: 'en' }));
+  assert.ok(enTwo.includes('Show more (2 lines left)'), enTwo);
+
+  const zhOne = textOn(open(DiffBlock, { diff: makeDiff(kit.DIFF_BATCH_LINES + 1), palette: {}, language: 'zh-CN' }));
+  assert.ok(zhOne.includes('显示更多（剩余 1 行）'), zhOne);
+
+  const zhTwo = textOn(open(DiffBlock, { diff: makeDiff(kit.DIFF_BATCH_LINES + 2), palette: {}, language: 'zh-CN' }));
+  assert.ok(zhTwo.includes('显示更多（剩余 2 行）'), zhTwo);
 });

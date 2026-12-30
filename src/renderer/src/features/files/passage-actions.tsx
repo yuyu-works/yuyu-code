@@ -10,7 +10,7 @@ import { Comment01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { CommentDraft } from '@renderer/features/artifacts/comment-pop'
+import { CommentDraft, type CommentReceipt } from '@renderer/features/artifacts/comment-pop'
 import { lineRef, type FilePassage } from './file-quote'
 import { nameOf } from './paths'
 
@@ -19,6 +19,12 @@ export interface PassageAgent {
   name: string
   mark: ReactNode
 }
+
+export type PassageComment = (
+  passage: FilePassage,
+  note: string,
+  receipt: CommentReceipt,
+) => Promise<void>
 
 /** Where the selected words lie, relative to the box the actions are laid out in. */
 export interface PassageAt {
@@ -44,7 +50,11 @@ export function PassageActions({
   width,
   agent,
   canComment,
+  commentDisabledReason = null,
   queued,
+  initialWriting = false,
+  initialText = '',
+  onDraftChange,
   onComment,
   onAsk,
   onWriting,
@@ -57,15 +67,23 @@ export function PassageActions({
   width: number
   agent: PassageAgent | null
   canComment: boolean
+  /** Shown inside an open comment box when commenting becomes unavailable. */
+  commentDisabledReason?: string | null
   queued: boolean
-  onComment: (passage: FilePassage, note: string) => Promise<void>
+  /** Starts with the comment box open (e.g. restoring an unfinished per-Bot draft). */
+  initialWriting?: boolean
+  /** Initial comment draft text when reopening an unfinished comment box. */
+  initialText?: string
+  /** Notifies the parent as draft text changes so unfinished notes can be preserved. */
+  onDraftChange?: (text: string) => void
+  onComment: PassageComment
   onAsk: (passage: FilePassage) => void
   /** The comment card opened, which holds the passage until `onClose`. */
   onWriting: () => void
   onClose: () => void
 }) {
   const { t } = useTranslation(['artifacts', 'files'])
-  const [writing, setWriting] = useState(false)
+  const [writing, setWriting] = useState(initialWriting)
   const bar = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
   // What had the focus when the card took it.
@@ -116,9 +134,13 @@ export function PassageActions({
           at={null}
           inline
           sends
+          initialText={initialText || undefined}
+          onTextChange={onDraftChange}
+          canSave={canComment}
+          disabledReason={canComment ? null : commentDisabledReason}
           waiting={queued ? t('files:note.queuedHint') : null}
           onCancel={close}
-          onSave={(body) => onComment(passage, body)}
+          onSave={(body, receipt) => onComment(passage, body, receipt)}
           onSaved={() => {
             window.getSelection()?.removeAllRanges()
             close()

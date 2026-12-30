@@ -59,7 +59,14 @@ import { providerAccess } from './access'
 import { noteLightLaunch, runLightLaunch, type LightLaunchParams } from './light-launches'
 import type { ProviderUserContext } from './acp-launch'
 import { leaseForMarker, sendsHeaders, type RequestMarker } from '../letter/marker' // yuyu: ours
-import { managedProviderKey, validateBaseUrl, validateModelId, validateSecretToken } from './backup'
+import {
+  managedProviderKey,
+  resolveManagedModelBinding,
+  stripManagedProviderPrefix,
+  validateBaseUrl,
+  validateModelId,
+  validateSecretToken,
+} from './backup'
 import { clientDiscovery, clientProvider } from './client-view'
 import { codexWindow, resolveBindingContextWindow } from './binding-window'
 import { listedModelId } from './disguised-ids'
@@ -409,6 +416,21 @@ export class AgentProviderManager {
     return null
   }
 
+  /** Resolves a synthetic `kettu_<slug>/<model>` identifier to its bound provider and bare model. */
+  resolveManagedModelKeySync(
+    agentId: AgentId,
+    rawModel: string,
+  ): { providerId: string; model: string } | null {
+    const harnessId = this.deps.agents.harnessOf(agentId)
+    if (!harnessId || !supportsModelProviders(harnessId)) return null
+    return resolveManagedModelBinding({
+      harnessId,
+      rawModel,
+      bindings: this.getConfig(agentId).bindings,
+      getProviderSync: this.port.getProviderSync?.bind(this.port),
+    })
+  }
+
   /**
    * Whether a bound provider accepts an unlisted bare model ID directly (when it defines no model
    * catalog yet with a usable route, or when synchronous provider lookup is unavailable).
@@ -495,6 +517,18 @@ export class AgentProviderManager {
 
   getProvider(providerId: string): Promise<ModelProvider | null> {
     return this.port.getProvider(providerId).catch(() => null)
+  }
+
+  /** Unlike a display lookup, a failed read must never clear a session's binding. */
+  async isProviderMissing(providerId: string): Promise<boolean> {
+    const port = this.port
+    try {
+      if (!port.listComplete) return false
+      const provider = await port.getProvider(providerId)
+      return provider === null && port === this.port && port.listComplete
+    } catch {
+      return false
+    }
   }
 
   private isAddedCodexAgent(agentId: AgentId): boolean {
@@ -1723,8 +1757,11 @@ export class AgentProviderManager {
       providerId: params.providerId,
       mainModel: params.model,
     }
+    const normalizedParamModel = params.model
+      ? stripManagedProviderPrefix(params.providerId, params.model)
+      : ''
     const resolvedModel =
-      params.model || binding.mainModel || defaultProviderModel(harnessId, provider.models)
+      normalizedParamModel || binding.mainModel || defaultProviderModel(harnessId, provider.models)
     const routeNow = (current: ModelProvider) =>
       resolveRequiredProviderRoute(harnessId, current, binding, routedModel(current, resolvedModel))
     let route = routeNow(provider)

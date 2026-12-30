@@ -39,6 +39,7 @@ import type { PartialFileCommit } from '@shared/diff-change'
 import type { CommitAction } from '@shared/git-commit'
 import type { SwitchBranchOptions } from '@shared/git-switch'
 import { errorCode, errorMessage, host, hostAt } from '@renderer/lib/host'
+import { canScopeGitWrite, gitOlderHostReason, hostSupportsGit } from '@renderer/features/git/sync'
 import { i18n } from '@renderer/lib/i18n'
 import { KeepTrying, timedOut } from '@renderer/lib/keep-trying'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -1723,6 +1724,13 @@ export function bumpStashRevision(projectPath: string): void {
 }
 
 function send(projectPath: string, request: GitOperationRequest): Promise<GitOperation> {
+  if (
+    (request.kind === 'commit' || request.kind === 'amend') &&
+    request.partialFiles?.length &&
+    !canScopeGitWrite(projectPath)
+  ) {
+    throw new Error(gitOlderHostReason(projectPath))
+  }
   switch (request.kind) {
     case 'fetch':
       return host('git.fetch', { projectPath })
@@ -1733,7 +1741,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         projectPath,
         remote: request.remote,
         branch: request.branch,
-        ...(request.tags && request.tags.length > 0 ? { tags: request.tags } : {}),
+        ...(request.tags ? { tags: request.tags } : {}),
       })
     case 'publishBranch':
       return host('git.publishBranch', {
@@ -1770,6 +1778,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         ...(request.partialFiles?.length ? { partialFiles: request.partialFiles } : {}),
       })
     case 'amend':
+      if (!hostSupportsGit(projectPath)) throw new Error(gitOlderHostReason(projectPath))
       return host('git.amendCommit', {
         projectPath,
         message: request.message,
@@ -1778,6 +1787,7 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
         ...(request.partialFiles?.length ? { partialFiles: request.partialFiles } : {}),
       })
     case 'init':
+      if (!hostSupportsGit(projectPath)) throw new Error(gitOlderHostReason(projectPath))
       return host('git.init', { projectPath })
     case 'discard':
       return host('git.discardChanges', {
@@ -1849,7 +1859,12 @@ export async function mergePullRequest(
   const attempt: MergeAttempt = { url, headOid, startedAt: Date.now(), problem: null }
   useGitStore.setState((s) => ({ merges: { ...s.merges, [projectPath]: attempt } }))
   try {
-    const pr = await host('git.mergePullRequest', { projectPath, ...request })
+    const { deleteBranch, ...baseRequest } = request
+    const payload =
+      deleteBranch && canScopeGitWrite(projectPath)
+        ? { projectPath, ...baseRequest, deleteBranch: true }
+        : { projectPath, ...baseRequest }
+    const pr = await host('git.mergePullRequest', payload)
     receiveCurrentPr(projectPath, pr)
     useGitStore.setState((s) => ({ merges: without(s.merges, projectPath) }))
     return null
@@ -1885,31 +1900,14 @@ export function setLeftOut(projectPath: string, paths: string[]): void {
   useGitStore.setState((s) => ({ leftOut: { ...s.leftOut, [projectPath]: paths } }))
 }
 
-export function updateCommitBox(projectPath: string, change: Partial<CommitBox>): void {
-  useGitStore.setState((s) => ({
-    box: { ...s.box, [projectPath]: { ...(s.box[projectPath] ?? EMPTY_BOX), ...change } },
-  }))
-}
-
-/** 清理指定仓库提交输入框上残留的生成或提交报错，保留用户已输入的草稿文本。 */
-export function clearCommitBoxProblem(projectPath: string): void {
-  useGitStore.setState((s) => {
-    const current = s.box[projectPath]
-    if (!current || current.problem === null) return s
-    return { box: { ...s.box, [projectPath]: { ...current, problem: null } } }
-  })
-}
-
-/** 记录用户手动编辑的提交信息，并顺带清除过时的生成/提交报错。 */
-export function editCommitBoxMessage(projectPath: string, message: string): void {
-  updateCommitBox(projectPath, { message, edited: true, problem: null })
-}
-
 export {
+  clearCommitBoxProblem,
+  editCommitBoxMessage,
   generateCommitMessage,
   getCommitAction,
   loadAmendMessage,
   setCommitAction,
+  updateCommitBox,
   useCommitAction,
   useCommitActionStore,
 } from './git-commit-action'

@@ -90,7 +90,8 @@ function roleStart(levels = ['low', 'medium']) {
     agents: app.store.hostAgentsByHost.h1, optionsReady: true,
     store: app.store, hosts: app.store.hosts, hostId: 'h1', agentId: 'codex', prompt: 'go',
     projects: [{ path: '/p' }], projectPath: '/p', preparedId: 'warm', visible: true,
-    loading: false, onCreated() {}, canPickWorktree: () => false,
+    loading: false, strings: { language: 'en', nsStartFailed: 'Failed to start session' },
+    onCreated() {}, canPickWorktree: () => false,
   });
   const option = (id, category, value, choices) => ({
     id, category, value, type: 'select', choices: choices.map(value => ({ name: value, value })),
@@ -110,7 +111,7 @@ test('a model-only role keeps the compatible prepared effort out of the model ca
   assert.deepEqual(page.effectiveConfig().map(o => o.value), ['b', 'low']);
   await page.start();
   assert.deepEqual(app.calls[0].params.options, { engine: 'b', depth: 'low' });
-  assert.equal(app.calls[0].params.role, user.ref);
+  assert.equal(app.calls[0].params.role, 'user:' + user.ref);
 });
 
 for (const remove of ['clear', 'uninstall']) {
@@ -138,7 +139,8 @@ for (const remove of ['clear', 'uninstall']) {
     assert.equal(method, 'sessions.create');
     assert.equal(params.preparedId, 'warm');
     assert.equal(params.role, undefined);
-    assert.equal(params.requestId, undefined);
+    assert.equal(typeof params.requestId, 'string');
+    assert.ok(params.requestId.length > 0);
     assert.deepEqual(params.options, { engine: 'a', depth: 'medium' });
   });
 }
@@ -193,7 +195,7 @@ test('switching roles keeps an applicable manual effort off the preparation', as
   assert.deepEqual(page.effectiveConfig().map(o => o.value), ['a', 'medium']);
   await page.start();
   assert.equal(app.calls[0].method, 'sessions.create');
-  assert.equal(app.calls[0].params.role, 'another');
+  assert.equal(app.calls[0].params.role, 'user:another');
   assert.deepEqual(app.calls[0].params.options, { engine: 'a', depth: 'medium' });
 });
 

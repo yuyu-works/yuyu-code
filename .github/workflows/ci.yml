@@ -188,6 +188,9 @@ jobs:
       # The phone apps word what a host sends by key from the desktop's own text.
       - name: Check the phones' host messages
         run: node tools/yuyu/host-messages.mjs --check
+      # Android and HarmonyOS What's new pages are generated from one source file.
+      - name: Check the phones' release notes
+        run: node tools/yuyu/phone-release-notes.mjs --check
       # Check startup size here even when the change does not need GUI smoke.
       - name: Build the app
         if: needs.quick.outputs.build == 'true' || needs.quick.outputs.startup == 'true'

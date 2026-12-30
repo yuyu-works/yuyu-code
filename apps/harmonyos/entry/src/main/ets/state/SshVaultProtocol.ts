@@ -398,6 +398,14 @@ export async function discoverSshConfig(rpc: SshVaultRpcCaller): Promise<SshConf
   return { state: 'ok', candidates, nonAsciiHosts: strArray(result.nonAsciiHosts) };
 }
 
+export function importedSshAliases(imported: Object[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < imported.length; i++) {
+    out.push(str(obj(imported[i])?.alias));
+  }
+  return out;
+}
+
 export async function importSshServers(
   rpc: SshVaultRpcCaller,
   candidates: SshImportCandidate[],

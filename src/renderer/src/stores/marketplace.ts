@@ -40,6 +40,36 @@ import type {
   PublishableKind,
 } from '@shared/market-publish'
 import { errorCode, errorMessage, host, type HostRequest } from '@renderer/lib/host'
+import {
+  installedTabOf,
+  type MarketplaceInstalledTab,
+  type MarketplaceInstalledTabLink,
+} from './installed-tabs'
+
+/** The Marketplace section rail routes. */
+export type MarketplaceTab =
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'cards' | 'themes' | 'installed' | 'published'
+
+/** Routes of earlier versions that links may still name; each opens its new home. */
+export type MarketplaceTabLink = MarketplaceTab | 'updates' | 'builtin'
+
+/**
+ * Maps a Marketplace route, old ones included, to the page it opens now: Updates opens Installed,
+ * Built into Kettu opens its tab of Installed, and an Installed tab that no longer exists opens the
+ * last tab the user looked at.
+ */
+export function resolveMarketplaceRoute(
+  tab: MarketplaceTabLink | undefined,
+  subtab: MarketplaceInstalledTabLink | undefined,
+  lastInstalledTab: MarketplaceInstalledTab,
+): { tab: MarketplaceTab | undefined; subtab?: MarketplaceInstalledTab } {
+  if (tab === 'builtin' || subtab === 'builtin') {
+    return { tab: 'installed', subtab: 'builtin' }
+  }
+  const next: MarketplaceTab | undefined = tab === 'updates' ? 'installed' : tab
+  if (next !== 'installed') return { tab: next }
+  return { tab: next, subtab: installedTabOf(subtab) ?? lastInstalledTab }
+}
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
 const COMMUNITY_MS = 5 * 60_000
@@ -140,6 +170,8 @@ export interface MarketplaceStore {
   discoveryError: boolean
   discoveryLoading: boolean
   mcpChecks: Record<string, McpCheck>
+  /** The session failure a successful, user-requested connection check followed. */
+  mcpCheckedAfter: Record<string, number | undefined>
   /** How each server's tools differ from those the user accepted, for those that do. */
   mcpToolChanges: Record<string, McpToolChanges>
   loadDiscovery(): Promise<void>
@@ -153,6 +185,7 @@ export interface MarketplaceStore {
   loadSkillTerminal(): Promise<void>
   setSkillTerminal(agentId: AgentId, on: boolean): Promise<SkillTerminalRow[]>
   loadMcpChecks(): Promise<void>
+  checkMcp(serverId: string, failedAt?: number): Promise<void>
   mcpCheckChanged(serverId: string, check: McpCheck): void
   loadMcpToolChanges(): Promise<void>
   mcpToolsChanged(serverId: string, changes: McpToolChanges | null): void
@@ -221,6 +254,8 @@ export interface MarketplaceStore {
   busy: string[]
   /** How many files of a skill being installed are read, by its `busyKey`, once the host says. */
   skillProgress: Record<string, { done: number; total: number }>
+  /** Files read so far for a Kettu plugin listing being inspected, by busy key. */
+  pluginProgress: Record<string, { done: number; total: number }>
   /** What the directory's search field holds, kept while a listing shows. */
   query: string
   /** Active publisher filter for Discover > Skills (defaults to `all`), preserved across navigation. */
@@ -351,6 +386,7 @@ export function createMarketplaceStore(
   // never overwrites a newer market.mcpCheckChanged update, while fresh host snapshots still
   // overwrite stale cached entries and drop removed ones.
   const checkPushedAt = new Map<string, number>()
+  const mcpRetries = new Map<string, { failedAt: number }>()
   let toolChangesRead = 0
   let toolChangesPushVersion = 0
   // Tracks the latest push version per server so an in-flight loadMcpToolChanges() started
@@ -442,6 +478,7 @@ export function createMarketplaceStore(
     discoveryError: false,
     discoveryLoading: false,
     mcpChecks: {},
+    mcpCheckedAfter: {},
     mcpToolChanges: {},
     async loadDiscovery() {
       const read = ++discoveryRead
@@ -536,11 +573,29 @@ export function createMarketplaceStore(
         if (revision === checkRevision) auxInFlight.delete('mcpChecks')
       }
     },
+    async checkMcp(serverId, failedAt) {
+      const retry = failedAt === undefined ? null : { failedAt }
+      if (retry) mcpRetries.set(serverId, retry)
+      else mcpRetries.delete(serverId)
+      try {
+        // The reply only acknowledges the request. The result comes through mcpCheckChanged.
+        await request('market.checkMcp', { serverId })
+      } catch (error) {
+        if (mcpRetries.get(serverId) === retry) mcpRetries.delete(serverId)
+        throw error
+      }
+    },
     mcpCheckChanged(serverId, check) {
       checkPushVersion++
       checkPushedAt.set(serverId, checkPushVersion)
+      const retry = mcpRetries.get(serverId)
+      if (check.state !== 'checking') mcpRetries.delete(serverId)
       set((state) => ({
         mcpChecks: { ...state.mcpChecks, [serverId]: check },
+        mcpCheckedAfter:
+          check.state === 'connected' && retry
+            ? { ...state.mcpCheckedAfter, [serverId]: retry.failedAt }
+            : state.mcpCheckedAfter,
       }))
     },
     async loadMcpToolChanges() {
@@ -629,6 +684,7 @@ export function createMarketplaceStore(
     communityInstalled: null,
     busy: [],
     skillProgress: {},
+    pluginProgress: {},
     query: '',
     skillPublisher: 'all',
     pluginRuntime: 'all',
@@ -1394,6 +1450,11 @@ export function setBusy(store: MarketplaceStoreHook, key: string, busy: boolean)
         Object.entries(s.skillProgress).filter(([item]) => item !== key),
       ),
     }),
+    ...(key in s.pluginProgress && {
+      pluginProgress: Object.fromEntries(
+        Object.entries(s.pluginProgress).filter(([item]) => item !== key),
+      ),
+    }),
   }))
 }
 
@@ -1405,6 +1466,16 @@ export function skillProgressed(
   const key = busyKey('skill', id)
   if (!store.getState().busy.includes(key)) return
   store.setState((s) => ({ skillProgress: { ...s.skillProgress, [key]: { done, total } } }))
+}
+
+/** The host read more files of a Marketplace plugin, shown while this window inspects it. */
+export function pluginProgressed(
+  { id, done, total }: { id: string; done: number; total: number },
+  store: MarketplaceStoreHook = useMarketplaceStore,
+): void {
+  const key = busyKey('plugin', `kettu:${id}`)
+  if (!store.getState().busy.includes(key)) return
+  store.setState((s) => ({ pluginProgress: { ...s.pluginProgress, [key]: { done, total } } }))
 }
 
 /** The host says the keys changed: a page that read them reads them again. */

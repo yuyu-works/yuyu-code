@@ -94,6 +94,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 function friendlyDeviceOs(platform: string, kind: string): string {
   const clean = platformDisplayName(platform);
@@ -1420,15 +1421,17 @@ export struct RemoteAccessPage {
                 Row({ space: 12 }) {
                   Text(this.strings.raHostNameLabel)
                     .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink);
-                  Blank();
+                    .fontColor(this.palette.ink)
+                    .flexShrink(0);
                   Text(this.displayHostName())
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink2)
+                    .textAlign(TextAlign.End)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: '55%' });
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+                    .layoutWeight(1);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint })
+                    .flexShrink(0);
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 13, bottom: 13 })
@@ -1888,7 +1891,8 @@ export struct RemoteAccessPage {
                       })
                         .placeholderColor(this.palette.faint)
                         .type(InputType.Number)
-                        .height(38)
+                        .constraintSize({ minHeight: 40 })
+                        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                         .layoutWeight(1)
                         .fontFamily(MONO_FONT_FAMILY)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
@@ -1900,8 +1904,9 @@ export struct RemoteAccessPage {
                           this.directPortError = '';
                         });
                       Button(providersThemesStrings(this.strings.language).save)
-                        .height(38)
-                        .padding({ left: 14, right: 14 })
+                        .constraintSize({ minHeight: 40 })
+                        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                        .responseRegion(minTouchRegion(40))
                         .borderRadius(10)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.onFill)
@@ -2052,17 +2057,19 @@ export struct RemoteAccessPage {
                         .fontColor(this.palette.control);
                     }
                   }
-                  .height(34)
-                  .padding({ left: 12, right: 12 })
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                   .borderRadius(999)
                   .backgroundColor(this.palette.primaryBg)
+                  .responseRegion(minTouchRegion(36))
                   .enabled(!this.scanningPorts && this.isForwardsEnabled())
                   .onClick(() => { void this.scanLoopbackPorts(); });
 
                   if (this.activeForwardsTunnels().length > 0) {
                     Button(providersThemesStrings(this.strings.language).remoteDisconnectAll)
-                      .height(34)
-                      .padding({ left: 12, right: 12 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                      .responseRegion(minTouchRegion(36))
                       .borderRadius(999)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.danger)
@@ -2332,6 +2339,7 @@ export struct RemoteAccessPage {
             .width('100%');
           }
           .width('100%')
+          .constraintSize({ maxWidth: 760 })
           .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
         }
         .layoutWeight(1)
@@ -2605,12 +2613,14 @@ export struct RemoteAccessPage {
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(entry.rank === 1 ? this.palette.control : this.palette.ink2)
+              .maxLines(1)
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
               .backgroundColor(entry.rank === 1 ? this.palette.controlTint : this.palette.subtle)
               .borderRadius(6);
           }
           .alignItems(HorizontalAlign.Center)
-          .width(26);
+          .constraintSize({ minWidth: 26 })
+          .flexShrink(0);
         }
 
         // Title, tier badge, and subtitle
@@ -2694,12 +2704,15 @@ export struct RemoteAccessPage {
                 icon: 'chevron-up',
                 iconSize: 13,
                 tint: index > 0 ? this.palette.ink2 : this.palette.disabled,
-              });
+              }).accessibilityLevel('no-hide-descendants');
             }
-            .width(24)
-            .height(20)
+            .width(32)
+            .height(26)
             .borderRadius(6)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: -22, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuAppText(this.strings.language).ownMoveUp)
             .enabled(index > 0 && !this.savingToggle)
             .onClick(() => {
               void this.handleReorderSlot(entry.slot, -1);
@@ -2710,12 +2723,15 @@ export struct RemoteAccessPage {
                 icon: 'chevron-down',
                 iconSize: 13,
                 tint: index < total - 1 ? this.palette.ink2 : this.palette.disabled,
-              });
+              }).accessibilityLevel('no-hide-descendants');
             }
-            .width(24)
-            .height(20)
+            .width(32)
+            .height(26)
             .borderRadius(6)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: 0, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuAppText(this.strings.language).ownMoveDown)
             .enabled(index < total - 1 && !this.savingToggle)
             .onClick(() => {
               void this.handleReorderSlot(entry.slot, 1);
@@ -2868,11 +2884,15 @@ export struct RemoteAccessPage {
           });
 
         Button({ type: ButtonType.Circle }) {
-          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+          YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 })
+            .accessibilityLevel('no-hide-descendants');
         }
-        .width(32)
-        .height(32)
+        .width(36)
+        .height(36)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick(() => {
           this.ownSheetOpen = false;
         });

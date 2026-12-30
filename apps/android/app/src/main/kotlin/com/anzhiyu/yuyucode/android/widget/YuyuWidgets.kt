@@ -51,12 +51,14 @@ import com.anzhiyu.yuyucode.android.system.AppLockController
 import com.anzhiyu.yuyucode.android.system.AppShortcutsController
 import com.anzhiyu.yuyucode.android.system.CachedPendingApproval
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.android.system.identifyWaitingRequest
 import com.anzhiyu.yuyucode.android.system.LivePendingApproval
 import com.anzhiyu.yuyucode.android.system.LiveUpdatesController
 import com.anzhiyu.yuyucode.android.system.NotificationActionReceiver
 import com.anzhiyu.yuyucode.android.system.NotificationReplySupport
 import com.anzhiyu.yuyucode.android.system.PendingWidgetApprovalCache
 import com.anzhiyu.yuyucode.android.system.loadedPermissions
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
@@ -295,7 +297,7 @@ internal fun resolveWidgetLimitCard(
         fun toDetail(w: CardWindow): WidgetWindowDetailRow {
             val used = if (w.reached) 100 else w.percent.coerceIn(0, 100)
             return WidgetWindowDetailRow(
-                label = localizeWidgetWindowLabel(w.limit.widgetBriefLabel),
+                label = localizeWidgetWindowLabel(w.limit.widgetBriefLabel, w.limit.window),
                 usedPercent = used,
                 shownPercent = mode.shownPercent(used),
                 level = w.level,
@@ -492,14 +494,14 @@ private fun levelForPercent(usedPercent: Int): PlanLimitLevel = when {
     else -> PlanLimitLevel.OK
 }
 
-private fun localizeWidgetWindowLabel(raw: String): String {
-    if (!YuyuStrings.isChinese()) return raw
-    return when (raw) {
-        "5h" -> "5小时"
-        "7d" -> "7天"
-        "30d" -> "30天"
-        "1y" -> "1年"
-        else -> YuyuStrings.t(raw)
+private fun localizeWidgetWindowLabel(raw: String, window: String = ""): String = when (raw) {
+    "5h" -> if (YuyuStrings.isChinese()) "5小时" else "5h"
+    "7d" -> if (YuyuStrings.isChinese()) "7天" else "7d"
+    "30d" -> if (YuyuStrings.isChinese()) "30天" else "30d"
+    "1y" -> if (YuyuStrings.isChinese()) "1年" else "1y"
+    else -> {
+        val localized = localizedPlanLimitLabel(raw, window)
+        if (localized == raw && YuyuStrings.isChinese()) YuyuStrings.t(raw) else localized
     }
 }
 
@@ -979,6 +981,11 @@ private fun sessionOrTaskIntent(context: Context, item: WidgetSessionItem): Inte
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
                 putExtra(YuyuNotificationManager.EXTRA_HOST_ID, item.hostId)
+                if (item.waiting) {
+                    identifyWaitingRequest(item.hostId, item.sessionId, item.requestId)
+                    putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+                    item.requestId?.let { putExtra(YuyuNotificationManager.EXTRA_REQUEST_ID, it) }
+                }
                 if (item.isTask) {
                     putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
                 } else {
@@ -997,6 +1004,7 @@ private fun quickApprovalBroadcastIntent(
     optionId: String?,
 ): Intent = Intent(context, NotificationActionReceiver::class.java).apply {
     this.action = action
+    identifyWaitingRequest(hostId, sessionId, requestId, optionId)
     putExtra(YuyuNotificationManager.EXTRA_HOST_ID, hostId)
     putExtra(YuyuNotificationManager.EXTRA_SESSION_ID, sessionId)
     putExtra(YuyuNotificationManager.EXTRA_REQUEST_ID, requestId)

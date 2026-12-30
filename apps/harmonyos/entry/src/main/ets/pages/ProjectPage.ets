@@ -98,6 +98,7 @@ import { computersWords } from '../yuyu/parity/YuyuComputersText';
 import { YuyuProjectPage } from '../yuyu/parity/YuyuProjectPage';
 import { CatalogHost } from '../yuyu/parity/YuyuCatalogHost';
 import { projectActivityGroups, projectChangedText, projectListMessage } from '../yuyu/parity/YuyuProjectModel';
+import { accountSession } from '../state/AccountState';
 import { securityLock } from '../state/SecurityLockStore';
 import type { ProjectEditStart } from '../yuyu/parity/YuyuProjectModel';
 import { PopEntry } from '../components/PopMenu';
@@ -114,6 +115,12 @@ import { asksToStart } from '../yuyu/YuyuWorkflowSuggestion';
 interface ProjectPinWireParams {
   path: string | null;
   pinned: boolean;
+}
+
+interface EditProjectTarget {
+  hostId: string;
+  project: Project;
+  canSubmit?: () => boolean;
 }
 
 interface ProjectArchiveWireParams {
@@ -167,7 +174,7 @@ export struct ProjectPage {
   /** Active path mutated IN-PLACE by the Plan D quick switcher without pushing onto the nav stack. */
   @State activePath: string | null = null;
   @State searchQuery: string = '';
-  @State showEditProject: boolean = false;
+  @State editTarget: EditProjectTarget | null = null;
   @State showImportSheet: boolean = false;
   @State showBotsWorkingSheet: boolean = false;
   @State showArchiveProjectConfirm: boolean = false;
@@ -187,7 +194,7 @@ export struct ProjectPage {
   private scroller: ListScroller = new ListScroller();
   private tickTimer: number = -1;
   private editStart?: () => ProjectEditStart | undefined;
-  private editCurrent?: () => boolean;
+  private pageGeneration: number = 0;
   private cardCurrent?: () => boolean;
   private pinCurrent?: () => boolean;
   private renameCurrent?: () => boolean;
@@ -204,6 +211,7 @@ export struct ProjectPage {
   }
 
   aboutToDisappear(): void {
+    this.pageGeneration++;
     this.confirmation = undefined;
     if (this.tickTimer >= 0) {
       clearInterval(this.tickTimer);
@@ -459,9 +467,41 @@ export struct ProjectPage {
     if (IOS_PARITY_UI && this.onSwitchProject && !this.onSwitchProject(nextPath)) return;
     if (this.confirmation) this.dismissProjectConfirmation(true);
     this.showRemoveConfirm = false;
+    // Keep any open editTarget mounted so typed text is not dropped; its submit guard blocks writes while activePath differs.
     this.activePath = nextPath;
     this.searchQuery = '';
     this.store.refreshPendingAsks();
+  }
+
+  private projectEditSubmitGuard(hostId: string, project: Project): () => boolean {
+    const owner = this.store.workflowOwner();
+    const account = accountSession.sessionGeneration;
+    const pairing = this.store.hostPairingKey(hostId);
+    const path = project.path;
+    const archivedAt = project.archivedAt;
+    const pageGen = this.pageGeneration;
+    return (): boolean => {
+      if (this.pageGeneration !== pageGen || this.hostId !== hostId || this.activePath !== path) return false;
+      if (!this.store.isHostConnected(hostId) || securityLock.snapshot().locked) return false;
+      if (this.store.workflowOwner() !== owner || accountSession.sessionGeneration !== account ||
+        this.store.hostPairingKey(hostId) !== pairing) {
+        return false;
+      }
+      const live = this.store.projectFor(hostId, path);
+      return live !== undefined && live.archivedAt === archivedAt;
+    };
+  }
+
+  private openEditProject(start?: () => ProjectEditStart | undefined): void {
+    const project = this.currentProject();
+    if (project === undefined) return;
+    const hostId = this.hostId;
+    this.editStart = start;
+    this.editTarget = {
+      hostId,
+      project,
+      canSubmit: this.projectEditSubmitGuard(hostId, project),
+    };
   }
 
   private captureProject(method: 'projects.archive' | 'projects.unarchive' | 'projects.remove'): ProjectConfirmation {
@@ -505,7 +545,6 @@ export struct ProjectPage {
     if (this.pinTarget && this.pinCurrent && !this.pinCurrent()) this.pinTarget = null;
     if (this.renameTarget && this.renameCurrent && !this.renameCurrent()) this.renameTarget = null;
     if (this.archiveChildrenAsk && this.childrenCurrent && !this.childrenCurrent()) this.archiveChildrenAsk = null;
-    if (this.showEditProject && this.editCurrent && !this.editCurrent()) this.showEditProject = false;
     if (this.confirmation && !this.archivingProject && !this.removingProject) this.acceptProject(this.confirmation);
   }
 
@@ -903,7 +942,7 @@ export struct ProjectPage {
       if (this.activePath !== null && this.currentProject() !== undefined) {
         MenuItemGroup() {
           MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
-            .onClick((): void => { this.showEditProject = true; });
+            .onClick((): void => { this.openEditProject(); });
         }
       }
     }
@@ -978,7 +1017,7 @@ export struct ProjectPage {
                 .onClick((): void => this.triggerCurrentContainerPin());
             }
             MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
-              .onClick((): void => { this.showEditProject = true; });
+              .onClick((): void => { this.openEditProject(); });
           }
           MenuItem({ content: projectStrings(this.lang()).importSessionsEllipsis })
             .enabled(this.hostOnline())
@@ -1190,12 +1229,16 @@ export struct ProjectPage {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => { this.showBotsWorkingSheet = false; });
         }
         .width('100%')
@@ -1456,6 +1499,7 @@ export struct ProjectPage {
         if (this.waitingElsewhere() > 0) {
           Text(this.waitingElsewhere() > 99 ? '99+' : String(this.waitingElsewhere()))
             .fontSize(10)
+            .maxFontScale(1)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')
             .padding({ left: 4, right: 4 })
@@ -1464,7 +1508,7 @@ export struct ProjectPage {
             .textAlign(TextAlign.Center)
             .borderRadius(999)
             .backgroundColor(this.palette.attDot)
-            .position({ x: 24, y: -3 });
+            .position({ x: 26, y: -5 });
         }
       }
       .width(38)
@@ -1558,13 +1602,17 @@ export struct ProjectPage {
               colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
               inactiveColor: this.palette.card,
             });
-          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink });
+          YuyuIcon({ icon: 'more', iconSize: 18, tint: this.palette.ink })
+            .accessibilityLevel('no-hide-descendants');
         }
         .width(38)
         .height(38)
         .borderRadius(19)
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow())
+        .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.ovMore)
         .bindMenu(this.TrailingMenu);
       }
       .alignItems(VerticalAlign.Center);
@@ -1606,19 +1654,23 @@ export struct ProjectPage {
           .placeholderColor(this.palette.faint)
           .backgroundColor(Color.Transparent)
           .layoutWeight(1)
-          .height(36)
+          .constraintSize({ minHeight: 38 })
           .padding(0)
           .onChange((val: string): void => { this.searchQuery = val; });
         if (this.searchQuery.length > 0) {
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(24)
-          .height(24)
+          .width(28)
+          .height(28)
+          .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => { this.searchQuery = ''; });
         }
       }
-      .height(38)
+      .constraintSize({ minHeight: 40 })
       .padding({ left: 12, right: 10 })
       .margin({ left: 16, right: 16, bottom: 8 })
       .borderRadius(12)
@@ -1912,11 +1964,7 @@ export struct ProjectPage {
           onOpenPanel: this.onOpenPanel, onOpenRoutines: this.onOpenRoutines, onOpenArchived: this.onOpenArchived,
           onWorktreeSettings: this.onOpenWorktreeSettings, onBots: () => { this.showBotsWorkingSheet = true; },
           onEdit: (start?: () => ProjectEditStart | undefined) => {
-            const current = this.projectTarget();
-            const canSubmit = this.store.projectEditGuard(this.hostId, this.activePath ?? '');
-            this.editCurrent = (): boolean => current() && canSubmit();
-            this.editStart = start;
-            this.showEditProject = true;
+            this.openEditProject(start);
           },
           onImport: () => { this.showImportSheet = true; },
           onSort: (sort: SessionSort) => this.setSort(sort), onPin: (unpin: boolean) => this.triggerCurrentContainerPin(unpin),
@@ -1939,11 +1987,12 @@ export struct ProjectPage {
         this.NewSessionBar();
       }
 
-      if (this.showEditProject && this.currentProject() !== undefined) {
+      if (this.editTarget !== null) {
         EditProjectSheet({
-          store: this.store, canSubmit: this.editCurrent,
-          hostId: this.hostId,
-          project: this.currentProject()!,
+          store: this.store,
+          hostId: this.editTarget.hostId,
+          project: this.editTarget.project,
+          canSubmit: this.editTarget.canSubmit,
           palette: this.palette,
           strings: this.strings,
           isDark: this.isDark,
@@ -1952,7 +2001,10 @@ export struct ProjectPage {
             this.editStart = undefined;
             return start?.();
           },
-          onDismiss: (): void => { this.showEditProject = false; },
+          onDismiss: (): void => {
+            this.editTarget = null;
+            this.editStart = undefined;
+          },
           onRequestRemove: (): void => { void this.beginRemoveProject(); },
         });
       }

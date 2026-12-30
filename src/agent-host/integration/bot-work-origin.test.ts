@@ -170,7 +170,7 @@ async function setUp(options: SetUp = {}) {
   const ports = {} as { far: TestPort; home: TestPort }
   const start = async (other: ReturnType<typeof peer>, self: string, userDataPath?: string) => {
     const host = await startTestHost({
-      fakeAs: ['antigravity', 'grok'],
+      fakeAs: options.agentId === 'kimi' ? ['kimi'] : ['antigravity', 'grok'],
       ...(options.surfaces
         ? {
             hasMainBrowser: true,
@@ -724,6 +724,39 @@ describe.each(['local', 'paired'])('%s Codex review', (computer) => {
     execute('query', 'gh pr view 42', 'Fix queue scheduling')
     await expect.poll(cards, PATIENT).toHaveLength(1)
   })
+})
+
+it('keeps the requested native mode on the first prompt of a Kimi routine child', async () => {
+  const h = await setUp({
+    agentId: 'kimi',
+    modes: 'default,auto,yolo',
+    fakeAppServer: () => new FakeAppServer(),
+  })
+  const { agents, sessions } = h.home.host
+  const { connection } = await agents.ensureReady('kimi')
+  const prompt = connection.prompt.bind(connection)
+  const firstModes = new Map<string, string | null>()
+  vi.spyOn(connection, 'prompt').mockImplementation((id, ...args) => {
+    const sessionId = sessions.sessionOfAgent('kimi', id)
+    if (sessionId && !firstModes.has(sessionId)) {
+      firstModes.set(sessionId, sessions.messageMode(sessionId).now)
+    }
+    return prompt(id, ...args)
+  })
+
+  await addProject(h.home, h.window, 'review')
+  const run = await runNow(h, (await addRoutine(h, 'codex')).id)
+  const { id } = await callTool(h.home, run, 'start_session', {
+    project: 'review',
+    agent: 'kimi',
+    mode: 'auto',
+    title: 'Review',
+    prompt: 'Review the changes',
+  })
+  const work = (await h.home.host.bots.workOf(h.botId)).find((item) => item.sessionId === id)
+  expect(work).toMatchObject({ source: { kind: 'routine' }, level: 'full', requestedMode: 'auto' })
+  await vi.waitFor(() => expect(firstModes.has(id as string)).toBe(true), PATIENT)
+  expect(firstModes.get(id as string)).toBe('auto')
 })
 
 it('runs what a Routine sends out as it starts without a card, on both computers', async () => {
@@ -1883,14 +1916,15 @@ describe('the grant for app confirmations on another computer', () => {
     )
   })
 
+  const upload = {
+    id: 'upload-1',
+    site: 'example.com',
+    url: 'https://example.com/upload',
+    files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
+  }
+
   it('records a browser upload after refreshing a check that expired during preparation', async () => {
     const h = await remoteWork()
-    const upload = {
-      id: 'upload-1',
-      site: 'example.com',
-      url: 'https://example.com/upload',
-      files: [{ path: '/repo/report.pdf', name: 'report.pdf', size: 123 }],
-    }
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
     const browser = vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
       if (request.allowUpload === upload.id) {
@@ -1909,6 +1943,50 @@ describe('the grant for app confirmations on another computer', () => {
         expect.objectContaining({ kind: 'control_note', surface: 'browser', event: 'used' }),
       )
     } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('returns a completed upload before checking an expired grant for the next tool', async () => {
+    const h = await remoteWork()
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const selection = Promise.withResolvers<void>()
+    const select = vi.fn(() => selection.promise)
+    vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
+      if (request.allowUpload !== upload.id) {
+        clock.mockReturnValue(9_100)
+        return { error: { code: 'needs_allow', message: 'Confirm upload', upload } }
+      }
+      await select()
+      clock.mockReturnValue(16_100)
+      h.answer.mockImplementationOnce((...args) => {
+        setTimeout(() => h.sessions.botWorkFullAccess(...args), 4_000)
+      })
+      const value = { files: upload.files, url: upload.url, title: 'Example', snapshot: '' }
+      return { result: { text: 'Selected', value } }
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const input = { ref: 'e1', paths: [upload.files[0]!.path] }
+      const finishSelection = async () => {
+        await vi.waitFor(() => expect(select).toHaveBeenCalledOnce(), PATIENT)
+        await vi.advanceTimersByTimeAsync(7_000)
+        selection.resolve()
+        await vi.advanceTimersByTimeAsync(4_000)
+      }
+      const [result] = await Promise.all([
+        callTool(h.far, h.id, 'browser_upload_file', input),
+        finishSelection(),
+      ])
+      expect(result.files).toEqual(upload.files)
+      expect(select).toHaveBeenCalledOnce()
+      expect(h.answer).toHaveBeenCalledOnce()
+      h.answer.mockReset()
+      vi.useRealTimers()
+      expect(await h.write('Next')).toMatchObject({ status: 'written' })
+      expect(h.answer).toHaveBeenCalledOnce()
+    } finally {
+      if (vi.isFakeTimers()) vi.useRealTimers()
       clock.mockRestore()
     }
   })

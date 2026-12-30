@@ -398,7 +398,7 @@ function FormCard({
     if (!ready) return
     const focused = containsActiveElement(body.current)
     const sent = await send('submit', () =>
-      respondWithValues(targetSessionId, permission.requestId, toValues(request.fields, draft)),
+      respondWithValues(sessionId, permission, toValues(request.fields, draft), targetSessionId),
     )
     if (sent) {
       submittedRef.current = true
@@ -410,7 +410,7 @@ function FormCard({
   const declineIt = () => {
     if (!decline || busy) return
     void send(decline.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, decline.id),
+      respondToPermission(sessionId, permission, decline.id, undefined, targetSessionId),
     ).then((sent) => {
       if (sent) {
         submittedRef.current = true
@@ -420,7 +420,12 @@ function FormCard({
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <div
           ref={body}
@@ -549,13 +554,18 @@ function LinkCard({
   const open = async () => {
     if (busy || !accept || !usable) return
     const sent = await send(accept.id, () =>
-      respondToPermission(targetSessionId, permission.requestId, accept.id),
+      respondToPermission(sessionId, permission, accept.id, undefined, targetSessionId),
     )
     if (sent) openLinkIn(request.url, 'browser', null)
   }
 
   return (
-    <div ref={ref} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+    <div
+      ref={ref}
+      data-entry-id={entry.id}
+      data-entry-session={sessionId}
+      className={cn('min-w-0', className)}
+    >
       <ProtectedSurface surface="permission" scope="thread" elevated>
         <ApprovalCard
           className="ks-plan"
@@ -576,7 +586,7 @@ function LinkCard({
           onDeny={() => {
             if (!decline || busy) return
             void send(decline.id, () =>
-              respondToPermission(targetSessionId, permission.requestId, decline.id),
+              respondToPermission(sessionId, permission, decline.id, undefined, targetSessionId),
             )
           }}
           preview={

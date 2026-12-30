@@ -43,12 +43,11 @@ it('lets a paired device enable privacy but only the host disable it', () => {
   gate.on = true
   const enable = { remoteDesktop: { privacyScreen: true, privacyLook: 'picture' } }
   const disable = { remoteDesktop: { privacyScreen: false } }
-  expect(() => assertRemoteSettingsPatchAllowed(DEFAULT_SETTINGS, enable)).not.toThrow()
+  expect(() => assertRemoteSettingsPatchAllowed(DEFAULT_SETTINGS, enable, 'darwin')).not.toThrow()
   const on = mergeSettings(DEFAULT_SETTINGS, validateSettingsPatch(enable))
-  expect(withHostSettings(DEFAULT_SETTINGS, hostSettingsPart(on)).remoteDesktop).toMatchObject(
-    enable.remoteDesktop,
-  )
-  expect(() => assertRemoteSettingsPatchAllowed(on, disable)).toThrow(/locally/)
+  const part = hostSettingsPart(on, 'darwin')
+  expect(withHostSettings(DEFAULT_SETTINGS, part).remoteDesktop).toMatchObject(enable.remoteDesktop)
+  expect(() => assertRemoteSettingsPatchAllowed(on, disable, 'darwin')).toThrow(/locally/)
   expect(mergeSettings(on, validateSettingsPatch(disable)).remoteDesktop).toMatchObject(
     disable.remoteDesktop,
   )
@@ -78,6 +77,7 @@ it.each([
   { platform: 'darwin', enabled: true, offered: true },
   { platform: 'darwin', enabled: false, offered: false },
   { platform: 'win32', enabled: true, offered: false },
+  { platform: 'linux', enabled: true, offered: false },
 ] as const)(
   'only offers privacy over the control lane when enabled ($enabled) on $platform',
   async ({ platform, enabled, offered }) => {

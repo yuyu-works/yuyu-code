@@ -33,9 +33,22 @@ public struct SessionPullRequest: Codable, Hashable, Sendable, Identifiable {
   public var id: String { url }
 }
 
+/// Metadata recorded when the host auto-archived a finished session after posting its Inbox summary.
+public struct SessionAutoArchived: Codable, Hashable, Sendable {
+  public var at: Double
+  public var inboxItemId: String?
+
+  public init(at: Double, inboxItemId: String? = nil) {
+    self.at = at
+    self.inboxItemId = inboxItemId
+  }
+}
+
 public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var agentId: String
+  /// The agent, model and effort the user chose while another agent holds the session after a limit.
+  public var home: SessionHome?
   public var projectPath: String
   public var scratch: Bool
   public var title: String?
@@ -97,6 +110,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var stillRunning: StillRunning? = nil
   /// Set when a restart, an update or a crash cut its running turn off; nil once cleared.
   public var interrupted: SessionInterruption? = nil
+  /// Set when the host auto-archived the session after sending its summary to Inbox; nil otherwise.
+  public var autoArchived: SessionAutoArchived? = nil
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.
@@ -149,18 +164,19 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case id, agentId, projectPath, scratch, title, status, attention, permissionCount, directPermissionCount
+    case id, agentId, home, projectPath, scratch, title, status, attention, permissionCount, directPermissionCount
     case createdAt, updatedAt
     case canRetryBotWorkWithAgent, supportsTargetedRetry, workPending, botDeliveryAt, botResumedAt, botWorkBackup
     case parentId, origin, task, bot, description, missing, branch, pr, prs, acpSessionId, model, provider
     case pinnedAt, pinScope, archivedAt, prepared, plan, turnStartedAt, activity, phase, worktree, lastTurn
-    case cache, swarm, stillRunning, interrupted
+    case cache, swarm, stillRunning, interrupted, autoArchived
   }
 
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     id = try container.decode(String.self, forKey: .id)
     agentId = try container.decode(String.self, forKey: .agentId)
+    home = try? container.decodeIfPresent(SessionHome.self, forKey: .home)
     projectPath = try container.decode(String.self, forKey: .projectPath)
     scratch = try container.decode(Bool.self, forKey: .scratch)
     title = try container.decodeIfPresent(String.self, forKey: .title)
@@ -202,6 +218,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     swarm = try container.decodeIfPresent(SwarmBadgeSummary.self, forKey: .swarm)
     stillRunning = try container.decodeIfPresent(StillRunning.self, forKey: .stillRunning)
     interrupted = try container.decodeIfPresent(SessionInterruption.self, forKey: .interrupted)
+    autoArchived = try? container.decodeIfPresent(SessionAutoArchived.self, forKey: .autoArchived)
   }
 }
 
@@ -237,7 +254,18 @@ public struct LastTurn: Codable, Hashable, Sendable {
     public var resetsAt: Double?
   }
 
+  /// Whether a quota-limited session is scheduled to continue automatically, explicitly stopped,
+  /// or unknown (when an older host omits `continuesAt`).
+  public enum ContinueSchedule: Hashable, Sendable {
+    /// Epoch ms when the host plans to continue the session.
+    case at(Double)
+    /// The host sent `"continuesAt": null`: stopped without automatic continue.
+    case stopped
+  }
+
   public var reason: Reason
+  /// Failure sub-reason when `reason == .failed` (e.g. `"usage_limit"`).
+  public var failureReason: String?
   /// In ms.
   public var endedAt: Double
   /// How long the turn worked, in ms, when reported by the host.
@@ -254,6 +282,106 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public var errorTemplate: HostMessage?
   public var switchAgentNoticeId: String?
   public var limit: Limit?
+  /// Future retry timestamp parsed from an agent's error text, in ms, when known.
+  public var retryAt: Double?
+  /// Auto-continue schedule reported by the host: `.at(ms)`, `.stopped` (`null`), or `nil` when
+  /// the key is absent (older hosts or non-limit turns).
+  public var continueSchedule: ContinueSchedule?
+  /// Agent that will carry the session on at `continuesAt` when it differs from the current one.
+  public var continuesBy: String?
+
+  /// Scheduled auto-continue timestamp in ms, or nil when stopped or unreported.
+  public var continuesAt: Double? {
+    if case .at(let ms) = continueSchedule { ms } else { nil }
+  }
+
+  /// True when this turn represents a quota-exhausted stop (never billing, auth, or other errors).
+  public var isQuotaLimit: Bool {
+    reason == .limit || (reason == .failed && failureReason == "usage_limit")
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case reason, failureReason, endedAt, workedMs, changedFiles, summary, exitCode, error, limit
+    case errorTemplate, switchAgentNoticeId, retryAt, continuesAt, continuesBy
+  }
+
+  public init(
+    reason: Reason,
+    failureReason: String? = nil,
+    endedAt: Double,
+    workedMs: Double? = nil,
+    changedFiles: Int? = nil,
+    summary: String? = nil,
+    exitCode: Int? = nil,
+    error: String? = nil,
+    limit: Limit? = nil,
+    retryAt: Double? = nil,
+    continueSchedule: ContinueSchedule? = nil,
+    continuesBy: String? = nil
+  ) {
+    self.reason = reason
+    self.failureReason = failureReason
+    self.endedAt = endedAt
+    self.workedMs = workedMs
+    self.changedFiles = changedFiles
+    self.summary = summary
+    self.exitCode = exitCode
+    self.error = error
+    self.limit = limit
+    self.retryAt = retryAt
+    self.continueSchedule = continueSchedule
+    self.continuesBy = continuesBy
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    reason = try c.decode(Reason.self, forKey: .reason)
+    failureReason = try? c.decodeIfPresent(String.self, forKey: .failureReason)
+    endedAt = try c.decode(Double.self, forKey: .endedAt)
+    workedMs = try c.decodeIfPresent(Double.self, forKey: .workedMs)
+    changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles)
+    summary = try c.decodeIfPresent(String.self, forKey: .summary)
+    exitCode = try c.decodeIfPresent(Int.self, forKey: .exitCode)
+    error = try c.decodeIfPresent(String.self, forKey: .error)
+    errorTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .errorTemplate)
+    switchAgentNoticeId = try c.decodeIfPresent(String.self, forKey: .switchAgentNoticeId)
+    limit = try c.decodeIfPresent(Limit.self, forKey: .limit)
+    retryAt = try? c.decodeIfPresent(Double.self, forKey: .retryAt)
+    if c.contains(.continuesAt) {
+      if try c.decodeNil(forKey: .continuesAt) {
+        continueSchedule = .stopped
+      } else if let ms = try? c.decode(Double.self, forKey: .continuesAt), ms.isFinite {
+        continueSchedule = .at(ms)
+      } else {
+        continueSchedule = nil
+      }
+    } else {
+      continueSchedule = nil
+    }
+    continuesBy = try? c.decodeIfPresent(String.self, forKey: .continuesBy)
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(reason, forKey: .reason)
+    try c.encodeIfPresent(failureReason, forKey: .failureReason)
+    try c.encode(endedAt, forKey: .endedAt)
+    try c.encodeIfPresent(workedMs, forKey: .workedMs)
+    try c.encodeIfPresent(changedFiles, forKey: .changedFiles)
+    try c.encodeIfPresent(summary, forKey: .summary)
+    try c.encodeIfPresent(exitCode, forKey: .exitCode)
+    try c.encodeIfPresent(error, forKey: .error)
+    try c.encodeIfPresent(errorTemplate, forKey: .errorTemplate)
+    try c.encodeIfPresent(switchAgentNoticeId, forKey: .switchAgentNoticeId)
+    try c.encodeIfPresent(limit, forKey: .limit)
+    try c.encodeIfPresent(retryAt, forKey: .retryAt)
+    switch continueSchedule {
+    case .at(let ms): try c.encode(ms, forKey: .continuesAt)
+    case .stopped: try c.encodeNil(forKey: .continuesAt)
+    case nil: break
+    }
+    try c.encodeIfPresent(continuesBy, forKey: .continuesBy)
+  }
 }
 
 /// The worktree a session works in, as its summary carries it.
@@ -1296,7 +1424,9 @@ public enum HostEvent: Sendable {
       let item = json["item"].flatMap { $0 == .null ? nil : try? $0.decode(as: AgentInboxItem.self) }
       let removedId = json["removedId"]?.stringValue
       let allRead = json["allRead"]?.boolValue
-      self = .agentInboxChanged(AgentInboxChangedEvent(item: item, removedId: removedId, allRead: allRead))
+      let muted = json["muted"].flatMap { $0 == .null ? nil : try? $0.decode(as: [AgentInboxSender].self) }
+      self = .agentInboxChanged(
+        AgentInboxChangedEvent(item: item, removedId: removedId, allRead: allRead, muted: muted))
     case "providers.changed":
       self = .providersChanged
     case "agentProviders.changed":
@@ -1317,4 +1447,16 @@ public enum HostUpdate: Sendable {
   case resumed
   /// The app came back to the foreground.
   case foreground
+}
+
+extension LastTurn {
+  /// Keep an explicit schedule visible without a window, or after its reset. A current
+  /// window suppressed by newer usage readings must stay hidden.
+  public func scheduledLimitNotice(account: String, now: Double) -> SessionLimitNotice? {
+    if let limit {
+      guard let reset = limit.resetsAt, reset <= now else { return nil }
+      return SessionLimitNotice(window: limit.window, label: limit.label, account: account, resetsAt: reset)
+    }
+    return SessionLimitNotice(window: "quota", label: "", account: account, resetsAt: retryAt)
+  }
 }

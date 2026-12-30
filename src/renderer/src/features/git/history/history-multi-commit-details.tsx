@@ -28,7 +28,8 @@ import { GitFileLabel, GitRowMain } from '../parts/list'
 import { gitRowsGlide, moveInGitList } from '../parts/list-rows'
 import { ErrorRow } from '../rows'
 import { useIsShownDiff } from '../shown-diff'
-import { projectRelative } from '../sync'
+import { toast } from '@renderer/components/ui/toast'
+import { projectRelative, useHostSupportsGit, useGitOlderHostReason } from '../sync'
 import { loadCommit } from '../use-git-data'
 import { CommitAuthors } from './commit-authors'
 import { commitsPeople } from './commit-authors-model'
@@ -253,10 +254,17 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
       ? `${oldest.shortOid} … ${newest.shortOid}`
       : (newest?.shortOid ?? '')
 
+  const supportsRangeDiff = useHostSupportsGit(projectPath)
+  const olderHostReason = useGitOlderHostReason(projectPath)
+
   const handleOpenFile = useCallback(
     (file: AggregatedCommitFile, options?: { preview?: boolean }) => {
       if (onSelectFile && options?.preview !== false) {
         onSelectFile(file)
+        return
+      }
+      if (file.baseRef && !supportsRangeDiff) {
+        toast(olderHostReason, undefined, { tone: 'warning' })
         return
       }
       if (!status?.repo) return
@@ -267,7 +275,7 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
         ...(panelProjectPath ? { panelProjectPath } : {}),
       })
     },
-    [onSelectFile, panelProjectPath, status],
+    [olderHostReason, onSelectFile, panelProjectPath, status, supportsRangeDiff],
   )
 
   const projectFileOf = useCallback(
@@ -387,11 +395,32 @@ export const HistoryMultiCommitDetails = memo(function HistoryMultiCommitDetails
           onOpenChange={setFileMenuOpen}
           onClosed={() => setFileMenu(null)}
         >
-          <DropdownMenuItem onClick={() => handleOpenFile(fileMenu.file, { preview: false })}>
-            <Glyph icon={GitCompareIcon} size={14} />
-            <span className="min-w-0 flex-1 truncate">{t('pane.changes.openDiff')}</span>
-            <DropdownMenuShortcut>↩</DropdownMenuShortcut>
-          </DropdownMenuItem>
+          {(() => {
+            const openDiffReason =
+              fileMenu.file.baseRef && !supportsRangeDiff ? olderHostReason : null
+            return (
+              <DropdownMenuItem
+                data-file-action="open-diff"
+                disabled={openDiffReason !== null}
+                title={openDiffReason ?? undefined}
+                data-multiline={openDiffReason ? '' : undefined}
+                onClick={() => handleOpenFile(fileMenu.file, { preview: false })}
+              >
+                <Glyph
+                  icon={GitCompareIcon}
+                  size={14}
+                  className={openDiffReason ? 'mt-0.5 self-start' : undefined}
+                />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate">{t('pane.changes.openDiff')}</span>
+                  {openDiffReason && (
+                    <span className="truncate text-caption text-secondary">{openDiffReason}</span>
+                  )}
+                </span>
+                <DropdownMenuShortcut>↩</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            )
+          })()}
           {(() => {
             const rel = projectFileOf(fileMenu.file)
             return rel !== null ? (

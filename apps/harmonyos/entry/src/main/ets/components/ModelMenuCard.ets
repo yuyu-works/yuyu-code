@@ -10,6 +10,7 @@ import type {
   ConfigChoice,
   HostModelProvider,
   ModelOrigin,
+  ModelPickerNoModelsNotice,
   ModelRating,
   ProviderModel,
   ProviderProtocol,
@@ -35,6 +36,7 @@ import {
   readOwnModels,
   readProviderModels,
   resolveModelOrigins,
+  resolveModelPickerNoModelsNotice,
   shouldUseGroupedModelMenu,
   switchesOf,
   ultracodeOption,
@@ -46,6 +48,11 @@ import { scaledFont } from '../theme/Typography';
 import { agentMarkMedia } from './AgentMark';
 import { YuyuIcon } from './YuyuIcon';
 import { YuyuSegmented } from './ComposerParts';
+import {
+  modelMenuNoModelsText,
+  modelMenuOfflineText,
+  modelMenuSignedOutText,
+} from '../yuyu/YuyuModelMenuText';
 
 const BAR_WIDTH: number = 32;
 const BAR_GAP: number = 10;
@@ -129,6 +136,7 @@ struct VendorMark {
 struct MenuSearchBox {
   @Prop query: string = '';
   @Prop promptText: string = '';
+  @Prop clearLabel: string = '';
   @Prop palette: ThemePalette;
   onQuery: (text: string) => void = () => {};
 
@@ -137,7 +145,7 @@ struct MenuSearchBox {
       YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.faint });
       TextInput({ placeholder: this.promptText, text: this.query })
         .layoutWeight(1)
-        .height(36)
+        .constraintSize({ minHeight: 38 })
         .fontSize(15)
         .fontColor(this.palette.ink)
         .placeholderColor(this.palette.faint)
@@ -146,13 +154,20 @@ struct MenuSearchBox {
         .onChange((value: string) => this.onQuery(value));
       if (this.query.length > 0) {
         Row() {
-          YuyuIcon({ icon: 'x-circle', iconSize: 15, tint: this.palette.faint });
+          YuyuIcon({ icon: 'x-circle', iconSize: 15, tint: this.palette.faint })
+            .accessibilityLevel('no-hide-descendants');
         }
+        .width(28)
+        .height(28)
+        .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.clearLabel)
         .onClick(() => this.onQuery(''));
       }
     }
     .width('100%')
-    .height(36)
+    .constraintSize({ minHeight: 40 })
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
     .backgroundColor(this.palette.hover)
@@ -213,6 +228,10 @@ export struct ModelMenuCard {
   @Prop @Watch('readSections') agentId: string = '';
   @Prop refreshError: string = '';
   @Prop hostName: string = '';
+  @Prop hostVersion: string = '';
+  @Prop online: boolean = true;
+  @Prop loading: boolean = false;
+  @Prop signedOut: boolean = false;
   @Prop @Watch('readSections') boundProviders: BoundModelProvider[] = [];
   @Prop @Watch('readSections') hostProviders: HostModelProvider[] = [];
   @Prop @Watch('readSections') activeProvider: SessionProviderView | null = null;
@@ -511,6 +530,38 @@ export struct ModelMenuCard {
     return this.useGroupedMenu() && this.sections.length === 0;
   }
 
+  private showRefreshError(): boolean {
+    if (this.refreshError.length === 0) return false;
+    if (this.mainEntries().length > 0) return true;
+    return this.online && !this.signedOut && !this.loading && !this.isEmptySourcesState();
+  }
+
+  private noModelsNotice(): ModelPickerNoModelsNotice {
+    if (this.agentId.trim().length === 0) return 'none';
+    const agent = this.agents.find((item: LiveAgent): boolean => item.id === this.agentId);
+    return resolveModelPickerNoModelsNotice({
+      hasModels: this.allEntries().length > 0,
+      loading: this.loading,
+      online: this.online,
+      signedOut: this.signedOut,
+      officialDisabled: this.isEmptySourcesState(),
+      loadFailed: this.refreshError.length > 0,
+      agentId: this.agentId,
+      harnessId: agent?.harnessId,
+      hostVersion: this.hostVersion,
+    });
+  }
+
+  private noModelsNoticeText(notice: ModelPickerNoModelsNotice): string {
+    if (notice === 'update_host') {
+      return this.strings.noModelsUpdateHost ?? modelMenuNoModelsText('en', 'update_host');
+    }
+    if (notice === 'agent_managed') {
+      return this.strings.noModelsAgentManaged ?? modelMenuNoModelsText('en', 'agent_managed');
+    }
+    return '';
+  }
+
   private filteredAgents(): LiveAgent[] {
     const text = this.query.trim();
     if (text.length === 0) return this.agents;
@@ -529,7 +580,7 @@ export struct ModelMenuCard {
 
   build() {
     Column() {
-      if (this.refreshError.length > 0) {
+      if (this.showRefreshError()) {
         Text(this.refreshError).fontSize(scaledFont(13, this.textSizeIndex))
           .fontColor(this.palette.danger).padding(8);
       }
@@ -563,6 +614,14 @@ export struct ModelMenuCard {
             if (this.hiddenCount() > 0) {
               this.MoreModelsRow(this.hiddenCount());
             }
+          } else if (this.signedOut) {
+            this.QuietModelNotice(this.strings.signedOutModels ?? modelMenuSignedOutText('en'));
+          } else if (this.loading && this.online) {
+            this.QuietModelNotice(this.strings.loadingModels ?? 'Loading…');
+          } else if (!this.online) {
+            this.QuietModelNotice(this.strings.offlineNotice ?? modelMenuOfflineText('en'));
+          } else if (this.refreshError.length === 0 && this.noModelsNotice() !== 'none') {
+            this.QuietModelNotice(this.noModelsNoticeText(this.noModelsNotice()));
           }
           this.SettingsRows();
         }
@@ -585,6 +644,16 @@ export struct ModelMenuCard {
     const chosen = this.allEntries().find((entry: ModelEntry): boolean => entry.id === this.selectedId());
     if (chosen !== undefined) return chosen.foot;
     return this.useGroupedMenu() ? this.strings.footFrom.replace('{agent}', this.currentAgentName()) : ' ';
+  }
+
+  @Builder
+  private QuietModelNotice(text: string) {
+    Text(text)
+      .fontSize(scaledFont(12.5, this.textSizeIndex))
+      .fontColor(this.palette.ink3)
+      .lineHeight(scaledFont(18, this.textSizeIndex))
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 10 });
   }
 
   @Builder
@@ -890,7 +959,7 @@ export struct ModelMenuCard {
   private MoreLevel() {
     Column() {
       this.BackRow(this.strings.moreModels, this.moreCountText());
-      MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, palette: this.palette,
+      MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, clearLabel: this.strings.clear, palette: this.palette,
         onQuery: (text: string): void => {
           this.query = text;
         } });
@@ -995,7 +1064,7 @@ export struct ModelMenuCard {
     Column() {
       this.BackRow(this.strings.switchAgent, '');
       if (this.agents.length > 7) {
-        MenuSearchBox({ query: this.query, promptText: this.strings.switchAgent, palette: this.palette,
+        MenuSearchBox({ query: this.query, promptText: this.strings.switchAgent, clearLabel: this.strings.clear, palette: this.palette,
           onQuery: (text: string): void => {
             this.query = text;
           } });
@@ -1108,4 +1177,10 @@ export interface MenuStrings {
   providerAuthError: string;
   switchNextTurn: string;
   switchHandoff: string;
+  noModelsAgentManaged?: string;
+  noModelsUpdateHost?: string;
+  loadingModels?: string;
+  offlineNotice?: string;
+  signedOutModels?: string;
+  clear: string;
 }

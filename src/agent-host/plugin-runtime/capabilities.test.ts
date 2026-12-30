@@ -7,6 +7,7 @@ import { PLUGIN_EVENT_PERMISSIONS } from '@shared/plugin-events'
 import { HOST_METHODS_CLOSED, HOST_METHODS_OPEN, type ClosedReason } from '@shared/plugin-exposure'
 import { toolPermissions } from '@shared/plugin-tools'
 import { PERMISSION_TABLE, PLUGIN_PERMISSIONS, isPluginPermission } from '@shared/plugins'
+import { brandText } from '@shared/yuyu/brand-text'
 import { createPluginDomains, type PluginHostParts } from '../host/plugin-domains'
 import type { CallPermission } from './call'
 import { createPluginApi, type PluginApiDeps } from './functions'
@@ -38,8 +39,11 @@ const texts = (text: string) => {
   const of = (catalog: typeof en | typeof zh) =>
     (catalog.plugin.permission as Record<string, { name: string; description: string }>)[text]!
   return {
-    title: { en: of(en).name, 'zh-CN': of(zh).name },
-    description: { en: of(en).description, 'zh-CN': of(zh).description },
+    title: { en: brandText(of(en).name, 'en'), 'zh-CN': brandText(of(zh).name, 'zh-CN') },
+    description: {
+      en: brandText(of(en).description, 'en'),
+      'zh-CN': brandText(of(zh).description, 'zh-CN'),
+    },
   }
 }
 

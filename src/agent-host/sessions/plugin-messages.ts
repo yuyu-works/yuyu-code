@@ -6,7 +6,13 @@
 import { PROMPT_BYTES } from '@shared/attachments'
 import type { SessionSummary } from '@shared/agent-host'
 import { splitPrompt, startsWithCommand } from '@shared/prompt-blocks'
-import type { FromDevice, PluginAttached, ThreadEntry, UserContent } from '@shared/thread'
+import type {
+  FromDevice,
+  PluginAttached,
+  QueuedPrompt,
+  ThreadEntry,
+  UserContent,
+} from '@shared/thread'
 import type { PluginRewritten } from '@shared/thread-plugins'
 import { blockBytes } from '../attachments'
 import { promptBlocks, type PromptBlock } from '../connection'
@@ -37,6 +43,16 @@ export type OfferedMessage = Pick<
   SentMessage,
   'content' | 'approval' | 'kettu' | 'from' | 'rewritten' | 'channel'
 >
+
+/** An answer's timing note is computed again on send. Never turn it into user text. */
+export function originalQueuedPrompt(
+  item: QueuedPrompt,
+  shown: readonly UserContent[],
+  rewrite: Offered['rewritten'],
+): QueuedPrompt {
+  if (item.from?.event?.kind === 'inbox_answer') return item
+  return { ...item, content: rewrite ? asWritten(shown, rewrite, true) : [...shown] }
+}
 
 /** A message no plugin changed or held has none of `rewritten` and `held`. */
 export interface Offered {

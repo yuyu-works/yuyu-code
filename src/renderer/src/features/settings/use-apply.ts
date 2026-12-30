@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
+import type { SettingsUpdate } from '@shared/ipc'
 import { createSettingsApplyController } from '@shared/remote-settings-inputs'
-import type { SettingsPatch } from '@shared/settings'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostScope } from '@renderer/stores/host-scope'
 
@@ -9,7 +9,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
  * that caused it. Resolves `true` when the update succeeded and `false` when it failed.
  */
 export function useApply(): [
-  (patch: SettingsPatch) => Promise<boolean>,
+  (patch: SettingsUpdate) => Promise<boolean>,
   string | null,
   () => void,
 ] {
@@ -35,7 +35,7 @@ export function useApply(): [
     }
   }, [controller, useSettingsStore])
 
-  const apply = (patch: SettingsPatch): Promise<boolean> =>
+  const apply = (patch: SettingsUpdate): Promise<boolean> =>
     controller.apply(() => useSettingsStore.getState().update(patch))
 
   return [apply, error, controller.clearError]

@@ -111,7 +111,10 @@ export function previewColors(
   return resolvePreviewColors(colors, BUILTIN_COLORS[mode])
 }
 
-export function themeContrast(theme: Theme | null): ContrastIssue[] {
+export function themeContrast(
+  theme: Theme | null,
+  resolvedColors?: Record<ThemeMode, Colors>,
+): ContrastIssue[] {
   // A variant that names a bundled or package code theme never draws code in the syntax tokens.
   const ownCode = (mode: ThemeMode) => {
     const code = theme ? themeVariant(theme, mode)?.code : undefined
@@ -121,7 +124,7 @@ export function themeContrast(theme: Theme | null): ContrastIssue[] {
     theme ? THEME_MODES.filter((mode) => theme[mode] !== undefined) : THEME_MODES,
   )
   return contrastIssues(
-    {
+    resolvedColors ?? {
       light: themeColors(theme, 'light'),
       dark: themeColors(theme, 'dark'),
     },

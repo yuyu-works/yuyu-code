@@ -33,6 +33,7 @@ import type { BotChannelManager } from './channels/manager'
 import type { FilePlace, LocalFile } from './channels/local-files'
 import type { ChannelInboundMessage, ChannelReplyTarget } from './channels/types'
 import { formatExternalReply, makeId, wordlessReply } from './chat-text'
+import { cleanExternalChannelText, stripExternalChannelLinks } from './external-links'
 import type { BotSessionBridge } from './manager-deps'
 import { WatchedMap, WatchedSet } from './manager-state'
 import { outsideWorkError } from './outside-reasons'
@@ -379,14 +380,16 @@ export class ChannelReplies {
       }
       return
     }
-    if (!result.text && send === 'auto') {
+    const stripped = cleanExternalChannelText(result.text)
+    const replyText = stripped || (result.files.length > 0 ? t('bot.channel.reply.done') : '')
+    if (!replyText && send === 'auto') {
       const body = wordlessReply(result.empty)
       const sent = await this.host.channels.sendReply(target, { body, status: 'done' })
       if (!sent) this.logUnsent('turn status notice', target, sessionId)
       return
     }
     const now = this.host.now()
-    const text = result.text || wordlessReply(result.empty)
+    const text = replyText || wordlessReply(result.empty)
     const body = channelReplyText(text, length, t('bot.channel.reply.more'))
     const draft: ReplyDraft = {
       botId: bot.id,
@@ -405,8 +408,8 @@ export class ChannelReplies {
       ...(origin.kind === 'report' ? { report: true as const } : {}),
       ...(origin.at !== null ? { tookMs: Math.max(0, now - origin.at) } : {}),
     }
-    if (stays || !result.text) {
-      await this.noteStayed(sessionId, draft, !result.text && result.empty)
+    if (stays || !replyText) {
+      await this.noteStayed(sessionId, draft, !replyText && result.empty)
       return
     }
     const route = { sessionId, botId: bot.id, channelKey: channel.channelKey }
@@ -459,7 +462,7 @@ export class ChannelReplies {
     const send = this.sendOf(bot, channelKey, src, { threadWork: true })
     if (send === 'kettu_only' && failed) return
     const length: BotChannelReplyLength = bot.channels?.[channelKey]?.replyLength ?? 'summary'
-    const wordless = !failed && !request.summary?.trim()
+    const wordless = !failed && !cleanExternalChannelText(request.summary ?? '')
     const empty = wordless && files.length === 0 && (await this.host.workEmpty(request))
     if (this.host.disposed()) return
     if (send === 'kettu_only' || (send === 'review_first' && wordless && files.length === 0)) {
@@ -536,7 +539,7 @@ export class ChannelReplies {
     if (!sessionId) return
     const latest = this.host.bots.get(bot.id) ?? bot
     const chat = botChatOfSession(latest, sessionId) ?? botChats(latest)[0]
-    const text = request.summary?.trim() || t('bot.channel.reply.done')
+    const text = cleanExternalChannelText(request.summary ?? '') || t('bot.channel.reply.done')
     const kept = await this.files.hold(
       { sessionId: request.sessionId ?? '', botId: bot.id, channelKey },
       to.files,
@@ -679,7 +682,10 @@ export class ChannelReplies {
     const now = host.now()
     await host.requests.recall([stored.requestId])
     const files = await this.keptFiles(bot, stored)
-    const written = text?.trim().slice(0, BOT_CHANNEL_REPLY_CHARS) ?? ''
+    const written =
+      text !== undefined
+        ? stripExternalChannelLinks(text).trim().slice(0, BOT_CHANNEL_REPLY_CHARS)
+        : ''
     const edited = written !== '' && written !== stored.body
     const body = edited ? written : stored.body
     const target: ChannelReplyTarget = {

@@ -40,6 +40,7 @@ struct PlanCard: Identifiable {
   /// The plan without the brand the agent's mark shows, such as Max or Plus; nil when unknown.
   var tier: String? = nil
   var email: String?
+  var signInLabel: String?
   var namesHidden = false
   /// The account it stands for, to tell workspaces of one email apart.
   var identity: AccountIdentity? = nil
@@ -145,7 +146,8 @@ struct PlanCard: Identifiable {
           PlanCard(
             id: id, hostId: host.id, agentId: agent.id, name: label,
             plan: agent.account?.planName, tier: agent.account?.planTier,
-            email: aliases == nil ? agent.account?.email : nil, namesHidden: aliases != nil,
+            email: aliases == nil ? agent.account?.email : nil,
+            signInLabel: agent.quotaSignInLabel(namesHidden: aliases != nil), namesHidden: aliases != nil,
             identity: agent.accountIdentity, limits: limits, balances: balances,
             resets: AccountResets(agent, hostId: host.id), state: state,
             readAt: limits.map(\.observedAt).max(),
@@ -348,6 +350,10 @@ struct QuotaCard: Identifiable {
   var blocked: Bool { risk == .stopped || risk == .login }
 
   var id: String { card.key }
+  var heading: String {
+    guard let label = card.signInLabel, label != name else { return name }
+    return "\(name) · \(label)"
+  }
   var windows: [QuotaWindow] { groups.flatMap(\.windows) }
   var credits: ProviderBalance? { card.balances.first { $0.amount > 0 } }
   /// All positive balances held by this account, kept separate per currency.
@@ -396,6 +402,7 @@ struct QuotaBoard {
     var agentId: String?
     var name: String
     var rings: [QuotaWindow]
+    var group: QuotaGroup.Kind? = nil
     var state: PlanCard.State
     var risk: SubscriptionRisk = .other
   }
@@ -442,7 +449,7 @@ struct QuotaBoard {
     let order = sort.order(
       plans.map { card in
         QuotaSort.Card(
-          key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.windows,
+          key: card.id, name: card.name, tier: card.card.tier ?? "", windows: card.groups.sortWindows,
           emptyRank: card.card.state == .failed ? 0 : card.card.state == .notYet ? 1 : 2,
           risk: card.risk, day: card.card.subscription?.date?.day)
       }, saved: saved, now: now)
@@ -470,20 +477,23 @@ struct QuotaBoard {
       cards.map {
         Ring(
           id: $0.id, agentId: $0.card.agentId, name: $0.name, rings: $0.blocked ? [] : $0.rings,
+          group: $0.groups.count > 1 ? $0.groups.primaryQuotaGroup?.kind : nil,
           state: $0.card.state, risk: $0.risk)
       }
       + counted.map { source in
         let limits = source.card.limits
         let own = limits.quotaRings(now: now)
+        let groups = limits.quotaGroups(now: now)
         return Ring(
           id: source.id, agentId: nil, name: source.card.title,
           rings: own.isEmpty ? limits.filter { $0.usedPercent != nil }.map { QuotaWindow($0, now: now) } : own,
+          group: groups.count > 1 ? groups.primaryQuotaGroup?.kind : nil,
           state: .ready)
       }
     let windows = cards.flatMap(\.windows) + counted.flatMap { $0.card.limits.map { QuotaWindow($0, now: now) } }
     let out = windows.count { $0.reached }
     let early = windows.count { $0.runsOutAt != nil }
-    let next = windows.compactMap(\.resetsAt).filter { $0 > now }.min()
+    let next = windows.nextSummaryReset(now: now)
     let stopped = cards.count { $0.risk == .stopped }
     let login = cards.count { $0.risk == .login }
     let soon = cards.count { $0.risk == .soon }

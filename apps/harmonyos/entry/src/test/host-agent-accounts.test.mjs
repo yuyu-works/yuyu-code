@@ -171,8 +171,14 @@ test('one registration changes at a time, including the base account and the las
   mac.settings.general.defaultAgent = B;
   mac.push();
   await store.setHostAgentEnabled('h1', C, false);
+  assert.deepEqual(mac.writes().at(-1), ['settings.update', {
+    patch: { disabledAgents: ['other', C] }, disabledAgentIds: [C],
+  }]);
   assert.deepEqual(mac.settings.disabledAgents, ['other', C]);
   await store.setHostAgentEnabled('h1', C, true);
+  assert.deepEqual(mac.writes().at(-1), ['settings.update', {
+    patch: { disabledAgents: ['other'] }, disabledAgentIds: [C],
+  }]);
   assert.deepEqual(mac.settings.disabledAgents, ['other']);
   await store.removeHostAgent('h1', C);
   assert.deepEqual(mac.writes().at(-1), ['settings.removeAgent', { agentId: C, trash: false }]);
@@ -230,7 +236,7 @@ test('a cold composer waits for settings and a queued create checks its selectio
   let release;
   mac.wait = new Promise(resolve => { release = resolve; });
   Object.assign(store, {
-    listProjects: async () => [], refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+    listProjects: async () => [], refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
     restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
   });
   const page = composer(store);
@@ -669,7 +675,7 @@ test('switching computers with a blocked draft waits for a choice and preserves 
   store.hostSettingsByHost.h2 = { general: { defaultAgent: A } };
   Object.assign(store, {
     hostOnline: () => true, availableAgents: async id => store.hostAgentsByHost[id],
-    listProjects: async () => [], refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+    listProjects: async () => [], refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
     restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
   });
   Object.assign(page, { loadRoles() {}, refreshGitSummary() {} });
@@ -718,7 +724,7 @@ async function openComposer(mac, share) {
   const { store } = mac;
   Object.assign(store, {
     listProjects: async () => [{ path: '/project' }], refreshHostModelProviders() {}, refreshWorkflows() {},
-    refreshAgentOptions() {}, restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user',
+    refreshAgentOptions: async () => true, restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user',
     projectWorkflow: () => '', shareTarget: () => share,
   });
   const page = Object.assign(composer(store), {

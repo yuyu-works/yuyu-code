@@ -33,6 +33,8 @@ const HOME_FOLDERS: readonly string[] = [
   '.config/kilo',
   '.config/kimchi',
   '.config/glm-acp-agent',
+  '.gitlab',
+  '.local/state/gitlab',
 ]
 
 /** Where a variable puts one of these that the catalog names no folder of. */
@@ -44,6 +46,7 @@ const DATA_FOLDERS: readonly string[] = [
   'kilo',
   'deveco',
   'devin',
+  'doubao_cli',
   'amp',
   'goose',
   'kiro-cli',
@@ -77,6 +80,7 @@ const SIGN_IN_FILES: readonly string[] = [
   'jetski-standalone-oauth-token',
   'secrets.json',
   'secrets.yaml',
+  'storage.json',
   'data.sqlite3',
   'agent.db',
   '.claude.json',

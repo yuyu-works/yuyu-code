@@ -58,6 +58,14 @@ export interface WorkflowStep {
   hint?: string;
   reviewOf: string[];
   tools: WorkflowStepTools;
+  role?: string;
+  host?: string;
+  project?: string;
+  permission?: string;
+  allowedPaths?: string[];
+  interactive?: boolean;
+  mode?: string;
+  output?: string;
 }
 
 export interface WorkflowLocale {
@@ -85,6 +93,7 @@ export interface WorkflowDefinition {
   description: string;
   locales: Record<string, WorkflowLocale>;
   sendBackLimit: number;
+  parallel?: number;
   maxRounds?: number;
   maxDurationMinutes?: number;
   steps: WorkflowStep[];
@@ -123,8 +132,30 @@ export interface UnreadableWorkflow {
   name: string;
   source: WorkflowSource;
   id?: string;
+  filePath?: string;
+  hash?: string;
   fileProblems?: WorkflowProblem[];
   removable?: boolean;
+}
+
+export interface PendingWorkflowVersion {
+  hash: string;
+  version?: string;
+  at?: number;
+  edited?: boolean;
+  keepable?: boolean;
+}
+
+export interface PendingWorkflowRead {
+  hash: string;
+  version?: string;
+  at?: number;
+  edited?: boolean;
+  keepable?: boolean;
+  text: string;
+  workflow?: WorkflowDefinition;
+  problems: WorkflowProblem[];
+  unreadablePayload?: boolean;
 }
 
 export interface WorkflowEntry {
@@ -142,6 +173,9 @@ export interface WorkflowEntry {
   approvedAt?: number;
   changedAt?: number;
   enabled?: boolean;
+  edited?: boolean;
+  pending?: PendingWorkflowVersion;
+  replacedCopy?: string;
   pins: Record<string, StepPick>;
 }
 
@@ -157,6 +191,7 @@ export interface WorkflowFile {
   entry: WorkflowEntry;
   text?: string;
   approved?: ApprovedWorkflow;
+  pending?: PendingWorkflowRead;
 }
 
 export interface WorkflowRefresh {
@@ -176,6 +211,9 @@ export interface WorkflowSettings {
 }
 
 export interface TaskStepSummary {
+  displayName?: string;
+  mode?: string;
+  roundStartedAt?: number;
   id: string;
   name: string;
   state: StepState;
@@ -192,7 +230,45 @@ export interface TaskStepSummary {
   roundSessions?: string[];
 }
 
+export interface TaskSummaryEdge {
+  from: string;
+  outcome: string;
+  label?: string;
+  to: string[];
+  end?: TaskEnd;
+  back?: boolean;
+  taken?: number;
+  limit?: number;
+}
+
+/** An absent graph signals an older computer. Never infer dependencies from step order. */
+export function parseTaskSummaryEdges(raw: Object | null | undefined): TaskSummaryEdge[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const result: TaskSummaryEdge[] = [];
+  for (const value of raw) {
+    if (value === null || typeof value !== 'object') continue;
+    const row = value as Record<string, Object>;
+    if (typeof row.from !== 'string' || typeof row.outcome !== 'string' || !Array.isArray(row.to)) continue;
+    const to: string[] = [];
+    for (const id of row.to) {
+      if (typeof id === 'string' && id.length > 0) to.push(id);
+    }
+    const edge: TaskSummaryEdge = { from: row.from, outcome: row.outcome, to };
+    if (typeof row.label === 'string') edge.label = row.label;
+    if (row.end === 'done') edge.end = 'done';
+    if (row.end === 'dropped') edge.end = 'dropped';
+    if (typeof row.back === 'boolean') edge.back = row.back;
+    if (typeof row.taken === 'number' && Number.isFinite(row.taken)) edge.taken = row.taken;
+    if (typeof row.limit === 'number' && Number.isFinite(row.limit)) edge.limit = row.limit;
+    result.push(edge);
+  }
+  return result;
+}
+
 export interface TaskSummary {
+  workflowShortName?: string;
+  sendBackLimit?: number;
+  edges?: TaskSummaryEdge[];
   id: string;
   hostId: string;
   hostName: string;

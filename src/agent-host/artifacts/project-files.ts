@@ -6,6 +6,7 @@
 
 import path from 'node:path'
 import { rewriteMarkdownImages } from '@shared/artifact-document'
+import { DISK_FILE_BYTES } from '@shared/artifact-files'
 import {
   OFFICE_FORMATS,
   OFFICE_TYPES,
@@ -13,6 +14,7 @@ import {
   parseOfficeLosses,
   type ArtifactOfficeFile,
   type OfficeLoss,
+  type OfficeSaveBack,
   type OfficeFormat,
 } from '@shared/artifact-office-file'
 import {
@@ -456,6 +458,8 @@ interface PlannedPicture {
   baseTarget: string
   target: string
   replace: boolean
+  /** yuyu: Real parent directory when an identical regular file is already on disk. */
+  reuseParent?: string
   nextTry: number
 }
 
@@ -562,13 +566,7 @@ export class ArtifactProjectFiles {
    * takes on `sync` and `ask` where given. A file changed outside Kettu since it was opened or
    * last written is `conflict`, and left as it is, unless `replace`. Returns the path written.
    */
-  async saveBack(input: {
-    id: string
-    version: number
-    sync?: boolean
-    ask?: boolean
-    replace?: boolean
-  }): Promise<string> {
+  async saveBack(input: OfficeSaveBack): Promise<string> {
     const gen = this.generationOf(input.id)
     await this.ready
     const link = this.data.office?.[input.id]
@@ -579,10 +577,24 @@ export class ArtifactProjectFiles {
     let pending = 0
     let syncedAfter = false
     let writtenPath = link.path
+    // Do not replay a newer version the user already saw when choosing a historical one.
+    const writtenVersion = input.expectedHead ?? found.version.version
     try {
       await this.queue(input.id, async () => {
-        await this.writeOffice(input.id, found, input.replace === true)
-        const now = this.data.office?.[input.id] ?? link
+        const current = this.data.office?.[input.id]
+        if (!current) {
+          throw new HostError('invalid_params', 'The artifact was not opened from a file')
+        }
+        const willSync = this.generationOf(input.id) === gen && (input.sync ?? current.sync)
+        // Older clients cannot distinguish a late confirmation from a deliberate selection.
+        if (willSync && input.expectedHead === undefined) {
+          const cursor = this.officeCursor.get(input.id)
+          const synced = cursor?.path === current.path ? cursor.synced : 0
+          const head = Math.max(synced, found.artifact.head)
+          if (head > input.version) this.staleOfficeSelection(found, current, head, input.version)
+        }
+        await this.writeOffice(input.id, found, input)
+        const now = this.data.office?.[input.id] ?? current
         writtenPath = now.path
         const stopped = this.generationOf(input.id) !== gen
         const next: OfficeLink = {
@@ -597,8 +609,8 @@ export class ArtifactProjectFiles {
         syncedAfter = next.sync
         if (next.sync) {
           const cursor = this.cursorFor(this.officeCursor, input.id, next.path)
-          cursor.synced = Math.max(cursor.synced, found.version.version)
-          cursor.notified = Math.max(cursor.notified, found.version.version)
+          cursor.synced = Math.max(cursor.synced, writtenVersion)
+          cursor.notified = Math.max(cursor.notified, writtenVersion)
         } else {
           this.officeCursor.delete(input.id)
         }
@@ -607,7 +619,7 @@ export class ArtifactProjectFiles {
       if (enabling) pending = this.endEnabling(this.officeEnabling, input.id)
     }
     if (syncedAfter && this.generationOf(input.id) === gen) {
-      await this.catchUpOffice(input.id, writtenPath, found.version.version, pending, gen)
+      await this.catchUpOffice(input.id, writtenPath, writtenVersion, pending, gen)
     }
     return writtenPath
   }
@@ -963,7 +975,7 @@ export class ArtifactProjectFiles {
         const wrote = await this.writeOffice(
           id,
           found,
-          false,
+          null,
           () =>
             this.generationOf(id) === gen &&
             this.data.office?.[id]?.sync === true &&
@@ -1136,13 +1148,22 @@ export class ArtifactProjectFiles {
     throw new HostError('conflict', `No free image folder for ${file} in the project`)
   }
 
-  /** Old links recorded neither bytes nor a version. Only the preceding export can
-   * vouch for an automatic update. A manual save can also be of the current head. */
-  private async legacyStamp(
+  /**
+   * Old links recorded neither bytes nor a version. Only the preceding export can vouch for an
+   * automatic update. A manual save can also be of the current head.
+   * yuyu: Also reconstructs picture names and hashes for 0.2.17 links that recorded `imagesDir`
+   * without `pictures`.
+   */
+  private async legacyBaseline(
     found: FoundVersion,
     link: SyncedFile,
     automatic: boolean,
-  ): Promise<FileStamp> {
+  ): Promise<{
+    stamp: FileStamp
+    pictures?: Record<string, string>
+    pictureHashes?: Record<string, string>
+    pictureSizes?: Record<string, number>
+  }> {
     try {
       const version = automatic ? found.version.version - 1 : found.artifact.head
       if (version < 1) throw new Error('No previous version')
@@ -1151,20 +1172,65 @@ export class ArtifactProjectFiles {
       const [entry, ...pictures] = await this.deps.markdown(previous)
       if (!entry || (pictures.length && !link.imagesDir)) throw new Error('Incomplete export')
       let bytes = entry.bytes
+      let legacyPictures: Record<string, string> | undefined
+      let legacyHashes: Record<string, string> | undefined
+      let legacySizes: Record<string, number> | undefined
       if (pictures.length) {
         const targets = new Map<string, string>()
+        const collectLegacy = !link.pictures && !!link.imagesDir
+        if (collectLegacy) {
+          legacyPictures = {}
+          legacyHashes = {}
+          legacySizes = {}
+        }
         for (const picture of pictures) {
-          targets.set(
-            picture.path,
-            link.pictures?.[picture.path] ?? mappedPicturePath(link.imagesDir!, picture.path),
-          )
+          const target =
+            link.pictures?.[picture.path] ?? mappedPicturePath(link.imagesDir!, picture.path)
+          targets.set(picture.path, target)
+          if (legacyPictures && legacyHashes && legacySizes) {
+            legacyPictures[picture.path] = target
+            legacyHashes[picture.path] = contentHash(picture.bytes)
+            legacySizes[picture.path] = picture.bytes.byteLength
+          }
         }
         bytes = Buffer.from(rewriteMarkdownImages(Buffer.from(bytes).toString('utf8'), targets))
       }
-      return { mtime: 0, size: bytes.length, hash: contentHash(bytes) }
+      return {
+        stamp: { mtime: 0, size: bytes.length, hash: contentHash(bytes) },
+        ...(legacyPictures && { pictures: legacyPictures }),
+        ...(legacyHashes && { pictureHashes: legacyHashes }),
+        ...(legacySizes && { pictureSizes: legacySizes }),
+      }
     } catch {
       throw new ExternalChangeConflictError(link.path, 'unverified')
     }
+  }
+
+  /** yuyu: Returns the real parent directory when an existing regular file matches `expected`. */
+  private async matchingDiskPictureParent(
+    project: string,
+    relative: string,
+    expected: Uint8Array,
+  ): Promise<string | null> {
+    let before: FileStamp | null
+    try {
+      before = await this.deps.stamp(project, relative)
+    } catch (error) {
+      if (
+        isNotFound(error) ||
+        isDirectoryError(error) ||
+        (error instanceof HostError && error.code === 'invalid_params')
+      ) {
+        return null
+      }
+      throw error
+    }
+    if (!before || before.size !== expected.byteLength) return null
+    const meta = await this.deps.exportStamp(project, relative, 0).catch(() => null)
+    if (!meta?.parent || meta.size !== expected.byteLength) return null
+    const bytes = await this.deps.bytes(project, relative).catch(() => null)
+    if (!bytes || bytes.byteLength !== expected.byteLength) return null
+    return Buffer.compare(bytes, expected) === 0 ? meta.parent : null
   }
 
   private async verifyMarkdownTarget(
@@ -1287,6 +1353,27 @@ export class ArtifactProjectFiles {
       }
     }
     for (const item of colliding) {
+      const key = item.baseTarget.toLowerCase()
+      // yuyu: Reuse an identical regular file already at this document's own image target.
+      if (!usedTargetsLower.has(key)) {
+        const reuseParent = await this.matchingDiskPictureParent(
+          project,
+          projectRelative(folder, item.baseTarget),
+          item.picture.bytes,
+        )
+        if (reuseParent !== null) {
+          usedTargetsLower.add(key)
+          planned[item.index] = {
+            picture: item.picture,
+            baseTarget: item.baseTarget,
+            target: item.baseTarget,
+            replace: false,
+            reuseParent,
+            nextTry: 2,
+          }
+          continue
+        }
+      }
       const free = await this.findFreePictureTarget(
         project,
         folder,
@@ -1354,6 +1441,8 @@ export class ArtifactProjectFiles {
     const folder = parentFolderOf(file)
     const { synced, confirmed } = options
     const automatic = !!options.shouldWrite
+    let effectiveSynced = synced
+    let legacyPictureSizes: Record<string, number> | undefined
     let expectedStamp = synced?.stamp
     if (confirmed !== undefined || (replace && !synced)) {
       // Pin even a legacy explicit replacement to the bytes present when the request arrives.
@@ -1367,10 +1456,24 @@ export class ArtifactProjectFiles {
       expectedStamp = current ?? undefined
       replace = current !== null
     } else if (synced && !expectedStamp?.hash) {
-      expectedStamp = await this.legacyStamp(found, synced, automatic)
+      const legacy = await this.legacyBaseline(found, synced, automatic)
+      expectedStamp = legacy.stamp
+      effectiveSynced = {
+        ...synced,
+        stamp: expectedStamp,
+        ...(legacy.pictures && { pictures: legacy.pictures }),
+        ...(legacy.pictureHashes && { pictureHashes: legacy.pictureHashes }),
+      }
+      legacyPictureSizes = legacy.pictureSizes
       // A temporarily offline file must still match this export on the next notification.
       if (options.shouldWrite?.()) {
-        await this.keep(found.artifact.id, file, { ...synced, stamp: expectedStamp })
+        await this.keep(found.artifact.id, file, {
+          stamp: expectedStamp,
+          imagesDir: effectiveSynced.imagesDir,
+          pictures: effectiveSynced.pictures,
+          pictureHashes: effectiveSynced.pictureHashes,
+          pictureParents: effectiveSynced.pictureParents,
+        })
       }
     }
     if (options.shouldWrite && !options.shouldWrite()) return undefined
@@ -1386,10 +1489,10 @@ export class ArtifactProjectFiles {
       const stamp = await this.writeMarkdownFile(project, file, entry.bytes, replace, expectedStamp)
       return {
         stamp,
-        imagesDir: synced?.imagesDir,
-        pictures: synced?.pictures,
-        pictureHashes: synced?.pictureHashes,
-        pictureParents: synced?.pictureParents,
+        imagesDir: effectiveSynced?.imagesDir,
+        pictures: effectiveSynced?.pictures,
+        pictureHashes: effectiveSynced?.pictureHashes,
+        pictureParents: effectiveSynced?.pictureParents,
       }
     }
     const { imagesDir, release } = await this.allocateImagesDir(
@@ -1398,11 +1501,11 @@ export class ArtifactProjectFiles {
       file,
       pictures,
       replace && !synced,
-      synced?.imagesDir,
+      effectiveSynced?.imagesDir,
     )
     try {
       if (options.shouldWrite && !options.shouldWrite()) return undefined
-      const owned = synced?.pictures ?? {}
+      const owned = effectiveSynced?.pictures ?? {}
       const usedTargetsLower = new Set<string>()
       const planned = await this.planPictures(
         project,
@@ -1419,39 +1522,78 @@ export class ArtifactProjectFiles {
       const writtenPictures: WrittenPicture[] = []
       const targets = new Map<string, string>()
       try {
-        const pictureHashes = { ...synced?.pictureHashes }
-        const pictureParents = { ...synced?.pictureParents }
+        const pictureHashes = { ...effectiveSynced?.pictureHashes }
+        const pictureParents = { ...effectiveSynced?.pictureParents }
         for (const item of planned) {
+          const hash = contentHash(item.picture.bytes)
+          // yuyu: Reuse an identical regular file without rewriting or tracking for rollback.
+          if (item.reuseParent !== undefined) {
+            targets.set(item.picture.path, item.target)
+            pictureHashes[item.picture.path] = hash
+            pictureParents[item.picture.path] = item.reuseParent
+            continue
+          }
           let target = item.target
           let nextTry = item.nextTry
           let beforeBytes: Uint8Array | null = null
           let expected: FileStamp | undefined
           const previousHash = pictureHashes[item.picture.path]
+          const previousSize = legacyPictureSizes?.[item.picture.path]
           // yuyu: An exported picture can itself have been edited or replaced since the last sync.
-          const parent = pictureParents[item.picture.path]
-          if (item.replace && previousHash && parent) {
+          const recordedParent = pictureParents[item.picture.path]
+          let occupied = false
+          let reusedUnchanged = false
+          let adoptedParent: string | undefined
+          if (item.replace && (previousHash || recordedParent)) {
             const relative = projectRelative(folder, target)
+            let before: FileStamp | null = null
             try {
-              const before = await this.deps.stamp(project, relative)
-              if (before) {
-                // Unreadable or oversized pictures keep their names. Create a new file instead.
-                const bytes = await this.deps.bytes(project, relative).catch(() => null)
-                if (
-                  bytes &&
-                  bytes.byteLength === before.size &&
-                  contentHash(bytes) === previousHash
-                ) {
-                  beforeBytes = bytes
-                  expected = { ...before, hash: previousHash, parent }
+              before = await this.deps.stamp(project, relative)
+              if (before) occupied = true
+            } catch (error) {
+              if (
+                isDirectoryError(error) ||
+                (error instanceof HostError && error.code === 'invalid_params')
+              ) {
+                occupied = true
+              } else if (!isNotFound(error)) {
+                throw error
+              }
+            }
+            if (before) {
+              // yuyu: Verify regular file and real parent, backfilling legacy links without one.
+              const meta = await this.deps.exportStamp(project, relative, 0).catch(() => null)
+              const parentOk =
+                meta?.parent !== undefined &&
+                (recordedParent === undefined || meta.parent === recordedParent)
+              if (parentOk && meta?.parent) {
+                const wantSameSize = before.size === item.picture.bytes.byteLength
+                const prevSameSize = previousSize === undefined || before.size === previousSize
+                if (wantSameSize || (previousHash && prevSameSize)) {
+                  // Unreadable or oversized pictures keep their names. Create a new file instead.
+                  const bytes = await this.deps.bytes(project, relative).catch(() => null)
+                  if (bytes && bytes.byteLength === before.size) {
+                    if (wantSameSize && Buffer.compare(bytes, item.picture.bytes) === 0) {
+                      reusedUnchanged = true
+                      adoptedParent = meta.parent
+                    } else if (previousHash && contentHash(bytes) === previousHash) {
+                      beforeBytes = bytes
+                      expected = { ...before, hash: previousHash, parent: meta.parent }
+                    }
+                  }
                 }
               }
-            } catch (error) {
-              if (!isNotFound(error) && !isDirectoryError(error)) throw error
             }
           }
-          const hash = contentHash(item.picture.bytes)
-          // A missing target may be in a different directory behind the same link.
-          let chooseName = item.replace && !expected
+          if (reusedUnchanged && adoptedParent) {
+            targets.set(item.picture.path, target)
+            pictureHashes[item.picture.path] = hash
+            pictureParents[item.picture.path] = adoptedParent
+            continue
+          }
+          // A missing target may be in a different directory behind the same link once its parent
+          // was recorded; a legacy link without a recorded parent may write back to its own name.
+          let chooseName = item.replace && !expected && (occupied || recordedParent !== undefined)
           for (;;) {
             if (options.shouldWrite && !options.shouldWrite()) {
               await this.rollbackPictures(project, writtenPictures)
@@ -1533,11 +1675,23 @@ export class ArtifactProjectFiles {
     }
   }
 
+  private staleOfficeSelection(
+    found: FoundVersion,
+    link: OfficeLink,
+    head: number,
+    base: number,
+  ): never {
+    throw new HostError(
+      'invalid_params',
+      t('artifacts.changedSince', { id: found.artifact.title, changed: link.path, head, base }),
+    )
+  }
+
   /** Read inside the artifact's queue, so the stamp is the one the last write left. */
   private async writeOffice(
     id: string,
     found: FoundVersion,
-    replace: boolean,
+    manual: OfficeSaveBack | null,
     shouldWrite?: () => boolean,
   ): Promise<boolean> {
     const link = this.data.office?.[id]
@@ -1552,40 +1706,70 @@ export class ArtifactProjectFiles {
     const project = found.artifact.project
     await this.refuseIncomplete(id, link, project)
     if (shouldWrite && !shouldWrite()) return false
-    const expectedStamp = !replace ? link.stamp : undefined
-    if (expectedStamp) {
+    const expectedStamp = manual?.replace ? manual.confirmedStamp : link.stamp
+    const verify = async () => {
+      if (expectedStamp === undefined) return
       const now = await this.deps.stamp(project, link.path)
-      if (shouldWrite && !shouldWrite()) return false
-      if (!sameStamp(expectedStamp, now)) {
+      if (shouldWrite && !shouldWrite()) return
+      if (expectedStamp === null ? now !== null : !sameStamp(expectedStamp, now)) {
         throw new HostError(
           'conflict',
           `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
+          { currentStamp: now },
         )
       }
     }
+    await verify()
+    if (shouldWrite && !shouldWrite()) return false
     const csv = link.format === 'csv'
-    const file = csv ? await this.deps.bytes(project, link.path).catch(() => null) : null
+    let file: Uint8Array | null = null
+    if (csv) {
+      try {
+        file = await this.deps.bytes(project, link.path)
+      } catch (error) {
+        // Rebuild from the workbook only for an explicitly confirmed, readable oversized CSV.
+        const oversized =
+          manual?.replace &&
+          expectedStamp &&
+          expectedStamp.size > DISK_FILE_BYTES &&
+          error instanceof HostError &&
+          error.code === 'invalid_params' &&
+          error.data === 'file_too_large'
+        if (!isNotFound(error) && !oversized) throw error
+      }
+    }
     let bytes = await this.deps.office(found, link.format, file)
     if (shouldWrite && !shouldWrite()) return false
     if (csv && !file) bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
-    if (expectedStamp) {
-      const now = await this.deps.stamp(project, link.path)
-      if (shouldWrite && !shouldWrite()) return false
-      if (!sameStamp(expectedStamp, now)) {
-        throw new HostError(
-          'conflict',
-          `${link.path} changed outside ${PRODUCT_NAME} since it was opened`,
-        )
+    if (manual?.expectedHead !== undefined) {
+      const head = (await this.deps.read(id)).artifact.head
+      if (head !== manual.expectedHead) {
+        this.staleOfficeSelection(found, link, head, manual.expectedHead)
       }
     }
-    await this.deps.write(project, link.path, bytes, true, expectedStamp)
-    const stamp = await this.deps.stamp(project, link.path).catch(() => null)
+    await verify()
+    if (shouldWrite && !shouldWrite()) return false
+    let written: FileStamp
+    try {
+      written = await this.deps.write(
+        project,
+        link.path,
+        bytes,
+        expectedStamp !== null,
+        expectedStamp ?? undefined,
+      )
+    } catch (error) {
+      // A final check under the file lock can observe an edit after our last verification.
+      if (manual && error instanceof HostError && error.code === 'conflict') {
+        const currentStamp = await this.deps.stamp(project, link.path)
+        throw new HostError('conflict', error.message, { currentStamp })
+      }
+      throw error
+    }
+    const { mtime, size } = written
     const latest = this.data.office?.[id]
     if (latest && latest.path === link.path) {
-      const next: OfficeLink = { ...latest }
-      if (stamp) next.stamp = stamp
-      else delete next.stamp
-      await this.setOffice(id, next)
+      await this.setOffice(id, { ...latest, stamp: { mtime, size } })
     }
     return true
   }

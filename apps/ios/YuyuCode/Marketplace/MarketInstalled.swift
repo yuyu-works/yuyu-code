@@ -77,6 +77,9 @@ struct ShelfItem: Identifiable {
       if let changes = library.toolChanges[server.id] {
         return Text("\(changes.count) tools changed").foregroundStyle(Palette.att)
       }
+      if let newer = places.lazy.compactMap({ $0.update(forKept: server.id, version: server.version) }).first {
+        return Text("Update to \(newer)").foregroundStyle(Palette.control)
+      }
       if !everywhere { parts.append(String(localized: "Only on \(names)")) }
       parts.append(Self.audience(server.agents, on: places[0], first: parts.isEmpty))
       return Text(verbatim: parts.joined(separator: " · "))

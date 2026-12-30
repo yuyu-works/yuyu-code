@@ -40,6 +40,7 @@ const scope = {
   $r: name => name, systemScaleStepIndex: () => 2, scaledFont: n => n, securityLock: { lockCount: 0 },
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };
+scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 for (const path of ['theme/PullColors', 'theme/Strings', 'theme/OverviewStrings', 'theme/ProjectStrings', 'theme/RequestStrings',
   'theme/SessionStrings', 'theme/BotStrings', 'theme/RoutineStrings', 'theme/AnswerColors',
   'components/RequestCopy', 'components/OverviewReviewTypes', 'yuyu/parity/YuyuRoutineActions',
@@ -953,7 +954,7 @@ test('routine list repair passes the account identity into real NewSessionPage a
     await store.refreshHostAgents('h1');
     if (mode === 'legacyNoLogin') store.sessionLoginId = () => undefined;
     Object.assign(store, {
-      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions() {},
+      refreshHostModelProviders() {}, refreshWorkflows() {}, refreshAgentOptions: async () => true,
       restoreAttachments() {}, refreshPluginRefs() {}, workflowOwner: () => 'user', projectWorkflow: () => '',
     });
 
@@ -1052,4 +1053,47 @@ test('the Bot routines page offers Retry on read failure and recovers when the r
   store.isHostConnected = () => true;
   store.routinesUnsupportedByHost = { a: true };
   assert.equal(controls(page).find(c => c.label === 'Retry'), undefined);
+});
+
+test('a prompt edit closes the open routine menu and blocks stale actions until reopened', t => {
+  const rect = { size: { width: 300, height: 48 }, windowOffset: { x: 0, y: 0 } };
+  const actions = ['Run now', 'Turn off', 'Duplicate', 'Delete…'];
+  for (const timing of ['afterUpdate', 'beforeUpdate']) {
+    for (const label of actions) {
+      const { page, store, routine } = fixture(t);
+      delete routine.activeRun;
+      routine.updatedAt = 10;
+      routine.projectPath = '/repo/app';
+      const fired = [];
+      page.getUIContext = () => ({ getComponentUtils: () => ({ getRectangleById: () => rect }), px2vp: n => n });
+      page.onRunNow = (...args) => fired.push(['run', ...args]);
+      page.onToggle = (...args) => fired.push(['toggle', ...args]);
+      page.onDuplicate = (...args) => fired.push(['duplicate', ...args]);
+      page.onConfirmDelete = (...args) => fired.push(['delete', ...args]);
+      page.update();
+
+      page.showMenu(page.view.rows[0]);
+      assert.equal(page.menuOpen, true);
+      const stale = page.entries().find(e => e.name === label);
+      assert.ok(stale, label);
+
+      // Edit only the prompt (and updatedAt) while keeping name, project, and enabled unchanged.
+      store.routines = [{ ...routine, prompt: 'Run destructive command', updatedAt: 11 }];
+      if (timing === 'afterUpdate') {
+        page.update();
+        assert.equal(page.menuOpen, false, label);
+      }
+      stale.action();
+      assert.deepEqual(fired, [], `${timing}:${label}`);
+
+      // Reopening the menu on the updated routine permits the action again.
+      page.update();
+      page.showMenu(page.view.rows[0]);
+      assert.equal(page.menuOpen, true, label);
+      const fresh = page.entries().find(e => e.name === label);
+      assert.ok(fresh, label);
+      fresh.action();
+      assert.equal(fired.length, 1, `${timing}:${label}`);
+    }
+  }
 });

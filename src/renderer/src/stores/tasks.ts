@@ -27,6 +27,7 @@ import {
   setTaskStepDraftError,
   setTaskStepDraftText,
   setTaskStepDraftVersion,
+  taskNeedDraftKey,
   taskNeedKey,
   type ClearTaskStepDraftOptions,
   type TaskNeedDraftMap,
@@ -111,6 +112,15 @@ interface TasksStore {
   removeStepDraftAttachment(taskId: string, stepId: string, attachmentId: string): void
   setStepDraftError(taskId: string, stepId: string, error: string | null): void
   clearStepDraft(taskId: string, stepId: string, options?: ClearTaskStepDraftOptions): void
+  seedNeedDraft(
+    taskId: string,
+    needKey: string,
+    initial: {
+      text: string
+      choice: string | null
+      attachments: readonly TaskStepAttachmentDraft[]
+    },
+  ): void
   setNeedDraftText(taskId: string, needKey: string, text: string): void
   setNeedDraftChoice(taskId: string, needKey: string, choice: string | null): void
   appendNeedDraftAttachments(
@@ -149,7 +159,9 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     a.unread !== b.unread ||
     a.manualUnread !== b.manualUnread ||
     a.updatedAt !== b.updatedAt ||
+    a.sendBackLimit !== b.sendBackLimit ||
     a.steps.length !== b.steps.length ||
+    (a.edges?.length ?? -1) !== (b.edges?.length ?? -1) ||
     a.agents.length !== b.agents.length
   ) {
     return false
@@ -159,10 +171,15 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
     const s2 = b.steps[i]!
     if (
       s1.id !== s2.id ||
+      s1.displayName !== s2.displayName ||
       s1.state !== s2.state ||
       s1.rounds !== s2.rounds ||
       s1.agentId !== s2.agentId ||
-      s1.sessionId !== s2.sessionId
+      s1.sessionId !== s2.sessionId ||
+      s1.startedAt !== s2.startedAt ||
+      s1.roundStartedAt !== s2.roundStartedAt ||
+      s1.endedAt !== s2.endedAt ||
+      s1.question !== s2.question
     ) {
       return false
     }
@@ -182,6 +199,27 @@ function sameTaskSummary(a: TaskSummary | undefined, b: TaskSummary): boolean {
         ) {
           return false
         }
+      }
+    }
+  }
+  if (a.edges && b.edges) {
+    for (let i = 0; i < a.edges.length; i++) {
+      const e1 = a.edges[i]!
+      const e2 = b.edges[i]!
+      if (
+        e1.from !== e2.from ||
+        e1.outcome !== e2.outcome ||
+        e1.label !== e2.label ||
+        e1.end !== e2.end ||
+        e1.back !== e2.back ||
+        e1.taken !== e2.taken ||
+        e1.limit !== e2.limit ||
+        e1.to.length !== e2.to.length
+      ) {
+        return false
+      }
+      for (let j = 0; j < e1.to.length; j++) {
+        if (e1.to[j] !== e2.to[j]) return false
       }
     }
   }
@@ -232,6 +270,26 @@ function arrivedSince(
 ): TaskView | undefined {
   const current = hosts[taskId] === pending.hostId ? views[taskId] : undefined
   return current !== pending.before[taskId] ? current : undefined
+}
+
+// Ordinary empty drafts are pruned by the shared helpers. A retry the user
+// explicitly emptied must stay empty until the need is submitted or dismissed.
+function editedNeedDrafts(
+  state: TasksStore,
+  taskId: string,
+  needKey: string,
+  needDrafts: TasksStore['needDrafts'],
+): TasksStore | Pick<TasksStore, 'needDrafts'> {
+  if (needDrafts === state.needDrafts) return state
+  const key = taskNeedDraftKey(taskId, needKey)
+  if (key && !needDrafts[key]) {
+    const previous = state.needDrafts[key]
+    if (previous && 'seeded' in previous && previous.seeded === true) {
+      const empty = { text: '', choice: null, attachments: [], error: null, seeded: true }
+      return { needDrafts: { ...needDrafts, [key]: empty } }
+    }
+  }
+  return { needDrafts }
 }
 
 export const useTasksStore = create<TasksStore>()((set, get) => ({
@@ -482,16 +540,29 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
       return { stepDrafts, stepDraftVersions }
     })
   },
+  seedNeedDraft(taskId, needKey, initial) {
+    set((state) => {
+      const key = taskNeedDraftKey(taskId, needKey)
+      if (!key || state.needDrafts[key]) return state
+      const draft = {
+        ...initial,
+        attachments: [...initial.attachments],
+        error: null,
+        seeded: true,
+      }
+      return { needDrafts: { ...state.needDrafts, [key]: draft } }
+    })
+  },
   setNeedDraftText(taskId, needKey, text) {
     set((state) => {
       const needDrafts = setTaskNeedDraftText(state.needDrafts, taskId, needKey, text)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   setNeedDraftChoice(taskId, needKey, choice) {
     set((state) => {
       const needDrafts = setTaskNeedDraftChoice(state.needDrafts, taskId, needKey, choice)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   appendNeedDraftAttachments(taskId, needKey, incoming, maxAttachments) {
@@ -512,7 +583,7 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
   mergeNeedDraftAttachments(taskId, needKey, updated) {
     set((state) => {
       const needDrafts = mergeTaskNeedDraftAttachments(state.needDrafts, taskId, needKey, updated)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   removeNeedDraftAttachment(taskId, needKey, attachmentId) {
@@ -523,13 +594,13 @@ export const useTasksStore = create<TasksStore>()((set, get) => ({
         needKey,
         attachmentId,
       )
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   setNeedDraftError(taskId, needKey, error) {
     set((state) => {
       const needDrafts = setTaskNeedDraftError(state.needDrafts, taskId, needKey, error)
-      return needDrafts === state.needDrafts ? state : { needDrafts }
+      return editedNeedDrafts(state, taskId, needKey, needDrafts)
     })
   },
   clearNeedDraft(taskId, needKey) {

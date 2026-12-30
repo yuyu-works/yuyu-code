@@ -152,7 +152,7 @@ extension MarketplaceModel {
       default: break
       }
     }
-    for entry in WorkflowLibrary.of(host).entries where entry.block?.waits == true {
+    for entry in WorkflowLibrary.of(host).entries where MarketPendingUpdates.workflowNeedsAttention(entry) {
       rest.append(MarketNeed(model: self, kind: .approve(entry)))
     }
     return signIns + rest
@@ -217,8 +217,24 @@ struct MarketFleet {
   var updating: Bool { models.contains { $0.busy.contains("update-all") } }
 
   func updateAll() {
-    for model in models where model.host.state.isConnected && !model.pendingUpdateNames.isEmpty {
-      Task { await model.updateAll() }
+    let connected = models.filter { $0.host.state.isConnected }
+    let byHostId = Dictionary(connected.map { ($0.host.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let captured = connected.map {
+      (hostId: $0.host.id, selection: $0.pendingUpdateSelection(), accountRevision: $0.accountRevision)
+    }
+    let capturedByHostId = Dictionary(
+      captured.map { ($0.hostId, (selection: $0.selection, accountRevision: $0.accountRevision)) },
+      uniquingKeysWith: { first, _ in first })
+    let plan = MarketPendingUpdates.planHosts(captured.map { (hostId: $0.hostId, selection: $0.selection) })
+    for step in plan {
+      guard let model = byHostId[step.hostId], let snapshot = capturedByHostId[step.hostId] else { continue }
+      var selection = snapshot.selection
+      if !step.includeThemes { selection.themeIds = [] }
+      let revision = snapshot.accountRevision
+      Task {
+        await model.updateAll(
+          includeThemes: step.includeThemes, initial: selection, expectedAccountRevision: revision)
+      }
     }
   }
 

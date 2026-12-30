@@ -958,6 +958,8 @@
     "clusterHint": "放大看这几条",
     "clusterCount": "{{count}} 条",
     "nowhereToPin": "这里没有东西可以钉，放回原处了",
+    "olderHostSpot": "{{host}} 的版本较旧，批注会落在整页上。更新那台电脑后才能记住位置。",
+    "olderHostSpotGeneric": "那台电脑的版本较旧，批注会落在整页上。更新后才能记住位置。",
     "deleteThreadConfirm": "删除 {{count}} 条"
   },
   "edit": {

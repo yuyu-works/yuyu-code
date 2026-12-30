@@ -300,14 +300,27 @@ internal class RoutineDetailAutoSaveCoordinator(
         }
     }
 
-    fun updateScope(scope: PermissionScope, revokeFullAccess: Boolean = false) {
+    fun updateScope(
+        scope: PermissionScope,
+        revokeFullAccess: Boolean = false,
+        clearPermissionMode: Boolean = false,
+    ) {
         val form = _state.value
         val current = form.routine ?: return
         if (disposed || deleted || !host.isOnline) return
         val changingLevel = scope.level != form.editScope.level
         val revoke = (revokeFullAccess || changingLevel) && supportsBotFullAccess(current)
+        val clearPreset = clearPermissionMode && current.standalonePermissionMode != null
         _state.update { it.copy(editScope = scope) }
-        commitChanges(listOf(RoutineChange.Scope(scope, botFullAccess = if (revoke) false else null)))
+        commitChanges(
+            listOf(
+                RoutineChange.Scope(
+                    scope,
+                    botFullAccess = if (revoke) false else null,
+                    clearPermissionMode = clearPreset,
+                ),
+            ),
+        )
     }
 
     fun updateTimeLimit(minutes: Int) {

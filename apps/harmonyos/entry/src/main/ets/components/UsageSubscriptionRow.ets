@@ -10,6 +10,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
 import { UsageLimitsRings } from './UsageLimitsRings';
 import { YuyuIcon } from './YuyuIcon';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 export function subscriptionWebsite(agentId: string): string {
   const harness = agentId.split('~')[0];
@@ -44,7 +45,7 @@ export struct SubscriptionAction {
       }.padding({ left: 11, right: 11 }).constraintSize({ minHeight: 32 });
     }.backgroundColor(this.palette.card).padding(0).enabled(this.available)
       .border({ width: 0.5, color: this.palette.lineStrong }).borderRadius(8)
-      .responseRegion({ x: 0, y: -6, width: '100%', height: 44 })
+      .responseRegion(minTouchRegion(32))
       .onClick((): void => {
         if (this.websiteFor) {
           openSubscriptionWebsite(this.getUIContext().getHostContext() as common.UIAbilityContext,
@@ -69,7 +70,9 @@ export struct UsageSubscriptionRow {
   onOpen: () => void = () => {};
 
   private hosts(): string {
-    return Array.from(new Set(this.card.places.map(place => place.hostName))).join(' · ');
+    const names = Array.from(new Set(this.card.places.map(place => place.hostName)));
+    if (this.card.signInLabel) names.unshift(this.card.signInLabel);
+    return names.join(' · ');
   }
 
   @State private narrow: boolean = false;

@@ -339,7 +339,7 @@ export class CommentBatchTracker {
     const operation = this.enqueueSessionOp(sessionId, async () => {
       await this.reconcile()
       if (await sends.ran(sessionId, requestId)) {
-        const receipt = sends.receipt(sessionId, requestId)
+        const receipt = sends.storedReceipt(sessionId, requestId)
         if (receipt) {
           await this.writeReceipt(sends, sessionId, requestId, true)
           return { itemId: receipt.answer }
@@ -392,7 +392,7 @@ export class CommentBatchTracker {
   ): ReturnType<Sends['check']> {
     if (this.delivering.has(keyOf(sessionId, requestId))) return { sent: false, pending: true }
     const receipt = await sends.check(sessionId, requestId)
-    if (receipt.sent && sends.receipt(sessionId, requestId)?.pendingBatch) {
+    if (receipt.sent && sends.storedReceipt(sessionId, requestId)?.pendingBatch) {
       await this.reconcile()
       await this.enqueueSessionOp(sessionId, () =>
         this.writeReceipt(sends, sessionId, requestId, true),
@@ -407,7 +407,7 @@ export class CommentBatchTracker {
     requestId: string,
     replay: boolean,
   ): Promise<void> {
-    const pending = sends.receipt(sessionId, requestId)?.pendingBatch
+    const pending = sends.storedReceipt(sessionId, requestId)?.pendingBatch
     if (!pending) return
     try {
       if (pending.accountId !== this.host.account()) throw new Error('Account changed')

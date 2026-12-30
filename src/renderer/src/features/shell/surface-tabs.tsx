@@ -73,6 +73,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { lazyPart } from '@renderer/components/lazy-part'
 import { useThemeComponent } from '@renderer/features/theme-components/hooks'
 import { ThemedControl } from '@renderer/features/theme-components/themed-control'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -1471,6 +1472,8 @@ function SurfaceTab({
         data-editing={editing || undefined}
         data-dim={item.dim || undefined}
         data-preview={item.preview || undefined}
+        data-closable={!editing && !surfaceLocked && !themed ? '' : undefined}
+        data-has-dot={item.dot ? '' : undefined}
       >
         {/* Stays mounted while renaming, hidden under the input, so the tab keeps its width. */}
         {themed ? (
@@ -1591,7 +1594,9 @@ function SurfaceTab({
               const sessionId = terminal?.sessionId ?? panelSession(panel)
               if (!sessionId) return
               if (terminal) {
-                void host('terminals.revokeAccess', { sessionId, terminalId: terminal.id })
+                void host('terminals.revokeAccess', { sessionId, terminalId: terminal.id }).catch(
+                  () => toast(t('terminal:tab.revokeFailed'), undefined, { tone: 'warning' }),
+                )
               } else if (item.kind === 'browser') {
                 void window.kettu.browser.revokeTab(sessionId, item.id)
               }
@@ -1946,6 +1951,10 @@ function EndTerminal({
   )
 }
 
+const SurfaceCards = lazyPart(() =>
+  import('./surface-cards').then((m) => ({ default: m.SurfaceCards })),
+)
+
 /** The side panel's list in the panel itself, while its row has no tab selected. */
 export function SurfacesPane({
   panel,
@@ -1955,6 +1964,15 @@ export function SurfacesPane({
   projectPath: string | null
 }) {
   const { t } = useTranslation(['shell'])
+  // A theme that draws the list's rows keeps the list: its template is made for a row.
+  const themed = useThemeComponent('panel.launcher')
+  if (!themed) {
+    return (
+      <PaneBody>
+        <SurfaceCards panel={panel} projectPath={projectPath} />
+      </PaneBody>
+    )
+  }
   return (
     <PaneBody>
       <div className="kp-body">

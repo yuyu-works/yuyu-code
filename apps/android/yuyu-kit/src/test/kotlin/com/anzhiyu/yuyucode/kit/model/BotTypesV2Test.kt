@@ -1,13 +1,19 @@
 package com.anzhiyu.yuyucode.kit.model
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -344,6 +350,26 @@ class BotTypesV2Test {
         assertEquals(true, failedStep.stuck?.failed)
         assertEquals(BotDeliveryStepKind.CI, failedStep.stuck?.step?.kind)
 
+        // While the Bot's owning chat is triaging a stuck delivery, it must not wait for the user.
+        val triagingPr = BotDelivery(
+            summary = "CI failed on PR",
+            rule = "Open PR and merge when CI passes",
+            steps = listOf(
+                BotDeliveryStep(kind = BotDeliveryStepKind.PUSH, state = BotDeliveryStepState.DONE),
+                BotDeliveryStep(kind = BotDeliveryStepKind.PR, state = BotDeliveryStepState.DONE, pr = 13067),
+                BotDeliveryStep(kind = BotDeliveryStepKind.CI, state = BotDeliveryStepState.FAILED),
+                BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.TODO, into = "dev"),
+            ),
+            stoppedAt = 1000.0,
+            triaging = true,
+            reportedAt = 900.0,
+        )
+        assertTrue(triagingPr.hasPr)
+        assertFalse(triagingPr.isUnfinished)
+        assertFalse(triagingPr.waits)
+        assertFalse(triagingPr.isPendingDecision)
+        assertFalse(triagingPr.canHold)
+
         // Live botRequests overlay resolves stale entry snapshots so resolved deliveries clear from pending dock.
         val staleEntry = ThreadEntry.BotDelivery(
             BotDeliveryEntry(
@@ -359,6 +385,76 @@ class BotTypesV2Test {
         assertNull(staleEntry.toPendingRequest { reqId -> if (reqId == "req-live") mergedKept else null })
     }
 
+    @Test
+    fun `a recorded PR does not decide how to recover a delivery`() {
+        val failed = BotDelivery(
+            summary = "Merge failed",
+            choice = BotDeliveryChoice.MERGE,
+            steps = listOf(
+                BotDeliveryStep(kind = BotDeliveryStepKind.PUSH, state = BotDeliveryStepState.DONE),
+                BotDeliveryStep(kind = BotDeliveryStepKind.PR, state = BotDeliveryStepState.DONE, pr = 42),
+                BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.FAILED),
+            ),
+        )
+        assertTrue(failed.hasPr)
+        assertTrue(failed.canPushPr)
+        // yuyu: the host reuses an open PR or replaces a closed one, even for an automatic delivery.
+        assertTrue(failed.copy(choice = null).canPushPr)
+        assertTrue(failed.copy(held = true).canPushPr)
+        val running = BotDeliveryStep(kind = BotDeliveryStepKind.CI, state = BotDeliveryStepState.RUNNING)
+        val ciFailed = failed.copy(
+            choice = null,
+            steps = failed.steps.dropLast(1) + running.copy(state = BotDeliveryStepState.FAILED),
+        )
+        assertTrue(ciFailed.hasPr && ciFailed.waits && ciFailed.canPushPr)
+        assertTrue(ciFailed.copy(choice = BotDeliveryChoice.PUSH_PR).canPushPr)
+        assertTrue(ciFailed.copy(steps = listOf(failed.steps[1].copy(state = BotDeliveryStepState.FAILED))).canPushPr)
+        assertFalse(ciFailed.copy(steps = ciFailed.steps.dropLast(1)).canPushPr)
+        for (state in listOf(BotDeliveryStepState.DONE, BotDeliveryStepState.RUNNING, BotDeliveryStepState.TODO)) {
+            val steps = failed.steps.dropLast(1) + failed.steps.last().copy(state = state)
+            assertFalse(failed.copy(steps = steps).canPushPr)
+        }
+        assertFalse(failed.copy(triaging = true).canPushPr)
+        assertFalse(failed.copy(passedAt = 950.0).canPushPr)
+        assertFalse(failed.copy(cleanedAt = 950.0).canPushPr)
+        assertFalse(failed.copy(choice = BotDeliveryChoice.DISCARD).canPushPr)
+
+        for (passedAt in listOf(null, 950.0)) {
+            val quiet = ciFailed.copy(passedAt = passedAt, passedInChat = true)
+            assertTrue(quiet.isPassed && quiet.canActAfterChat && quiet.canPushPr)
+            assertFalse(quiet.waits || quiet.isPendingDecision || quiet.canHold)
+            val inFlight = quiet.copy(steps = quiet.steps.dropLast(1) + running)
+            assertFalse(inFlight.canPushPr)
+            val stopped = inFlight.copy(stoppedAt = 960.0)
+            assertTrue(stopped.canPushPr)
+            assertFalse(stopped.waits || stopped.isPendingDecision || stopped.canHold)
+            val reworked = stopped.copy(passedInChat = null, passedAt = 970.0)
+            assertFalse(reworked.canPushPr || reworked.waits)
+        }
+    }
+
+    @Test
+    fun `a chat-only report can be retried without putting a stale delivery back in the dock`() {
+        val raw = parseObj(
+            """{"kind":"bot_delivery","id":"bd","botId":"b","requestId":"r",
+                "delivery":{"summary":"Checking","passedInChat":true,"stoppedAt":960,"reportedAt":900,
+                "steps":[{"kind":"pr","state":"done","pr":42},{"kind":"ci","state":"running"}]}}""",
+        )
+        val card = ThreadEntry.fromJson(raw) as ThreadEntry.BotDelivery
+        val quiet = card.entry.delivery
+        assertNull(quiet.passedAt)
+        assertTrue(quiet.isPassed && quiet.canActAfterChat && quiet.canPushPr)
+        assertNull(card.toPendingRequest())
+        val stale = ThreadEntry.BotDelivery(card.entry.copy(delivery = quiet.copy(passedInChat = null)))
+        assertNotNull(stale.toPendingRequest())
+        assertNull(stale.toPendingRequest { quiet })
+        assertFalse(quiet.copy(stoppedAt = null).canPushPr)
+        assertTrue(quiet.copy(steps = emptyList()).canPushPr)
+        val request = BotRequest(id = "r", botId = "b", status = BotRequestStatus.Delivered, delivery = quiet)
+        assertFalse(isPendingBotWorktreeDelivery(request))
+        assertFalse(request.awaitsDeliveryAction)
+    }
+
     /** The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule. */
     @Test
     fun `waits for the user on the deliveries the computer counts`() {
@@ -368,6 +464,21 @@ class BotTypesV2Test {
             val name = case.str("name")
             val waits = case.bool("waits")!!
             val delivery = YuyuJson.decodeFromJsonElement(BotDelivery.serializer(), case.obj("delivery")!!)
+            val afterChat = case.bool("canActAfterChat") == true
+            assertEquals(afterChat, delivery.canActAfterChat, name)
+            assertEquals(waits || afterChat, delivery.canPushPr, name)
+            if (delivery.canActAfterChat) {
+                // yuyu: current hosts send only passedInChat. Transitional hosts also sent passedAt.
+                assertTrue(delivery.copy(passedAt = null).canActAfterChat)
+                assertTrue(delivery.copy(passedAt = 1000.0).canActAfterChat)
+                assertFalse(delivery.copy(passedInChat = false).canActAfterChat)
+                assertFalse(delivery.copy(empty = true).canActAfterChat)
+                assertFalse(delivery.copy(choice = BotDeliveryChoice.DISCARD).canActAfterChat)
+                assertFalse(delivery.copy(cleanedAt = 1100.0).canActAfterChat)
+                assertFalse(delivery.copy(triaging = true).canActAfterChat)
+                val merged = BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.DONE)
+                assertFalse(delivery.copy(steps = delivery.steps + merged).canActAfterChat)
+            }
             val request = BotRequest(
                 id = "req-1",
                 botId = "b1",
@@ -601,6 +712,8 @@ class BotTypesV2Test {
 
         assertEquals("r1", client.botDeliveryAction("r1", BotDeliveryAction.CONTINUE).id)
         assertEquals("continue", channel.lastRequest?.params?.str("action"))
+        assertEquals("r1", client.botDeliveryAction("r1", BotDeliveryAction.PUSH_PR).id)
+        assertEquals("push_pr", channel.lastRequest?.params?.str("action"))
         assertEquals("r1", client.moveBotRequest("r1", null).id)
         assertEquals(JsonNull, channel.lastRequest?.params?.get("hostId"))
         assertEquals("r1", client.moveBotRequestToFront("r1").id)
@@ -901,6 +1014,7 @@ class BotTypesV2Test {
         }
         val held = BotDelivery(rule = "Merge", steps = listOf(push), held = true, reportedAt = 1.0)
         assertTrue(held.isHeld && held.isPendingDecision)
+        assertFalse(held.canPushPr)
         assertFalse(held.copy(passedAt = 3.0).run { isHeld || isPendingDecision })
         // Steps under way deliver it by themselves.
         assertFalse(BotDelivery(steps = listOf(push), reportedAt = 1.0).waits)
@@ -953,5 +1067,494 @@ class BotTypesV2Test {
         assertEquals(longPrompt, ho.text)
         assertEquals("Security Bot (@sec)", ho.targetLabel)
         assertTrue(entry.toPendingRequest() is ThreadRequest.BotTargetAccess)
+    }
+
+    @Test
+    fun `decodes and round-trips incomplete registration outcome fields with strict fault tolerance`() {
+        val archivedEntry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-inc-arch","botId":"b1","hostName":"Mac","registerProjectOnly":true,"level":"write","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":null,"archived":true}}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        val archivedOut = archivedEntry.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertTrue(archivedOut.registrationIncomplete)
+        assertEquals(BotRegistrationStatus(availableLevel = null, archived = true), archivedOut.registrationStatus)
+        val archivedRoundTrip = ModelJson.decodeFromString<BotTargetAccessOutcome>(
+            ModelJson.encodeToString<BotTargetAccessOutcome>(archivedOut),
+        ) as BotTargetAccessOutcome.Allowed
+        assertEquals(archivedOut, archivedRoundTrip)
+
+        val availableEntry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-inc-avail","botId":"b1","hostName":"Mac","registerProjectOnly":true,"level":"write","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":true,"registrationStatus":{"availableLevel":"commands"}}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        val availableOut = availableEntry.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertTrue(availableOut.registrationIncomplete)
+        assertEquals(BotRegistrationStatus(availableLevel = BotGrantLevel.COMMANDS, archived = false), availableOut.registrationStatus)
+        val availableRoundTrip = ModelJson.decodeFromString<BotTargetAccessOutcome>(
+            ModelJson.encodeToString<BotTargetAccessOutcome>(availableOut),
+        ) as BotTargetAccessOutcome.Allowed
+        assertEquals(availableOut, availableRoundTrip)
+
+        // Legacy host without registrationIncomplete / registrationStatus stays unaffected.
+        val legacyEntry = ThreadEntry.fromJson(
+            parseObj(
+                """{"kind":"bot_target_access","id":"e-legacy","botId":"b1","hostName":"Mac","registerProjectOnly":true,"level":"write","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write"}}""",
+            ),
+        ) as ThreadEntry.BotTargetAccess
+        val legacyOut = legacyEntry.entry.outcome as BotTargetAccessOutcome.Allowed
+        assertFalse(legacyOut.registrationIncomplete)
+        assertNull(legacyOut.registrationStatus)
+
+        // Malformed field types never drop the card and fall back to absent.
+        for (badFlag in listOf("\"true\"", "1", "null", "{}", "[]", "false")) {
+            val bad = ThreadEntry.fromJson(
+                parseObj(
+                    """{"kind":"bot_target_access","id":"e-bad-flag","botId":"b1","hostName":"Mac","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":$badFlag,"registrationStatus":{"availableLevel":"read"}}}""",
+                ),
+            )
+            assertTrue(bad is ThreadEntry.BotTargetAccess, "Card dropped for registrationIncomplete=$badFlag")
+            val out = (bad as ThreadEntry.BotTargetAccess).entry.outcome as BotTargetAccessOutcome.Allowed
+            assertFalse(out.registrationIncomplete)
+            assertNull(out.registrationStatus)
+        }
+        for (badStatus in listOf("\"bad\"", "123", "null", "[]", "{}", """{"availableLevel":"admin"}""", """{"availableLevel":123}""", """{"availableLevel":null,"archived":"true"}""", """{"availableLevel":null,"archived":1}""")) {
+            val bad = ThreadEntry.fromJson(
+                parseObj(
+                    """{"kind":"bot_target_access","id":"e-bad-status","botId":"b1","hostName":"Mac","outcome":{"decision":"allow_permanent","projectMode":"selected_projects","projectPaths":["/work/app"],"level":"write","registrationIncomplete":true,"registrationStatus":$badStatus}}""",
+                ),
+            )
+            assertTrue(bad is ThreadEntry.BotTargetAccess, "Card dropped for registrationStatus=$badStatus")
+            val out = (bad as ThreadEntry.BotTargetAccess).entry.outcome as BotTargetAccessOutcome.Allowed
+            assertTrue(out.registrationIncomplete)
+            assertNull(out.registrationStatus)
+        }
+    }
+
+    @Test
+    fun `BotPermissionMode resolves empty chat startMode pins ceilings and settings confirmation`() {
+        val claudeChoices = listOf(
+            ConfigOption.Choice("default", "Ask"),
+            ConfigOption.Choice("acceptEdits", "Accept edits"),
+            ConfigOption.Choice("auto", "Auto"),
+            ConfigOption.Choice("bypassPermissions", "Full access"),
+        )
+        val claudeNoFullChoices = claudeChoices.filterNot { it.value == "bypassPermissions" }
+        val codexChoices = listOf(
+            ConfigOption.Choice("read-only", "Read only"),
+            ConfigOption.Choice("workspace-write", "Workspace write"),
+            ConfigOption.Choice("agent", "Agent"),
+            ConfigOption.Choice("agent-full-access", "Full access"),
+        )
+        val kimiChoices = listOf(
+            ConfigOption.Choice("default", "Default"),
+            ConfigOption.Choice("auto", "Auto"),
+            ConfigOption.Choice("yolo", "YOLO"),
+        )
+
+        val mainChat = BotChat(id = "main", kind = BotChatKind.MAIN)
+        val userChat = BotChat(id = "u1", kind = BotChatKind.USER)
+        val pinnedChat = BotChat(id = "u2", kind = BotChatKind.USER, level = BotGrantLevel.WRITE)
+        val channelDm = BotChat(
+            id = "c-dm",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "dm-1", direct = true),
+        )
+        val outsideGroup = BotChat(
+            id = "c-grp",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "grp-1"),
+        )
+
+        val unpinnedBot = BotView(
+            id = "b1",
+            name = "Dev",
+            handle = "dev",
+            agentId = "claude-code",
+            channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.WRITE)),
+            chatLevel = null,
+        )
+        val readBot = BotView(
+            id = "b2",
+            name = "Reader",
+            handle = "reader",
+            agentId = "claude-code",
+            chatLevel = BotGrantLevel.READ,
+        )
+
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, mainChat))
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, userChat))
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, null))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(readBot, mainChat))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, pinnedChat))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, channelDm))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, outsideGroup))
+
+        // Unpinned personal chat inherits agentStartMode (full access, ask, and cross-agent full-access alias).
+        assertEquals(
+            "bypassPermissions",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, userChat, claudeChoices, null, "default", "auto",
+            ),
+        )
+        assertEquals(
+            "bypassPermissions",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "full-access", "default",
+            ),
+        )
+
+        // Pinned Bot level or pinned chat level overrides agentStartMode.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", readBot, mainChat, claudeChoices, null, "bypassPermissions", "auto",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, pinnedChat, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+
+        // Outside groups and channel DMs never inherit agentStartMode; outside groups cap at entry ceiling.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, outsideGroup, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, outsideGroup, claudeChoices, "bypassPermissions", "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, channelDm, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+
+        // Switching agent uses that agent's startMode.
+        assertEquals(
+            "agent-full-access",
+            BotPermissionMode.resolveEmptyMode(
+                "codex", unpinnedBot, mainChat, codexChoices, null, "agent-full-access", "workspace-write",
+            ),
+        )
+        assertEquals(
+            "read-only",
+            BotPermissionMode.resolveEmptyMode(
+                "codex", unpinnedBot, mainChat, codexChoices, null, "read-only", "agent",
+            ),
+        )
+
+        // Full-access startMode clamps to highest non-full mode when Full access is not offered;
+        // unrecognized, empty, or absent startMode falls back to the host-gated asking mode.
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeNoFullChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "unknown-mode", "auto",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "   ", "auto",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, null, "auto",
+            ),
+        )
+
+        // Kimi keeps host-reported value until explicitly picked.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "kimi~work", unpinnedBot, mainChat, kimiChoices, null, null, "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "kimi~work", unpinnedBot, mainChat, kimiChoices, "auto", null, "default",
+            ),
+        )
+
+        // Bot settings chat level selection policy.
+        fun agentOpts(agentId: String, modeValue: String, choices: List<ConfigOption.Choice>, startMode: String?) =
+            AgentOptions(
+                agentId = agentId,
+                config = listOf(
+                    ConfigOption(
+                        id = "mode",
+                        name = "Mode",
+                        category = ConfigOption.Category.MODE,
+                        type = "select",
+                        value = ConfigValue.Text(modeValue),
+                        choices = choices,
+                    ),
+                ),
+                startMode = startMode,
+            )
+
+        val claudeFullOpts = agentOpts("claude-code", "default", claudeChoices, "bypassPermissions")
+        val claudeAskOpts = agentOpts("claude-code", "default", claudeChoices, "default")
+        val kimiAutoOpts = agentOpts("kimi~work", "auto", kimiChoices, null)
+
+        // Unloaded options disable Follow agent default.
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", null),
+        )
+
+        // Switching from non-full to Follow when agent default is Full access requires confirmation.
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.COMMANDS, null, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "kimi~work", kimiAutoOpts),
+        )
+
+        // Switching to Follow when agent default is not Full access (or from Full) applies immediately.
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.COMMANDS, null, "claude-code", claudeAskOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.FULL, null, "claude-code", claudeFullOpts),
+        )
+
+        // Selecting Full access from Follow always requires confirmation (even if agent default is Full or unloaded).
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", claudeAskOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", null),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.FULL, BotGrantLevel.FULL, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(null, null, "claude-code", claudeAskOpts),
+        )
+
+        // Host full-access aliases (always-approve / always_approve) require confirmation when Full access is offered.
+        val claudeAlwaysApprove = agentOpts("claude-code", "default", claudeChoices, "always-approve")
+        val claudeAlwaysApproveUnderscore = agentOpts("claude-code", "default", claudeChoices, "always_approve")
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", claudeAlwaysApprove),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(
+                BotGrantLevel.READ, null, "claude-code", claudeAlwaysApproveUnderscore,
+            ),
+        )
+
+        // Recognized non-full alias (codex ask -> read-only) applies directly.
+        val codexAskOpts = agentOpts("codex", "agent", codexChoices, "ask")
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "codex", codexAskOpts),
+        )
+
+        // When Full access is not offered in choices, ranked full-access startMode clamps down and does not confirm.
+        val codexNoFullChoices = codexChoices.filter { it.value != "agent-full-access" }
+        val codexClampedOpts = agentOpts("codex", "read-only", codexNoFullChoices, "agent-full-access")
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "codex", codexClampedOpts),
+        )
+
+        // Unlisted & unrecognized startMode is treated conservatively as possibly Full access.
+        val claudeMysteryOpts = agentOpts("claude-code", "default", claudeChoices, "mystery-mode")
+        val claudeFullWordMystery = agentOpts("claude-code", "default", claudeChoices, "careful-full-check")
+        val opencodeChoices = listOf(ConfigOption.Choice("plan", "Plan"), ConfigOption.Choice("build", "Build"))
+        val opencodeMysteryOpts = agentOpts("opencode", "build", opencodeChoices, "custom-unknown")
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", claudeMysteryOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", claudeFullWordMystery),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "opencode", opencodeMysteryOpts),
+        )
+
+        // Listed mode whose name merely contains "full" is not guessed as Full access.
+        val customListedChoices = claudeChoices + ConfigOption.Choice("helpful-full-review", "Careful full review")
+        val listedFullWordOpts = agentOpts("claude-code", "default", customListedChoices, "helpful-full-review")
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", listedFullWordOpts),
+        )
+    }
+
+    @Test
+    fun `matches every row in shared bot-empty-modes fixture`() {
+        fun parseLevel(raw: String?): BotGrantLevel? = when (raw) {
+            null -> null
+            "read" -> BotGrantLevel.READ
+            "write" -> BotGrantLevel.WRITE
+            "commands" -> BotGrantLevel.COMMANDS
+            "full" -> BotGrantLevel.FULL
+            else -> error("Unknown BotGrantLevel: $raw")
+        }
+
+        val text = BotTypesV2Test::class.java.getResourceAsStream("/bot-empty-modes.json")
+            ?.bufferedReader()
+            ?.use { it.readText() }
+            ?: listOf(
+                File("../../src/shared/yuyu/bot-empty-modes.json"),
+                File("../../../src/shared/yuyu/bot-empty-modes.json"),
+            ).firstOrNull { it.isFile }?.readText()
+            ?: error("bot-empty-modes.json fixture not found")
+
+        val cases = ModelJson.parseToJsonElement(text).jsonObject.getValue("cases").jsonArray
+        assertTrue(cases.size > 150)
+
+        for (elem in cases) {
+            val row = elem.jsonObject
+            val name = row.getValue("name").jsonPrimitive.content
+            val agentId = row.getValue("agentId").jsonPrimitive.content
+            val choices = row.getValue("choices").jsonArray.map {
+                val value = it.jsonPrimitive.content
+                ConfigOption.Choice(value, value)
+            }
+            val fallbackValue = row.getValue("fallbackValue").jsonPrimitive.content
+            val startMode = row["startMode"]?.jsonPrimitive?.contentOrNull
+            val botLevel = parseLevel(row["botChatLevel"]?.jsonPrimitive?.contentOrNull)
+            val chatLevel = parseLevel(row["chatLevel"]?.jsonPrimitive?.contentOrNull)
+            val chatKind = row.getValue("chatKind").jsonPrimitive.content
+            val channelDirect = row["channelDirect"]?.jsonPrimitive?.booleanOrNull
+            val channelMaxLevel = parseLevel(row["channelMaxLevel"]?.jsonPrimitive?.contentOrNull)
+            val explicitMode = row["explicitMode"]?.jsonPrimitive?.contentOrNull
+            val expected = row.getValue("expected").jsonPrimitive.content
+            val olderHost = row["olderHost"]?.jsonPrimitive?.contentOrNull
+
+            val bot = BotView(
+                id = "b1",
+                name = "Bot",
+                handle = "bot",
+                agentId = agentId,
+                channels = channelMaxLevel?.let {
+                    mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = it))
+                },
+                chatLevel = botLevel,
+            )
+            val chat: BotChat? = when (chatKind) {
+                "none" -> null
+                "main" -> BotChat(id = "c1", kind = BotChatKind.MAIN, level = chatLevel)
+                "user" -> BotChat(id = "c1", kind = BotChatKind.USER, level = chatLevel)
+                "channel" -> BotChat(
+                    id = "c1",
+                    kind = BotChatKind.CHANNEL,
+                    level = chatLevel,
+                    channel = BotChatChannel(
+                        channelKey = "plugin:tg:bot",
+                        chatId = "chat-1",
+                        direct = if (channelDirect == true) true else null,
+                    ),
+                )
+                else -> error("Unknown chatKind: $chatKind")
+            }
+
+            val checks = listOf(
+                null to expected,
+                "0.2.19" to expected,
+                "0.2.17" to (olderHost ?: expected),
+                "0.2.18" to (olderHost ?: expected),
+            )
+            for ((version, want) in checks) {
+                val actual = BotPermissionMode.resolveEmptyMode(
+                    agentId = agentId,
+                    bot = bot,
+                    chat = chat,
+                    choices = choices,
+                    explicitMode = explicitMode,
+                    agentStartMode = startMode,
+                    fallbackValue = fallbackValue,
+                    hostVersion = version,
+                )
+                assertEquals(want, actual, "$name (host=${version ?: "null"})")
+            }
+        }
+    }
+
+    @Test
+    fun `droid ceilings and non-full auto-high match host`() {
+        assertFalse(BotPermissionMode.isFullAccess("auto-high", agentId = "droid"))
+        assertFalse(BotPermissionMode.isExactFullAccess("auto-high", agentId = "droid"))
+        assertEquals("full-access", BotPermissionMode.normalizeModeAlias("droid", "full-access"))
+        assertEquals("auto-high", BotPermissionMode.normalizeModeAlias("droid", "auto"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ))
+        assertTrue(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS))
+        assertFalse(BotPermissionMode.isAllowed("droid", "full-access", BotGrantLevel.COMMANDS))
+
+        // Hosts before 0.2.19 do not rank droid, so only their unranked rule applies.
+        for (oldVersion in listOf("0.2.17", "0.2.18")) {
+            assertFalse(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, oldVersion))
+            assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, oldVersion))
+            assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, oldVersion))
+        }
+        assertTrue(BotPermissionMode.isAllowed("droid", "spec", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "normal", BotGrantLevel.READ, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-low", BotGrantLevel.WRITE, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-medium", BotGrantLevel.WRITE, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.WRITE, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("droid", "auto-high", BotGrantLevel.COMMANDS, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("doubao", "default", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("doubao", "plan", BotGrantLevel.READ, "0.2.19"))
+        assertFalse(BotPermissionMode.isAllowed("doubao", "auto", BotGrantLevel.READ, "0.2.19"))
+        assertTrue(BotPermissionMode.isAllowed("grok", "plan", BotGrantLevel.READ, "0.2.19"))
     }
 }

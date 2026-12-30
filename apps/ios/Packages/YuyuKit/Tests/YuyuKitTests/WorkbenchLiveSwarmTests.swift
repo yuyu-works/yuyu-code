@@ -362,6 +362,37 @@ private final class StubHostChannel: HostChannel {
 }
 
 @Suite struct LiveSurfaceProtocolTests {
+  @Test @MainActor func handBackDoesNotReuseATabReadFromTakeover() async {
+    struct SlowTabs: HostChannel {
+      let started: AsyncStream<Void>.Continuation
+      let release: AsyncStream<Void>
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        started.yield(())
+        for await _ in release { break }
+        return ["tabs": [["id": "t", "url": "https://example.org", "title": "T", "active": true,
+          "by": "agent", "allowed": true, "control": "you"]]]
+      }
+      func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+    }
+    let (started, notify) = AsyncStream<Void>.makeStream()
+    let (release, finish) = AsyncStream<Void>.makeStream()
+    let tabs = SessionBrowserTabs()
+    let slow = HostClient(channel: SlowTabs(started: notify, release: release))
+    let first = Task { await tabs.load("s", using: slow) }
+    for await _ in started { break }
+    tabs.controlChanged(for: "s")
+    let latest = StubHostChannel { _, _ in
+      ["tabs": [["id": "t", "url": "https://example.org", "title": "T", "active": true,
+        "by": "agent", "allowed": true, "control": "agent"]]]
+    }
+    let second = Task { await tabs.load("s", using: HostClient(channel: latest)) }
+    finish.finish()
+    _ = await second.value
+    _ = await first.value
+    #expect(latest.requests.count == 1)
+    #expect(tabs.tabs(for: "s").first?.control == .agent)
+  }
+
   @Test func decodesLegacyAndExtendedBrowserTab() throws {
     let legacy: JSONValue = [
       "id": "tab:1", "url": "https://kettu.ai", "title": "Kettu", "active": true, "by": "agent", "allowed": true,

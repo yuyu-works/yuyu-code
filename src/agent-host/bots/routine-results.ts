@@ -23,6 +23,7 @@ import type { ChannelInbound, ChannelInboundHost } from './channel-inbound'
 import { BOT_CHANNEL_SEND_MAX_BODY_CHARS, type BotChannelManager } from './channels/manager'
 import type { ChannelPairedTarget } from './channels/types'
 import { makeId } from './chat-text'
+import { stripExternalChannelLinks } from './external-links'
 import type { BotSessionBridge } from './manager-deps'
 
 /** The most messages one result takes: as many as a chat may be sent within a minute. */
@@ -48,7 +49,7 @@ export interface RoutineResultsHost {
 export function resultMessages(text: string, more: string): string[] {
   const size = BOT_CHANNEL_SEND_MAX_BODY_CHARS
   const messages: string[] = []
-  let rest = text.trim()
+  let rest = stripExternalChannelLinks(text).trim()
   while (rest !== '') {
     const last = messages.length === RESULT_MESSAGES - 1
     if (rest.length <= size) {

@@ -35,6 +35,7 @@ export type DeepLinkNavigationCommand =
   | {
       kind: 'open-session'
       sessionId: string
+      sideSessionId?: string
       entryId?: string
       hostId?: string
       fromDeepLink?: boolean
@@ -150,7 +151,7 @@ export type DeepLinkResolution<
   A extends DeepLinkArtifactLike = DeepLinkArtifactLike,
   R extends DeepLinkRequestLike = DeepLinkRequestLike,
 > =
-  | { kind: 'open-session'; summary: S; entryId: string | null }
+  | { kind: 'open-session'; summary: S; entryId: string | null; sideSessionId?: string }
   | { kind: 'open-project'; project: P; session: S | null }
   | { kind: 'open-artifact'; artifact: A; place: ArtifactPlace | null }
   | { kind: 'open-request'; request: R; session: S | null }
@@ -422,7 +423,13 @@ export function createDeepLinkNavigationCoordinator<
           matchesSessionScope(result.summary, active.command.hostId)
         ) {
           const entryId = active.command.entryId ?? null
-          finish({ kind: 'open-session', summary: result.summary, entryId })
+          const { sideSessionId } = active.command
+          finish({
+            kind: 'open-session',
+            summary: result.summary,
+            entryId,
+            ...(sideSessionId ? { sideSessionId } : {}),
+          })
           return
         }
         evaluateActive(false)
@@ -469,7 +476,12 @@ export function createDeepLinkNavigationCoordinator<
       options.sessionHostOf,
     )
     if (match.status === 'found') {
-      return { kind: 'open-session', summary: match.session, entryId: command.entryId ?? null }
+      return {
+        kind: 'open-session',
+        summary: match.session,
+        entryId: command.entryId ?? null,
+        ...(command.sideSessionId ? { sideSessionId: command.sideSessionId } : {}),
+      }
     }
     const notify = Boolean(command.fromDeepLink)
     if (match.status === 'ambiguous') {

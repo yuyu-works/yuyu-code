@@ -39,7 +39,6 @@ import {
   removeProviderNow,
   saveProviderEdit,
   saveProviderKey,
-  saveProviderKeyConfirmed,
   saveProviderSync,
   settingEdit,
   syncGoneModels,
@@ -358,8 +357,9 @@ export struct ModelProvidersPage {
       // In the queue, so that a list read before a save never replaces what the save answered.
       await providerSaveQueue(this.hostId).run(async (): Promise<void> => {
         const list = await listModelProviders(r);
-        if (seq !== this.loadSeq) return;
+        if (this.closed || seq !== this.loadSeq) return;
         this.confirmed = list;
+        this.loadError = '';
         this.loaded = true;
         this.showProviders();
         const cur = this.selectedProvider();
@@ -370,6 +370,8 @@ export struct ModelProvidersPage {
           } else if (hydrateMode === 'ifClean') {
             this.refreshAddresses(cur);
           }
+        } else if (this.selectedId.length > 0) {
+          this.dropProvider(this.selectedId);
         }
       });
       if (seq !== this.loadSeq) return;
@@ -598,18 +600,6 @@ export struct ModelProvidersPage {
     this.savingDetail = true;
     if (await this.change(p, (): Promise<ProviderSaveOutcome> => saveProviderKey(this.rpc(), p.id, key))) {
       if (this.selectedId === p.id && this.apiKeyDraft.trim() === key) this.apiKeyDraft = '';
-      this.store.showToast(providersThemesStrings(this.lang).providersKeySet, '', undefined, 'check');
-    }
-    this.savingDetail = false;
-  }
-
-  private async useSavedKey(p: HostModelProvider): Promise<void> {
-    if (this.savingDetail) return;
-    this.savingDetail = true;
-    // The addresses on the page now, not the ones the computer may have when the request goes out.
-    const shown = p.endpoints;
-    if (await this.change(p, (): Promise<ProviderSaveOutcome> => saveProviderKeyConfirmed(this.rpc(), p.id, shown))) {
-      if (this.selectedId === p.id) this.testResult = null;
       this.store.showToast(providersThemesStrings(this.lang).providersKeySet, '', undefined, 'check');
     }
     this.savingDetail = false;
@@ -1369,17 +1359,6 @@ export struct ModelProvidersPage {
                   .wordBreak(WordBreak.BREAK_ALL)
                   .width('100%')
               }, (url: string) => url)
-              if (this.detail().keyHeld !== true) {
-                Button(providersThemesStrings(this.lang).providersKeyUseSaved)
-                  .width('100%')
-                  .constraintSize({ minHeight: 38 })
-                  .borderRadius(10)
-                  .fontSize(scaledFont(14, this.textScaleIndex))
-                  .fontColor(this.palette.control)
-                  .backgroundColor(this.palette.card)
-                  .enabled(!this.savingDetail)
-                  .onClick(() => { void this.useSavedKey(this.detail()); })
-              }
             }
             .width('100%')
             .padding(12)
@@ -1700,13 +1679,13 @@ export struct ModelProvidersPage {
               .placeholderColor(this.palette.faint)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
-              .height(36)
-              .padding(0)
+              .constraintSize({ minHeight: 38 })
+              .padding({ top: 6, bottom: 6 })
               .onChange((v: string) => { this.wizardPresetQuery = v; })
           }
           .width('100%')
-          .height(40)
-          .padding({ left: 12, right: 12 })
+          .constraintSize({ minHeight: 40 })
+          .padding({ left: 12, right: 12, top: 2, bottom: 2 })
           .borderRadius(12)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
@@ -1986,6 +1965,10 @@ export struct ModelProvidersPage {
           .height(36)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '返回' : 'Back')
           .onClick((): void => this.goBack())
 
           Column({ space: 2 }) {
@@ -2017,12 +2000,16 @@ export struct ModelProvidersPage {
                 TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                  .accessibilityLevel('no-hide-descendants')
               }
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.lang === 'zh-CN' ? '刷新' : 'Refresh')
             .enabled(!this.loading)
             .onClick(() => { void this.reloadAll(); })
 

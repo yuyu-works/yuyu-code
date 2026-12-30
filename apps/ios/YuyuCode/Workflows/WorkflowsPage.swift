@@ -7,7 +7,7 @@ struct WorkflowsPage: View {
   let hosts: [HostModel]
   @Environment(AppModel.self) private var app
   @State private var hostId: String?
-  @State private var settings: WorkflowSettings?
+  @State private var settingsState = WorkflowSettingsState()
   @State private var failure: String?
   @State private var sheet: MarketSheet?
   @State private var importing = false
@@ -25,10 +25,11 @@ struct WorkflowsPage: View {
   private func page(_ host: HostModel) -> some View {
     let library = WorkflowLibrary.of(host)
     let model = MarketplaceModel.of(host)
+    let currentSettings = settingsState.settings(for: host.id)
     return Form {
-      if let settings {
+      if let currentSettings {
         Section {
-          Toggle(isOn: Binding(get: { settings.suggest }, set: { on in suggest(on, host) })) {
+          Toggle(isOn: Binding(get: { currentSettings.suggest }, set: { on in suggest(on, host) })) {
             Text("Agents can suggest one")
           }
           .toggleStyle(.soft)
@@ -36,7 +37,7 @@ struct WorkflowsPage: View {
         }
       }
       list(host, library)
-      runs(host)
+      runs(host, settings: currentSettings)
     }
     .deskForm()
     .toolbar {
@@ -53,10 +54,22 @@ struct WorkflowsPage: View {
     .failureAlert($failure)
     .task(id: host.id) { await library.follow() }
     .task(id: "\(host.id)/\(host.state.isConnected)") {
-      settings = nil
-      guard host.state.isConnected else { return }
+      let targetHostId = host.id
+      guard host.state.isConnected else {
+        settingsState.selectHost(targetHostId)
+        settingsState.clear(for: targetHostId)
+        return
+      }
       host.admin.start()
-      settings = try? await host.client.workflowSettings()
+      guard let token = settingsState.beginPageLoad(for: targetHostId) else { return }
+      do {
+        let loaded = try await host.client.workflowSettings()
+        settingsState.apply(loaded, for: token, isCancelled: Task.isCancelled)
+      } catch is CancellationError {
+        // Host switched or task cancelled; keep the newly selected host's state untouched.
+      } catch {
+        // Leave settings nil for this host until the next connection or reload succeeds.
+      }
     }
   }
 
@@ -91,7 +104,11 @@ struct WorkflowsPage: View {
           .row(
             other.displayName, art: HostIcon(other.info, size: 18, relativeTo: .body),
             value: other.state.isConnected ? nil : String(localized: "Offline"), on: other.id == host.id
-          ) { hostId = other.id }
+          ) {
+            hostId = other.id
+            failure = nil
+            settingsState.selectHost(other.id)
+          }
         }
       }) { label.contentShape(Rectangle()) }
       .buttonStyle(.plain)
@@ -170,9 +187,9 @@ struct WorkflowsPage: View {
 
   // MARK: How they run
 
-  @ViewBuilder private func runs(_ host: HostModel) -> some View {
+  @ViewBuilder private func runs(_ host: HostModel, settings currentSettings: WorkflowSettings?) -> some View {
     let atOnce = host.admin.settings?.workflow?.maxWorkingSteps
-    if atOnce != nil || settings?.agents.isEmpty == false {
+    if atOnce != nil || currentSettings?.agents.isEmpty == false {
       Section {
         if let atOnce {
           PopButton(items: {
@@ -193,12 +210,12 @@ struct WorkflowsPage: View {
           .buttonStyle(.plain)
           .disabled(!host.state.isConnected)
         }
-        if let settings, !settings.agents.isEmpty {
+        if let currentSettings, !currentSettings.agents.isEmpty {
           NavigationLink {
-            StepAgentsPage(host: host, settings: $settings)
+            StepAgentsPage(host: host, settingsState: $settingsState)
           } label: {
             LabeledContent {
-              Text(verbatim: names(settings.agents.filter(\.allowed).map(\.agentId), host)).lineLimit(1)
+              Text(verbatim: names(currentSettings.agents.filter(\.allowed).map(\.agentId), host)).lineLimit(1)
             } label: {
               Text("Agents Auto can pick")
             }
@@ -217,17 +234,32 @@ struct WorkflowsPage: View {
   }
 
   private func suggest(_ on: Bool, _ host: HostModel) {
+    let token = settingsState.beginRequest(for: host.id, clearExisting: false)
     Task {
-      do { settings = try await host.client.setWorkflowSettings(suggest: on) } catch {
-        failure = error.localizedDescription
+      do {
+        let updated = try await host.client.setWorkflowSettings(suggest: on)
+        settingsState.apply(updated, for: token, isCancelled: Task.isCancelled)
+      } catch is CancellationError {
+        return
+      } catch {
+        if settingsState.shouldReportFailure(for: token, isCancelled: Task.isCancelled) {
+          failure = error.localizedDescription
+        }
       }
     }
   }
 
   private func limit(_ count: Int, _ host: HostModel) {
+    let targetHostId = host.id
     Task {
-      do { try await host.admin.update(HostSettingsPatch().maxWorkingSteps(count)) } catch {
-        failure = error.localizedDescription
+      do {
+        try await host.admin.update(HostSettingsPatch().maxWorkingSteps(count))
+      } catch is CancellationError {
+        return
+      } catch {
+        if !Task.isCancelled, self.host?.id == targetHostId {
+          failure = error.localizedDescription
+        }
       }
     }
   }
@@ -236,12 +268,11 @@ struct WorkflowsPage: View {
 /// Which agents Auto may give a step to.
 private struct StepAgentsPage: View {
   let host: HostModel
-  @Binding var settings: WorkflowSettings?
+  @Binding var settingsState: WorkflowSettingsState
   @State private var failure: String?
-  @State private var resetting = false
 
   var body: some View {
-    let agents = settings?.agents ?? []
+    let agents = settingsState.settings(for: host.id)?.agents ?? []
     Form {
       Section {
         ForEach(agents, id: \.agentId) { agent in
@@ -264,7 +295,7 @@ private struct StepAgentsPage: View {
             let changed = agents.filter { $0.allowed != $0.byDefault }.map { ($0.agentId, Bool?.none) }
             change(Dictionary(uniqueKeysWithValues: changed))
           }
-          .disabled(resetting)
+          .disabled(settingsState.savingAgents)
         }
       } footer: {
         FormFootnoteMark {
@@ -278,10 +309,15 @@ private struct StepAgentsPage: View {
   }
 
   private func change(_ picks: [String: Bool?]) {
-    resetting = true
+    guard let token = settingsState.beginAgentChange(for: host.id) else { return }
     Task {
-      defer { resetting = false }
-      do { settings = try await host.client.setWorkflowSettings(autoPick: picks) } catch {
+      do {
+        let updated = try await host.client.setWorkflowSettings(autoPick: picks)
+        settingsState.finishAgentChange(token, updated: Task.isCancelled ? nil : updated)
+      } catch {
+        guard settingsState.finishAgentChange(token, updated: nil),
+          !Task.isCancelled, !(error is CancellationError)
+        else { return }
         failure = error.localizedDescription
       }
     }

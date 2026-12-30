@@ -287,6 +287,12 @@ public actor YuyuAccount {
   private nonisolated let pairing: Mutex<PairingAccount>
   public nonisolated var pairingAccount: PairingAccount { pairing.withLock { $0 } }
 
+  /// The live sign-in, including changes not yet delivered to status subscribers.
+  public nonisolated var currentAccountId: String? {
+    let owner = pairingAccount
+    return owner.isCurrent ? owner.id : nil
+  }
+
   private let service: AccountService
   private let store: AccountStore
   private var client: AccountClientInfo
@@ -317,7 +323,7 @@ public actor YuyuAccount {
   private var renewalWatchers: [UUID: AsyncStream<SignInRenewal>.Continuation] = [:]
   private var syncedMetadataGeneration: Int?
   private var metadataSyncUnsupportedGeneration: Int?
-  private var watchers: [UUID: AsyncStream<AccountStatus>.Continuation] = [:]
+  private var watchers: [(id: UUID, continuation: AsyncStream<AccountStatus>.Continuation)] = []
   private let now: @Sendable () -> Date
 
   /// The sign-in went while a request was out, as by Sign out.
@@ -396,11 +402,11 @@ public actor YuyuAccount {
   }
 
   private func watch(_ id: UUID, _ continuation: AsyncStream<AccountStatus>.Continuation) {
-    watchers[id] = continuation
+    watchers.append((id, continuation))
     continuation.yield(status)
   }
 
-  private func unwatch(_ id: UUID) { watchers[id] = nil }
+  private func unwatch(_ id: UUID) { watchers.removeAll { $0.id == id } }
 
   /// A page of the website in the app's language, as `/account/` or `/account/devices/`.
   public nonisolated func page(_ path: String) -> URL { service.page(path, language: language()) }
@@ -1291,7 +1297,7 @@ public actor YuyuAccount {
         }
       }
       status = next
-      for watcher in watchers.values { watcher.yield(next) }
+      for watcher in watchers { watcher.continuation.yield(next) }
     }
     return status
   }

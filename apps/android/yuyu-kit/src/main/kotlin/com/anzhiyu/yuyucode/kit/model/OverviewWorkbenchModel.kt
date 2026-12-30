@@ -1,36 +1,5 @@
 package com.anzhiyu.yuyucode.kit.model
 
-import java.time.Instant
-import java.time.ZoneId
-import java.time.temporal.ChronoUnit
-
-// ============================================================================
-// Multi-host AgentInbox store reducer, 3-tier Overview decision grouping,
-// smart default tab resolution, Bot worktree pending delivery selection,
-// and day-grouped Resolved history model.
-// 1:1 aligned with Kettu desktop `src/shared/home-inbox.ts`
-// ============================================================================
-
-/** Three primary views of the Overview workbench. */
-enum class OverviewTab(val key: String) {
-    REVIEW("review"),
-    PANORAMA("panorama"),
-    DONE("done");
-
-    companion object {
-        fun fromKey(raw: String?): OverviewTab =
-            entries.firstOrNull { it.key == raw } ?: REVIEW
-    }
-}
-
-/**
- * Resolves the smart default landing tab when opening Overview:
- * - [OverviewTab.REVIEW] whenever there is at least one open review item;
- * - [OverviewTab.PANORAMA] when the review queue is clear (`<= 0`).
- */
-fun resolveDefaultOverviewTab(openReviewCount: Int): OverviewTab =
-    if (openReviewCount > 0) OverviewTab.REVIEW else OverviewTab.PANORAMA
-
 /**
  * Three-tier decision grouping for Overview's Review queue:
  * - [BLOCKING]: actively blocks an agent turn or workflow step (strictly matches orange badge).
@@ -165,12 +134,40 @@ data class HostedAgentInboxItem(
 data class AgentInboxStoreState(
     val byKey: Map<String, HostedAgentInboxItem> = emptyMap(),
     val loadedHosts: Set<String> = emptySet(),
+    val mutedByHost: Map<String, List<AgentInboxSender>> = emptyMap(),
 ) {
     fun itemFor(hostId: String, itemId: String): AgentInboxItem? =
         byKey["$hostId/$itemId"]?.item
 
     fun hostItems(hostId: String): List<AgentInboxItem> =
         byKey.values.filter { it.hostId == hostId }.map { it.item }
+
+    fun senderThreads(include: (HostedAgentInboxItem) -> Boolean = { true }): List<InboxSenderThread> =
+        byKey.values.asSequence()
+            .filter { !it.item.isArchivedInInbox && include(it) }
+            .groupBy({ ScopedInboxSender(it.hostId, it.item.resolvedSender) }, { it.item })
+            .map { (key, entries) ->
+                val ordered = entries.sortedWith(
+                    compareByDescending<AgentInboxItem> { it.createdAt }.thenByDescending { it.updatedAt }.thenByDescending { it.id },
+                )
+                InboxSenderThread(
+                    hostId = key.hostId,
+                    sender = key.sender,
+                    latest = ordered.first(),
+                    earlier = ordered.drop(1),
+                    isMuted = key.sender in mutedByHost[key.hostId].orEmpty(),
+                    supportsSenderActions = key.hostId in mutedByHost,
+                )
+            }.sortedWith(compareByDescending<InboxSenderThread> { it.sortTimestamp }.thenBy { it.id })
+
+    fun tabDot(include: (HostedAgentInboxItem) -> Boolean = { true }): InboxTabDot {
+        val threads = senderThreads(include)
+        return when {
+            threads.any { it.hasWaitingHandOff } -> InboxTabDot.WAITING
+            threads.any { it.hasUnread } -> InboxTabDot.UNREAD
+            else -> InboxTabDot.NONE
+        }
+    }
 }
 
 /** Replaces every item belonging to [hostId] with the fresh list returned by `agentInbox.list`. */
@@ -178,6 +175,7 @@ fun applyAgentInboxList(
     state: AgentInboxStoreState,
     hostId: String,
     items: List<AgentInboxItem>,
+    muted: List<AgentInboxSender>? = null,
 ): AgentInboxStoreState {
     val next = LinkedHashMap<String, HostedAgentInboxItem>(state.byKey.size + items.size)
     for ((key, entry) in state.byKey) {
@@ -190,6 +188,7 @@ fun applyAgentInboxList(
     return AgentInboxStoreState(
         byKey = next,
         loadedHosts = state.loadedHosts + hostId,
+        mutedByHost = if (muted == null) state.mutedByHost - hostId else state.mutedByHost + (hostId to muted),
     )
 }
 
@@ -199,6 +198,10 @@ fun applyAgentInboxEvent(
     hostId: String,
     event: AgentInboxChangedPayload,
 ): AgentInboxStoreState {
+    if (event.muted != null) {
+        val updated = state.copy(mutedByHost = state.mutedByHost + (hostId to event.muted))
+        return applyAgentInboxEvent(updated, hostId, event.copy(muted = null))
+    }
     if (event.allRead == true) {
         var changed = false
         val next = LinkedHashMap<String, HostedAgentInboxItem>(state.byKey.size)
@@ -235,10 +238,11 @@ fun removeAgentInboxHost(
     hostId: String,
 ): AgentInboxStoreState {
     val filtered = state.byKey.filterValues { it.hostId != hostId }
-    if (filtered.size == state.byKey.size && hostId !in state.loadedHosts) return state
+    if (filtered.size == state.byKey.size && hostId !in state.loadedHosts && hostId !in state.mutedByHost) return state
     return AgentInboxStoreState(
         byKey = filtered,
         loadedHosts = state.loadedHosts - hostId,
+        mutedByHost = state.mutedByHost - hostId,
     )
 }
 
@@ -383,59 +387,4 @@ fun countArchivableOpenReports(
 ): Int = state.byKey.values.count {
     (hostFilter == null || it.hostId == hostFilter) &&
         isArchivableInboxReport(it.item, autoGeneratedOnly)
-}
-
-// ============================================================================
-// Resolved history day grouping (`Today` / `Yesterday` / `Earlier`)
-// ============================================================================
-
-enum class ResolvedDayBucket {
-    TODAY,
-    YESTERDAY,
-    EARLIER,
-}
-
-data class ResolvedDayGroup<T>(
-    val bucket: ResolvedDayBucket,
-    val items: List<T>,
-)
-
-/** Classifies [atMs] relative to [nowMs] in [zoneId] into calendar day buckets. */
-fun resolveDayBucket(
-    atMs: Long,
-    nowMs: Long,
-    zoneId: ZoneId = ZoneId.systemDefault(),
-): ResolvedDayBucket {
-    val itemDate = Instant.ofEpochMilli(atMs).atZone(zoneId).toLocalDate()
-    val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-    val diffDays = ChronoUnit.DAYS.between(itemDate, today)
-    return when {
-        diffDays <= 0L -> ResolvedDayBucket.TODAY
-        diffDays == 1L -> ResolvedDayBucket.YESTERDAY
-        else -> ResolvedDayBucket.EARLIER
-    }
-}
-
-/** Groups resolved history items by calendar day (omitting empty buckets, preserving input order within each day). */
-fun <T> groupResolvedByDay(
-    items: List<T>,
-    nowMs: Long,
-    zoneId: ZoneId = ZoneId.systemDefault(),
-    atMsOf: (T) -> Long,
-): List<ResolvedDayGroup<T>> {
-    val today = mutableListOf<T>()
-    val yesterday = mutableListOf<T>()
-    val earlier = mutableListOf<T>()
-    for (item in items) {
-        when (resolveDayBucket(atMsOf(item), nowMs, zoneId)) {
-            ResolvedDayBucket.TODAY -> today.add(item)
-            ResolvedDayBucket.YESTERDAY -> yesterday.add(item)
-            ResolvedDayBucket.EARLIER -> earlier.add(item)
-        }
-    }
-    return buildList {
-        if (today.isNotEmpty()) add(ResolvedDayGroup(ResolvedDayBucket.TODAY, today))
-        if (yesterday.isNotEmpty()) add(ResolvedDayGroup(ResolvedDayBucket.YESTERDAY, yesterday))
-        if (earlier.isNotEmpty()) add(ResolvedDayGroup(ResolvedDayBucket.EARLIER, earlier))
-    }
 }

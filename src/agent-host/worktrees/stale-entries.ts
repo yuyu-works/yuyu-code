@@ -1,6 +1,10 @@
 // Dropping git's entries of worktrees whose folders are gone, and what git says of the ones it could
 // not drop.
 
+import { access, constants, lstat, readdir } from 'node:fs/promises'
+import path from 'node:path'
+import type { Platform } from '@shared/platform'
+import { isInside } from '../paths'
 import { HostError } from '../errors'
 import { commandFailureText, type ExecResult } from '../git/exec'
 
@@ -22,43 +26,32 @@ export function ok(result: ExecResult): boolean {
   return result.failure === null && result.code === 0
 }
 
-/** What it needs of git, in the repository whose entries go. */
-interface Entries {
-  prune(): Promise<ExecResult>
-  remove(entry: ListedWorktree): Promise<ExecResult>
-  list(): Promise<ListedWorktree[]>
-  log(message: string): void
-}
+export function goneCheck(platform: Platform) {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  /**
+   * Whether a folder is gone for sure: the one it was in can be read and does not have it. Failing
+   * to see it says nothing, as on a drive that is not connected or without the permission. What was
+   * in `container` may be gone along with it.
+   */
+  async function isGoneForSure(target: string, container?: string): Promise<boolean> {
+    const parent = p.dirname(target)
+    try {
+      await lstat(target)
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+    }
+    try {
+      if ((await readdir(parent)).includes(p.basename(target))) return false
+      // Nobody deleted it from a folder closed to the user, as a mount point without its drive is.
+      await access(parent, constants.W_OK)
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || container === undefined)
+        return false
+      return isInside(target, container, platform) && isGoneForSure(parent, container)
+    }
+  }
 
-/**
- * Drops `going`, in one go when these are `all` the stale entries. Throws what git says when one
- * the caller `asked` for stays; the others have nothing to do with what it does, so they are logged.
- */
-export async function dropEntries(
-  going: readonly ListedWorktree[],
-  all: boolean,
-  asked: (entry: ListedWorktree) => boolean,
-  git: Entries,
-): Promise<void> {
-  const failures: { entry: ListedWorktree; error: HostError }[] = []
-  if (all) {
-    const result = await git.prune()
-    const error = gitError('git worktree prune', result)
-    // Git ends well here even when it could not drop an entry, so what is left tells.
-    const left = ok(result) && result.stderr.trim() === '' ? [] : await git.list()
-    for (const entry of going) {
-      if (left.some((item) => item.path === entry.path)) failures.push({ entry, error })
-    }
-    if (!ok(result) && failures.length === 0) git.log(error.message)
-  } else {
-    for (const entry of going) {
-      const result = await git.remove(entry)
-      if (!ok(result)) failures.push({ entry, error: gitError('git worktree remove', result) })
-    }
-  }
-  for (const { entry, error } of failures) {
-    if (!asked(entry)) git.log(`Could not drop the worktree entry ${entry.path}: ${error.message}`)
-  }
-  const own = failures.find(({ entry }) => asked(entry))
-  if (own) throw own.error
+  return isGoneForSure
 }

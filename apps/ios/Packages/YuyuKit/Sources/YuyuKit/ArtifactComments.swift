@@ -142,7 +142,8 @@ public enum Comments {
   public static func boundary() -> String {
     var bytes = [UInt8](repeating: 0, count: 8)
     for index in bytes.indices { bytes[index] = UInt8.random(in: 0...255) }
-    return "kettu-data-" + bytes.map { String(format: "%02x", $0) }.joined()
+    // yuyu: Use the app name for the page data marker shown in messages.
+    return "yuyu-data-" + bytes.map { String(format: "%02x", $0) }.joined()
   }
 
   /// One line of what the page reported about an anchor.

@@ -1,5 +1,5 @@
 import { pendingPlanKey } from '../main/ets/state/RequestStore.ts';
-import { supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
+import { downloadOnlyUnsupportedText, supportedFleetStrategy } from '../main/ets/yuyu/YuyuUpdateBatch.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -28,7 +28,7 @@ const { LIGHT_PALETTE, DARK_PALETTE, resolveProtectedPalette } = load('theme/Pal
 const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
-const parts = { ...kit, ...load('theme/PullColors.ets'), supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, stringsFor, YuyuOverviewShell() {}, ...load('theme/PullColors.ets'), downloadOnlyUnsupportedText, supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -53,7 +53,7 @@ function phone(enabled = kit.IOS_PARITY_UI, options = {}) {
     IOS_PARITY_UI: enabled, TEAM_INSTANCES: true, SUBSCRIPTION_DATES: false,
     AppStorage: storage, KEYBOARD_UP_KEY: 'keyboard',
     backSteps, accountSession, securityLock, accountScopeKey: () => 'account',
-    showComputers() {}, emptyInstanceSnapshot: () => instance, ...options,
+    teamOverviewRows: () => [], showComputers() {}, emptyInstanceSnapshot: () => instance, ...options,
   });
   const { store } = page;
   Object.assign(store, {
@@ -224,7 +224,7 @@ test('the desktop locks before new page actions are consumed, leaving legacy rou
 test('every route and settings page names its status bar ground in both palettes', () => {
   const routes = {
     app: ['project_panel', 'terminal', 'artifact_viewer', 'session', 'subSessions', 'newSubSession', 'bots_list',
-      'bot_chat', 'overview_detail', 'archived', 'worktreeSettings', 'host_desktop', 'host_agent_limits',
+      'bot_chat', 'archived', 'worktreeSettings', 'host_desktop', 'host_agent_limits',
       'host_artifacts_permissions', 'host_device_list', 'host_device_session', 'host_devices', 'create', 'search'],
     desk: ['host_view', 'parity', 'project', 'noProject', 'bot', 'bot_hub', 'bot_panel', 'bot_work_record', 'bot_settings',
       'bot_channel_entry', 'bot_webhook', 'new_bot', 'routine_detail', 'new_routine', 'task_detail', 'task_document',
@@ -236,7 +236,7 @@ test('every route and settings page names its status bar ground in both palettes
   };
   const shell = {
     app: ['artifacts'],
-    desk: ['search', 'usage', 'you', 'youDetail', 'need', 'library', 'tasks', 'routines', 'botChats', 'botAbout',
+    desk: ['search', 'usage', 'you', 'youDetail', 'overview', 'need', 'library', 'tasks', 'routines', 'botChats', 'botAbout',
       'botRoutines', 'computers', 'addComputer'],
   };
   const settings = {
@@ -313,6 +313,9 @@ test('the status bar follows the visible page in both palettes and widths', () =
       page.popRoute();
       assert.equal(page.statusBarBackground(), palette.app);
       page.navStack = [];
+      assert.equal(page.currentTab, 1);
+      assert.equal(page.statusBarBackground(), palette.desk);
+      page.currentTab = 0;
       if (width === 1366) assert.equal(page.statusBarBackground(), palette.app);
       store.activeSessionId = null;
       page.security.locked = true;
@@ -384,7 +387,7 @@ test('off keeps all legacy tabs, split session selection, settings, links and no
   page.popRoute();
   await page.handleNoticePress({ sessionId: '' });
   assert.equal(page.topRoute().kind, 'overview');
-  assert.equal(page.topRoute().parity, undefined);
+  assert.equal(page.topRoute().parity.kind, 'need');
 });
 
 test('the default layout binds the four dock buttons to one Index and keeps roots and nested results across width changes', () => {
@@ -394,7 +397,7 @@ test('the default layout binds the four dock buttons to one Index and keeps root
   assert.equal(mountedComponent(page, YuyuShellTabs), undefined);
   page.linkHostsReady = true;
   const tabs = mountedComponent(page, YuyuShellTabs);
-  const labels = ['Home', libraryWords('en').title, page.strings().tabRoutines, page.strings().navHosts];
+  const labels = ['Home', page.strings().navOverview, libraryWords('en').title, page.strings().navHosts];
   for (const [id, label] of labels.entries()) {
     const button = all(page, 'Stack').find(node => node.accessibilityText?.[0] === label);
     assert.ok(button, label);
@@ -473,9 +476,9 @@ test('Library shortcuts run before focused content can consume tab changes or he
   const beforeContent = () => all(page, 'Stack').find(node => node.onKeyPreIme)?.onKeyPreIme[0];
   for (const width of [390, 749]) {
     page.viewportWidth = width;
-    for (const next of [3, 4, 1, 'SLASH']) {
-      assert.equal(page.handleHardwareKeyEvent(key(2)), true);
-      assert.equal(page.currentTab, 1);
+    for (const next of [2, 4, 1, 'SLASH']) {
+      assert.equal(page.handleHardwareKeyEvent(key(3)), true);
+      assert.equal(page.currentTab, 2);
       const send = beforeContent();
       assert.equal(typeof send, 'function');
       for (const event of [key(1, []), key(1, ['Ctrl', 'Shift']), key('K'), key('ESCAPE', []),
@@ -488,7 +491,7 @@ test('Library shortcuts run before focused content can consume tab changes or he
       } else {
         assert.equal(page.currentTab, next - 1);
         assert.equal(backSteps.tab, next - 1);
-        assert.equal(beforeContent()(key(2)), false);
+        assert.equal(beforeContent()(key(3)), false);
       }
     }
   }
@@ -504,7 +507,7 @@ test('Library shortcuts run before focused content can consume tab changes or he
   backSteps.close(overlay);
   page.pushShell({ kind: 'search' });
   assert.equal(send(key(1)), false);
-  assert.equal(page.currentTab, 1);
+  assert.equal(page.currentTab, 2);
   assert.equal(page.showingShortcuts, false);
 });
 
@@ -525,7 +528,7 @@ test('Index renders the same workbench from phone to tablet, then shows help and
   }
   assert.equal(page.handleHardwareKeyEvent(key('SLASH')), true);
   const help = mountedComponent(page, parts.KeyboardShortcutsSheet);
-  assert.deepEqual(help.tabLabels, ['Home', 'Library', 'Routines', 'Computers']);
+  assert.deepEqual(help.tabLabels, ['Home', 'Overview', 'Library', 'Computers']);
   assert.ok(textOn(page).includes(parts.systemTabletStrings('en').shortcutNewTerminal));
   assert.equal(page.handleHardwareKeyEvent(key(4)), false);
   help.onDismiss();
@@ -604,9 +607,11 @@ test('routine run receipts cannot take over a new tab or a covering route before
   nav.selectTab(2);
   const opened = [];
   page.openSessionInStack = id => opened.push(id);
-  nav.openRoutineSession('a', 'a/first');
+  nav.openPage({ kind: 'routines' });
+  const first = page.shellNav(page.topRoute().id);
+  first.openRoutineSession('a', 'a/first');
   nav.selectTab(1);
-  nav.openRoutineSession('a', 'a/late');
+  first.openRoutineSession('a', 'a/late');
   nav.selectTab(2);
   nav.openPage({ kind: 'routines' });
   const pushed = page.shellNav(page.topRoute().id);
@@ -680,25 +685,20 @@ test('usage never selects Computers, changes the global computer or replaces its
   assert.deepEqual(calls, []);
 });
 
-test('overview notification, shortcut, card and tools open the expected level, then pop to the source', async () => {
+test('overview notification, shortcut and card open the expected level, then pop to the source', async () => {
   const { page, store, backSteps, link, shortcut } = phone(true, {
     sessionCardFeed: { destination: () => ({ overview: true }) },
   });
   page.pushShell({ kind: 'search' });
   const source = page.topRoute();
+  let arriveIndex = 0;
   for (const arrive of [() => link({ kind: 'overview' }), () => shortcut('overview'),
     () => link({ kind: 'overview', cardOwner: 'me' }), () => page.handleNoticePress({ sessionId: '' }),
     () => link({ kind: 'notification_action' })]) {
     await arrive();
     const need = page.topRoute();
-    assert.equal(need.kind, 'overview');
-    assert.equal(need.parity.kind, 'need');
-    shortcut('overview');
-    assert.equal(page.topRoute(), need);
-    page.shellNav(need.id).openOverviewTools('runs');
-    assert.equal(page.topRoute().overviewTool, 'runs');
-    assert.equal(page.topRoute().parity, undefined);
-    page.onBackPress();
+    assert.equal(need.kind, 'parity');
+    assert.equal(need.parity.kind, arriveIndex++ < 3 ? 'overview' : 'need');
     store.requestSheetOpen = true;
     page.onBackPress();
     assert.equal(store.requestSheetOpen, false);
@@ -725,7 +725,7 @@ test('Home owns one top bar and opens the exact computer, Bot and chat', () => {
   assert.equal(bars, 1);
   assert.equal(typeof home.shellTopBar, 'function');
   for (const [open, expected] of [
-    [bar.onOpenSettings, { kind: 'you' }], [bar.onOpenOverview, { kind: 'need' }],
+    [bar.onOpenSettings, { kind: 'you' }],
     [bar.onOpenSearch, { kind: 'search' }], [bar.onManageComputers, { kind: 'computers' }],
     [() => home.onOpenHost('b'), { kind: 'computers', hostId: 'b' }],
     [usage.onTap, { kind: 'usage', hostId: 'a' }],
@@ -738,6 +738,10 @@ test('Home owns one top bar and opens the exact computer, Bot and chat', () => {
     assert.ok(page.onBackPress());
     assert.equal(page.topRoute(), undefined);
   }
+  bar.onOpenOverview();
+  assert.equal(page.currentTab, 1);
+  assert.equal(page.overviewRoute.kind, 'need');
+  page.selectShellTab(0);
   home.onOpenChat('b', 'same', 'side');
   const chat = page.topRoute();
   assert.deepEqual([chat.kind, chat.hostId, chat.botId, chat.chatId], ['bot_chat', 'b', 'same', 'side']);
@@ -879,6 +883,7 @@ test('a locked page, a closed route and a previous owner cannot navigate or repl
   assert.equal(page.topRoute(), undefined);
   for (const change of [() => { accountSession.sessionGeneration++; }, () => { instance.activeId = 'next'; }]) {
     const before = page.shellNav();
+    before.openPage({ kind: 'search' });
     before.openPage({ kind: 'need' });
     const old = page.shellNav(page.topRoute().id);
     page.pendingDeepLink = JSON.stringify({ link: { kind: 'overview' } });
@@ -937,8 +942,16 @@ test('host hits locate the message in its chat without treating the message inde
     chat.onAbout('b', 'same');
     assert.deepEqual(page.topRoute().parity, { kind: 'botAbout', hostId: 'b', botId: 'same' });
     page.popRoute();
+    chat.onArchivedChats('a', 'same');
+    assert.equal(page.topRoute().kind, 'bot_chat');
+    chat.onArchivedChats('b', 'other');
+    assert.equal(page.topRoute().kind, 'bot_chat');
+    chat.onArchivedChats('b', 'same');
+    assert.deepEqual(page.topRoute().parity, { kind: 'botChats', hostId: 'b', botId: 'same', chatTab: 'archived' });
+    page.popRoute();
     chat.onBack();
     chat.onAbout('b', 'same');
+    chat.onArchivedChats('b', 'same');
     assert.equal(page.topRoute(), search);
     textOn(page);
   }
@@ -947,6 +960,7 @@ test('host hits locate the message in its chat without treating the message inde
   old.build = () => old.CompactShellSlot();
   textOn(old);
   assert.equal(chat.onAbout, undefined);
+  assert.equal(chat.onArchivedChats, undefined);
 });
 
 test('dispatch, paused calls, a settings row and an installed prompt are consumed once', () => {
@@ -1096,7 +1110,7 @@ test('View all still switches to the original artifacts tab when parity is off',
 
 test('only the complete artifact list activates the old library reader', () => {
   const { page, calls } = phone();
-  page.shellNav().selectTab(1);
+  page.shellNav().selectTab(2);
   page.onNavStackChanged();
   assert.deepEqual(calls, []);
   page.pushShell({ kind: 'artifacts', hostId: 'b', destination: 'byProject' });
@@ -1110,11 +1124,11 @@ test('only the complete artifact list activates the old library reader', () => {
   assert.deepEqual(calls, [['artifacts', true], ['artifacts', false], ['artifacts', true], ['artifacts', false]]);
 });
 
-test('overview tools and computer panels target existing entries just once without changing the tab', () => {
+test('computer panels target existing entries just once without changing the tab', () => {
   let child;
   const capture = props => { child = props; };
   const { page, store } = phone(true, {
-    OverviewPage: capture, HostViewPage: capture, HostsView: capture, $hostsRemoteAccessHostId: '',
+    HostViewPage: capture, HostsView: capture, $hostsRemoteAccessHostId: '',
   });
   page.roleConnection = () => 1;
   page.build = () => page.SplitDetailSlot();
@@ -1132,10 +1146,6 @@ test('overview tools and computer panels target existing entries just once witho
     assert.equal(page.topRoute(), undefined);
     assert.equal(store.selectedHostId, 'a');
   };
-  for (const tool of ['review', 'panorama', 'done', 'sources', 'runs']) {
-    nav.openOverviewTools(tool);
-    check(['sources', 'runs'].includes(tool) ? 'initialPanel' : 'initialTab', tool);
-  }
   for (const panel of ['damaged', 'otherAccounts']) {
     nav.openComputersLink(panel);
     check('initialPanel', panel);
@@ -1280,7 +1290,11 @@ test('project tools use the session worktree and archives keep the original proj
   const nav = page.shellNav(search.id);
   nav.openArchived('b', '/demo');
   textOn(page);
-  assert.deepEqual([archive.initialHostId, archive.initialProjectPath], ['b', '/demo']);
+  assert.deepEqual([archive.initialHostId, archive.initialProjectPath, archive.initialBot], ['b', '/demo', null]);
+  archive.onBack();
+  nav.openArchived('b', '/demo', { hostId: 'a', botId: 'same' });
+  textOn(page);
+  assert.deepEqual([archive.initialHostId, archive.initialProjectPath, archive.initialBot], ['b', '/demo', { hostId: 'a', botId: 'same' }]);
   archive.onBack();
   nav.openProject('b', '/demo');
   textOn(page);
@@ -1576,15 +1590,15 @@ test('the same overview, shortcut and usage card occupy one route per destinatio
   const { page, link, shortcut } = phone(true, {
     sessionCardFeed: { destination: card => card.cardOwner === 'me' ? { usage: true, hostId: 'a' } : null },
   });
-  page.pushShell({ kind: 'need' });
-  const need = page.topRoute();
   await page.handleNoticePress({ sessionId: '' });
+  assert.equal(page.currentTab, 1);
+  assert.equal(page.overviewRoute.kind, 'need');
   link({ kind: 'overview' });
   shortcut('overview');
-  assert.deepEqual(page.navStack, [need]);
-  page.shellNav(need.id).openOverviewTools('review');
-  assert.equal(page.navStack.length, 2);
-  page.popRoute();
+  assert.equal(page.overviewRoute.kind, 'overview');
+  assert.deepEqual(page.navStack, []);
+  page.pushShell({ kind: 'search' });
+  const need = page.topRoute();
   const card = () => link({ kind: 'usage', cardOwner: 'me' });
   card();
   const usage = page.topRoute();
@@ -1664,6 +1678,22 @@ function waitingRoutine(width = 1366) {
   const ready = () => { sheet().answersWait = false; };
   return { page, store, run, securityLock, accountSession, sent, card, type, cover, back, read, ready, sheet };
 }
+
+test('question actions keep the native disabled appearance without a second fade', () => {
+  const f = waitingRoutine();
+  f.ready();
+  const card = f.card();
+  card.currentIndex = 1;
+  const submit = () => all(card, 'Button').at(-1);
+  assert.equal(submit().enabled[0], false);
+  assert.equal(submit().opacity?.[0] ?? 1, 1);
+  f.type('example');
+  assert.equal(submit().enabled[0], true);
+  card.online = false;
+  const skip = all(card, 'Button')[0];
+  assert.equal(skip.enabled[0], false);
+  assert.equal(skip.opacity?.[0] ?? 1, 1);
+});
 
 test('a routine link belongs to the route after the waiting row goes away', () => {
   const f = waitingRoutine();
@@ -1804,8 +1834,8 @@ test('repeated internal links reuse the target without merging projects, hosts, 
   open(() => page.openProject('b', '/more'));
   open(() => page.openProject('b', null));
   open(() => page.openArchived('b', '/more'));
-  open(() => page.openOverviewDetail('first', 'b', 'all'));
-  open(() => page.openOverviewDetail('second', 'b', 'all'));
+  open(() => page.pushShell({ kind: 'need', hostId: 'b', targetId: 'first' }));
+  open(() => page.pushShell({ kind: 'need', hostId: 'b', targetId: 'second' }));
   open(() => page.openRoutine('b', 'daily'));
   open(() => page.openTask('b', 'job'));
   open(() => page.pushShell({ kind: 'artifacts', destination: 'all', hostId: 'b', project: '/one' }));
@@ -3139,4 +3169,42 @@ test('routine repair pushes the global create route with full callbacks and keep
   assert.equal(detailHost.onBackPress(), true);
   assert.equal(detailHost.onBackPress(), true);
   assert.equal(detailHost.topRoute(), detailRoute);
+});
+
+test('a cold routine run backfills only its own Library stack without replacing the reading position', () => {
+  const { page, store } = phone();
+  page.routeExternalDeepLink({ kind: 'routine', hostId: 'a', sessionId: 'run' });
+  const leaf = page.topRoute();
+  assert.equal(page.currentTab, 2);
+  assert.equal(page.navStack[0].parity.kind, 'routines');
+  assert.equal(leaf.sessionId, 'a/run');
+  const session = { hostId: 'b', origin: 'routine', routine: { routineId: 'nightly' } };
+  store.findSession = () => session;
+  page.backfillRoutine();
+  assert.equal(page.navStack.length, 2);
+  session.hostId = 'a';
+  page.syncStatusBar = () => {};
+  page.storeChanged();
+  page.storeChanged();
+  assert.equal(page.topRoute(), leaf);
+  assert.equal(page.navStack.length, 3);
+  assert.equal(page.navStack[1].routineId, 'nightly');
+});
+
+test('only the matching Bot scope and the unique waiting widget row open in Inbox', () => {
+  const { page, store, link } = phone(true, {
+    sessionCardFeed: { destination: () => ({ sessionId: 'a/run' }) },
+  });
+  store.globalNeedItems = () => [
+    { hostId: 'a', botId: 'same', botHomeHostId: 'b', id: 'run1' },
+    { hostId: 'b', botId: 'same', botHomeHostId: 'a', id: 'run2' },
+  ];
+  page.openWaiting('b', 'same');
+  assert.equal(page.overviewRoute.targetId, 'run1');
+  assert.equal(page.overviewRoute.hostId, 'a');
+  page.openWaiting();
+  assert.equal(page.overviewRoute.targetId, undefined);
+  link({ kind: 'session', sessionId: 'a/run', cardOwner: 'me', inbox: true });
+  assert.equal(page.overviewRoute.targetId, 'a/run');
+  assert.equal(page.overviewRoute.hostId, 'a');
 });

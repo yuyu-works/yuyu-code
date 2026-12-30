@@ -3,6 +3,41 @@ import type { HostBridgeCall } from '@shared/host-dispatch'
 import { ComputerToolsRouter } from './remote-router'
 import { ComputerUse } from './service'
 
+it('reports the offline reason when a standby computer cannot wake', async () => {
+  const calls: HostBridgeCall[] = []
+  const router = new ComputerToolsRouter({
+    local: null,
+    resolveHost: async (name) => ({
+      hostId: 'paired',
+      name,
+      platform: 'darwin',
+      online: false,
+      onDemand: true,
+      self: false,
+    }),
+    bridge: async (call) => {
+      calls.push(call)
+      return { ok: false, code: 'offline', message: 'Host "Studio" is offline.' }
+    },
+    localHostName: () => 'Here',
+    turnRefusal: () => null,
+    sessionTitle: () => 'Example',
+    agent: () => ({ id: 'codex', name: 'Codex' }),
+    using: () => {},
+    stopped: () => {},
+    log: () => {},
+  })
+
+  const result = await router.call('s', 'computer_list_apps', { host: 'Studio' })
+  expect(calls).toMatchObject([{ kind: 'computer_call', hostId: 'paired' }])
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toEqual({
+    code: 'unavailable',
+    message: 'Host "Studio" is offline.',
+    reason: 'host_offline',
+  })
+})
+
 it('keeps local screen tools paused after a phone releases input until the user hands back', async () => {
   const agent = () => ({ id: 'codex', name: 'Codex' })
   const app = { id: 'com.apple.textedit', name: 'TextEdit' }

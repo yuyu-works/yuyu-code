@@ -6,6 +6,8 @@
 interface CodedError {
   code?: string;
   message?: string;
+  hostText?: string;
+  textIn?: (language: string) => string;
 }
 
 export type ServiceErrorTarget = 'ssh' | 'mcp' | 'provider';
@@ -43,14 +45,19 @@ function normalizeToken(raw: string): string {
   return raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
 }
 
-function extractCodeAndMessage(error: unknown): [string, string] {
+function extractCodeAndMessage(error: unknown, language?: string): [string, string] {
   if (typeof error === 'string') {
     return ['', error.trim()];
   }
   if (error !== null && typeof error === 'object') {
     const coded = error as CodedError;
     const code = typeof coded.code === 'string' ? coded.code.trim() : '';
-    const message = typeof coded.message === 'string' ? coded.message.trim() : '';
+    let message = typeof coded.message === 'string' ? coded.message.trim() : '';
+    if (typeof coded.textIn === 'function' && language !== undefined) {
+      message = coded.textIn(language).trim();
+    } else if (typeof coded.hostText === 'string') {
+      message = coded.hostText.trim();
+    }
     return [code, message];
   }
   return ['', ''];
@@ -215,6 +222,7 @@ function sentenceForHostToken(token: string, zh: boolean): string | null {
         ? '这台电脑上已找不到对应内容，刷新后再试。'
         : 'This computer could not find that item. Refresh and try again.';
 
+    case 'internal':
     case 'internal_error':
     case 'server_error':
     case 'request_failed':
@@ -410,7 +418,7 @@ export function classifyHostErrorDelivery(error: unknown): HostErrorDeliveryOutc
  */
 export function friendlyErrorWords(error: unknown, language: string, fallback: string = ''): string {
   const zh = isZh(language);
-  const extracted = extractCodeAndMessage(error);
+  const extracted = extractCodeAndMessage(error, language);
   const code = extracted[0];
   const message = extracted[1];
   const normCode = normalizeToken(code);
@@ -438,7 +446,7 @@ export function friendlyErrorWords(error: unknown, language: string, fallback: s
     if (byCode !== null) return byCode;
   }
 
-  if (message.length > 0) return message;
+  if (message.length > 0 && !isGenericPlaceholderMessage(message)) return message;
   if (fallback.length > 0) return fallback;
   return zh ? '操作未能完成，请重试。' : 'Something went wrong. Try again.';
 }
@@ -457,7 +465,7 @@ export function friendlyServiceErrorWords(
   fallback: string = '',
 ): string {
   const zh = isZh(language);
-  const extracted = extractCodeAndMessage(error);
+  const extracted = extractCodeAndMessage(error, language);
   const code = extracted[0];
   const message = extracted[1];
   const normCode = normalizeToken(code);
@@ -498,7 +506,7 @@ export function friendlyServiceErrorWords(
     if (byServiceCode !== null) return byServiceCode;
   }
 
-  if (message.length > 0) return message;
+  if (message.length > 0 && !isGenericPlaceholderMessage(message)) return message;
   if (fallback.length > 0) return fallback;
   return zh ? '操作未能完成，请重试。' : 'Something went wrong. Try again.';
 }
@@ -552,6 +560,8 @@ export function friendlyToastErrorWords(message: string, language: string): stri
       return sentenceForHostToken('unknown_method', zh) ?? message;
     case 'invalid_message':
       return sentenceForHostToken('invalid_message', zh) ?? message;
+    case 'Host request failed':
+      return zh ? '请求失败，请重试。' : 'Request failed. Try again.';
     default:
       break;
   }

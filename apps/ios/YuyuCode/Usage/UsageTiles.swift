@@ -162,12 +162,14 @@ struct UsageTiles: View {
   @ViewBuilder private func reading(_ ring: QuotaBoard.Ring) -> some View {
     let window = ring.rings.max { $0.percent < $1.percent }
     let color = window?.tone == .bad ? Palette.usageBad : window?.tone == .warn ? Palette.usageWarn : Palette.ink
+    let windowLabel = window.map { window in
+      let name = QuotaWindowRow.name(window.limit)
+      return ring.group.map { "\(QuotaCardView.name($0)) \(name)" } ?? name
+    }
     HStack(spacing: 8) {
       number(percent(ring), color: color)
-      Text(
-        verbatim: [ring.name, window.map { QuotaWindowRow.name($0.limit) }].compactMap(\.self).joined(separator: "\n")
-      )
-      .modifier(TileWords())
+      Text(verbatim: [ring.name, windowLabel].compactMap(\.self).joined(separator: "\n"))
+        .modifier(TileWords())
     }
     .fixedSize(horizontal: false, vertical: true)
     .frame(minHeight: 34)

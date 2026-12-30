@@ -93,6 +93,7 @@ export struct HostSharingSettingsPage {
       if (res.choices !== undefined && res.choices.length > 0) {
         this.cfChoices = res.choices;
       } else if (res.connected !== undefined) {
+        this.clearLoadFailure();
         this.cfToken = '';
         this.cfChoices = [];
         showAppToast(hostAdminStrings(this.strings.language).sharingCloudflareConnected, '', undefined, 'check-circle');
@@ -115,10 +116,17 @@ export struct HostSharingSettingsPage {
     }
   }
 
+  private clearLoadFailure(): void {
+    this.loadSeq++;
+    this.loading = false;
+    this.loadFailure = null;
+  }
+
   /** The request, failing with the words for why sharing refused it. */
   private async worded(request: Promise<SharingStatus | undefined>): Promise<void> {
     try {
       await request;
+      this.clearLoadFailure();
     } catch (err) {
       throw new Error(sharingErrorWords(err, this.strings.language));
     }

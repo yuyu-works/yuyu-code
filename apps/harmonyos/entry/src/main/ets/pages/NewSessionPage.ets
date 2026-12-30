@@ -22,6 +22,7 @@ import type {
   BoundModelProvider,
   HostSummary,
   ModelWords,
+  NewWorktree,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -59,10 +60,11 @@ import { buildGitProjectPathParams } from '../state/GitFilesProtocol';
 import { newSessionCommands } from '../state/ComposerInput';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import type { DraftOptions } from '../state/ComposerDrafts';
+import type { VoiceDraft } from '../state/VoiceInputController';
 import { RolesProtocol, rolesUnsupported } from '../state/RolesProtocol';
 import {
   CarriedDocument, CarriedWork, chooseSessionRole, currentSessionRole, roleAgent, roleConfig, SessionRole,
-  SessionRoleDraft, withManualOption,
+  SessionRoleDraft, sessionRoleRef, withManualOption,
 } from '../state/SessionRoles';
 import { roleText } from '../yuyu/YuyuRoleText';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
@@ -237,6 +239,7 @@ export struct NewSessionPage {
   @State starting: boolean = false;
   @State failed: boolean = false;
   @State shareUnconfirmed: boolean = false;
+  @State private startFailure: string = '';
   @State private shareFailure: string = '';
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
@@ -264,6 +267,9 @@ export struct NewSessionPage {
   // The account prompt first renders before the list arrives. Observe readiness so it can
   // start tracking the chosen account once loading finishes.
   @State private optionsReady: boolean = false;
+  @State private agentOptionsLoading: boolean = false;
+  @State private agentOptionsFailed: boolean = false;
+  private agentOptionsSeq: number = 0;
   private initialWorkflowApplied: boolean = false;
   private workflowOwner: string = '';
   private hostOnline: boolean = false;
@@ -328,7 +334,9 @@ export struct NewSessionPage {
   }
 
   private restoreDraft(): void {
-    this.draftPending = !this.routeCurrent() || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
+    const current = this.routeCurrent();
+    if (current && this.shareId) this.store.prepareDraftSend(this.draftId());
+    this.draftPending = !current || (!!this.shareId && !this.store.hasSharedDraft(this.shareId));
     if (this.draftPending) return;
     if (this.shareId) {
       this.prompt = this.store.draftText(this.draftId());
@@ -761,9 +769,43 @@ export struct NewSessionPage {
       this.store.commandsByHost[this.hostId] ?? []);
   }
 
+  private async loadHostAgentOptions(hostId: string): Promise<void> {
+    const seq = ++this.agentOptionsSeq;
+    this.agentOptionsFailed = false;
+    if (this.store.agentOptionsByHost[hostId] === undefined && this.store.hostOnline(hostId)) {
+      this.agentOptionsLoading = true;
+    }
+    let ok = false;
+    try {
+      ok = await this.store.refreshAgentOptions(hostId);
+    } finally {
+      if (this.agentOptionsSeq === seq && this.hostId === hostId) {
+        this.agentOptionsLoading = false;
+        this.agentOptionsFailed = !ok &&
+          this.store.agentOptionsByHost[hostId] === undefined &&
+          this.store.hostOnline(hostId);
+      }
+    }
+  }
+
+  private newSessionModelLoading(): boolean {
+    if (this.loading || (!this.optionsReady && !this.failed)) return true;
+    return this.agentOptionsLoading && this.store.agentOptionsByHost[this.hostId] === undefined;
+  }
+
+  private newSessionModelRefreshFailed(): boolean {
+    return this.agentOptionsFailed &&
+      this.store.agentOptionsByHost[this.hostId] === undefined &&
+      this.host() !== undefined;
+  }
+
   private toggleCard(kind: ComposerCardKind): void {
     if (this.card !== kind && kind === 'model') {
       this.getUIContext().getFocusController().clearFocus();
+      if (this.hostId.length > 0 && this.store.agentOptionsByHost[this.hostId] === undefined &&
+        !this.agentOptionsLoading && this.host() !== undefined) {
+        void this.loadHostAgentOptions(this.hostId);
+      }
     }
     animateTo({ duration: this.store.reduceMotion ? 0 : 150, curve: Curve.EaseOut }, () => {
       this.card = this.card === kind ? 'none' : kind;
@@ -870,6 +912,9 @@ export struct NewSessionPage {
       this.showAgentSheet = false;
     }
     this.hostId = id;
+    this.agentOptionsSeq++;
+    this.agentOptionsLoading = false;
+    this.agentOptionsFailed = false;
     this.hostOnline = this.host() !== undefined;
     if (isRealSwitch) {
       this.clearAttachmentsOnHostSwitch();
@@ -914,7 +959,8 @@ export struct NewSessionPage {
     this.picks = new Map();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
     // A connection change can arrive just after the send failed.
-    if (!this.shareFailure) this.failed = false;
+    if (userInitiated && previousHost !== id) this.clearStartFailure();
+    else if (!this.shareFailure && !this.startFailure) this.failed = false;
     this.loading = this.hostOnline;
     if (!this.hostOnline) return;
 
@@ -931,7 +977,7 @@ export struct NewSessionPage {
       const settings = this.store.hostSettingsByHost[id] === undefined
         ? this.store.refreshHostSettings(id) : undefined;
       const agents = await this.store.availableAgents(id);
-      void this.store.refreshAgentOptions(id);
+      void this.loadHostAgentOptions(id);
       let projects: LiveProject[] = [];
       try {
         projects = await this.store.listProjects(id);
@@ -1311,7 +1357,7 @@ export struct NewSessionPage {
     if (sameAgent && !this.accountUnavailable() && !this.shareId) {
       this.selectAccount(agentId);
       this.keepOptions();
-      if (!this.draftModeReady()) void this.store.refreshAgentOptions(this.hostId);
+      if (!this.draftModeReady()) void this.loadHostAgentOptions(this.hostId);
       return true;
     }
     if (this.shareId) {
@@ -1341,7 +1387,7 @@ export struct NewSessionPage {
     }
     this.keepOptions();
     if (this.picks.get('mode') === 'read-only' && !this.knownAgentOptions()) {
-      void this.store.refreshAgentOptions(this.hostId);
+      void this.loadHostAgentOptions(this.hostId);
     }
     void this.prepare();
     return true;
@@ -1535,6 +1581,18 @@ export struct NewSessionPage {
     }
   }
 
+  private keepInterruptedVoice(original: VoiceDraft, text: string): void {
+    // A trial has only an in-memory editor. Its text must never become an ordinary new session.
+    const trial = this.roleDraft?.trial;
+    if (trial && original.id === this.draftId()) {
+      if (trial.closed || trial.starting || trial.text !== original.text) return;
+      trial.text = text;
+      trial.changed?.();
+      return;
+    }
+    this.store.keepVoice(original, text);
+  }
+
   private editPrompt(text: string): void {
     if (!this.visible || !this.shareCurrent() || (this.shareId && this.starting)) return;
     this.clearStartFailure();
@@ -1592,7 +1650,63 @@ export struct NewSessionPage {
 
   private clearStartFailure(): void {
     this.failed = false;
+    this.startFailure = '';
     this.shareFailure = '';
+  }
+
+  private failureWords(): string {
+    return this.failed ? this.shareFailure || this.startFailure || this.strings.nsStartFailed : '';
+  }
+
+  /** Only what the user explicitly picked; excludes preparedId and auto defaults that can drift after reconnect. */
+  private sessionStartAsked(
+    hostId: string,
+    agent: string,
+    projectPath: string | null,
+    text: string,
+    role: string | undefined,
+    worktree: NewWorktree | undefined,
+    carried?: CarriedWork,
+  ): string[] {
+    const attachmentIds: string[] = [];
+    const tiles = this.tiles();
+    for (let i = 0; i < tiles.length; i++) {
+      const id = tiles[i].record?.id;
+      if (id !== undefined && id.length > 0) attachmentIds.push(id);
+    }
+    const docLinks: string[] = [];
+    if (carried !== undefined && carried.hostId === hostId) {
+      for (let i = 0; i < carried.documents.length; i++) {
+        docLinks.push(carried.documents[i].link);
+      }
+    }
+    const pickEntries: string[] = [];
+    const pickKeys = Array.from(this.picks.keys()).sort();
+    for (let i = 0; i < pickKeys.length; i++) {
+      const k = pickKeys[i];
+      const v = this.picks.get(k);
+      if (v !== undefined) pickEntries.push(`${k}=${JSON.stringify(v)}`);
+    }
+    const pickedProvider = this.draftProvider;
+    const providerKey = this.draftProviderSet
+      ? (pickedProvider === null
+          ? 'official'
+          : JSON.stringify([pickedProvider.providerId, pickedProvider.model, pickedProvider.protocol ?? '']))
+      : '';
+    const worktreeKey = worktree !== undefined
+      ? JSON.stringify([worktree.base, worktree.branch ?? ''])
+      : '';
+    return [
+      agent,
+      projectPath === null ? '' : 'p:' + projectPath,
+      text,
+      JSON.stringify(attachmentIds),
+      JSON.stringify(docLinks),
+      role ?? '',
+      JSON.stringify(pickEntries),
+      providerKey,
+      worktreeKey,
+    ];
   }
 
   private shareFailureText(error: Error): string {
@@ -1687,7 +1801,7 @@ export struct NewSessionPage {
         }
         return;
       }
-      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? this.selectedRole?.role.ref : undefined;
+      const role = this.modeTab === 'session' && this.selectedRole?.hostId === host.id ? sessionRoleRef(this.selectedRole.role) : undefined;
       // When the role goes away the host adopts the prepared session as-is, ignoring create options.
       const effort = this.draftEffortId;
       const picked = this.picks.get(effort);
@@ -1698,9 +1812,16 @@ export struct NewSessionPage {
         if (!await this.store.setPreparedConfig(host.id, preparedId, effort, picked)) throw new Error('Effort change failed');
         if (preparedId !== this.preparedId || host.id !== this.hostId) return;
       }
-      const id = await this.store.createSession(host.id, agent, projectPath, options,
-        text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
-        this.providerArgForStart(), role, this.shareId, trial, current);
+      const provider = this.providerArgForStart();
+      const promptText = text.length > 0 ? text : undefined;
+      const prepId = preparedId.length > 0 ? preparedId : undefined;
+      const id = this.shareId
+        ? await this.store.createSession(host.id, agent, projectPath, options,
+            promptText, prepId, worktree, provider, role, this.shareId, trial, current)
+        : await this.store.sendOnce(host.id, 'new-session', 'sessions.create',
+            this.sessionStartAsked(host.id, agent, projectPath, text, role, worktree, trial?.carried),
+            (requestId: string): Promise<string> => this.store.createSession(host.id, agent, projectPath, options,
+              promptText, prepId, worktree, provider, role, '', trial, current, requestId));
       if (trial && trial.text.trim() === text) trial.text = '';
       // The host borrows options from a preparation but cannot adopt it when a role adds tools.
       if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
@@ -1712,11 +1833,14 @@ export struct NewSessionPage {
         this.onCreated(id);
       }
     } catch (error) {
-      const uncertain = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      const err = error instanceof Error ? error : new Error('Host request failed');
+      const uncertain = !!this.shareId && err.message === 'share_unconfirmed';
       this.failed = !uncertain;
       if (this.shareId) {
         this.shareUnconfirmed = uncertain || this.store.sharedSendUnconfirmed(this.shareId);
-        if (!uncertain) this.shareFailure = this.shareFailureText(error as Error);
+        if (!uncertain) this.shareFailure = this.shareFailureText(err);
+      } else {
+        this.startFailure = this.store.sendFailureWords(host.id, err, this.lang()) || this.strings.nsStartFailed;
       }
     } finally {
       this.starting = false;
@@ -1913,7 +2037,7 @@ export struct NewSessionPage {
             pace: this.taskPace, pins: this.taskPins,
             sharing: !!this.shareId, inbox: this.inbox, retryableFiles: this.retryableFiles,
             canRetry: this.retryableFiles.length > 0 && !this.reuploading && this.store.canUpload(this.initialHostId),
-            failure: this.failed ? this.shareFailure || this.strings.nsStartFailed : '',
+            failure: this.failureWords(),
             shareUnconfirmed: this.shareUnconfirmed,
             onBack: (): void => this.onBack(),
             onResumeShare: (id: string): void => this.onResumeShare(id),
@@ -2168,7 +2292,7 @@ export struct NewSessionPage {
               }, (tile: DraftTile): string => tile.key);
 
               if (this.failed) {
-                Text(this.shareFailure || this.strings.nsStartFailed)
+                Text(this.failureWords())
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontColor(this.palette.dangerStrong)
                   .textAlign(TextAlign.Center)
@@ -2210,10 +2334,14 @@ export struct NewSessionPage {
                 .layoutWeight(1)
                 .onClick((): void => { void this.handleStarLineTap(); });
               Stack() {
-                YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(24)
-              .height(24)
+              .width(28)
+              .height(28)
+              .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.nsClose)
               .onClick((): void => this.store.dismissStarPrompt());
             }
             .width('100%')
@@ -2228,9 +2356,11 @@ export struct NewSessionPage {
         }
 
         // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
+        Column() {
         NewSessionComposer({
           currentHost: (): string => this.hostId,
           currentPrompt: (): string => this.prompt,
+          keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
           editor: this.editor,
           text: this.prompt,
           enabledState: this.shareCurrent() && this.optionsReady && (!this.shareId || !!this.project()) &&
@@ -2298,6 +2428,9 @@ export struct NewSessionPage {
           },
           onGeometry: (geometry: ComposerGeometry): void => { this.geometry = geometry; },
         }).enabled(!this.draftPending);
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 760 });
       }
       .width('100%')
       .height('100%')
@@ -2334,6 +2467,12 @@ export struct NewSessionPage {
         baseProvider: this.effectiveProvider(),
         officialDisabled: this.isOfficialDisabled(),
         hasTurns: false,
+        modelRefreshFailed: this.newSessionModelRefreshFailed(),
+        modelOnline: this.host() !== undefined,
+        modelLoading: this.newSessionModelLoading(),
+        modelSignedOut: !this.isOfficialDisabled() && this.boundProviders().length === 0 &&
+          (this.store.allAgentsByHost[this.hostId] ?? [])
+            .find((a: LiveAgentStatus): boolean => a.id === this.agentId)?.signIn === 'required',
         commands: this.availableSlashCommands(),
         onPick: (id: string, value: string | boolean): void => { void this.pick(id, value); },
         onPickProvider: (provider: SessionProviderView | null, officialModelId?: string): void => {
@@ -2538,12 +2677,16 @@ export struct NewSessionPage {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1);
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+                  .accessibilityLevel('no-hide-descendants');
               }
-              .width(30)
-              .height(30)
-              .borderRadius(15)
+              .width(32)
+              .height(32)
+              .borderRadius(16)
               .backgroundColor(this.palette.subtle)
+              .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.nsClose)
               .onClick((): void => { this.previewArtifact = null; });
             }
             .width('100%');

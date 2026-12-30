@@ -37,12 +37,18 @@ public struct UsagePage: Sendable {
   /// in-memory readings whose day boundaries still agree with the current calendar.
   public func offlineSlice(for choice: UsageRange, today: Double, calendar: UsageCalendar) -> UsagePage? {
     let next = calendar.range(choice, today: today, first: summary.first)
-    guard exportable, self.today == today, let start = starts.first, let end = starts.last,
+    // A custom range names fixed local dates. Rolling ranges still need a reading for today.
+    if self.today != today {
+      guard case .custom = choice else { return nil }
+    }
+    guard exportable, let start = starts.first, let end = starts.last,
       starts.contains(next.from), starts.contains(next.to),
+      calendar.day(of: next.from) == next.from, calendar.day(of: next.to) == next.to,
       calendar.dayStarts(DayRange(from: start, to: end)) == starts
     else { return nil }
     var slice = self
     slice.calendar = calendar
+    slice.today = today
     slice.range = next
     slice.clock = calendar.clockRange(next)
     slice.hours = nil

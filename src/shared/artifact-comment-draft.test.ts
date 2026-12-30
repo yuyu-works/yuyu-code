@@ -64,15 +64,17 @@ describe('artifact comment draft submission state', () => {
     expect(settled.state.savedBody).toBe('A')
   })
 
-  it('clears and signals close when edits revert back to the exact submitted snapshot', () => {
-    const started = beginCommentDraftSubmit(editCommentDraft(createCommentDraftState(), 'A'), 1)
-    const edited = editCommentDraft(started.state, 'AB')
-    const reverted = editCommentDraft(edited, 'A')
-    const settled = succeedCommentDraftSubmit(reverted, started.submission!)
-    expect(settled.unchanged).toBe(true)
-    expect(settled.state.text).toBe('')
-    expect(settled.state.savedBody).toBeNull()
-  })
+  it.each(['', 'AB'])(
+    'keeps a retyped comment open after an intervening edit to %j',
+    (intermediate) => {
+      const started = beginCommentDraftSubmit(editCommentDraft(createCommentDraftState(), 'A'), 1)
+      const edited = editCommentDraft(started.state, intermediate)
+      const reverted = editCommentDraft(edited, 'A')
+      const settled = succeedCommentDraftSubmit(reverted, started.submission!)
+      expect(settled.unchanged).toBe(false)
+      expect(settled.state).toMatchObject({ text: 'A', savedBody: 'A', inFlight: null })
+    },
+  )
 
   it('preserves newer edits when the in-flight request fails and allows retrying with them', () => {
     const started = beginCommentDraftSubmit(editCommentDraft(createCommentDraftState(), 'A'), 1)

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 
 import { contrastRatio, parseColor } from '../../../../../tools/lint/contrast.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, mountedComponent, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { formatAppActionFailure } from '../main/ets/state/ActionFeedback.ts';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as marketText from '../main/ets/yuyu/YuyuMarketText.ts';
@@ -82,9 +82,19 @@ async function paired(status = READY, system = {}) {
   const lock = { isLocked: false, lockCount: 0 };
   const { store } = openApp(new Map(), { rpcFailureWords: serverCopy.rpcFailureWords, ...marketText,
     ...batchUpdates, tabComputers, ...system, securityLock: lock, LiveHost: { pairingKey: id => id + '/' + mac.pairing } });
-  const mac = { store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [] };
+  const mac = {
+    store, lock, pairing: 1, answered: [], asked: [], refuse: undefined, plugin, applied: [],
+    hostInfo: { name: 'Mac', system: 'darwin', arch: 'arm64', version: '1.0.0', kind: 'desktop', deviceId: 'h1' },
+  };
   const answers = {
-    'plugins.list': () => [mac.plugin], 'sharing.status': () => sharing, 'updates.status': () => status,
+    'host.info': () => mac.hostInfo,
+    'plugins.setSecret': ({ key, value }) => {
+      mac.plugin = {
+        ...mac.plugin, updatedAt: (mac.plugin.updatedAt ?? 0) + 1, secretsSet: value === null ? [] : [key],
+      };
+      return mac.plugin;
+    },
+    'plugins.list': () => ({ plugins: [mac.plugin] }), 'sharing.status': () => sharing, 'updates.status': () => status,
     'sharing.refresh': () => sharing, 'sharing.remove': () => ({ ...sharing, cloudflare: null }),
     'sharing.unpublish': () => ({ status: { ...sharing, published: [] } }),
     'sharing.openLink': () => ({ url: 'https://example.com/once' }),
@@ -92,13 +102,14 @@ async function paired(status = READY, system = {}) {
   };
   const client = new HostSessions('h1', 'Mac', async (raw) => {
     const { id, method, params } = JSON.parse(raw);
+    if (method === 'plugins.setSecret' || method === 'plugins.setSetting') mac.setting = params;
     if (method === 'plugins.applyUpdate') mac.applied.push(params);
     if (method === 'updates.confirm') mac.answered.push(params);
     mac.asked.push(method);
     const reply = (rest) => client.receive(JSON.parse(JSON.stringify({ id, ...rest })));
     if (mac.refuse === undefined || method === 'plugins.list') {
       const answer = answers[method] ?? (method.startsWith('updates.') ? () => mac.updateReply ?? status : () => plugin);
-      return reply({ type: 'response', result: answer() });
+      return reply({ type: 'response', result: answer(params) });
     }
     if (mac.refuse.failed !== undefined) return reply({ type: 'response', result: mac.refuse });
     return reply({ type: 'error', error: mac.refuse });
@@ -188,6 +199,66 @@ async function plugins(mac) {
   page.secretDrafts = { 'p1:token': 'abc' };
   return page;
 }
+
+async function marketplace(mac) {
+  mac.plugin = { ...plugin, secretsSet: ['token'], contents: { ...plugin.contents,
+    settings: [...plugin.contents.settings, { key: 'visible', type: 'boolean', title: 'Visible' }] } };
+  const strings = load('theme/MarketplaceStrings.ets', parts);
+  const { MarketplacePluginPage } = load('pages/MarketplacePluginPage.ets', { ...parts, ...strings });
+  const page = await show(MarketplacePluginPage, mac);
+  page.pluginId = plugin.id;
+  mac.store.showToast = message => told.push(message);
+  mac.asked.length = 0;
+  return page;
+}
+
+test('marketplace settings keep a saved secret until Clear is pressed', async () => {
+  const mac = await paired();
+  const page = await marketplace(mac);
+  await press(page, copy.save);
+  all(page, 'TextInput')[0].onChange[0]('   ');
+  await press(page, copy.save);
+  assert.deepEqual([mac.asked, told, mac.plugin.secretsSet], [[], [], ['token']]);
+  await press(page, copy.agentClearApiKey);
+  assert.deepEqual(mac.setting, { pluginId: 'p1', key: 'token', value: null });
+  assert.deepEqual(mac.plugin.secretsSet, []);
+  assert.deepEqual(told, [copy.done]);
+  assert.ok(!controls(page).some(c => c.label === copy.agentClearApiKey));
+  all(page, 'TextInput')[0].onChange[0]('  replacement  ');
+  await press(page, copy.save);
+  assert.deepEqual(mac.setting, { pluginId: 'p1', key: 'token', value: 'replacement' });
+  assert.equal(page.secretDrafts.token, '');
+  assert.ok(controls(page).some(c => c.label === copy.agentClearApiKey));
+  assert.doesNotMatch(told.join(), /replacement/);
+});
+
+test('marketplace settings roll back a refused switch and explain every refused write', async () => {
+  const mac = await paired();
+  const page = await marketplace(mac);
+  mac.refuse = ERROR;
+  const toggle = mountedComponent(page, parts.HostSwitch);
+  assert.ok(toggle);
+  all(toggle, 'Toggle')[0].onChange[0](true);
+  assert.equal(toggle.shown, true);
+  await settled();
+  assert.equal(toggle.shown, false);
+  assert.deepEqual(mac.setting, { pluginId: 'p1', key: 'visible', value: true });
+  assert.deepEqual(told.splice(0), [REASON]);
+  all(page, 'TextInput')[0].onChange[0]('replacement');
+  for (const [label, at, key, value] of [
+    ['Large', 0, 'size', 'large'], [copy.save, 1, 'name', 'Ann'],
+    [copy.save, 0, 'token', 'replacement'], [copy.agentClearApiKey, 0, 'token', null],
+  ]) {
+    await press(page, label, at);
+    assert.deepEqual(mac.setting, { pluginId: 'p1', key, value });
+    assert.deepEqual(told.splice(0), [REASON]);
+  }
+  mac.refuse = { code: 'internal', message: 'Rejected replacement' };
+  await press(page, copy.save);
+  assert.deepEqual(told, ['Rejected ••••']);
+  assert.equal(page.secretDrafts.token, 'replacement');
+  assert.deepEqual(mac.plugin.secretsSet, ['token']);
+});
 
 test('a first plugin script needs computer review on both pages with or without a token', async () => {
   const mac = await paired();
@@ -535,23 +606,167 @@ test('a matching completion is dismissed on the computer only while it still mat
   }
 });
 
-test('a fleet never offers download only or turns that stale choice into an install', async () => {
-  const mac = await paired(AVAILABLE);
-  const sheet = await show(FleetUpdateSheet, mac);
-  assert.ok(!textOn(sheet).includes(copy.fleetStrategyDownloadOnly));
-  assert.ok(controls(sheet).some(c => c.label === copy.fleetStrategyNow));
-  const old = controls(sheet).find(c => c.label === copy.fleetUpdateAll);
-  const stale = { ...mac.store.updateBatch()[0], strategy: 'downloadOnly' };
-  mac.store.setFleetUpdateStrategy('downloadOnly');
-  assert.ok(!controls(sheet).some(c => c.label === copy.fleetUpdateAll));
-  old.press();
-  await mac.store.fleetUpdateAll();
-  await mac.store.downloadHostUpdate('h1', stale);
+test('download-only fleet sends updates.downloadOnly to supported hosts and never falls back on older ones', async () => {
+  // 1. Supported host: sends updates.downloadOnly via Update all and per-row button, never updates.download.
+  const supported = await paired(AVAILABLE);
+  supported.hostInfo = { ...supported.hostInfo, remoteDownloadOnly: true };
+  const sheet = await show(FleetUpdateSheet, supported);
+  assert.ok(controls(sheet).some(c => c.label === copy.fleetStrategyDownloadOnly));
+  const stale = { ...supported.store.updateBatch()[0], strategy: 'downloadOnly' };
+  await press(sheet, copy.fleetStrategyDownloadOnly);
+  assert.equal(supported.store.hostDetailsByHost.h1?.remoteDownloadOnly, true);
+  assert.ok(!textOn(sheet).includes("Doesn't support download only"));
+  supported.asked.length = 0;
+
+  // A stale batch item with action='download' and strategy='downloadOnly' still sends nothing.
+  await supported.store.downloadHostUpdate('h1', stale);
   await settled();
-  assert.deepEqual(mac.asked, []);
-  await press(sheet, copy.fleetStrategyWhenIdle);
+  assert.deepEqual(supported.asked, []);
+
+  // Fleet "Update all" sends updates.downloadOnly, never updates.download.
+  supported.updateReply = update({ kind: 'available', version: '1.1.0' }, {
+    phase: 'accepted', requestId: 'r-dl', initiator: { kind: 'remote', deviceId: 'me' },
+  });
+  supported.store.hostDeviceIds.set('h1', 'me');
   await press(sheet, copy.fleetUpdateAll);
-  assert.deepEqual(mac.asked, ['updates.download']);
+  assert.deepEqual(supported.asked, ['updates.downloadOnly']);
+  assert.equal(supported.store.fleetInBatchHosts.has('h1'), true);
+  // Once downloaded and ready, the batch entry retires without triggering restart or confirmation.
+  statusEvent(supported, update({ kind: 'ready', version: '1.1.0' }, {
+    phase: 'ready', requestId: 'r-dl', initiator: { kind: 'remote', deviceId: 'me' },
+  }));
+  await settled();
+  assert.equal(supported.store.fleetInBatchHosts.has('h1'), false);
+  assert.deepEqual(supported.answered, []);
+
+  // Per-row download button in downloadOnly strategy also sends updates.downloadOnly.
+  statusEvent(supported, AVAILABLE);
+  supported.asked.length = 0;
+  await press(sheet, copy.updateDownloadNow);
+  assert.deepEqual(supported.asked, ['updates.downloadOnly']);
+
+  // 2. Older host (remoteDownloadOnly omitted) & host with remoteDownloadOnly: false: skipped with row note.
+  for (const hostInfo of [
+    { name: 'Old Mac', system: 'darwin', arch: 'arm64', version: '0.2.16', kind: 'desktop', deviceId: 'h1' },
+    { name: 'ReadOnly Mac', system: 'darwin', arch: 'arm64', version: '0.2.19', kind: 'desktop', deviceId: 'h1', remoteDownloadOnly: false },
+  ]) {
+    const older = await paired(AVAILABLE);
+    older.hostInfo = hostInfo;
+    const olderSheet = await show(FleetUpdateSheet, older);
+    const oldButton = controls(olderSheet).find(c => c.label === copy.fleetUpdateAll);
+    await press(olderSheet, copy.fleetStrategyDownloadOnly);
+    assert.ok(textOn(olderSheet).includes("Doesn't support download only"));
+    assert.ok(!controls(olderSheet).some(c => c.label === copy.fleetUpdateAll));
+    assert.ok(!controls(olderSheet).some(c => c.label === copy.updateDownloadNow));
+    older.asked.length = 0;
+    oldButton.press();
+    await older.store.fleetUpdateAll();
+    await settled();
+    assert.deepEqual(older.asked, []);
+    // Chinese row explanation matches.
+    const zhSheet = open(FleetUpdateSheet, {
+      getUIContext: () => ({ getFocusController: () => ({ clearFocus() {} }) }),
+      store: older.store, hostId: 'h1', palette: {}, strings: { language: 'zh-CN' }, language: 'zh-CN',
+    });
+    await settled();
+    assert.ok(textOn(zhSheet).includes('不支持仅下载'));
+  }
+
+  // 3. Mixed fleet: new host downloads only; older host and already-ready host receive no requests.
+  const mixed = await paired(AVAILABLE);
+  mixed.hostInfo = { ...mixed.hostInfo, remoteDownloadOnly: true };
+  const { store } = mixed;
+  const legacyAsked = [];
+  const readyAsked = [];
+  const addHost = (id, name, initStatus, info, log) => {
+    const client = new HostSessions(id, name, async raw => {
+      const req = JSON.parse(raw);
+      log.push(req.method);
+      const result = req.method === 'host.info' ? info : initStatus;
+      client.receive({ type: 'response', id: req.id, result });
+    }, changed => store.receiveUpdate(id, changed));
+    store.hosts.push({ ...store.hosts[0], id, name });
+    store.clients.set(id, client);
+    client.receive({ type: 'event', event: { type: 'updates.changed', status: initStatus } });
+    return client;
+  };
+  const cLegacy = addHost('h2', 'Legacy', AVAILABLE,
+    { name: 'Legacy', system: 'darwin', arch: 'arm64', version: '0.2.15', kind: 'desktop', deviceId: 'h2' }, legacyAsked);
+  const cReady = addHost('h3', 'Ready', READY,
+    { name: 'Ready', system: 'darwin', arch: 'arm64', version: '0.2.19', kind: 'desktop', deviceId: 'h3', remoteDownloadOnly: true }, readyAsked);
+  const cDownloading = addHost('h4', 'Busy', DOWNLOADING,
+    { name: 'Busy', system: 'darwin', arch: 'arm64', version: '0.2.19', kind: 'desktop', deviceId: 'h4', remoteDownloadOnly: true }, readyAsked);
+  const mixedSheet = await show(FleetUpdateSheet, mixed);
+  await press(mixedSheet, copy.fleetStrategyDownloadOnly);
+  mixed.asked.length = 0;
+  legacyAsked.length = 0;
+  readyAsked.length = 0;
+  const sum = store.fleetUpdateSummary();
+  assert.equal(sum.hosts.find(h => h.id === 'h1').canTrigger, true);
+  assert.equal(sum.hosts.find(h => h.id === 'h1').downloadOnlyUnsupported, false);
+  assert.equal(sum.hosts.find(h => h.id === 'h2').canTrigger, false);
+  assert.equal(sum.hosts.find(h => h.id === 'h2').downloadOnlyUnsupported, true);
+  assert.equal(sum.hosts.find(h => h.id === 'h3').canTrigger, false);
+  assert.equal(sum.hosts.find(h => h.id === 'h3').downloadOnlyUnsupported, false);
+  assert.equal(sum.hosts.find(h => h.id === 'h4').canTrigger, false);
+  assert.ok(textOn(mixedSheet).includes("Doesn't support download only"));
+  await press(mixedSheet, copy.fleetUpdateAll);
+  assert.deepEqual(mixed.asked, ['updates.downloadOnly']);
+  assert.deepEqual(legacyAsked, []);
+  assert.deepEqual(readyAsked, []);
+  cLegacy.close();
+  cReady.close();
+  cDownloading.close();
+
+  // 4. Standalone single-computer Update button continues to download & install even in downloadOnly mode.
+  const single = await paired(AVAILABLE);
+  single.hostInfo = { ...single.hostInfo, remoteDownloadOnly: true };
+  single.store.setFleetUpdateStrategy('downloadOnly');
+  await settled();
+  single.asked.length = 0;
+  const hostPage = await show(HostUpdatesPage, single);
+  await press(hostPage, copy.updateDownloadNow);
+  assert.deepEqual(single.asked, ['updates.download']);
+
+  // 5. Conflict when someone else already started downloading refreshes status cleanly without error.
+  const raced = await paired(AVAILABLE);
+  raced.hostInfo = { ...raced.hostInfo, remoteDownloadOnly: true };
+  const racedSheet = await show(FleetUpdateSheet, raced);
+  await press(racedSheet, copy.fleetStrategyDownloadOnly);
+  raced.asked.length = 0;
+  const racedClient = raced.store.clients.get('h1');
+  const origSend = racedClient.send;
+  racedClient.send = async raw => {
+    const req = JSON.parse(raw);
+    raced.asked.push(req.method);
+    if (req.method === 'updates.downloadOnly') {
+      racedClient.receive({ type: 'error', id: req.id, error: { code: 'conflict', message: 'Nothing to download' } });
+      return;
+    }
+    if (req.method === 'updates.status') {
+      racedClient.receive({ type: 'response', id: req.id, result: DOWNLOADING });
+      return;
+    }
+    return origSend(raw);
+  };
+  await press(racedSheet, copy.fleetUpdateAll);
+  assert.deepEqual(raced.asked, ['updates.downloadOnly', 'updates.status']);
+  assert.equal(raced.store.hostUpdateTrackersByHost.h1.status.stateKind, 'downloading');
+  assert.equal(raced.store.hostUpdateErrorByHost.h1, undefined);
+
+  // 6. When idle and Restart now strategies keep sending updates.download / updates.restart as before.
+  for (const [strategyLabel, initStatus, expected] of [
+    [copy.fleetStrategyWhenIdle, AVAILABLE, 'updates.download'],
+    [copy.fleetStrategyNow, AVAILABLE, 'updates.download'],
+    [copy.fleetStrategyWhenIdle, READY, 'updates.restart'],
+    [copy.fleetStrategyNow, READY, 'updates.restart'],
+  ]) {
+    const normal = await paired(initStatus);
+    const normalSheet = await show(FleetUpdateSheet, normal);
+    await press(normalSheet, strategyLabel);
+    await press(normalSheet, copy.fleetUpdateAll);
+    assert.deepEqual(normal.asked, [expected], `${strategyLabel} on ${initStatus.state.kind}`);
+  }
 });
 
 test('backgrounding retires an accepted batch decision before the timing question arrives', async () => {

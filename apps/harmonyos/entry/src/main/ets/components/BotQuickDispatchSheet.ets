@@ -1245,6 +1245,9 @@ export struct BotQuickDispatchSheet {
           .height(32)
           .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '关闭' : 'Close')
           .onClick((): void => {
             this.closed = true;
             this.onClose();

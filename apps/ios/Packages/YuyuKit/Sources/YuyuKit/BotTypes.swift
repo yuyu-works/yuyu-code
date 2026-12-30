@@ -1743,6 +1743,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
   public var roleMarkdown: String?
   public var paused: Bool?
   public var chatLevel: BotGrantLevel?
+  /// When true, explicitly encodes `"chatLevel": null` to follow each agent's default permission mode.
+  public var clearChatLevel: Bool
   public var notify: BotNotify?
   public var collab: BotCollab?
   public var routing: BotRoutingProfile?
@@ -1763,7 +1765,8 @@ public struct BotChanges: Codable, Hashable, Sendable {
     unassignedTargetPolicy: BotUnassignedTargetPolicy? = nil, targetMode: BotTargetMode? = nil,
     targets: [BotTargetRef]? = nil, scope: PermissionScope? = nil, ownerPermissionMode: String? = nil,
     limits: BotLimits? = nil, channels: BotChannelsConfig? = nil, roleMarkdown: String? = nil,
-    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, notify: BotNotify? = nil, collab: BotCollab? = nil,
+    paused: Bool? = nil, chatLevel: BotGrantLevel? = nil, clearChatLevel: Bool = false, notify: BotNotify? = nil,
+    collab: BotCollab? = nil,
     routing: BotRoutingProfile? = nil, clearRouting: Bool = false, showWorkInProjects: Bool? = nil
   ) {
     self.name = name
@@ -1787,6 +1790,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     self.roleMarkdown = roleMarkdown
     self.paused = paused
     self.chatLevel = chatLevel
+    self.clearChatLevel = clearChatLevel
     self.notify = notify
     self.collab = collab
     self.routing = routing
@@ -1817,6 +1821,7 @@ public struct BotChanges: Codable, Hashable, Sendable {
     roleMarkdown = try c.decodeIfPresent(String.self, forKey: .roleMarkdown)
     paused = try c.decodeIfPresent(Bool.self, forKey: .paused)
     chatLevel = try? c.decodeIfPresent(BotGrantLevel.self, forKey: .chatLevel)
+    clearChatLevel = (try? c.decodeNil(forKey: .chatLevel)) == true && chatLevel == nil
     notify = try? c.decodeIfPresent(BotNotify.self, forKey: .notify)
     collab = try? c.decodeIfPresent(BotCollab.self, forKey: .collab)
     routing = try? c.decodeIfPresent(BotRoutingProfile.self, forKey: .routing)
@@ -1852,7 +1857,11 @@ public struct BotChanges: Codable, Hashable, Sendable {
     try c.encodeIfPresent(channels, forKey: .channels)
     try c.encodeIfPresent(roleMarkdown, forKey: .roleMarkdown)
     try c.encodeIfPresent(paused, forKey: .paused)
-    try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    if clearChatLevel {
+      try c.encodeNil(forKey: .chatLevel)
+    } else {
+      try c.encodeIfPresent(chatLevel, forKey: .chatLevel)
+    }
     try c.encodeIfPresent(notify, forKey: .notify)
     try c.encodeIfPresent(collab, forKey: .collab)
     if clearRouting {
@@ -2569,18 +2578,39 @@ public struct BotRequest: Codable, Hashable, Sendable, Identifiable {
     waitingExpiresAt = try c.decodeIfPresent(Double.self, forKey: .waitingExpiresAt)
   }
 
-  /// 按同一任务将多次重试折叠：每个任务主行取最新一次尝试，历史尝试挂在 `earlier[latest.id]` 下。
+  /// Collapses retries of the same task so each row holds the latest attempt and earlier attempts
+  /// are grouped under `earlier[latest.id]`. Follows `supersededBy` chains when present in the
+  /// input set so retries still collapse even if an attempt omitted `taskId`.
   public static func groupedAttempts(_ requests: [BotRequest]) -> (rows: [BotRequest], earlier: [String: [BotRequest]])
   {
-    var byTask: [String: [BotRequest]] = [:]
+    var byId: [String: BotRequest] = [:]
+    byId.reserveCapacity(requests.count)
     for req in requests {
-      byTask[req.groupTaskId, default: []].append(req)
+      byId[req.id] = req
+    }
+    func groupKey(for req: BotRequest) -> String {
+      var current = req
+      var visited: Set<String> = [req.id]
+      while let nextId = current.supersededBy, !nextId.isEmpty,
+        let next = byId[nextId], visited.insert(nextId).inserted
+      {
+        current = next
+      }
+      return current.groupTaskId
+    }
+    var byTask: [String: [BotRequest]] = [:]
+    var keysById: [String: String] = [:]
+    keysById.reserveCapacity(requests.count)
+    for req in requests {
+      let key = groupKey(for: req)
+      keysById[req.id] = key
+      byTask[key, default: []].append(req)
     }
     var rows: [BotRequest] = []
     var earlier: [String: [BotRequest]] = [:]
     for req in requests {
-      guard let group = byTask[req.groupTaskId] else { continue }
-      let latest = group.first { $0.supersededBy == nil } ?? group.last!
+      guard let key = keysById[req.id], let group = byTask[key] else { continue }
+      let latest = group.first { $0.supersededBy?.isEmpty != false } ?? group.last!
       guard latest.id == req.id else { continue }
       rows.append(req)
       let rest = group.filter { $0.id != latest.id }.sorted { ($0.attempt ?? 1) > ($1.attempt ?? 1) }

@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -134,7 +135,12 @@ internal fun RoutineCardSettings(
         listOfNotNull(bot?.let { state.formatModelChoiceLabel(it.agentId, it.model) }, bot?.effort)
             .joinToString(" · ").ifEmpty { model.label }
     val inherited = botId != null && page.coordinator.displayedBotFullAccess(routine, page.host.isOnline) == null
-    val level = if (inherited) tf("What %@ can do", botName) else levelLabel(routine.scope.level, routine.hasBotFullAccess)
+    val preset = routine.standalonePermissionMode
+    val level = when {
+        inherited -> tf("What %@ can do", botName)
+        preset != null -> permissionModeLabel(preset)
+        else -> levelLabel(routine.scope.level, routine.hasBotFullAccess)
+    }
     var limits by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 16.dp)) {
         SettingsGroup {
@@ -186,9 +192,17 @@ internal fun RoutineCardSettings(
                 }
             }
         }
-        Footnote(t("Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval."))
-        if (routine.hasBotFullAccess) {
-            Footnote(com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh))
+        if (routine.hasStandaloneFullAccess) {
+            Footnote(
+                com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh),
+                color = colors.dangerStrong,
+            )
+            Footnote(t("A run stops at its time limit, including time spent waiting for approval."))
+        } else {
+            Footnote(t("Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval."))
+            if (routine.hasBotFullAccess) {
+                Footnote(com.anzhiyu.yuyucode.android.ui.routines.fullAccessWarning(clock.zh))
+            }
         }
         RoutineSection(t("Prompt"))
         SettingsGroup {
@@ -205,8 +219,8 @@ internal fun RoutineCardSettings(
 }
 
 @Composable
-private fun Footnote(label: String) {
-    Text(label, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), color = Palette.colors.ink3, style = YuyuType.facts)
+private fun Footnote(label: String, color: Color = Palette.colors.ink3) {
+    Text(label, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp), color = color, style = YuyuType.facts)
 }
 
 @Composable

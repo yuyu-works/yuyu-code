@@ -30,6 +30,8 @@ import com.anzhiyu.yuyucode.android.app.*
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
+import com.anzhiyu.yuyucode.android.ui.bots.BotChatPagesFooterCard
+import com.anzhiyu.yuyucode.android.ui.bots.rememberBotChatPagesLoader
 import com.anzhiyu.yuyucode.android.ui.bots.BotPageScreen
 import com.anzhiyu.yuyucode.android.ui.bots.BotWorkRecordScreen
 import com.anzhiyu.yuyucode.android.ui.bots.chatDisplayTitle
@@ -184,14 +186,17 @@ private fun BotLists(
     }
     val active = remember(chats) { chats.filterNot { it.archived } }
     val archived = remember(chats) { chats.filter { it.archived } }
+    val openTotal = maxOf(bot.openChatCount, active.size)
+    val archivedTotal = maxOf(bot.archivedChatCount, archived.size)
     val main = bot.defaultChat?.id
-    val protectedId = active.singleOrNull()?.takeIf { it.sessionId == null }?.id
+    val protectedId = active.singleOrNull()?.takeIf { openTotal == 1 && it.sessionId == null }?.id
     var tab by rememberSaveable { mutableStateOf(if (dispatched) ChatTab.Dispatched else ChatTab.Chats) }
     var query by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expanded by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var expandedSettled by rememberSaveable { mutableStateOf(false) }
     val swipe = remember { mutableStateOf<String?>(null) }
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -199,7 +204,17 @@ private fun BotLists(
     var rename by remember { mutableStateOf<BotChat?>(null) }
     var deleting by remember { mutableStateOf(listOf<BotChat>()) }
     val current = if (tab == ChatTab.Archived) archived else active
-    val showSearch = tab.showsSearch(current.size)
+    val currentTotal = if (tab == ChatTab.Archived) archivedTotal else openTotal
+    val showSearch = tab.showsSearch(currentTotal)
+    val pagesLoader = rememberBotChatPagesLoader(
+        host = host,
+        hostState = state,
+        bot = bot,
+        archived = tab == ChatTab.Archived,
+        enabled = tab != ChatTab.Dispatched && !busy,
+        online = online,
+    )
+    val morePages = tab != ChatTab.Dispatched && bot.chatCursor(archived = tab == ChatTab.Archived) != null
     val shown = remember(current, byId, nodes, query, bot, language) {
         val needle = query.trim()
         current.filter { chat ->
@@ -234,6 +249,17 @@ private fun BotLists(
         })
     }
     val workTab = tab == ChatTab.Dispatched
+    val activeSections = if (workTab) workSections else chatSections
+    val resolvedExpansion = remember(activeSections, expanded, expandedSettled, query) {
+        SectionExpansionState(expanded, expandedSettled).resolveDefault(
+            sections = activeSections.keys.toList(),
+            searching = query.isNotBlank(),
+        )
+    }
+    SideEffect {
+        if (resolvedExpansion.expanded != expanded) expanded = resolvedExpansion.expanded
+        if (resolvedExpansion.settled != expandedSettled) expandedSettled = resolvedExpansion.settled
+    }
     val selection = remember(selected) { selected.toSet() }
     val chosen = remember(shown, selection, protectedId) { shown.filter { it.id in selection && it.id != protectedId } }
     val chosenWork = remember(workSections, selection) { workSections.values.flatten().filter { it.key in selection } }
@@ -293,11 +319,12 @@ private fun BotLists(
             }
         }
         if (batch == null) {
-            ChatTabs(tab, active.size, work.size, archived.size) { next ->
+            ChatTabs(tab, openTotal, work.size, archivedTotal) { next ->
                 if (next != tab) {
                     select(false)
                     tab = next
                     expanded = emptyList()
+                    expandedSettled = false
                     query = ""
                     scope.launch { scroll.scrollToItem(0) }
                 }
@@ -320,7 +347,7 @@ private fun BotLists(
                 CardSearch(
                     query,
                     if (workTab) YuyuStrings.tf("Search ^[%lld session](inflect: true)", work.size)
-                    else YuyuStrings.tf("Search ^[%lld chat](inflect: true)", current.size),
+                    else YuyuStrings.tf("Search ^[%lld chat](inflect: true)", currentTotal),
                 ) { query = it }
             }
             if (workTab) {
@@ -328,7 +355,8 @@ private fun BotLists(
                     ListMessage(YuyuStrings.t(if (query.isBlank()) "No dispatched work yet" else "No matching sessions"))
                 }
                 cardSections(
-                    workSections, expanded, { expanded = it }, query.isNotBlank(), { it.key },
+                    workSections, resolvedExpansion.expanded,
+                    { expanded = it; expandedSettled = true }, query.isNotBlank(), { it.key },
                     projectLabel = { row -> row.project?.displayName ?: YuyuStrings.t("No project") },
                 ) { row ->
                     CardSessionRow(
@@ -358,7 +386,10 @@ private fun BotLists(
                 if (chatSections.isEmpty()) cardInsetItem("empty") {
                     ListMessage(YuyuStrings.t(if (!showSearch || query.isBlank()) "Nothing here yet" else "No matching chats"))
                 }
-                cardSections(chatSections, expanded, { expanded = it }, query.isNotBlank(), { it.id }) { chat ->
+                cardSections(
+                    chatSections, resolvedExpansion.expanded,
+                    { expanded = it; expandedSettled = true }, query.isNotBlank(), { it.id },
+                ) { chat ->
                     BotListChatRow(
                         owner, chat, byId, nodes.getValue(chat.id),
                         questions.forChat(owner, chat, chat.id == main), now, swipe,
@@ -379,6 +410,15 @@ private fun BotLists(
                             }
                         },
                     )
+                }
+                if (morePages) {
+                    cardInsetItem("bot_chat_pages_footer") {
+                        BotChatPagesFooterCard(
+                            listedCount = current.size,
+                            totalCount = currentTotal,
+                            state = pagesLoader,
+                        )
+                    }
                 }
             }
         }

@@ -31,6 +31,8 @@ export interface ImportProviderPayload {
 export type ProviderPresetHint = Pick<ProviderPreset, 'id' | 'name' | 'endpoints' | 'routes'>
 
 export interface ProviderLibraryPort {
+  /** Only a complete list can establish that a saved provider is gone. */
+  readonly listComplete?: boolean
   /** Host-only views include credentials in custom headers. */
   listProviders(): Promise<ModelProvider[]>
   getProvider(providerId: string): Promise<ModelProvider | null>
@@ -79,6 +81,9 @@ export function createHostProviderLibraryPort(
   onChange?: (listener: () => void) => () => void,
 ): ProviderLibraryPort {
   return {
+    get listComplete() {
+      return library.listComplete
+    },
     async listProviders() {
       return library.listForHost()
     },
