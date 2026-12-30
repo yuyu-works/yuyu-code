@@ -132,8 +132,10 @@ test('ArchivedSessionsPage icon buttons are 48x48 labeled and header/filter cont
       n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
     );
     assert.ok(node, `ArchivedSessionsPage ${label} button not found`);
-    assert.ok(minDim(node.attrs, 'width') >= 48 && minDim(node.attrs, 'height') >= 48,
-      `ArchivedSessionsPage ${label} target < 48x48 at line ${node.line}`);
+    assert.ok(hitDim(node.attrs, 'width') >= 48 && hitDim(node.attrs, 'height') >= 48,
+      `ArchivedSessionsPage ${label} hit target < 48x48 at line ${node.line}`);
+    assert.ok(minDim(node.attrs, 'height') < 48,
+      `ArchivedSessionsPage ${label} visual height should stay compact at line ${node.line}`);
     assert.ok(node.attrs.has('accessibilityText'), `ArchivedSessionsPage ${label} missing accessibilityText`);
   }
   // Search input and filter chips should not clip at fixed small heights <= 38
@@ -147,13 +149,16 @@ test('ArtifactsTabView kind filter chips grow with large text and filter/sort bu
   const kindText = [...components(src, 'Text')].find(n => n.args === 'this.label(kind)');
   assert.ok(kindText);
   assert.equal(kindText.attrs.has('height'), false, 'Kind filter chip Text should use minHeight instead of fixed height(32)');
+  assert.equal(minDim(kindText.attrs, 'height'), 32, 'Kind filter chip visual minHeight should stay 32');
+  assert.ok(hitDim(kindText.attrs, 'height') >= 48, 'Kind filter chip hit height should reach 48 via minTouchRegion');
   for (const icon of ["'filter'", "'up-down'"]) {
     const btn = [...components(src, 'Stack|Row|Button')].find(
       n => n.children.includes(icon) && n.attrs.has('bindMenu'),
     );
     assert.ok(btn, `ArtifactsTabView ${icon} button not found`);
-    assert.ok(minDim(btn.attrs, 'width') >= 48 && minDim(btn.attrs, 'height') >= 48,
-      `ArtifactsTabView ${icon} target < 48x48`);
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48,
+      `ArtifactsTabView ${icon} hit target < 48x48`);
+    assert.equal(minDim(btn.attrs, 'height'), 32, `ArtifactsTabView ${icon} visual height should stay 32`);
   }
 });
 

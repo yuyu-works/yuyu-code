@@ -656,64 +656,70 @@ export struct ArtifactsTabView {
   }
 
   @Builder
-  private Tools() {
-    Row({ space: 2 }) {
-      Stack({ alignContent: Alignment.End }) {
-        Scroll() {
-          Row({ space: 6 }) {
-            ForEach(KINDS, (kind: string) => {
-              Text(this.label(kind)).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
-                .fontColor(this.kind === kind ? this.palette.onFill : this.palette.ink2)
-                .constraintSize({ minWidth: 48, minHeight: 48 }).textAlign(TextAlign.Center)
-                .padding({ left: 12, right: 12, top: 8, bottom: 8 }).borderRadius(20)
-                .backgroundColor(this.kind === kind ? this.palette.inkFill : this.palette.subtle)
-                .accessibilityRole(AccessibilityRoleType.BUTTON)
-                .onClick((): void => { this.kind = kind; });
-            }, (k: string): string => k)
-          }.padding({ right: 20 });
-        }.width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off);
-        Column()
-          .width(22)
-          .height(48)
-          .linearGradient({
-            angle: 90,
-            colors: [[this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0], [this.palette.app, 1]],
-          })
-          .hitTestBehavior(HitTestMode.None);
-      }.layoutWeight(1);
+  private KindFade() {
+    Column()
+      .width(22)
+      .height('100%')
+      .linearGradient({
+        angle: 90,
+        colors: [[this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0], [this.palette.app, 1]],
+      })
+      .hitTestBehavior(HitTestMode.None);
+  }
 
-      Stack({ alignContent: Alignment.Center }) {
+  @Builder
+  private Tools() {
+    Row({ space: 7 }) {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(KINDS, (kind: string) => {
+            Text(this.label(kind)).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
+              .fontColor(this.kind === kind ? this.palette.onFill : this.palette.ink2)
+              .constraintSize({ minWidth: 48, minHeight: 32 }).textAlign(TextAlign.Center)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(20)
+              .backgroundColor(this.kind === kind ? this.palette.inkFill : this.palette.subtle)
+              .responseRegion(minTouchRegion(32))
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick((): void => { this.kind = kind; });
+          }, (k: string): string => k)
+        }.padding({ right: 20, top: 8, bottom: 8 });
+      }
+      .layoutWeight(1)
+      .scrollable(ScrollDirection.Horizontal)
+      .align(Alignment.Start)
+      .scrollBar(BarState.Off)
+      .overlay(this.KindFade(), { align: Alignment.End });
+
+      Row({ space: 8 }) {
         Stack({ alignContent: Alignment.Center }) {
           YuyuIcon({
             icon: 'filter',
             iconSize: 16,
             tint: (this.agents.length > 0 || this.projects.length > 0) ? this.palette.onFill : this.palette.ink2,
-          });
+          }).accessibilityLevel('no-hide-descendants');
         }
-        .width(34).height(34).borderRadius(17)
-        .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle);
-      }
-      .width(48).height(48)
-      .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-      .accessibilityText(this.word('筛选', 'Filter'))
-      .bindMenu(this.FilterMenu);
+        .width(32).height(32).borderRadius(16)
+        .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle)
+        .responseRegion({ x: -12, y: -8, width: 48, height: 48 })
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.word('筛选', 'Filter'))
+        .bindMenu(this.FilterMenu);
 
-      Stack({ alignContent: Alignment.Center }) {
         Stack({ alignContent: Alignment.Center }) {
           YuyuIcon({
             icon: 'up-down',
             iconSize: 16,
             tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
-          });
+          }).accessibilityLevel('no-hide-descendants');
         }
-        .width(34).height(34).borderRadius(17)
-        .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle);
+        .width(32).height(32).borderRadius(16)
+        .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
+        .responseRegion({ x: -4, y: -8, width: 48, height: 48 })
+        .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.word('排序和布局', 'Sort and layout'))
+        .bindMenu(this.SortMenu);
       }
-      .width(48).height(48)
-      .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-      .accessibilityText(this.word('排序和布局', 'Sort and layout'))
-      .bindMenu(this.SortMenu);
-    }.width('100%').padding({ left: 4 }).margin({ bottom: 10 }).alignItems(VerticalAlign.Center);
+    }.width('100%').padding({ left: 4 }).margin({ top: -8, bottom: 6 }).alignItems(VerticalAlign.Center);
   }
 
   @Builder
@@ -770,13 +776,13 @@ export struct ArtifactsTabView {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.newTitle.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
-          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.newTitle.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(this.newTitle.trim().length > 0)
           .onClick((): void => { void this.submitRename(); });
@@ -806,13 +812,13 @@ export struct ArtifactsTabView {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.confirmingBatchDelete = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().deleteAction).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
           }
-          .height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger)
+          .constraintSize({ minHeight: 38 }).padding({ top: 7, bottom: 7 }).responseRegion(minTouchRegion(38)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.danger)
           .enabled(!this.deletingBatch)
           .onClick((): void => { void this.deleteSelectedBatch(); });
         }.width('100%').margin({ top: 4 });
@@ -847,8 +853,8 @@ export struct ArtifactsTabView {
           Text(this.copy().deleteAction).fontSize(13.5).fontWeight(600).fontColor('#FFFFFF');
         }
       }
-      .constraintSize({ minHeight: 38 }).padding({ left: 14, right: 14, top: 7, bottom: 7 }).borderRadius(19)
-      .responseRegion(minTouchRegion(38))
+      .constraintSize({ minHeight: 34 }).padding({ left: 14, right: 14, top: 6, bottom: 6 }).borderRadius(17)
+      .responseRegion(minTouchRegion(34))
       .backgroundColor(this.activeSelectedItems().length > 0 ? this.palette.danger : this.palette.disabled)
       .enabled(this.activeSelectedItems().length > 0 && !this.deletingBatch)
       .onClick((): void => { this.confirmingBatchDelete = true; });
