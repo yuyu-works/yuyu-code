@@ -2188,4 +2188,103 @@ describe('reimport guards', () => {
       await manager.close()
     }
   })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Codex logs when a custom home sessions subdir denies read access',
+    async () => {
+      const root = tempDir()
+      const home = path.join(root, 'home')
+      const defaultCodex = path.join(home, '.codex')
+      const extraCodex = path.join(root, 'extra-codex')
+      const extraSessions = path.join(extraCodex, 'sessions')
+      const ts = '2026-12-10T15:00:00.000Z'
+      const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+      writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000011', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 1000,
+        output: 100,
+      })
+      writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000012', {
+        timestamp: ts,
+        model: 'gpt-5.4',
+        input: 2000,
+        output: 200,
+      })
+
+      const { store, manager } = createHarness({
+        root,
+        home,
+        envMap: () => ({ codex: {} }),
+        customLogPaths: { codex: [extraCodex] },
+      })
+      const codexTotals = async () => {
+        const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+        return summary.days.find((day) => day.agentId === 'codex')
+      }
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+        // Parent custom home stays listable, while its nested sessions folder denies access.
+        chmodSync(extraSessions, 0o000)
+        await manager.reimport('codex')
+        expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+      } finally {
+        chmodSync(extraSessions, 0o700)
+        await manager.close()
+      }
+    },
+  )
+
+  it('clears and reimports Codex when a custom home has no archived_sessions dir', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultCodex = path.join(home, '.codex')
+    const extraCodex = path.join(root, 'extra-codex')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    const defaultFile = writeCodexRollout(defaultCodex, '019b1000-0000-7000-8000-000000000021', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 1000,
+      output: 100,
+    })
+    writeCodexRollout(extraCodex, '019b1000-0000-7000-8000-000000000022', {
+      timestamp: ts,
+      model: 'gpt-5.4',
+      input: 2000,
+      output: 200,
+    })
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ codex: {} }),
+      customLogPaths: { codex: [extraCodex] },
+    })
+    const codexTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'codex')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await codexTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      // extraCodex has only sessions/ and no archived_sessions/; deleting defaultFile proves clear ran.
+      rmSync(defaultFile)
+      await manager.reimport('codex')
+      expect(await codexTotals()).toMatchObject({ input: 2000, output: 200 })
+    } finally {
+      await manager.close()
+    }
+  })
 })

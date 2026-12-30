@@ -115,29 +115,34 @@ function allowsCustomLogFile(agentId: AgentId, resolved: string): boolean {
   return resolved.endsWith('.db') || resolved.endsWith('.sqlite')
 }
 
-async function isReadableLogFile(file: string): Promise<boolean> {
+function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  return code === 'ENOENT' || code === 'ENOTDIR'
+}
+
+async function isReadableLogFile(file: string, allowMissing = false): Promise<boolean> {
   let handle: FileHandle | null = null
   try {
     handle = await open(file, 'r')
     if (!(await handle.stat()).isFile()) return false
     await handle.read(Buffer.allocUnsafe(1), 0, 1, 0)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    return allowMissing && isMissingPathError(error)
   } finally {
     await handle?.close().catch(() => {})
   }
 }
 
-async function isReadableLogDirectory(dir: string): Promise<boolean> {
+async function isReadableLogDirectory(dir: string, allowMissing = false): Promise<boolean> {
   let handle: Dir | null = null
   try {
-    await access(dir, constants.R_OK | constants.X_OK)
     handle = await opendir(dir)
     await handle.read()
+    await access(dir, constants.R_OK | constants.X_OK)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    return allowMissing && isMissingPathError(error)
   } finally {
     await handle?.close().catch(() => {})
   }
@@ -1042,10 +1047,20 @@ export class UsageManager {
     return !this.stopped && !this.unavailable
   }
 
-  private async customLogPathsReadable(agentId: AgentId): Promise<boolean> {
+  private async customLogPathsReadable(
+    agentId: AgentId,
+    env: Record<string, string | undefined>,
+  ): Promise<boolean> {
+    const reader = this.readerById.get(agentId)
+    const excludePaths = this.excludePathsFor(agentId)
     for (;;) {
       const customPaths = this.customLogPaths[agentId]
       if (!customPaths || customPaths.length === 0) return true
+      const baseLocations = reader?.locations
+        ? new Set(
+            reader.locations(env, this.deps.home, this.deps.platform, undefined, excludePaths),
+          )
+        : null
       for (const raw of customPaths) {
         if (!this.canReimport(agentId)) return false
         const target = resolveCustomLogPath(agentId, raw, this.deps.home, this.deps.platform)
@@ -1053,6 +1068,19 @@ export class UsageManager {
           ? await isReadableLogFile(target)
           : await isReadableLogDirectory(target)
         if (!ok) return false
+        if (reader?.locations && baseLocations) {
+          const expanded = reader
+            .locations(env, this.deps.home, this.deps.platform, [raw], excludePaths)
+            .filter((loc) => !baseLocations.has(loc))
+          for (const loc of expanded) {
+            if (!this.canReimport(agentId)) return false
+            if (loc === target) continue
+            const childOk = allowsCustomLogFile(agentId, loc)
+              ? await isReadableLogFile(loc, true)
+              : await isReadableLogDirectory(loc, true)
+            if (!childOk) return false
+          }
+        }
       }
       if (this.customLogPaths[agentId] === customPaths) return true
     }
@@ -1075,7 +1103,11 @@ export class UsageManager {
       if (!this.canReimport(agentId)) return
     }
     if (!this.canReimport(agentId)) return
-    const customReadable = await this.customLogPathsReadable(agentId)
+    const reader = this.readerById.get(agentId)
+    const needsEnv = Boolean(this.customLogPaths[agentId]?.length || reader?.readableDirectories)
+    const env = needsEnv ? await this.deps.env(agentId) : {}
+    if (!this.canReimport(agentId)) return
+    const customReadable = await this.customLogPathsReadable(agentId, env)
     if (!this.canReimport(agentId)) return
     if (!customReadable) {
       await this.fullRescan(agentId)
@@ -1083,9 +1115,8 @@ export class UsageManager {
     }
     const codexPeers = harnessOf(agentId) === 'codex' ? await this.codexPeers(agentId) : []
     if (!this.canReimport(agentId)) return
-    const reader = this.readerById.get(agentId)
     const directories = await reader?.readableDirectories?.({
-      env: await this.deps.env(agentId),
+      env,
       home: this.deps.home,
       platform: this.deps.platform,
       extraPaths: this.customLogPaths[agentId],
