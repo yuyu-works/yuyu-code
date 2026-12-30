@@ -212,6 +212,8 @@ test('Narrow 320vp large-text layout: dynamic ModeChip cap and zero hit-target o
     assert.match(src, /this\.controlsWide\s*=\s*next\.width/, `${rel} should measure controls row width via onSizeChange`);
     assert.match(src, /\.constraintSize\(\{\s*maxWidth:\s*this\.modeTextMaxWidth\(\)\s*\}\)/, `${rel} ModeChip should bind dynamic maxWidth`);
     assert.doesNotMatch(src, /this\.trayWide >= 460 \? 180 : 1(?:26|32)/, `${rel} should drop static narrow-tier ModeChip caps`);
+    assert.doesNotMatch(src, /MODE_LABEL_FALLBACK_VP/, `${rel} should estimate first-frame row width instead of static fallback`);
+    assert.match(src, /@StorageProp\(WINDOW_WIDTH_KEY\)\s+windowWidthVp:\s*number\s*=\s*390;/, `${rel} should subscribe to WINDOW_WIDTH_KEY`);
     assert.match(src, /private modeChipSpoken\(\):\s*string/, `${rel} should expose full mode spoken label`);
     const modeBlock = src.slice(src.indexOf('private ModeChip()'), src.indexOf('private modelLineMaxWidth()'));
     assert.match(modeBlock, /\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/);
@@ -219,18 +221,22 @@ test('Narrow 320vp large-text layout: dynamic ModeChip cap and zero hit-target o
     assert.match(modeBlock, /\.accessibilityText\(this\.modeChipSpoken\(\)\)/);
   }
 
-  // SessionDetailPage startup failure wrapped buttons: minTouchRegion(38) expands 5vp vertically,
-  // so wrapped top margin must be >= 5vp (set to 6vp) to avoid overlapping the row above.
+  // SessionDetailPage startup failure wrapped buttons: minTouchRegion(38) expands +/-5vp vertically,
+  // so first button bottom margin + second button top margin must be >= 10vp to avoid overlap.
   const sdp = readEts('pages/SessionDetailPage.ets');
   const startupStart = sdp.indexOf("this.botWorkFailureState()?.kind === 'startup' && this.switchAgentChoices().targets.length > 0");
   assert.ok(startupStart >= 0, 'SessionDetailPage startup failure card not found');
   const startupBlock = sdp.slice(startupStart, startupStart + 2400);
-  const topMargins = [...startupBlock.matchAll(/\.responseRegion\(minTouchRegion\(38\)\)\s*\n\s*\.margin\(\{[^}]*\btop:\s*(\d+)/g)]
-    .map(m => Number(m[1]));
-  assert.equal(topMargins.length, 2, 'Both wrapped startup failure buttons should specify top margin after minTouchRegion(38)');
-  for (const top of topMargins) {
-    assert.ok(top >= 5, `Wrapped startup failure button top margin (${top}vp) must be >= 5vp to prevent hot-zone overlap`);
-  }
+  const margins = [...startupBlock.matchAll(/\.responseRegion\(minTouchRegion\(38\)\)\s*\n\s*\.margin\(\{([^}]*)\}\)/g)]
+    .map(m => ({
+      top: Number((m[1].match(/\btop:\s*(\d+)/) ?? [])[1] ?? 0),
+      bottom: Number((m[1].match(/\bbottom:\s*(\d+)/) ?? [])[1] ?? 0),
+    }));
+  assert.equal(margins.length, 2, 'Both wrapped startup failure buttons should specify margins after minTouchRegion(38)');
+  assert.ok(
+    margins[0].bottom + margins[1].top >= 10,
+    `Wrapped startup failure buttons gap (first bottom ${margins[0].bottom}vp + second top ${margins[1].top}vp) must be >= 10vp`,
+  );
 
   // ArchivedSessionsPage filter rail: search box bottom margin + filter Scroll top margin >= 0
   // so minTouchRegion(30) (9vp upward expansion inside top: 9 padding) does not invade the search box.

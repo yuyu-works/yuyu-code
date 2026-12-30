@@ -2330,3 +2330,83 @@ test('narrow 320vp composer reserves >= 86vp for ModelChip with stop or workflow
     }
   }
 });
+
+test('first-frame composer mode width estimate fits 320vp and matches measured 390vp and tablet widths', () => {
+  const modeOption = {
+    id: 'mode', category: 'mode', value: 'bypassPermissions',
+    choices: [{ value: 'bypassPermissions', name: 'Full access' }],
+  };
+  const uiStrings = { language: 'en', nsPermissionMode: 'Permission mode', nsModel: 'Model' };
+
+  for (const voiceOn of [false, true]) {
+    const scope = {
+      ...parts,
+      attachmentsReady,
+      PendingActionTracker: class { isPending() { return false; } isShowingSpinner() { return false; } },
+      supportsVoiceInput: () => voiceOn,
+      isFullAccessMode: () => true,
+      modeIconOf: () => 'shield',
+    };
+    const { ComposerBar } = load('components/ComposerBar.ets', scope);
+    const { NewSessionComposer } = load('components/NewSessionComposer.ets', scope);
+
+    for (const [screenWide, cardInset, separateStop] of [
+      [320, 0, false], [320, 0, true],
+      [390, 0, false], [390, 0, true],
+      [1280, 16, false], [1280, 16, true],
+    ]) {
+      const rowWide = Math.min(screenWide, 760) - 16 - Math.max(0, cardInset - 8) * 2;
+      const makeBar = (controlsWide, trayWide) => Object.assign(new ComposerBar.struct(), {
+        strings: uiStrings, palette: {}, online: true, canSend: true, items: [],
+        session: { id: 'h1/s', agentId: 'claude-code', agentName: 'Claude', hostName: 'Mac', projectName: 'app' },
+        thread: {
+          sessionId: 'h1/s', status: separateStop ? 'running' : 'ready',
+          entries: [], queuedMessages: [], config: [modeOption],
+        },
+        draft: { text: separateStop ? 'queued' : '', refs: [], switchTaken: false, handingOver: false },
+        cardInset, windowWidthVp: screenWide, controlsWide, trayWide, voiceCloud: false,
+      });
+      const firstFrame = makeBar(0, 0).modeTextMaxWidth();
+      const measured = makeBar(rowWide, rowWide).modeTextMaxWidth();
+      const childCount = 4 + (voiceOn ? 1 : 0) + (separateStop ? 1 : 0);
+      const totalWidth = 16 + 34 + (30 + firstFrame) + 86 + (voiceOn ? 34 : 0) + (separateStop ? 30 : 0) + 34 +
+        4 * (childCount - 1);
+      if (screenWide === 320) {
+        assert.ok(
+          totalWidth <= rowWide,
+          `ComposerBar first frame at 320vp (voice=${voiceOn}, stop=${separateStop}) overflowed: ${totalWidth} > ${rowWide}`,
+        );
+      } else {
+        assert.equal(firstFrame, measured);
+      }
+    }
+
+    for (const [screenWide, hasWorkflows, parent] of [
+      [320, false, undefined], [320, true, undefined],
+      [320, false, { id: 'h1/p', hostName: 'Mac', projectName: 'app', scratch: false }],
+      [390, false, undefined], [390, true, undefined],
+      [1280, false, undefined], [1280, true, undefined],
+    ]) {
+      const rowWide = Math.min(screenWide, 760) - 16 - (parent !== undefined ? 16 : 0);
+      const makeBar = (controlsWide, trayWide) => Object.assign(new NewSessionComposer.struct(), {
+        strings: uiStrings, palette: {}, agentId: 'claude-code',
+        config: [modeOption], hasWorkflows, hideLocationRow: true, parent,
+        windowWidthVp: screenWide, controlsWide, trayWide, voiceCloud: false,
+      });
+      const firstFrame = makeBar(0, 0).modeTextMaxWidth();
+      const measured = makeBar(rowWide, 0).modeTextMaxWidth();
+      const activeVoice = voiceOn && parent === undefined;
+      const childCount = 4 + (activeVoice ? 1 : 0) + (hasWorkflows ? 1 : 0);
+      const totalWidth = 16 + 34 + (30 + firstFrame) + (hasWorkflows ? 30 : 0) + 86 +
+        (activeVoice ? 34 : 0) + 34 + 4 * (childCount - 1);
+      if (screenWide === 320) {
+        assert.ok(
+          totalWidth <= rowWide,
+          `NewSessionComposer first frame at 320vp (voice=${activeVoice}, wf=${hasWorkflows}, sub=${parent !== undefined}) overflowed: ${totalWidth} > ${rowWide}`,
+        );
+      } else {
+        assert.equal(firstFrame, measured);
+      }
+    }
+  }
+});

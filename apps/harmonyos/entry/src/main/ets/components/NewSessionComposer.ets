@@ -64,7 +64,7 @@ import type { DraftImageReader } from '../state/AttachmentPreview';
 import { AttachmentTray } from './AttachmentTray';
 import { CarriedDocuments } from './CarriedDocuments';
 import { attachmentsReady } from '../state/AttachmentDraft';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
 import { minTouchRegion } from '../theme/TouchRegion';
 
@@ -79,7 +79,6 @@ const MODEL_SLOT_MIN_VP: number = 86;
 const VOICE_BUTTON_VP: number = 34;
 const SEND_BUTTON_VP: number = 34;
 const MODE_LABEL_MAX_VP: number = 180;
-const MODE_LABEL_FALLBACK_VP: number = 132;
 
 export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands' | 'history';
 
@@ -115,6 +114,7 @@ struct SendFace {
 @Component
 export struct NewSessionComposer {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
   @StorageProp(VOLCENGINE_SELECTED) voiceCloud: boolean = false;
   @State private voice: VoiceDraft | null = null;
   @State private controlsWide: number = 0;
@@ -631,10 +631,15 @@ export struct NewSessionComposer {
     return !this.starting && this.parent === undefined && (this.voiceCloud || supportsVoiceInput() === true);
   }
 
+  private estimatedRowWidth(): number {
+    const width = this.windowWidthVp > 0 ? this.windowWidthVp : 390;
+    return Math.min(width, 760) - 16 - (this.parent !== undefined ? 16 : 0);
+  }
+
   /** Remaining controls-row width for the mode label after reserving model and trailing buttons. */
   private modeTextMaxWidth(): number {
-    const rowWide = this.controlsWide > 0 ? this.controlsWide : (this.trayWide > 0 ? this.trayWide + 36 : 0);
-    if (rowWide <= 0) return MODE_LABEL_FALLBACK_VP;
+    const rowWide = this.controlsWide > 0 ? this.controlsWide
+      : (this.trayWide > 0 ? this.trayWide + 36 : this.estimatedRowWidth());
     let reserved = CONTROLS_ROW_PADDING_VP + MODE_CHIP_CHROME_VP +
       (this.agentId.length > 0 ? MODEL_SLOT_MIN_VP : 0) + SEND_BUTTON_VP + CONTROLS_ROW_GAP_VP * 2;
     if (!this.workflowMode) reserved += ATTACH_BUTTON_VP + CONTROLS_ROW_GAP_VP;

@@ -120,7 +120,7 @@ import { showAppToast } from './ToastOverlay';
 import { UsageFormat } from './UsageFormat';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage, slowConnectionShortText } from '../yuyu/YuyuPendingText';
-import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { BOTTOM_INSET_KEY, WINDOW_WIDTH_KEY } from '../entryability/EntryAbility';
 import { minTouchRegion } from '../theme/TouchRegion';
 
 const TRAY_PADDING_VP: number = 8;
@@ -133,7 +133,6 @@ const VOICE_BUTTON_VP: number = 34;
 const STOP_BUTTON_VP: number = 30;
 const SEND_BUTTON_VP: number = 34;
 const MODE_LABEL_MAX_VP: number = 180;
-const MODE_LABEL_FALLBACK_VP: number = 126;
 const KEYCODE_TAB = 2049;
 const KEYCODE_ENTER = 2054;
 
@@ -210,6 +209,7 @@ struct HandoverBanner {
 export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(WINDOW_WIDTH_KEY) windowWidthVp: number = 390;
   @StorageProp(VOLCENGINE_SELECTED) voiceCloud: boolean = false;
   @State private voice: VoiceDraft | null = null;
   @State private controlsWide: number = 0;
@@ -1928,10 +1928,15 @@ export struct ComposerBar {
     return !this.isPrimaryBusy() && (this.voiceCloud || supportsVoiceInput() === true);
   }
 
+  private estimatedRowWidth(): number {
+    const width = this.windowWidthVp > 0 ? this.windowWidthVp : 390;
+    return Math.min(width, 760) - TRAY_PADDING_VP * 2 - Math.max(0, this.cardInset - TRAY_PADDING_VP) * 2;
+  }
+
   /** Remaining controls-row width for the mode label after reserving model and trailing buttons. */
   private modeTextMaxWidth(): number {
-    const rowWide = this.controlsWide > 0 ? this.controlsWide : this.trayWide;
-    if (rowWide <= 0) return MODE_LABEL_FALLBACK_VP;
+    const rowWide = this.controlsWide > 0 ? this.controlsWide
+      : (this.trayWide > 0 ? this.trayWide : this.estimatedRowWidth());
     let reserved = CONTROLS_ROW_PADDING_VP + ATTACH_BUTTON_VP + MODE_CHIP_CHROME_VP +
       MODEL_SLOT_MIN_VP + SEND_BUTTON_VP + CONTROLS_ROW_GAP_VP * 3;
     if (this.showsVoiceButton()) reserved += VOICE_BUTTON_VP + CONTROLS_ROW_GAP_VP;
