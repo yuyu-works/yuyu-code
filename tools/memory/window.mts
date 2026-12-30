@@ -16,12 +16,105 @@ import type { ThreadEntry } from '@shared/thread'
 
 const sessionId = 'running'
 const projectPath = '/project'
+const scenario = process.env.MEMORY_SCENARIO
+if (scenario && scenario !== 'code' && scenario !== 'bot') {
+  throw new Error('Set MEMORY_SCENARIO to code or bot, or leave it unset for commands only')
+}
 const replica = () => useThreadsStore.getState().replicas[sessionId]!
 let count = 0
 let bytes = 0
 
+// Replace the first thought and reply with two settled cards. The worktree still exists.
+function botCard(i: number, id: string): ThreadEntry {
+  if (i === 1) {
+    return {
+      kind: 'decision',
+      id,
+      format: 1,
+      version: 1,
+      title: 'Choose a layout',
+      context: 'Project overview',
+      options: ['Grid', 'List'].map((label) => ({
+        id: label.toLowerCase(),
+        label,
+        summary: `${label} view`,
+        then: `Use the ${label} layout`,
+        preview: { kind: 'artifact', artifactId: 'overview', artifactVersion: 1, frame: label },
+      })),
+      compare: 'side',
+      blocking: false,
+      status: 'answered',
+      answer: { kind: 'pick', optionId: 'grid', optionLabel: 'Grid', answeredAt: 2 },
+      fallbackMarkdown: 'Choose a layout: Grid or List',
+      after: null,
+      at: i,
+    }
+  }
+  return {
+    kind: 'bot_delivery',
+    id,
+    botId: 'bot',
+    requestId: 'request-1',
+    title: 'Update overview',
+    projectName: 'Project',
+    projectPath,
+    targetHostId: null,
+    branch: 'feature/grid',
+    sessionId: 'work-1',
+    delivery: {
+      summary: 'Updated the overview layout',
+      checks: [{ name: 'Tests', ok: true, count: 12 }],
+      checksMs: 1200,
+      rule: 'Push the branch',
+      steps: [{ kind: 'push', state: 'done' }],
+      base: 'main',
+      added: 9,
+      removed: 5,
+      files: 1,
+      reportedAt: i,
+    },
+    after: `message-${i - 1}`,
+  }
+}
+
 function entry(i: number): ThreadEntry {
   const id = `message-${i}`
+  if (scenario === 'bot' && (i === 1 || i === 18)) return botCard(i, id)
+  if (scenario === 'code') {
+    if (i % 200 === 18) {
+      return {
+        kind: 'artifact',
+        id,
+        artifactId: `report-${i}`,
+        title: `Report ${i}`,
+        action: 'create',
+        version: 1,
+        writes: 1,
+        after: `message-${i - 1}`,
+      }
+    }
+    if (i % 20 >= 2 && i % 20 <= 4) {
+      const path = `src/file-${i}.ts`
+      return {
+        kind: 'tool',
+        id,
+        toolKind: 'edit',
+        title: 'Edit file',
+        status: 'completed',
+        locations: [{ path }],
+        permission: null,
+        permissionResult: null,
+        content: [
+          {
+            type: 'diff',
+            path,
+            oldText: `// Before ${i} `.padEnd(1300, 'x'),
+            newText: `// After ${i} `.padEnd(1300, 'y'),
+          },
+        ],
+      }
+    }
+  }
   switch (i % 20) {
     case 0:
       return { kind: 'user', id, at: i, content: [{ type: 'text', text: `Check ${i}` }] }
@@ -68,7 +161,9 @@ vi.mock('@renderer/lib/host', async (original) => ({
           queue: [],
           createdAt: 1,
           updatedAt: 5,
-          origin: 'user',
+          ...(scenario === 'bot'
+            ? { origin: 'bot_main', bot: { botId: 'bot', role: 'main' } }
+            : { origin: 'user' }),
           parentId: null,
           routine: null,
           subagent: null,
@@ -106,7 +201,7 @@ function addTurn() {
   })
   flushFrame()
   const byId = replica().state!.byId
-  const entryIds = entries.slice(1, 18).map((item) => item.id)
+  const entryIds = entries.slice(entries[1]?.kind === 'thought' ? 1 : 2, 18).map((item) => item.id)
   selectCachedRunSnapshot({
     key: runSnapshotCacheKey(sessionId, projectPath, false, entryIds),
     sessionId,
