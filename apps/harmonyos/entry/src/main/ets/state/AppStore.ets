@@ -15783,14 +15783,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async createSubSession(parentFullId: string, agentId: string, options: Record<string, string | boolean>,
-    promptText: string, attachments: AttachmentRecord[], provider?: SessionProviderView | null): Promise<string> {
+    promptText: string, attachments: AttachmentRecord[], provider?: SessionProviderView | null,
+    externalRequestId?: string): Promise<string> {
     const parent = this.findSession(parentFullId);
     if (!parent) throw new Error('Parent session unavailable');
     if (!promptText.trim() && attachments.length === 0) throw new Error('Missing first message');
     const client = this.clientFor(parent.hostId);
     const resolvedProvider = this.resolveProviderForStart(parent.hostId, agentId, provider);
     const response = await client.call(client.wire.createSession(agentId, parent.projectPath || null, options,
-      promptText.trim(), undefined, attachments, rawSessionIdOf(parent.id, parent.hostId), undefined, resolvedProvider));
+      promptText.trim(), undefined, attachments, rawSessionIdOf(parent.id, parent.hostId), undefined, resolvedProvider,
+      undefined, externalRequestId));
     if (!response.summary) throw new Error('Missing session');
     return parent.hostId + '/' + response.summary.id;
   }
@@ -16332,7 +16334,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async createSession(hostId: string, agentId: string, path: string | null,
     options: Record<string, string | boolean> = {}, promptText?: string, preparedId?: string,
     worktree?: NewWorktree, provider?: SessionProviderView | null, role?: string, shareId: string = '',
-    trial?: SessionTrial, selectionCurrent?: () => boolean): Promise<string> {
+    trial?: SessionTrial, selectionCurrent?: () => boolean, externalRequestId?: string): Promise<string> {
     const key = this.newDraftKey(shareId);
     const share = shareId ? this.shareTarget(shareId, hostId, path ?? '') : undefined;
     // ComposerDrafts replaces the object on every edit, even on a page reopened for the same share.
@@ -16355,7 +16357,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const resolvedProvider = this.resolveProviderForStart(hostId, agentId, provider);
     const previous = sentDraft?.shareSends ?? [];
     const destination = (send: SharedSessionSend): boolean => send.hostId === hostId && send.projectPath === path;
-    let requestId: string | undefined;
+    let requestId: string | undefined = externalRequestId;
     const sameVersion = (): boolean => share !== undefined &&
       this.shareTarget(shareId, hostId, path ?? '') === share && this.loadDraft(key) === sentDraft;
     if (share && this.startingShares.has(shareId)) throw new Error('share_unconfirmed');
@@ -16417,6 +16419,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         }
         throw new Error('share_unconfirmed');
       }
+      const err = error instanceof Error ? error : new Error('Host request failed');
       const active = trial ? trial.box : this.attachmentDrafts.get(key);
       if (active === box || (!trial && active?.hostId === hostId)) {
         active.putBack(taken);
@@ -16426,9 +16429,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         box.releaseTiles(taken);
       } else {
         box.releaseTiles(taken);
-        for (const record of attachments) this.discardAttachment(hostId, record.id);
+        if (!dispatched || !mayHaveArrived(err)) {
+          for (const record of attachments) this.discardAttachment(hostId, record.id);
+        }
       }
-      throw error instanceof Error ? error : new Error('Host request failed');
+      throw err;
     } finally {
       if (share) this.startingShares.delete(shareId);
     }

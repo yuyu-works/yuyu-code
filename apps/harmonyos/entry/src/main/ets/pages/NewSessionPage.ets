@@ -22,6 +22,7 @@ import type {
   BoundModelProvider,
   HostSummary,
   ModelWords,
+  NewWorktree,
   SessionCommand,
   SessionConfig,
   SessionProviderView,
@@ -238,6 +239,7 @@ export struct NewSessionPage {
   @State starting: boolean = false;
   @State failed: boolean = false;
   @State shareUnconfirmed: boolean = false;
+  @State private startFailure: string = '';
   @State private shareFailure: string = '';
   @State card: ComposerCardKind = 'none';
   @State geometry: ComposerGeometry = { controlsY: 0, trayItemY: 0, composerY: 0 };
@@ -915,7 +917,8 @@ export struct NewSessionPage {
     this.picks = new Map();
     this.worktreeChoice = { mode: 'local', base: '', branch: '' };
     // A connection change can arrive just after the send failed.
-    if (!this.shareFailure) this.failed = false;
+    if (userInitiated && previousHost !== id) this.clearStartFailure();
+    else if (!this.shareFailure && !this.startFailure) this.failed = false;
     this.loading = this.hostOnline;
     if (!this.hostOnline) return;
 
@@ -1605,7 +1608,63 @@ export struct NewSessionPage {
 
   private clearStartFailure(): void {
     this.failed = false;
+    this.startFailure = '';
     this.shareFailure = '';
+  }
+
+  private failureWords(): string {
+    return this.failed ? this.shareFailure || this.startFailure || this.strings.nsStartFailed : '';
+  }
+
+  /** Only what the user explicitly picked; excludes preparedId and auto defaults that can drift after reconnect. */
+  private sessionStartAsked(
+    hostId: string,
+    agent: string,
+    projectPath: string | null,
+    text: string,
+    role: string | undefined,
+    worktree: NewWorktree | undefined,
+    carried?: CarriedWork,
+  ): string[] {
+    const attachmentIds: string[] = [];
+    const tiles = this.tiles();
+    for (let i = 0; i < tiles.length; i++) {
+      const id = tiles[i].record?.id;
+      if (id !== undefined && id.length > 0) attachmentIds.push(id);
+    }
+    const docLinks: string[] = [];
+    if (carried !== undefined && carried.hostId === hostId) {
+      for (let i = 0; i < carried.documents.length; i++) {
+        docLinks.push(carried.documents[i].link);
+      }
+    }
+    const pickEntries: string[] = [];
+    const pickKeys = Array.from(this.picks.keys()).sort();
+    for (let i = 0; i < pickKeys.length; i++) {
+      const k = pickKeys[i];
+      const v = this.picks.get(k);
+      if (v !== undefined) pickEntries.push(`${k}=${JSON.stringify(v)}`);
+    }
+    const pickedProvider = this.draftProvider;
+    const providerKey = this.draftProviderSet
+      ? (pickedProvider === null
+          ? 'official'
+          : JSON.stringify([pickedProvider.providerId, pickedProvider.model, pickedProvider.protocol ?? '']))
+      : '';
+    const worktreeKey = worktree !== undefined
+      ? JSON.stringify([worktree.base, worktree.branch ?? ''])
+      : '';
+    return [
+      agent,
+      projectPath === null ? '' : 'p:' + projectPath,
+      text,
+      JSON.stringify(attachmentIds),
+      JSON.stringify(docLinks),
+      role ?? '',
+      JSON.stringify(pickEntries),
+      providerKey,
+      worktreeKey,
+    ];
   }
 
   private shareFailureText(error: Error): string {
@@ -1711,9 +1770,16 @@ export struct NewSessionPage {
         if (!await this.store.setPreparedConfig(host.id, preparedId, effort, picked)) throw new Error('Effort change failed');
         if (preparedId !== this.preparedId || host.id !== this.hostId) return;
       }
-      const id = await this.store.createSession(host.id, agent, projectPath, options,
-        text.length > 0 ? text : undefined, preparedId.length > 0 ? preparedId : undefined, worktree,
-        this.providerArgForStart(), role, this.shareId, trial, current);
+      const provider = this.providerArgForStart();
+      const promptText = text.length > 0 ? text : undefined;
+      const prepId = preparedId.length > 0 ? preparedId : undefined;
+      const id = this.shareId
+        ? await this.store.createSession(host.id, agent, projectPath, options,
+            promptText, prepId, worktree, provider, role, this.shareId, trial, current)
+        : await this.store.sendOnce(host.id, 'new-session', 'sessions.create',
+            this.sessionStartAsked(host.id, agent, projectPath, text, role, worktree, trial?.carried),
+            (requestId: string): Promise<string> => this.store.createSession(host.id, agent, projectPath, options,
+              promptText, prepId, worktree, provider, role, '', trial, current, requestId));
       if (trial && trial.text.trim() === text) trial.text = '';
       // The host borrows options from a preparation but cannot adopt it when a role adds tools.
       if (role !== undefined && preparedId.length > 0) void this.store.discardSession(host.id, preparedId);
@@ -1725,11 +1791,14 @@ export struct NewSessionPage {
         this.onCreated(id);
       }
     } catch (error) {
-      const uncertain = !!this.shareId && (error as Error).message === 'share_unconfirmed';
+      const err = error instanceof Error ? error : new Error('Host request failed');
+      const uncertain = !!this.shareId && err.message === 'share_unconfirmed';
       this.failed = !uncertain;
       if (this.shareId) {
         this.shareUnconfirmed = uncertain || this.store.sharedSendUnconfirmed(this.shareId);
-        if (!uncertain) this.shareFailure = this.shareFailureText(error as Error);
+        if (!uncertain) this.shareFailure = this.shareFailureText(err);
+      } else {
+        this.startFailure = this.store.sendFailureWords(host.id, err, this.lang()) || this.strings.nsStartFailed;
       }
     } finally {
       this.starting = false;
@@ -1926,7 +1995,7 @@ export struct NewSessionPage {
             pace: this.taskPace, pins: this.taskPins,
             sharing: !!this.shareId, inbox: this.inbox, retryableFiles: this.retryableFiles,
             canRetry: this.retryableFiles.length > 0 && !this.reuploading && this.store.canUpload(this.initialHostId),
-            failure: this.failed ? this.shareFailure || this.strings.nsStartFailed : '',
+            failure: this.failureWords(),
             shareUnconfirmed: this.shareUnconfirmed,
             onBack: (): void => this.onBack(),
             onResumeShare: (id: string): void => this.onResumeShare(id),
@@ -2181,7 +2250,7 @@ export struct NewSessionPage {
               }, (tile: DraftTile): string => tile.key);
 
               if (this.failed) {
-                Text(this.shareFailure || this.strings.nsStartFailed)
+                Text(this.failureWords())
                   .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                   .fontColor(this.palette.dangerStrong)
                   .textAlign(TextAlign.Center)
