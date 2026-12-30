@@ -396,6 +396,327 @@ struct LargeFileDiffTests {
     #expect(addedResult == addedInitial)
   }
 
+  @MainActor @Test func previewCoordinatorRendersBodyOnceBeforeInlineDiffArrives() async {
+    let coordinator = FilePreviewRenderCoordinator()
+    let bodyCounter = CounterBox()
+    let diffGate = DeferredGate<String>()
+    let sink = PreviewRenderSink()
+
+    let diffTask = await coordinator.render(
+      path: "src/App.swift",
+      text: "line 1\nline 2",
+      resetChanges: true,
+      renderBody: {
+        await bodyCounter.increment()
+        return "highlighted:v1"
+      },
+      applyBody: { body, keepExistingChanges in
+        sink.bodyWrites += 1
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in
+        await diffGate.wait()
+      },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+
+    #expect(sink.body == "highlighted:v1")
+    #expect(sink.changes == nil)
+    #expect(sink.bodyWrites == 1)
+    #expect(await bodyCounter.count == 1)
+
+    await diffGate.waitUntilEntered()
+    await diffGate.complete("changes:v1")
+    await diffTask?.value
+
+    #expect(sink.body == "highlighted:v1")
+    #expect(sink.changes == "changes:v1")
+    #expect(sink.bodyWrites == 1)
+    #expect(await bodyCounter.count == 1)
+  }
+
+  @MainActor @Test func previewCoordinatorSilentReloadKeepsOrClearsChangesByText() async {
+    let coordinator = FilePreviewRenderCoordinator()
+    let sink = PreviewRenderSink()
+
+    let initialTask = await coordinator.render(
+      path: "src/App.swift",
+      text: "v1",
+      resetChanges: true,
+      renderBody: { "body:v1" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in "changes:v1" },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    await initialTask?.value
+    #expect(sink.body == "body:v1")
+    #expect(sink.changes == "changes:v1")
+
+    // Unchanged text during silent reload keeps existing markers while fresh diff loads.
+    let unchangedGate = DeferredGate<String>()
+    let unchangedTask = await coordinator.render(
+      path: "src/App.swift",
+      text: "v1",
+      resetChanges: false,
+      renderBody: { "body:v1" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in await unchangedGate.wait() },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    #expect(sink.body == "body:v1")
+    #expect(sink.changes == "changes:v1")
+    await unchangedGate.waitUntilEntered()
+    await unchangedGate.complete("changes:v1-refreshed")
+    await unchangedTask?.value
+    #expect(sink.changes == "changes:v1-refreshed")
+
+    // Changed text during silent reload clears stale markers immediately before fresh diff arrives.
+    let changedGate = DeferredGate<String>()
+    let changedTask = await coordinator.render(
+      path: "src/App.swift",
+      text: "v2\nadded",
+      resetChanges: false,
+      renderBody: { "body:v2" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in await changedGate.wait() },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    #expect(sink.body == "body:v2")
+    #expect(sink.changes == nil)
+    await changedGate.waitUntilEntered()
+    await changedGate.complete("changes:v2")
+    await changedTask?.value
+    #expect(sink.body == "body:v2")
+    #expect(sink.changes == "changes:v2")
+  }
+
+  @MainActor @Test func previewCoordinatorIgnoresStaleDiffOnTargetSwitchAndLoadDiffStopsOnCancel() async throws {
+    let coordinator = FilePreviewRenderCoordinator()
+    let staleDiffGate = DeferredGate<String>()
+    let freshDiffGate = DeferredGate<String>()
+    let sink = PreviewRenderSink()
+
+    let staleDiffTask = await coordinator.render(
+      path: "a.swift",
+      text: "file A",
+      resetChanges: true,
+      renderBody: { "body:A" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in await staleDiffGate.wait() },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    #expect(sink.body == "body:A")
+    #expect(sink.changes == nil)
+    await staleDiffGate.waitUntilEntered()
+
+    // Switch to file B while file A's diff is still in flight.
+    coordinator.reset(path: "b.swift")
+    let freshDiffTask = await coordinator.render(
+      path: "b.swift",
+      text: "file B",
+      resetChanges: true,
+      renderBody: { "body:B" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in await freshDiffGate.wait() },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    #expect(sink.body == "body:B")
+    #expect(sink.changes == nil)
+    await freshDiffGate.waitUntilEntered()
+    await freshDiffGate.complete("changes:B")
+    await freshDiffTask?.value
+    #expect(sink.changes == "changes:B")
+
+    // Stale file A diff resolves late and must not overwrite file B.
+    await staleDiffGate.complete("changes:A")
+    await staleDiffTask?.value
+    #expect(sink.body == "body:B")
+    #expect(sink.changes == "changes:B")
+
+    // FilePreviewDiffTarget.loadDiff stops before sending follow-up RPCs when cancelled between steps.
+    let step1Gate = DeferredGate<FileDiff?>()
+    let statusCounter1 = CounterBox()
+    let changesCounter1 = CounterBox()
+    let cancelledStep1 = Task {
+      await FilePreviewDiffTarget.loadDiff(
+        projectRelativePath: "docs/new-large.txt",
+        fetchDiff: { _ in await step1Gate.wait() },
+        fetchStatus: {
+          await statusCounter1.increment()
+          return nil
+        },
+        fetchChanges: {
+          await changesCounter1.increment()
+          return []
+        }
+      )
+    }
+    await step1Gate.waitUntilEntered()
+    cancelledStep1.cancel()
+    await step1Gate.complete(FileDiff(path: "docs/new-large.txt", oldText: nil, newText: "new\n"))
+    #expect(await cancelledStep1.value == nil)
+    #expect(await statusCounter1.count == 0)
+    #expect(await changesCounter1.count == 0)
+
+    let rootStatus = try Self.makeGitStatus(projectPath: "/repo", repoRoot: "/repo")
+    let step2Gate = DeferredGate<GitStatus?>()
+    let changesCounter2 = CounterBox()
+    let diffCounter2 = CounterBox()
+    let cancelledStep2 = Task {
+      await FilePreviewDiffTarget.loadDiff(
+        projectRelativePath: "docs/new-large.txt",
+        fetchDiff: { target in
+          await diffCounter2.increment()
+          return FileDiff(path: target.path, oldText: nil, newText: nil, tooLarge: true)
+        },
+        fetchStatus: { await step2Gate.wait() },
+        fetchChanges: {
+          await changesCounter2.increment()
+          return []
+        }
+      )
+    }
+    await step2Gate.waitUntilEntered()
+    cancelledStep2.cancel()
+    await step2Gate.complete(rootStatus)
+    #expect(await cancelledStep2.value == nil)
+    #expect(await diffCounter2.count == 1)
+    #expect(await changesCounter2.count == 0)
+
+    let step3Gate = DeferredGate<[ChangedFile]>()
+    let diffCounter3 = CounterBox()
+    let cancelledStep3 = Task {
+      await FilePreviewDiffTarget.loadDiff(
+        projectRelativePath: "docs/new-large.txt",
+        fetchDiff: { target in
+          await diffCounter3.increment()
+          return FileDiff(path: target.path, oldText: nil, newText: nil, tooLarge: true)
+        },
+        fetchStatus: { rootStatus },
+        fetchChanges: { await step3Gate.wait() }
+      )
+    }
+    await step3Gate.waitUntilEntered()
+    cancelledStep3.cancel()
+    await step3Gate.complete([
+      ChangedFile(
+        path: "docs/new-large.txt", oldPath: "docs/old-large.txt", status: .renamed, insertions: 1, deletions: 1),
+    ])
+    #expect(await cancelledStep3.value == nil)
+    #expect(await diffCounter3.count == 1)
+  }
+
+  @MainActor @Test func previewCoordinatorSupersedesSaveWithImmediateExternalUpdate() async {
+    let coordinator = FilePreviewRenderCoordinator()
+    let sink = PreviewRenderSink()
+
+    let initialTask = await coordinator.render(
+      path: "src/App.swift",
+      text: "v1",
+      resetChanges: true,
+      renderBody: { "body:v1" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in "changes:v1" },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    await initialTask?.value
+    #expect(sink.changes == "changes:v1")
+
+    // Save starts a managed render for "v2".
+    let saveBodyGate = DeferredGate<String>()
+    let saveDiffGate = DeferredGate<String>()
+    let saveTask = coordinator.startRender(
+      path: "src/App.swift",
+      text: "v2",
+      resetChanges: false,
+      renderBody: { await saveBodyGate.wait() },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in await saveDiffGate.wait() },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    await saveBodyGate.waitUntilEntered()
+
+    // External update immediately supersedes save with "v3".
+    let externalDiffGate = DeferredGate<String>()
+    let externalDiffTask = await coordinator.render(
+      path: "src/App.swift",
+      text: "v3",
+      resetChanges: false,
+      renderBody: { "body:v3" },
+      applyBody: { body, keepExistingChanges in
+        sink.body = body
+        if !keepExistingChanges { sink.changes = nil }
+      },
+      loadChanges: { _ in await externalDiffGate.wait() },
+      applyChanges: { body, changes in
+        sink.body = body
+        sink.changes = changes
+      }
+    )
+    #expect(sink.body == "body:v3")
+    #expect(sink.changes == nil)
+
+    // Stale save completes late and must not overwrite "v3".
+    await saveBodyGate.complete("body:v2")
+    await saveDiffGate.complete("changes:v2")
+    await saveTask.value
+    #expect(sink.body == "body:v3")
+    #expect(sink.changes == nil)
+
+    // External update's diff finishes cleanly.
+    await externalDiffGate.waitUntilEntered()
+    await externalDiffGate.complete("changes:v3")
+    await externalDiffTask?.value
+    #expect(sink.body == "body:v3")
+    #expect(sink.changes == "changes:v3")
+  }
+
   private static func makeGitStatus(projectPath: String, repoRoot: String?) throws -> GitStatus {
     var dict: JSONObject = [
       "projectPath": .string(projectPath),
@@ -410,4 +731,49 @@ struct LargeFileDiffTests {
     }
     return try JSONValue.object(dict).decode(as: GitStatus.self)
   }
+}
+
+private actor DeferredGate<Value: Sendable> {
+  private var result: Value?
+  private var waiters: [CheckedContinuation<Value, Never>] = []
+  private var waitEntries = 0
+  private var entryWaiters: [CheckedContinuation<Void, Never>] = []
+
+  func wait() async -> Value {
+    waitEntries += 1
+    let pending = entryWaiters
+    entryWaiters.removeAll()
+    pending.forEach { $0.resume() }
+    if let result { return result }
+    return await withCheckedContinuation { continuation in
+      waiters.append(continuation)
+    }
+  }
+
+  func waitUntilEntered() async {
+    if waitEntries > 0 { return }
+    await withCheckedContinuation { continuation in
+      entryWaiters.append(continuation)
+    }
+  }
+
+  func complete(_ value: Value) {
+    result = value
+    let pending = waiters
+    waiters.removeAll()
+    pending.forEach { $0.resume(returning: value) }
+  }
+}
+
+private actor CounterBox {
+  private(set) var count = 0
+  func increment() { count += 1 }
+}
+
+@MainActor
+private final class PreviewRenderSink {
+  var body: String?
+  var changes: String?
+  var bodyWrites = 0
+  nonisolated deinit {}
 }

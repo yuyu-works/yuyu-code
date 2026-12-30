@@ -463,21 +463,28 @@ public struct FilePreviewDiffTarget: Equatable, Sendable {
     fetchStatus: () async -> GitStatus?,
     fetchChanges: () async -> [ChangedFile]
   ) async -> FileDiff? {
+    guard !Task.isCancelled else { return nil }
     if let knownChange {
-      return await fetchDiff(FilePreviewDiffTarget(path: knownChange.path, oldPath: knownChange.oldPath))
+      let diff = await fetchDiff(FilePreviewDiffTarget(path: knownChange.path, oldPath: knownChange.oldPath))
+      return Task.isCancelled ? nil : diff
     }
     let initialTarget = FilePreviewDiffTarget(
       path: String(projectRelativePath.drop(while: { $0 == "/" })),
       oldPath: nil
     )
     let initial = await fetchDiff(initialTarget)
+    guard !Task.isCancelled else { return nil }
     guard needsFallback(for: initial) else { return initial }
     let status = await fetchStatus()
+    guard !Task.isCancelled else { return nil }
     if status != nil && status?.repo == nil { return initial }
     let changes = await fetchChanges()
+    guard !Task.isCancelled else { return nil }
     let resolvedTarget = resolve(projectRelativePath: projectRelativePath, status: status, changes: changes)
     guard resolvedTarget != initialTarget else { return initial }
-    return await fetchDiff(resolvedTarget) ?? initial
+    let retried = await fetchDiff(resolvedTarget)
+    guard !Task.isCancelled else { return nil }
+    return retried ?? initial
   }
 
   private static func projectRelative(_ path: String, root: String, project: String) -> String? {
@@ -485,5 +492,187 @@ public struct FilePreviewDiffTarget: Equatable, Sendable {
     let full = root + "/" + path
     let prefix = project + "/"
     return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : nil
+  }
+}
+
+/// Coordinates two-phase file preview rendering: body content (syntax highlighting and Markdown
+/// parsing) computes once and publishes immediately, then inline git diff markers load
+/// asynchronously and fill in `changes`. A monotonic generation token and active-task cancellation
+/// ensure target switches, back navigation, and overlapping reloads (such as a save followed
+/// immediately by an external update) never write stale results.
+@MainActor
+public final class FilePreviewRenderCoordinator {
+  public struct Token: Equatable, Sendable {
+    let generation: UInt64
+    public let path: String
+  }
+
+  private var generation: UInt64 = 0
+  private var activePath: String?
+  private var activeRenderTask: Task<Void, Never>?
+  private var activeDiffTask: Task<Void, Never>?
+  private var appliedDiffText: String?
+
+  public init() {}
+
+  nonisolated deinit {}
+
+  /// Cancels in-flight rendering/diff work and invalidates all earlier tokens.
+  public func cancel() {
+    generation &+= 1
+    activePath = nil
+    activeRenderTask?.cancel()
+    activeRenderTask = nil
+    activeDiffTask?.cancel()
+    activeDiffTask = nil
+  }
+
+  /// Resets state for opening or reloading a target path, clearing cached diff-text ownership.
+  public func reset(path: String?) {
+    cancel()
+    activePath = path
+    appliedDiffText = nil
+  }
+
+  /// Begins a new render generation for `path`, cancelling any previous render or diff task.
+  public func begin(path: String) -> Token {
+    generation &+= 1
+    activePath = path
+    activeRenderTask?.cancel()
+    activeRenderTask = nil
+    activeDiffTask?.cancel()
+    activeDiffTask = nil
+    return Token(generation: generation, path: path)
+  }
+
+  public func isCurrent(_ token: Token) -> Bool {
+    token.generation == generation && activePath == token.path
+  }
+
+  /// Returns `true` when existing inline diff markers still belong to `text` and can be kept
+  /// while a silent reload refreshes the diff; otherwise clears ownership so stale markers are not
+  /// drawn on modified lines.
+  public func shouldKeepInlineDiff(for text: String) -> Bool {
+    if appliedDiffText == text { return true }
+    appliedDiffText = nil
+    return false
+  }
+
+  /// Runs a two-phase render: `renderBody` computes the body once off the main actor and
+  /// `applyBody` publishes it immediately, then `loadChanges` runs asynchronously in a cancellable
+  /// task and calls `applyChanges` only if the token is still current.
+  @discardableResult
+  public func render<Body: Sendable, Changes: Sendable>(
+    path: String,
+    text: String,
+    resetChanges: Bool = false,
+    renderBody: @escaping @Sendable () async -> Body,
+    applyBody: @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
+    loadChanges: (@Sendable (Body) async -> Changes)?,
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void
+  ) async -> Task<Void, Never>? {
+    let token = begin(path: path)
+    if resetChanges {
+      appliedDiffText = nil
+    }
+    return await execute(
+      token: token,
+      text: text,
+      renderBody: renderBody,
+      applyBody: applyBody,
+      loadChanges: loadChanges,
+      applyChanges: applyChanges
+    )
+  }
+
+  /// Synchronously reserves a new generation token and runs a two-phase render in a managed task
+  /// (for non-async callers such as editor save callbacks).
+  @discardableResult
+  public func startRender<Body: Sendable, Changes: Sendable>(
+    path: String,
+    text: String,
+    resetChanges: Bool = false,
+    renderBody: @escaping @Sendable () async -> Body,
+    applyBody: @escaping @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
+    loadChanges: (@Sendable (Body) async -> Changes)?,
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void
+  ) -> Task<Void, Never> {
+    let token = begin(path: path)
+    if resetChanges {
+      appliedDiffText = nil
+    }
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
+      let diffTask = await self.execute(
+        token: token,
+        text: text,
+        renderBody: renderBody,
+        applyBody: applyBody,
+        loadChanges: loadChanges,
+        applyChanges: applyChanges
+      )
+      if let diffTask {
+        await withTaskCancellationHandler {
+          await diffTask.value
+        } onCancel: {
+          diffTask.cancel()
+        }
+      }
+    }
+    if isCurrent(token) {
+      activeRenderTask = task
+    } else {
+      task.cancel()
+    }
+    return task
+  }
+
+  private func execute<Body: Sendable, Changes: Sendable>(
+    token: Token,
+    text: String,
+    renderBody: @escaping @Sendable () async -> Body,
+    applyBody: @MainActor (Body, _ keepExistingChanges: Bool) -> Void,
+    loadChanges: (@Sendable (Body) async -> Changes)?,
+    applyChanges: @escaping @MainActor (Body, Changes) -> Void
+  ) async -> Task<Void, Never>? {
+    let bodyTask = Task.detached(priority: .userInitiated) {
+      await renderBody()
+    }
+    let body = await withTaskCancellationHandler {
+      await bodyTask.value
+    } onCancel: {
+      bodyTask.cancel()
+    }
+    guard !Task.isCancelled, isCurrent(token) else { return nil }
+
+    let keepExistingChanges = shouldKeepInlineDiff(for: text)
+    applyBody(body, keepExistingChanges)
+    guard !Task.isCancelled, isCurrent(token) else { return nil }
+
+    guard let loadChanges else {
+      appliedDiffText = text
+      return nil
+    }
+
+    let diffTask = Task { @MainActor [weak self] in
+      let computeTask = Task.detached(priority: .userInitiated) {
+        await loadChanges(body)
+      }
+      let changes = await withTaskCancellationHandler {
+        await computeTask.value
+      } onCancel: {
+        computeTask.cancel()
+      }
+      guard let self, !Task.isCancelled, self.isCurrent(token) else { return }
+      self.appliedDiffText = text
+      applyChanges(body, changes)
+    }
+    if isCurrent(token) {
+      activeDiffTask = diffTask
+    } else {
+      diffTask.cancel()
+      return nil
+    }
+    return diffTask
   }
 }
