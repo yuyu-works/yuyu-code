@@ -1,6 +1,7 @@
 // JSON-RPC 2.0 between Kettu and `codex app-server`, one message per line. Codex sends its own
 // messages without the `jsonrpc` field; both forms are read.
 
+import { AgentRequestError } from '../connection'
 import type { AgentTransport } from '../driver'
 import { t } from '../i18n'
 import { providerErrorRedactor } from '../providers/headers'
@@ -14,10 +15,12 @@ export interface MessageStream {
   writable: WritableStream<unknown>
 }
 
+type Unreadable = (prefix: string, bytes: number, tooLarge: boolean) => void
+
 interface RpcChannel {
   readonly broken?: boolean
   write(message: unknown): Promise<void>
-  read(onMessage: (message: unknown) => void): Promise<void>
+  read(onMessage: (message: unknown) => void, unreadable: Unreadable): Promise<void>
   close(): void
 }
 
@@ -32,6 +35,18 @@ export class RpcError extends Error {
   ) {
     super(message)
     this.name = 'RpcError'
+  }
+}
+
+// Keep the size signal through CodexConnection.toError so only history reads can retry it.
+export class RpcReplyTooLarge extends AgentRequestError {
+  constructor(
+    readonly bytes: number,
+    method: string,
+  ) {
+    const history = ['thread/read', 'thread/items/list', 'thread/turns/list'].includes(method)
+    super('agent_error', history ? t('codex.historyTooLarge') : t('codex.unknownError'))
+    this.name = 'RpcReplyTooLarge'
   }
 }
 
@@ -56,8 +71,40 @@ const INTERNAL_ERROR = -32603
 const MAX_LINE_BYTES = 256 * 1024 * 1024
 const LF = 0x0a
 const CR = 0x0d
+const PREFIX_BYTES = 4096
+
+// Only inspect leading envelope fields. A nested ID in params must never settle a request.
+function envelope(prefix: string): { id?: RequestId; request: boolean } {
+  const field = /\s*"(id|jsonrpc|method)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+)\s*(?=[,}])/y
+  const start = /^\s*\{/.exec(prefix)
+  if (!start) return { request: false }
+  field.lastIndex = start[0].length
+  let id: RequestId | undefined
+  let request = false
+  for (;;) {
+    const match = field.exec(prefix)
+    if (!match) break
+    if (match[1] === 'method') request = true
+    if (match[1] === 'id') {
+      try {
+        id = JSON.parse(match[2]!) as RequestId
+      } catch {
+        break
+      }
+    }
+    if (request && id !== undefined) return { id, request }
+    if (prefix[field.lastIndex] !== ',') break
+    field.lastIndex++
+    // Both peers allocate IDs. Only the next top-level key can confirm a reply.
+    if (id !== undefined && /^\s*"(?:result|error)"\s*:/.test(prefix.slice(field.lastIndex))) {
+      return { id, request: false }
+    }
+  }
+  return { request: false }
+}
 
 interface Pending {
+  method: string
   privateConfig?: (message: string) => string
   resolve(value: unknown): void
   reject(error: Error): void
@@ -109,6 +156,7 @@ function closedChannel(): RpcChannel {
 function stdioChannel(
   stdin: NodeJS.WritableStream | null | undefined,
   stdout: NodeJS.ReadableStream | null | undefined,
+  maxLineBytes: number,
 ): RpcChannel {
   if (!stdin || !stdout) return closedChannel()
   const writable = stdin as NodeJS.WritableStream & {
@@ -246,7 +294,7 @@ function stdioChannel(
       return sent
     },
 
-    read(onMessage: (message: unknown) => void): Promise<void> {
+    read(onMessage: (message: unknown) => void, unreadable: Unreadable): Promise<void> {
       if (closed || readFailed || readable.destroyed || readable.readableEnded) {
         return Promise.resolve()
       }
@@ -264,6 +312,7 @@ function stdioChannel(
           try {
             parsed = JSON.parse(line.toString('utf8', 0, end))
           } catch {
+            unreadable(line.toString('utf8', 0, Math.min(end, PREFIX_BYTES)), end, false)
             return
           }
           try {
@@ -285,6 +334,16 @@ function stdioChannel(
           resolve()
         }
 
+        const oversized = (piece: Buffer): boolean => {
+          const bytes = heldBytes + piece.length
+          if (bytes <= maxLineBytes) return false
+          const prefix = Buffer.concat([...held, piece], Math.min(bytes, PREFIX_BYTES))
+          held = []
+          heldBytes = 0
+          unreadable(prefix.toString('utf8'), bytes, true)
+          return true
+        }
+
         const onData = (chunk: Buffer | string): void => {
           if (done || closed) return
           const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
@@ -298,6 +357,7 @@ function stdioChannel(
               skipping = false
               continue
             }
+            if (oversized(piece)) continue
             const line = held.length > 0 ? Buffer.concat([...held, piece]) : piece
             held = []
             heldBytes = 0
@@ -306,9 +366,7 @@ function stdioChannel(
           }
           if (start >= buf.length || skipping) return
           const rest = buf.subarray(start)
-          if (heldBytes + rest.length > MAX_LINE_BYTES) {
-            held = []
-            heldBytes = 0
+          if (oversized(rest)) {
             skipping = true
             return
           }
@@ -399,9 +457,12 @@ function webStreamChannel(stream: MessageStream): RpcChannel {
 }
 
 /** The message stream over what the launcher gave the driver. */
-export function messageStream(transport: AgentTransport): { stream: RpcStream; close(): void } {
+export function messageStream(
+  transport: AgentTransport,
+  maxLineBytes = MAX_LINE_BYTES,
+): { stream: RpcStream; close(): void } {
   if (transport.kind === 'stdio') {
-    const stream = stdioChannel(transport.stdin, transport.stdout)
+    const stream = stdioChannel(transport.stdin, transport.stdout, maxLineBytes)
     return { stream, close: () => stream.close() }
   }
   return { stream: transport.stream, close: () => transport.close() }
@@ -517,6 +578,7 @@ export class RpcPeer {
       }
       const redact = this.configRedactor(id, method, params)
       this.pending.set(id, {
+        method,
         privateConfig: redact,
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -568,14 +630,44 @@ export class RpcPeer {
 
   private async read(): Promise<void> {
     try {
-      await this.channel.read((value) => {
-        if (!this.ended) this.receive(value)
-      })
+      await this.channel.read(
+        (value) => {
+          if (!this.ended) this.receive(value)
+        },
+        (prefix, bytes, tooLarge) => this.unreadable(prefix, bytes, tooLarge),
+      )
     } catch {
       // A stream that failed ends the connection like one that closed.
     } finally {
       this.finish()
     }
+  }
+
+  private unreadable(prefix: string, bytes: number, tooLarge: boolean): void {
+    const { id, request } = envelope(prefix)
+    const reason = tooLarge ? 'oversized' : 'malformed'
+    // Our outbound IDs are numbers. Some servers echo them as decimal strings.
+    const key = typeof id === 'string' && String(Number(id)) === id ? Number(id) : id
+    const pending = !request && key !== undefined ? this.pending.get(key) : undefined
+    this.handlers.log('warn', `Codex ${reason} ${pending?.method ?? 'message'} (${bytes} bytes)`)
+    if (id === undefined || key === undefined) return
+    if (request) {
+      const error = { code: INTERNAL_ERROR, message: 'Cannot read Codex request' }
+      this.send({ jsonrpc: '2.0', id, error }, { error })
+      return
+    }
+    this.configReads.delete(key)
+    if (this.abandonedReads.delete(key)) {
+      this.received++
+      return
+    }
+    if (!pending) return
+    this.received++
+    this.pending.delete(key)
+    pending.cleanup?.()
+    pending.reject(
+      tooLarge ? new RpcReplyTooLarge(bytes, pending.method) : new Error(t('codex.unknownError')),
+    )
   }
 
   private receive(message: unknown): void {
