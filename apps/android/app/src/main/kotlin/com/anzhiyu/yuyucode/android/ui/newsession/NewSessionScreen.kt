@@ -92,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -110,6 +111,8 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
+import com.anzhiyu.yuyucode.android.app.SESSION_CREATE_SCOPE
+import com.anzhiyu.yuyucode.android.app.sessionCreateSent
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.TaskRef
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -198,9 +201,9 @@ import com.anzhiyu.yuyucode.kit.client.workflows
 import com.anzhiyu.yuyucode.kit.client.worktreeSettings
 import com.anzhiyu.yuyucode.kit.model.AgentDefaultProviderChoice
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
-import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.SessionProviderArg
 import com.anzhiyu.yuyucode.kit.model.SessionProviderView
+import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.BranchList
 import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
@@ -318,6 +321,7 @@ private class NewSessionFormState(
 
     var submitting by mutableStateOf(false)
     var errorText by mutableStateOf<String?>(null)
+    val uploadedAttachments = NewSessionUploadedAttachments()
 
     var activeSheet by mutableStateOf(NewSessionSheetKind.None)
     var importingProject by mutableStateOf<Project?>(null)
@@ -425,6 +429,7 @@ private class NewSessionFormState(
         roleHints = null
         stepPins.clear()
         resetGitState()
+        uploadedAttachments.discardAll()
         errorText = null
 
         val resolved = resolveCrossComputerSwitch(
@@ -722,6 +727,14 @@ fun NewSessionScreen(
     LaunchedEffect(opened) {
         if (!opened.restored) attachmentsController.importSharedFiles(target.sharedFiles)
     }
+    val stagedItemIds = remember(attachmentsState.items) { attachmentsState.items.map { it.id } }
+    LaunchedEffect(stagedItemIds) {
+        form.uploadedAttachments.onStagedItemsChanged(stagedItemIds)
+    }
+    LaunchedEffect(selectedHost?.id) {
+        form.uploadedAttachments.onHostChanged(selectedHost?.id)
+    }
+    DisposableEffect(form) { onDispose { form.uploadedAttachments.dispose() } }
 
     // Keep the draft with the place it is written for
     val draftText = form.draftFieldValue.text
@@ -1119,6 +1132,9 @@ fun NewSessionScreen(
                     onRemoveAttachment = { id ->
                         form.errorText = null
                         attachmentsController.remove(id)
+                        form.uploadedAttachments.onStagedItemsChanged(
+                            attachmentsController.state.value.items.map { it.id },
+                        )
                     },
                     onDismissAttachmentErrors = { attachmentsController.dismissErrors() },
                     asWritten = target.carried != null && draftText.isNotEmpty() && draftText == target.draft,
@@ -1270,7 +1286,7 @@ private fun submitNewSession(
     form.errorText = null
     scope.launch {
         val latestKey = newSessionStartKey(h.id, agentId, effectiveProjectPath, selectedAgent.sessionLoginId())
-        val (startOpts, candidateId) = preparedController.optionsForStart(
+        val (startOpts, candidateId, pickedOpts) = preparedController.optionsForStart(
             h, latestKey, agentId, draftProvider, roleRef, hints,
         )
         if (!stillSelected()) {
@@ -1323,40 +1339,35 @@ private fun submitNewSession(
                 NewWorktree(base = worktreeSnapshot.base, branch = customFullBranch)
             } else null
             val pendingItems = stagedSnapshot.items
-            val uploaded = mutableListOf<Attachment>()
+            val effectiveDraftProvider = draftProvider?.takeUnless {
+                it is SessionProviderArg.Official && h.isOfficialDisabled(agentId)
+            }
+            val providerArg = effectiveDraftProvider
+                ?: h.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
+            var createAttempted = false
             runCatching {
-                uploaded += attachmentsController.uploadAll(
-                    items = pendingItems,
-                    upload = { bytes, mimeType, name, thumb ->
-                        check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
-                        h.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
-                    },
-                    rollback = { attId -> h.client.removeAttachment(attId) },
+                createNewSessionOnce(
+                    host = h,
+                    agentId = agentId,
+                    projectPath = effectiveProjectPath,
+                    promptText = promptText,
+                    documents = documents,
+                    pluginMentions = pluginRefsSnapshot,
+                    options = startOpts,
+                    pickedOptions = pickedOpts,
+                    preparedId = preparedId,
+                    worktree = wt,
+                    pickedWorktreeBase = worktreeSnapshot.base.takeIf { worktreeSnapshot.basePicked },
+                    role = roleRef,
+                    provider = providerArg,
+                    pickedProvider = draftProvider,
+                    pendingAttachments = pendingItems,
+                    attachmentsController = attachmentsController,
+                    uploadedAttachments = form.uploadedAttachments,
+                    stillSelected = ::stillSelected,
+                    onCreateAttempt = { createAttempted = true },
+                    onCreated = { finishSubmission() },
                 )
-                val content = buildList {
-                    if (promptText.isNotEmpty()) add(UserContent.Text(promptText))
-                    uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
-                    documents.forEach { add(UserContent.Ref(ContentRef.Link("kettu://artifact/${it.id}", it.title))) }
-                    pluginRefsSnapshot.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
-                }
-                val effectiveDraftProvider = draftProvider?.takeUnless {
-                    it is SessionProviderArg.Official && h.isOfficialDisabled(agentId)
-                }
-                val providerArg = effectiveDraftProvider
-                    ?: h.defaultProviderView(agentId)?.let { SessionProviderArg.Provider(it) }
-                withContext(NonCancellable) {
-                    check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
-                    h.client.createSession(
-                        agentId = agentId,
-                        projectPath = effectiveProjectPath,
-                        options = startOpts,
-                        prompt = content,
-                        preparedId = preparedId,
-                        worktree = wt,
-                        role = roleRef,
-                        provider = providerArg,
-                    ).also { finishSubmission() }
-                }
             }.onSuccess { created ->
                 if (preparedId != null && created.id == preparedId) {
                     preparedController.markAdopted(h, created.id)
@@ -1365,11 +1376,115 @@ private fun submitNewSession(
                 form.submitting = false
                 onNavigate(AppRoute.Session(SessionRef(h.id, created.id)))
             }.onFailure { err ->
-                uploaded.forEach { att -> launch { runCatching { h.client.removeAttachment(att.id) } } }
-                form.errorText = err.message ?: YuyuStrings.t("Could not create session")
                 form.submitting = false
+                if (err is CancellationException) throw err
+                form.errorText = (if (createAttempted) h.sendFailureWords(err) else err.message)
+                    ?: YuyuStrings.t("Could not create session")
             }
         }
+    }
+}
+
+internal suspend fun createNewSessionOnce(
+    host: HostModel,
+    agentId: String,
+    projectPath: String?,
+    promptText: String,
+    documents: List<NewSessionDraftDocument> = emptyList(),
+    pluginMentions: List<PluginMentionRef> = emptyList(),
+    options: Map<String, ConfigValue> = emptyMap(),
+    pickedOptions: Map<String, ConfigValue> = emptyMap(),
+    preparedId: String? = null,
+    worktree: NewWorktree? = null,
+    pickedWorktreeBase: String? = null,
+    role: String? = null,
+    provider: SessionProviderArg? = null,
+    pickedProvider: SessionProviderArg? = null,
+    pendingAttachments: List<NewSessionPendingAttachment> = emptyList(),
+    attachmentsController: NewSessionAttachmentsController? = null,
+    uploadedAttachments: NewSessionUploadedAttachments = NewSessionUploadedAttachments(),
+    stillSelected: () -> Boolean = { true },
+    onCreateAttempt: () -> Unit = {},
+    onCreated: suspend (SessionSummary) -> Unit = {},
+): SessionSummary {
+    var createAttempted = false
+    var sentForCreate: List<String>? = null
+    try {
+        val uploaded = if (pendingAttachments.isEmpty()) {
+            uploadedAttachments.discardAll()
+            emptyList()
+        } else {
+            val controller = requireNotNull(attachmentsController) {
+                "attachmentsController is required when pendingAttachments is non-empty"
+            }
+            uploadedAttachments.resolveForSubmit(
+                targetHost = host,
+                items = pendingAttachments,
+                uploadMissing = { missing ->
+                    controller.uploadAll(
+                        items = missing,
+                        upload = { bytes, mimeType, name, thumb ->
+                            check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+                            host.client.addAttachment(bytes = bytes, mimeType = mimeType, name = name, thumb = thumb)
+                        },
+                        rollback = { attId -> host.client.removeAttachment(attId) },
+                    )
+                },
+            )
+        }
+        val content = buildList {
+            if (promptText.isNotEmpty()) add(UserContent.Text(promptText))
+            uploaded.forEach { add(UserContent.Ref(ContentRef.AttachmentRef(it))) }
+            documents.forEach { add(UserContent.Ref(ContentRef.Link("kettu://artifact/${it.id}", it.title))) }
+            pluginMentions.forEach { add(UserContent.Ref(ContentRef.Plugin(it))) }
+        }
+        val sent = sessionCreateSent(
+            agentId = agentId,
+            projectPath = projectPath,
+            prompt = content,
+            role = role,
+            pickedOptions = pickedOptions,
+            pickedProvider = pickedProvider,
+            worktree = worktree,
+            pickedWorktreeBase = pickedWorktreeBase,
+        )
+        return withContext(NonCancellable) {
+            check(stillSelected()) { YuyuStrings.t("Choose an agent first.") }
+            sentForCreate = sent
+            createAttempted = true
+            onCreateAttempt()
+            host.sendOnce.send(
+                place = "new-session",
+                to = SESSION_CREATE_SCOPE,
+                sent = sent,
+                untilAnswered = true,
+            ) { requestId ->
+                host.client.createSession(
+                    agentId = agentId,
+                    projectPath = projectPath,
+                    options = options,
+                    prompt = content,
+                    preparedId = preparedId,
+                    worktree = worktree,
+                    role = role,
+                    provider = provider,
+                    requestId = requestId,
+                )
+            }.also { created ->
+                uploadedAttachments.markSent()
+                onCreated(created)
+            }
+        }
+    } catch (err: Throwable) {
+        val stillUnsure = sentForCreate?.let {
+            host.sendOnce.isUnsure("new-session", SESSION_CREATE_SCOPE, it)
+        } == true
+        uploadedAttachments.onSubmitFailure(
+            error = err,
+            createAttempted = createAttempted,
+            keepUnsure = stillUnsure,
+        )
+        throw err
     }
 }
 
