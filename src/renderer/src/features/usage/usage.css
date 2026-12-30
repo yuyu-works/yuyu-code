@@ -2935,10 +2935,13 @@ button.k-u-legend__item:hover {
   .k-u-heat__months {
     font-size: calc(10px * var(--type-scale-caption));
   }
-  :is(.k-u-act__grid, .k-u-heat__months) {
+  .k-u-act__grid {
+    --heat-gap: 1px;
+  }
+  .k-u-heat__months {
     column-gap: 1px;
   }
-  :is(.k-u-act__grid, .k-u-heat__days) {
+  .k-u-heat__days {
     row-gap: 1px;
   }
   .k-u-act__grid i {
