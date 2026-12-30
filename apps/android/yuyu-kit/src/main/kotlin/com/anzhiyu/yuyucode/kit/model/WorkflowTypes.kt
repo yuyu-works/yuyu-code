@@ -432,11 +432,13 @@ data class WorkflowEntry(
     /** 若由插件附带安装，记录来源插件 ID 或名称。 */
     val plugin: String? = null,
     /** Whether the file differs from what its source last wrote; null when unknown or on older hosts. */
+    @Serializable(with = LenientOptionalBooleanSerializer::class)
     val edited: Boolean? = null,
     /** Staged replacement version waiting for approval; absent on older hosts or when none is staged. */
     @Serializable(with = LenientWorkflowPendingSerializer::class)
     val pending: PendingVersion? = null,
     /** Backup copy id returned by `workflows.approve` when adopting a new version replaced user edits. */
+    @Serializable(with = LenientOptionalNonEmptyStringSerializer::class)
     val replacedCopy: String? = null,
 ) {
     /** A newer version staged alongside an approved or edited workflow until the user approves it. */
@@ -480,6 +482,39 @@ private fun parseOptionalStrictBoolean(el: JsonElement?): Pair<Boolean, Boolean?
         }
     }
     else -> false to null
+}
+
+private object LenientOptionalBooleanSerializer : KSerializer<Boolean?> {
+    override val descriptor = PrimitiveSerialDescriptor("LenientOptionalBoolean", PrimitiveKind.BOOLEAN)
+
+    override fun serialize(encoder: Encoder, value: Boolean?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientOptionalBooleanSerializer only supports JSON")
+        jsonEncoder.encodeJsonElement(value?.let { JsonPrimitive(it) } ?: JsonNull)
+    }
+
+    override fun deserialize(decoder: Decoder): Boolean? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val (ok, parsed) = parseOptionalStrictBoolean(jsonDecoder.decodeJsonElement())
+        return if (ok) parsed else null
+    }
+}
+
+private object LenientOptionalNonEmptyStringSerializer : KSerializer<String?> {
+    override val descriptor = PrimitiveSerialDescriptor("LenientOptionalNonEmptyString", PrimitiveKind.STRING)
+
+    override fun serialize(encoder: Encoder, value: String?) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw SerializationException("LenientOptionalNonEmptyStringSerializer only supports JSON")
+        jsonEncoder.encodeJsonElement(value?.let { JsonPrimitive(it) } ?: JsonNull)
+    }
+
+    override fun deserialize(decoder: Decoder): String? {
+        val jsonDecoder = decoder as? JsonDecoder ?: return null
+        val prim = jsonDecoder.decodeJsonElement() as? JsonPrimitive ?: return null
+        if (!prim.isString) return null
+        return prim.content.trim().takeIf { it.isNotEmpty() }
+    }
 }
 
 private object LenientWorkflowPendingSerializer : KSerializer<WorkflowEntry.PendingVersion?> {
