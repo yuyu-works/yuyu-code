@@ -170,16 +170,7 @@ async function setup(
   tools?: ToolChanges,
   answers: Answers = new Answers(null),
   own: Partial<
-    Pick<
-      RouterDeps,
-      | 'headers'
-      | 'mask'
-      | 'log'
-      | 'command'
-      | 'startFailed'
-      | 'started'
-      | 'listed'
-    >
+    Pick<RouterDeps, 'headers' | 'mask' | 'log' | 'command' | 'startFailed' | 'started' | 'listed'>
   > = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), 'kettu-router-'))
