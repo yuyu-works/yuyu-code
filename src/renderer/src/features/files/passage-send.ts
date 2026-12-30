@@ -11,7 +11,7 @@ import {
   type NoteDisabledReason,
 } from './file-note-send'
 import { quoteInComposer, type ComposerDestination } from './mention-lines'
-import type { PassageComment } from './passage-actions'
+import type { PassageAt, PassageComment } from './passage-actions'
 
 const NOTE_DISABLED_KEY = {
   'no-session': 'note.disabled.noSession',
@@ -64,4 +64,42 @@ export function shouldShowSelectionActions(state: {
   writing: boolean
 }): boolean {
   return state.hasSelection && (state.canComment || state.hasAgent || state.writing)
+}
+
+/** Unfinished selection comment preserved per owner+file across switches. */
+export interface KeptSelectionComment {
+  passage: FilePassage
+  at: PassageAt
+  width: number
+  text: string
+}
+
+const MAX_KEPT_SELECTION_COMMENTS = 32
+const keptSelectionComments = new Map<string, KeptSelectionComment>()
+
+/** Reads an unfinished selection comment draft for `draftKey`, if any. */
+export function readKeptSelectionComment(
+  draftKey: string | undefined,
+): KeptSelectionComment | null {
+  return draftKey ? (keptSelectionComments.get(draftKey) ?? null) : null
+}
+
+/** Saves a non-empty unfinished selection comment draft under `draftKey`. */
+export function saveKeptSelectionComment(draftKey: string, entry: KeptSelectionComment): void {
+  keptSelectionComments.delete(draftKey)
+  keptSelectionComments.set(draftKey, entry)
+  if (keptSelectionComments.size > MAX_KEPT_SELECTION_COMMENTS) {
+    const oldest = keptSelectionComments.keys().next().value
+    if (oldest !== undefined) keptSelectionComments.delete(oldest)
+  }
+}
+
+/** Drops the unfinished selection comment draft for `draftKey`. */
+export function deleteKeptSelectionComment(draftKey: string): void {
+  keptSelectionComments.delete(draftKey)
+}
+
+/** Clears all stashed selection comment drafts across files (used by tests). */
+export function clearSelectionCommentDrafts(): void {
+  keptSelectionComments.clear()
 }

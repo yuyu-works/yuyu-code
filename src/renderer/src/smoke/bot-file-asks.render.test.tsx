@@ -5,10 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { botChats, type BotWorkspaceEntry } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSpacePreview } from '@renderer/features/bots/bot-panel-views'
-import { shouldShowSelectionActions } from '@renderer/features/files/passage-send'
-import SelectionActions, {
+import {
   clearSelectionCommentDrafts,
-} from '@renderer/features/files/selection-actions'
+  shouldShowSelectionActions,
+} from '@renderer/features/files/passage-send'
+import SelectionActions from '@renderer/features/files/selection-actions'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
@@ -380,9 +381,7 @@ it('isolates an open comment draft when switching to another Bot at the same rel
     homes: { ...state.homes, [BOT_ID]: 'studio' },
     readWorkspaceFile: async (botId: string, filePath: string) => ({
       path: filePath,
-      content: botId === BOT_ID ? 'Bot A release plan notes.
-' : 'Bot B release plan notes.
-',
+      content: botId === BOT_ID ? 'Bot A release plan notes.\n' : 'Bot B release plan notes.\n',
       truncated: false,
       size: 26,
       binary: false,
@@ -400,7 +399,9 @@ it('isolates an open comment draft when switching to another Bot at the same rel
     return (
       <BotSpacePreview
         bot={bot}
-        entry={{ name: 'plan.md', path: 'notes/plan.md', size: 26, updatedAt: 1 } as BotWorkspaceEntry}
+        entry={
+          { name: 'plan.md', path: 'notes/plan.md', size: 26, updatedAt: 1 } as BotWorkspaceEntry
+        }
         currentFolder={null}
         onBack={() => undefined}
       />
@@ -449,9 +450,7 @@ it('isolates an open comment draft when switching to another Bot at the same rel
 
     // Bringing Bot A back online sends the restored draft to Bot A, never Bot B.
     setRemoteHostState('online')
-    await act(
-      async () => void fireEvent.click(screen.getByRole('button', { name: /^Comment/ })),
-    )
+    await act(async () => void fireEvent.click(screen.getByRole('button', { name: /^Comment/ })))
     await waitFor(() => expect(queued).toHaveBeenCalled())
     const sent = JSON.stringify(queued.mock.calls)
     expect(sent).toContain('bot-main')

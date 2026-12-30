@@ -12,7 +12,12 @@ import {
   type PassageComment,
 } from './passage-actions'
 import { cn } from '@renderer/lib/utils'
-import { shouldShowSelectionActions } from './passage-send'
+import {
+  deleteKeptSelectionComment,
+  readKeptSelectionComment,
+  saveKeptSelectionComment,
+  shouldShowSelectionActions,
+} from './passage-send'
 
 /** Chromium's `getSelection` on a shadow root, which the DOM types leave out. */
 interface ShadowSelectableRoot extends ShadowRoot {
@@ -23,31 +28,6 @@ interface SelectedPassage {
   passage: FilePassage
   at: PassageAt
   width: number
-}
-
-interface KeptSelectionComment extends SelectedPassage {
-  text: string
-}
-
-const MAX_KEPT_DRAFTS = 32
-const keptCommentDrafts = new Map<string, KeptSelectionComment>()
-
-function readKeptDraft(draftKey: string | undefined): KeptSelectionComment | null {
-  return draftKey ? (keptCommentDrafts.get(draftKey) ?? null) : null
-}
-
-function saveKeptDraft(draftKey: string, entry: KeptSelectionComment): void {
-  keptCommentDrafts.delete(draftKey)
-  keptCommentDrafts.set(draftKey, entry)
-  if (keptCommentDrafts.size > MAX_KEPT_DRAFTS) {
-    const oldest = keptCommentDrafts.keys().next().value
-    if (oldest !== undefined) keptCommentDrafts.delete(oldest)
-  }
-}
-
-/** Clears stashed selection comment drafts across files (used by tests). */
-export function clearSelectionCommentDrafts(): void {
-  keptCommentDrafts.clear()
 }
 
 export default function SelectionActions({
@@ -87,14 +67,16 @@ export default function SelectionActions({
   const scopeKey = `${draftKey ?? ''}\0${path}`
   const [prevScope, setPrevScope] = useState(scopeKey)
   const [selected, setSelected] = useState<SelectedPassage | null>(() => {
-    const kept = readKeptDraft(draftKey)
+    const kept = readKeptSelectionComment(draftKey)
     return kept ? { passage: kept.passage, at: kept.at, width: kept.width } : null
   })
   // While a comment is written its words keep their place, though the focus took the selection.
-  const [writing, setWriting] = useState(() => readKeptDraft(draftKey) !== null)
-  const [initialDraft, setInitialDraft] = useState(() => readKeptDraft(draftKey)?.text ?? '')
+  const [writing, setWriting] = useState(() => readKeptSelectionComment(draftKey) !== null)
+  const [initialDraft, setInitialDraft] = useState(
+    () => readKeptSelectionComment(draftKey)?.text ?? '',
+  )
   if (prevScope !== scopeKey) {
-    const kept = readKeptDraft(draftKey)
+    const kept = readKeptSelectionComment(draftKey)
     setPrevScope(scopeKey)
     setSelected(kept ? { passage: kept.passage, at: kept.at, width: kept.width } : null)
     setWriting(kept !== null)
@@ -197,14 +179,14 @@ export default function SelectionActions({
             onDraftChange={(text) => {
               if (!draftKey) return
               if (text.trim()) {
-                saveKeptDraft(draftKey, {
+                saveKeptSelectionComment(draftKey, {
                   passage: selected.passage,
                   at: { ...selected.at, range: null },
                   width: selected.width,
                   text,
                 })
               } else {
-                keptCommentDrafts.delete(draftKey)
+                deleteKeptSelectionComment(draftKey)
               }
             }}
             onComment={onComment}
@@ -218,7 +200,7 @@ export default function SelectionActions({
               setWriting(true)
             }}
             onClose={() => {
-              if (draftKey) keptCommentDrafts.delete(draftKey)
+              if (draftKey) deleteKeptSelectionComment(draftKey)
               writingRef.current = false
               setWriting(false)
               setInitialDraft('')

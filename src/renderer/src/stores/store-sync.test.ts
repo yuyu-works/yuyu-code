@@ -21273,7 +21273,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       forgetHostBotCommands(REMOTE_HOST)
       hostAtMock.mockReset()
 
-      const stalePrepared = Promise.withResolvers<{ commands: typeof staleCommands; hash: string }>()
+      const stalePrepared = Promise.withResolvers<{
+        commands: typeof staleCommands
+        hash: string
+      }>()
       const freshList = Promise.withResolvers<{ commands: typeof freshCommands }>()
       hostAtMock.mockImplementation((_hostId, method) => {
         if (method === 'sessions.preparedCommands') return stalePrepared.promise
