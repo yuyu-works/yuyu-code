@@ -279,6 +279,7 @@ struct RoutineRunRef: Hashable {
   var runTime: Double?
   var level: PermissionScope.Level
   var botFullAccess: Bool
+  var standalonePermissionMode: String?
 
   init(host: HostModel, routine: Routine, run: RoutineRun, sessionId: String) {
     hostId = host.id
@@ -287,10 +288,14 @@ struct RoutineRunRef: Hashable {
     runTime = run.time
     level = routine.scope.level
     botFullAccess = routine.hasBotFullAccess
+    standalonePermissionMode = routine.standalonePermissionMode
   }
 
   var levelDisplayName: String {
-    botFullAccess ? String(localized: "Full access") : RoutineFormat.levelName(level)
+    if let mode = standalonePermissionMode {
+      return RoutineFormat.permissionModeName(mode)
+    }
+    return botFullAccess ? String(localized: "Full access") : RoutineFormat.levelName(level)
   }
 }
 

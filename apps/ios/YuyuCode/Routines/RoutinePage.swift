@@ -443,7 +443,9 @@ struct RoutinePage: View {
                 ? (routine.hasBotFullAccess
                   ? Text("Full access") : Text(verbatim: RoutineFormat.levelName(routine.scope.level)))
                 : bot.map { Text("What \($0.name) may do") }
-                  ?? Text(verbatim: RoutineFormat.levelName(routine.scope.level)))
+                  ?? Text(
+                    verbatim: routine.standalonePermissionMode.map(RoutineFormat.permissionModeName)
+                      ?? RoutineFormat.levelName(routine.scope.level)))
           }
         }
         Button {
@@ -541,6 +543,7 @@ private struct RoutineScopePage: View {
             scope: routine.scope, projectName: routine.projectPath.map(host.projectName),
             timeLimitMinutes: routine.timeLimitMinutes,
             botFullAccess: displayedFullAccess,
+            permissionMode: routine.standalonePermissionMode,
             set: { scope, full in
               if full == true {
                 confirmingAccess = routine
@@ -548,6 +551,9 @@ private struct RoutineScopePage: View {
                 let fullChange = routine.supportsBotFullAccess(features: host.features) ? full : nil
                 store.update(host, routineId, [.scope(scope, botFullAccess: fullChange)])
               }
+            },
+            clearPermissionMode: { scope in
+              store.update(host, routineId, [.scope(scope, clearPermissionMode: true)])
             },
             setTimeLimit: { store.update(host, routineId, [.timeLimitMinutes($0)]) }
           )
@@ -558,7 +564,7 @@ private struct RoutineScopePage: View {
               Text(
                 "Each project session uses the lower of this Routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands."
               )
-            } else {
+            } else if !routine.hasStandaloneFullAccess {
               Text("For anything else, the run asks you first.", tableName: "Yuyu")
             }
             Text("A run stops at its time limit, including time spent waiting for approval.", tableName: "Yuyu")

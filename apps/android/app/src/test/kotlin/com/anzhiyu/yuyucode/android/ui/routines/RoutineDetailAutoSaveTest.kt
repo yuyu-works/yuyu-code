@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -860,5 +861,65 @@ class RoutineDetailAutoSaveTest {
             "预览与校验按此手机时区（Asia/Tokyo）计算。",
             scheduleZoneFootnote(null, fallbackZone),
         )
+    }
+
+    @Test
+    fun `standalone preset clears on explicit level selection and stays intact on web toggles or Bot routines`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val fullStandalone = sampleRoutine().copy(
+            scope = PermissionScope(PermissionScope.Level.COMMANDS, web = false),
+            permissionMode = "full-access",
+        )
+        val channel = FakeRoutineChannel(fullStandalone) { _, _, changes, current ->
+            current.copy(
+                scope = YuyuJson.decodeFromJsonElement(changes.getValue("scope")),
+                permissionMode = if ("permissionMode" in changes && changes["permissionMode"] == JsonNull) {
+                    null
+                } else {
+                    current.permissionMode
+                },
+            )
+        }
+        val host = testHost(channel, dispatcher)
+        val page = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val editor = RoutineDetailAutoSaveCoordinator(host, fullStandalone.id, page)
+            editor.onRoutineSnapshot(fullStandalone)
+
+            // Toggling web must NOT clear the preset.
+            editor.updateScope(fullStandalone.scope.copy(web = true))
+            advanceUntilIdle()
+            assertEquals(setOf("scope"), channel.recordedUpdates.last().changes.keys)
+            assertEquals("full-access", editor.state.value.routine?.permissionMode)
+
+            // Picking the same scope level (COMMANDS) with clearPermissionMode sends permissionMode: null.
+            editor.updateScope(
+                PermissionScope(PermissionScope.Level.COMMANDS, web = true),
+                clearPermissionMode = true,
+            )
+            advanceUntilIdle()
+            assertEquals(JsonNull, channel.recordedUpdates.last().changes["permissionMode"])
+            assertEquals(null, editor.state.value.routine?.permissionMode)
+
+            // Once cleared (no preset), subsequent level updates omit permissionMode.
+            editor.updateScope(
+                PermissionScope(PermissionScope.Level.READ, web = true),
+                clearPermissionMode = true,
+            )
+            advanceUntilIdle()
+            assertFalse("permissionMode" in channel.recordedUpdates.last().changes)
+
+            // Bot routines never emit permissionMode even if clearPermissionMode is passed.
+            val bot = grantedRoutine().copy(permissionMode = "full-access")
+            channel.persisted = bot
+            editor.onRoutineSnapshot(bot, forceSyncForm = true)
+            editor.updateScope(PermissionScope.STANDARD, clearPermissionMode = true)
+            advanceUntilIdle()
+            assertFalse("permissionMode" in channel.recordedUpdates.last().changes)
+            assertEquals(JsonPrimitive(false), channel.recordedUpdates.last().changes["botFullAccess"])
+        } finally {
+            page.cancel()
+            host.stop()
+        }
     }
 }

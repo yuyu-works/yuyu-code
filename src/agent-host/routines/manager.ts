@@ -25,6 +25,7 @@ import {
 import type { RoutineDelivery, RunDelivery } from '@shared/routine-delivery'
 import { isWorkflowPermissionMode, type WorkflowPermissionMode } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
+import type { PortDevice } from '@shared/remote/device'
 import { nextRuns, systemTimeZone, validateSchedule } from '@shared/schedule'
 import {
   DEFAULT_ROUTINE_PAUSE_PERCENT,
@@ -90,6 +91,7 @@ import { pathKey } from '../paths'
 import type { JsonFile, LogFn, RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
+import { phoneRoutineChanges } from './phone-level'
 import { assertConfirmed, assertDeleteSessions, completedOnce, matches } from './confirmation'
 import {
   clearRunsForDelete,
@@ -881,6 +883,7 @@ export class RoutinesManager {
     by?: RoutineHold | null,
     shown?: readonly ShownPart[],
     expected?: Routine,
+    device?: Pick<PortDevice, 'kind'> | null,
   ): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     this.presentOf(routineId)
@@ -894,6 +897,7 @@ export class RoutinesManager {
     // Read again after the wait, so a routine deleted meanwhile is not saved back.
     const routine = this.presentOf(routineId)
     assertConfirmed(routine, expected)
+    if (by === undefined) changes = phoneRoutineChanges(routine, changes, device)
     const now = this.now()
     const currentHold = routineHoldOf(routine)
     const saved =

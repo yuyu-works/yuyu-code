@@ -9,7 +9,7 @@ import * as protocol from '../main/ets/state/RoutineProtocol.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuRoutinesModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuRoutinesText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
-import { yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
+import { routinePermissionModeLabel, yuyuRoutineText } from '../main/ets/yuyu/YuyuRoutineText.ts';
 
 const scope = {
   emptySecuritySnapshot: () => ({ locked: false }), securityLock: { locked: false, lockCount: 0 },
@@ -386,7 +386,7 @@ for (const source of ['automatic', 'pull']) {
     const verify = t.mock.fn(async () => true);
     const { page, refresh, writes, dialogs, displayed } = await openDetail(t, undefined, verify, {
       TextArea: ({ text }) => { drawn = text; return input; },
-      RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+      RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, routinePermissionModeLabel, yuyuRoutineText }).RoutineScopeRows,
     });
     const button = () => controls(page).find(c => c.label.startsWith('Full access ')).press;
     const pull = all(page, 'Refresh')[0].onRefreshing[0];
@@ -414,7 +414,7 @@ for (const source of ['automatic', 'pull']) {
 
 async function openScopeDetail(t, save) {
   const detail = await openDetail(t, save, undefined, {
-    RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, yuyuRoutineText }).RoutineScopeRows,
+    RoutineScopeRows: load('components/RoutineForm.ets', { ...scope, routinePermissionModeLabel, yuyuRoutineText }).RoutineScopeRows,
   });
   const level = name => controls(detail.page).find(c => c.label.startsWith(name + ' ')).press;
   const web = () => all(detail.page, 'Toggle').at(-1).onChange[0];

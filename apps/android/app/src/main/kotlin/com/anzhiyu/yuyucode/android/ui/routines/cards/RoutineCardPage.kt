@@ -69,7 +69,8 @@ internal fun Routine.sameSettings(other: Routine): Boolean =
     id == other.id && updatedAt == other.updatedAt && botId == other.botId && agentId == other.agentId &&
         name == other.name && prompt == other.prompt && trigger == other.trigger && options == other.options &&
         projectPath == other.projectPath && enabled == other.enabled && scope == other.scope &&
-        botFullAccess == other.botFullAccess && timeLimitMinutes == other.timeLimitMinutes
+        botFullAccess == other.botFullAccess && permissionMode == other.permissionMode &&
+        timeLimitMinutes == other.timeLimitMinutes
 
 internal class RoutinePageState(
     val app: AppModel, val host: HostModel, val id: String, private val scope: CoroutineScope,
