@@ -1703,13 +1703,13 @@ export struct ModelProvidersPage {
               .placeholderColor(this.palette.faint)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
-              .height(36)
-              .padding(0)
+              .constraintSize({ minHeight: 38 })
+              .padding({ top: 6, bottom: 6 })
               .onChange((v: string) => { this.wizardPresetQuery = v; })
           }
           .width('100%')
-          .height(40)
-          .padding({ left: 12, right: 12 })
+          .constraintSize({ minHeight: 40 })
+          .padding({ left: 12, right: 12, top: 2, bottom: 2 })
           .borderRadius(12)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
@@ -1989,6 +1989,10 @@ export struct ModelProvidersPage {
           .height(36)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.lang === 'zh-CN' ? '返回' : 'Back')
           .onClick((): void => this.goBack())
 
           Column({ space: 2 }) {
@@ -2020,12 +2024,16 @@ export struct ModelProvidersPage {
                 TurnDots({ phase: 'fetch', color: this.palette.ink2, dotGridSize: 13 })
               } else {
                 YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                  .accessibilityLevel('no-hide-descendants')
               }
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.lang === 'zh-CN' ? '刷新' : 'Refresh')
             .enabled(!this.loading)
             .onClick(() => { void this.reloadAll(); })
 

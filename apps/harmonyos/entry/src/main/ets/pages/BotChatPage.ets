@@ -1516,6 +1516,10 @@ export struct BotChatPage {
         .borderRadius(19)
         .border({ width: 0.5, color: this.glassBorder() })
         .shadow(this.glassShadow())
+        .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+        .accessibilityGroup(true)
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.back)
         .onClick((): void => this.onBack());
       }
 
@@ -1560,9 +1564,13 @@ export struct BotChatPage {
             }
             if (this.onAbout) {
               Button() {
-                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 });
+                YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 })
+                  .accessibilityLevel('no-hide-descendants');
               }
               .width(32).height(24).padding(0).backgroundColor(Color.Transparent)
+              .responseRegion({ x: -8, y: -12, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityText(botV2Strings(this.lang()).allChats)
               .onClick((): void => { this.switcherOpen = true; });
             } else {
               YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.ink3 }).flexShrink(0);
@@ -1852,6 +1860,7 @@ export struct BotChatPage {
           .padding({ left: 22, right: 22, top: 20, bottom: 20 });
         }
         .width('100%')
+        .constraintSize({ maxWidth: 680 })
         .alignItems(HorizontalAlign.Center);
       }
       .align(Alignment.Top)
@@ -1871,7 +1880,7 @@ export struct BotChatPage {
             onReplyInstead: (): void => this.messageBotInstead(),
           });
         }
-        .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
+        .width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
       } else {
         this.FirstComposer();
       }
@@ -2025,12 +2034,16 @@ export struct BotChatPage {
           Row({ space: 6 }) {
             // + menu: Photos, Camera, Files, Quick dispatch…
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink });
+              YuyuIcon({ icon: 'plus', iconSize: 16, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(32)
             .height(32)
             .borderRadius(16)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.strings.language).addAttachment)
             .bindMenu(this.FirstPlusMenu);
 
             // Native Permission Mode picker
@@ -2107,6 +2120,9 @@ export struct BotChatPage {
             .borderRadius(17)
             .backgroundColor(this.canSendFirst() || this.isSendingFirst() ? this.palette.inkFill : this.palette.subtle)
             .opacity(this.isSendingFirst() && !this.isSpinning('send_first') ? 0.6 : 1)
+            .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.composerSend)
             .onClick((): void => {
               if (this.canSendFirst()) {
                 void this.sendFirstMessage(this.firstDraft, 'send_first');
@@ -2125,6 +2141,7 @@ export struct BotChatPage {
       }
     }
     .width('100%')
+    .constraintSize({ maxWidth: 680 })
     .enabled(!this.closingChat());
   }
 
@@ -2376,6 +2393,10 @@ export struct BotChatPage {
               .borderRadius(19)
               .border({ width: 0.5, color: this.glassBorder() })
               .shadow(this.glassShadow())
+              .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.back)
               .onClick((): void => this.onBack());
             }
             Blank();
@@ -2438,6 +2459,7 @@ export struct BotChatPage {
                   showBackButton: false,
                   hideHeader: true,
                   hideComposer: this.shouldShowApprovalDock(),
+                  contentMaxWidth: 680,
                   botSideChat: this.canOpenSideChat(),
                   externalActionSignal: this.sessionActionSignal,
                   botWork: this.shouldShowApprovalDock() ? undefined : this.activeWorkRequest(),

@@ -10,6 +10,7 @@ import { WorkflowStepOver } from '../main/ets/state/WorkflowNote.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import * as page from '../main/ets/yuyu/YuyuWorkflowPage.ts';
 import * as record from '../main/ets/yuyu/YuyuWorkflowRecord.ts';
 import * as returned from '../main/ets/yuyu/YuyuWorkflowReturnText.ts';
@@ -22,7 +23,7 @@ import * as words from '../main/ets/yuyu/YuyuWorkflowWords.ts';
 /** Each after what it is made of itself. */
 const FILES = [
   'theme/Metrics', 'theme/PullColors', 'theme/Typography', 'theme/ArtifactStrings', 'theme/BotV2Strings',
-  'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/SessionStrings', 'theme/Strings',
+  'theme/HomeNewSessionStrings', 'theme/ProjectStrings', 'theme/RequestStrings', 'theme/SessionStrings', 'theme/Strings',
   'theme/PinStrings', 'theme/WorkflowStrings', 'theme/WorktreeStrings', 'components/GlassParts', 'components/TaskRing',
   'components/WorkflowCardParts',
 ];
@@ -31,7 +32,7 @@ const FILES = [
 export function workflowParts(given = {}) {
   const parts = {
     ...kit, HostCallError, HOST_FOREGROUND_KEY: 'kettu_host_foreground', ownAnswers, evaluateAnswerOutcome, scaledFont: n => n, ANSWER_WAIT_OPACITY: 0.5,
-    mayHaveArrived, WorkflowStepOver, partsWords, pendingErrorMessage, rpcFailureWords, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
+    mayHaveArrived, WorkflowStepOver, partsWords, pendingErrorMessage, rpcFailureWords, yuyuUiCopy, ...page, ...record, ...returned, ...run, ...source, ...suggestion,
     ...text, ...words, agentMarkMedia: () => null, LengthMetrics: { vp: n => n },
     // The clock of a page that is drawn only for a test would keep the test from ending.
     setInterval: () => -1, clearInterval() {},

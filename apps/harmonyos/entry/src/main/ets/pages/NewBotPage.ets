@@ -854,6 +854,10 @@ export struct NewBotPage {
             .height(38)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
+            .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => this.onBack());
           }
 
@@ -1072,7 +1076,8 @@ export struct NewBotPage {
                     .fontColor(this.palette.ink)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(10)
-                    .height(38)
+                    .constraintSize({ minHeight: 40 })
+                    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
                     .onChange((v: string): void => {
                       this.name = v;
                       this.syncAutoHandle();
@@ -1089,8 +1094,8 @@ export struct NewBotPage {
                       .fontColor(this.palette.ink)
                       .backgroundColor(Color.Transparent)
                       .layoutWeight(1)
-                      .height(34)
-                      .padding(0)
+                      .constraintSize({ minHeight: 38 })
+                      .padding({ top: 6, bottom: 6 })
                       .onChange((v: string): void => {
                         const next = sanitizeBotHandleInput(v);
                         if (next === this.handle) return;
@@ -1346,10 +1351,14 @@ export struct NewBotPage {
                       });
                     }
                     Stack({ alignContent: Alignment.Center }) {
-                      YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 });
+                      YuyuIcon({ icon: 'close', iconSize: 12, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
                     }
-                    .width(24)
-                    .height(24)
+                    .width(28)
+                    .height(28)
+                    .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
                     .onClick((): void => {
                       const gid = botGrantId(g);
                       this.verifiedFullGrantIds.delete(gid);

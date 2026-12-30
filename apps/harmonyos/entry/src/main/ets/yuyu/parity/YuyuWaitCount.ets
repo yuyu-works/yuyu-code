@@ -11,17 +11,17 @@ export struct YuyuWaitCount {
 
   private across(): number {
     if (!this.overEdge) return -4;
-    return this.count > 99 ? 11 : this.count > 9 ? 9 : 6;
+    return this.count > 99 ? 13 : this.count > 9 ? 11 : 8;
   }
 
   build() {
     Text(this.count > 99 ? '99+' : String(this.count))
-      .fontSize(TypeSize.small).fontWeight(FontWeight.Bold).fontColor(Color.White).textAlign(TextAlign.Center)
+      .fontSize(TypeSize.small).maxFontScale(1).fontWeight(FontWeight.Bold).fontColor(Color.White).textAlign(TextAlign.Center)
       .padding({ left: 4, right: 4 })
       .constraintSize({ minWidth: this.overEdge ? 22 : 18, minHeight: this.overEdge ? 22 : 18 })
       .backgroundColor(this.palette.attDot).borderRadius(11)
       .border({ width: this.overEdge ? 2 : 0, color: this.palette.app })
-      .offset({ x: this.across(), y: this.overEdge ? -4 : 2 })
+      .offset({ x: this.across(), y: this.overEdge ? -5 : 2 })
       .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
   }
 }

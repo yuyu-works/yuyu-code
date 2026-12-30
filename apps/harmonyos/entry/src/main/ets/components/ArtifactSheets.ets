@@ -264,9 +264,13 @@ export struct ArtifactCommentsSheet {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
-        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }); }
+        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }).accessibilityLevel('no-hide-descendants'); }
           .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
-          .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+          .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
+          .onClick((): void => this.onClose());
       }
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
 
@@ -352,10 +356,13 @@ export struct ArtifactCommentsSheet {
                 .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                 .borderRadius(12).padding(10).layoutWeight(1)
                 .onChange((v: string): void => this.edit('', v));
-              Row() { YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.palette.onFill }); }
+              Row() { YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.palette.onFill }).accessibilityLevel('no-hide-descendants'); }
                 .width(36).height(36).borderRadius(18)
                 .backgroundColor(this.newBody.trim().length > 0 ? this.palette.control : this.palette.disabled)
                 .justifyContent(FlexAlign.Center)
+                .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(this.language === 'zh-CN' ? '发送' : 'Send')
                 .enabled(!this.busy && this.newBody.trim().length > 0)
                 .onClick((): void => { void this.submitComment(); });
             }.width('100%').margin({ top: 6 });
@@ -463,9 +470,13 @@ export struct ArtifactVersionsSheet {
             : `${this.versions.length || this.headVersion} versions · newest first`)
             .fontSize(12).fontColor(this.palette.ink3);
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }); }
+        Row() { YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 }).accessibilityLevel('no-hide-descendants'); }
           .width(32).height(32).borderRadius(16).backgroundColor(this.palette.subtle)
-          .justifyContent(FlexAlign.Center).onClick((): void => this.onClose());
+          .justifyContent(FlexAlign.Center)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.language === 'zh-CN' ? '关闭' : 'Close')
+          .onClick((): void => this.onClose());
       }
       .width('100%').padding({ left: 18, right: 14, top: 16, bottom: 12 });
 

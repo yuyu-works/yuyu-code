@@ -188,12 +188,16 @@ export struct SessionOutlineSheet {
             TurnDots({ phase: 'search', color: this.palette.ink3, dotGridSize: 13 });
           }
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(sessionStrings(this.lang).closeLabel)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -212,8 +216,16 @@ export struct SessionOutlineSheet {
             .layoutWeight(1)
             .onChange((v: string): void => { this.query = v; });
           if (this.query.length > 0) {
-            YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
-              .onClick((): void => { this.query = ''; });
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                .accessibilityLevel('no-hide-descendants');
+            }
+            .width(28)
+            .height(28)
+            .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(sessionStrings(this.lang).closeLabel)
+            .onClick((): void => { this.query = ''; });
           }
         }
         .width('100%')
@@ -390,12 +402,16 @@ export struct SessionBranchesSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(sessionStrings(this.lang).closeLabel)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -627,12 +643,16 @@ export struct SessionExportSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(sessionStrings(this.lang).closeLabel)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')
@@ -1002,12 +1022,16 @@ export struct SessionDelegateSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'close', iconSize: 15, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(30)
-          .height(30)
-          .borderRadius(15)
+          .width(32)
+          .height(32)
+          .borderRadius(16)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -8, y: -8, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(sessionStrings(this.lang).closeLabel)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

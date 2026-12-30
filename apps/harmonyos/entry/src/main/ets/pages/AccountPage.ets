@@ -32,6 +32,7 @@ import {
   yuyuInstanceCopy,
 } from '../yuyu/YuyuInstanceText';
 import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 /** Where the user stands with the company server in use, in the same words on every page. */
 export function companyAccountView(
@@ -341,8 +342,9 @@ export struct AccountPage {
         });
       } else {
         Button(providersThemesStrings(this.strings.language).accountSignOutDevice)
-          .height(30)
-          .padding({ left: 10, right: 10 })
+          .constraintSize({ minHeight: 36 })
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .responseRegion(minTouchRegion(36))
           .borderRadius(999)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
@@ -574,6 +576,7 @@ export struct AccountPage {
       });
     } else {
     Refresh({ refreshing: $$this.refreshing }) {
+      Column() {
       List() {
         // 1. Hero profile section (avatar, display name, email, Change on kettu.sh pill, footnote).
         if (this.profile() !== null) {
@@ -614,6 +617,7 @@ export struct AccountPage {
               .border({ width: 0.5, color: this.palette.line })
               .shadow({ radius: 6, color: this.isDark ? '#24000000' : '#0E000000', offsetY: 1 })
               .margin({ top: 12 })
+              .responseRegion(minTouchRegion(36))
               .stateStyles({
                 pressed: {
                   .backgroundColor(this.palette.hover)
@@ -838,11 +842,17 @@ export struct AccountPage {
         }
       }
       .width('100%')
+      .constraintSize({ maxWidth: 760 })
       .height('100%')
       .padding({ left: 16, right: 16, top: 6 })
       .contentEndOffset(36 + this.bottomInset)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring);
+      }
+      .width('100%')
+      .height('100%')
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.palette.desk);
     }
     .layoutWeight(1)
     .width('100%')

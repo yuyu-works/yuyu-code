@@ -549,6 +549,9 @@ export struct PairingSheet {
         .height(34)
         .borderRadius(17)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick((): void => {
           this.store.closePairingSheet();
         });

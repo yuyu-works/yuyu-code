@@ -736,6 +736,7 @@ export struct SettingsPage {
                 this.ConnectionContent();
               }
               .width('100%')
+              .constraintSize({ maxWidth: 760 })
               .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
             }
             .layoutWeight(1)
@@ -798,6 +799,7 @@ export struct SettingsPage {
                 }
               }
               .width('100%')
+              .constraintSize({ maxWidth: 760 })
               .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
             }
             .layoutWeight(1)
@@ -2267,7 +2269,7 @@ export struct SettingsPage {
               .fontSize(scaledFont(18, this.store.textSizeIndex))
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette.ink)
-              .maxLines(1)
+              .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis });
             Text(this.signInCardText())
               .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2355,12 +2357,16 @@ export struct SettingsPage {
           .fontColor(this.palette.ink)
           .layoutWeight(1);
         Stack() {
-          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
-        .width(26)
-        .height(26)
-        .borderRadius(13)
+        .width(28)
+        .height(28)
+        .borderRadius(14)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.strings.nsClose)
         .onClick(() => {
           this.store.dismissStarPrompt();
         });
@@ -3509,7 +3515,8 @@ struct SettingsCardRow {
             .fontSize(scaledFont(14, this.textSizeIndex))
             .fontColor(this.palette.ink2)
             .textAlign(TextAlign.End)
-            .flexGrow(this.expandValue ? 1 : 0);
+            .wordBreak(WordBreak.BREAK_WORD)
+            .flexShrink(1);
         }
       }
       .layoutWeight(1);

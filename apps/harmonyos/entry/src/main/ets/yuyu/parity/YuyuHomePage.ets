@@ -734,7 +734,7 @@ export struct YuyuHomePage {
               }
             }.width(26).height(26).borderRadius(13).backgroundColor(this.palette.card)
               .margin({ left: child.level > 1 ? 40 : 0 });
-          }.height(42).width(child.level > 1 ? 66 : 38);
+          }.height(48).width(child.level > 1 ? 66 : 38);
           Text(child.title)
             .fontSize(scaledFont(15, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
           if ((child.step?.rounds ?? 0) > 1) {
@@ -750,8 +750,9 @@ export struct YuyuHomePage {
               .constraintSize({ maxWidth: '36%' }).fontColor(child.step?.state === 'error' ?
                 this.palette.danger : this.palette.ink3);
           }
-        }.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')
+        }.padding({ left: 20, right: 16, top: 4, bottom: 4 }).constraintSize({ minHeight: 48 }).width('100%')
           .enabled(!!child.sessionId || !!child.member)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText(child.title + ' · ' + this.childStatus(child))
           .onClick((): void => this.openChild($$.row, child));
       }, (child: HomeNested): string => child.key + JSON.stringify(child))

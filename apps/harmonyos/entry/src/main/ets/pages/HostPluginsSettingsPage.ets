@@ -49,6 +49,7 @@ import {
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct HostPluginsSettingsPage {
@@ -230,13 +231,14 @@ export struct HostPluginsSettingsPage {
             })
               .placeholderColor(this.palette.faint)
               .type(InputType.Password)
-              .height(36).borderRadius(10).backgroundColor(this.palette.subtle)
+              .constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(10).backgroundColor(this.palette.subtle)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1)
               .onChange((val: string): void => {
                 this.secretDrafts = this.setDraft(this.secretDrafts, this.draftKey(plugin.id, setting.key), val);
               });
             Button(hostAdminStrings(this.strings.language).save)
-              .height(36).padding({ left: 10, right: 10 }).borderRadius(10)
+              .constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .responseRegion(minTouchRegion(38)).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {
@@ -262,13 +264,14 @@ export struct HostPluginsSettingsPage {
               text: this.textDrafts[this.draftKey(plugin.id, setting.key)] ??
                 plugin.values[setting.key]?.textValue ?? setting.defaultText ?? '',
             })
-              .height(36).borderRadius(10).backgroundColor(this.palette.subtle)
+              .constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(10).backgroundColor(this.palette.subtle)
               .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1)
               .onChange((val: string): void => {
                 this.textDrafts = this.setDraft(this.textDrafts, this.draftKey(plugin.id, setting.key), val);
               });
             Button(hostAdminStrings(this.strings.language).save)
-              .height(36).padding({ left: 10, right: 10 }).borderRadius(10)
+              .constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
+              .responseRegion(minTouchRegion(38)).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {

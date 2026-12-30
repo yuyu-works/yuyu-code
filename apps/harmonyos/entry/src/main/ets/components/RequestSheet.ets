@@ -53,6 +53,7 @@ import type { ThemePalette } from '../theme/Palette';
 import { overviewStrings } from '../theme/OverviewStrings';
 import { projectStrings } from '../theme/ProjectStrings';
 import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { routineCopy } from '../theme/RoutineStrings';
 import { stringsFor } from '../theme/Strings';
 import type { AppLanguage } from '../theme/Strings';
@@ -1099,14 +1100,22 @@ export struct RequestSheet {
               .layoutWeight(1);
 
             if (this.items().length > 1) {
-              Row({ space: 6 }) {
+              Row({ space: 0 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 });
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'chevron-left', iconSize: 13, tint: this.approvalPalette().ink2 })
+                      .accessibilityLevel('no-hide-descendants');
+                  }
+                  .width(30)
+                  .height(30)
+                  .borderRadius(15)
+                  .backgroundColor(this.approvalPalette().subtle);
                 }
-                .width(28)
-                .height(28)
-                .borderRadius(14)
-                .backgroundColor(this.approvalPalette().subtle)
+                .width(48)
+                .height(48)
+                .accessibilityGroup(true)
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(yuyuUiCopy(this.lang).previousItem)
                 .onClick((): void => this.step(-1));
 
                 Text(`${this.safeIndex() + 1} / ${this.items().length}`)
@@ -1115,24 +1124,40 @@ export struct RequestSheet {
                   .fontColor(this.approvalPalette().ink2);
 
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 });
+                  Stack({ alignContent: Alignment.Center }) {
+                    YuyuIcon({ icon: 'chevron-right', iconSize: 13, tint: this.approvalPalette().ink2 })
+                      .accessibilityLevel('no-hide-descendants');
+                  }
+                  .width(30)
+                  .height(30)
+                  .borderRadius(15)
+                  .backgroundColor(this.approvalPalette().subtle);
                 }
-                .width(28)
-                .height(28)
-                .borderRadius(14)
-                .backgroundColor(this.approvalPalette().subtle)
+                .width(48)
+                .height(48)
+                .accessibilityGroup(true)
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(requestStrings(this.lang).next)
                 .onClick((): void => this.step(1));
               }
               .alignItems(VerticalAlign.Center);
             }
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'close', iconSize: 15, tint: this.approvalPalette().ink2 })
+                  .accessibilityLevel('no-hide-descendants');
+              }
+              .width(32)
+              .height(32)
+              .borderRadius(16)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(30)
-            .height(30)
-            .borderRadius(15)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(requestStrings(this.lang).close)
             .onClick((): void => this.onDismiss());
           }
           .width('100%')

@@ -15,7 +15,7 @@ const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { Leng
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
 const ui = { palette: LIGHT_PALETTE, strings: stringsFor('zh-CN'), topInset: 17, bottomInset: 28 };
-const parts = { ...kit, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, stringsFor, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -131,7 +131,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
     libraryOwner: () => 's', tabComputers: hosts => hosts, chosenComputer: () => '',
     YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutineCardsPage(props) { shownRoot = props.root; },
     YuyuComputersPage(props) { shownComputer = props.choice; } };
-  Object.assign(scope, { backSteps: new BackSteps(), $detail: '', YuyuOverviewView() {} });
+  Object.assign(scope, { backSteps: new BackSteps(), MEDIUM_SPLIT_MIN_VP: 820, WINDOW_WIDTH_KEY: 'w', $detail: '', YuyuOverviewView() {} });
   Object.assign(scope, load(path + 'OverviewShell.ets', scope));
   for (const name of ['Library', 'Routines', 'Computers']) {
     Object.assign(scope, load(path + name + 'Route.ets', scope));
@@ -412,7 +412,7 @@ function wideFixture(saved = new Map()) {
     ...steps, workbenchSwarmCopy, workbenchPanelTitle, PAGE_TITLE_BAR_HEIGHT: 52,
     SessionWorkbenchGrid: props => { selectPanel = props.onSelectPanel; },
   });
-  Object.assign(scope, load('components/AdaptiveShellLayout.ets', { ...scope, KeyCode, KeyType, MONO_FONT_FAMILY: 'mono' }));
+  Object.assign(scope, load('components/AdaptiveShellLayout.ets', { ...scope, stringsFor, KeyCode, KeyType, MONO_FONT_FAMILY: 'mono' }));
   Object.assign(scope, load(path + 'WideLayout.ets', scope));
   const { YuyuShellTabs } = load(path + 'ShellTabs.ets', scope);
   const stack = ['session'];
@@ -478,7 +478,7 @@ test('the third column opens, resizes from its leading edge and yields room for 
   assert.equal(f.slot('detail').width[0], 540);
   press(f.page, 'Close Workbench');
   assert.equal(f.slot('root').visibility[0], 'Visibility.Visible');
-  assert.equal(f.slot('detail').width[0], 604);
+  assert.equal(f.slot('detail').width[0], 580);
 });
 
 test('desktop, artifact and terminal take the full width without discarding the visited roots', () => {

@@ -1202,6 +1202,10 @@ export struct BotPage {
             .borderRadius(19)
             .border({ width: 0.5, color: this.glassBorder() })
             .shadow(this.glassShadow())
+            .responseRegion({ x: -5, y: -5, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => this.onBack());
           }
 
@@ -1252,13 +1256,17 @@ export struct BotPage {
                   colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
                   inactiveColor: this.palette.card,
                 });
-              YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink });
+              YuyuIcon({ icon: 'more', iconSize: 17, tint: this.palette.ink })
+                .accessibilityLevel('no-hide-descendants');
             }
             .width(36)
             .height(36)
             .borderRadius(18)
             .border({ width: 0.5, color: this.glassBorder() })
             .shadow(this.glassShadow())
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.ovMore)
             .bindMenu(this.MoreMenu);
           }
         }
@@ -1459,15 +1467,19 @@ export struct BotPage {
                     .placeholderColor(this.palette.faint)
                     .backgroundColor(Color.Transparent)
                     .layoutWeight(1)
-                    .height(34)
+                    .constraintSize({ minHeight: 36 })
                     .padding(0)
                     .onChange((val: string): void => { this.searchQuery = val; });
                   if (this.searchQuery.length > 0) {
                     Stack({ alignContent: Alignment.Center }) {
-                      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
+                      YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 })
+                        .accessibilityLevel('no-hide-descendants');
                     }
-                    .width(24)
-                    .height(24)
+                    .width(28)
+                    .height(28)
+                    .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+                    .accessibilityRole(AccessibilityRoleType.BUTTON)
+                    .accessibilityText(this.strings.nsClose)
                     .onClick((): void => { this.searchQuery = ''; });
                   }
                 }

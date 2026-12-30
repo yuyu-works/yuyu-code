@@ -57,6 +57,7 @@ const baseParts = {
   AskedAccessRows: () => {},
 };
 for (const path of [
+  'theme/Strings.ets',
   'theme/OverviewStrings.ets',
   'theme/ProjectStrings.ets',
   'theme/RequestStrings.ets',

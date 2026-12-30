@@ -12,7 +12,7 @@ function fixture(route) {
   let inbox, work;
   const bindings = {
     ...load('state/ThreadRefDirectory.ets', { botChatForSessionId, rawSessionIdOf }),
-    $detail: '', backSteps, ShellNav, inboxTabDot, needWords, scaledFont: size => size,
+    $detail: '', backSteps, ShellNav, inboxTabDot, MEDIUM_SPLIT_MIN_VP: 820, WINDOW_WIDTH_KEY: 'w', needWords, scaledFont: size => size,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     YuyuNeedRoute(args) { inbox = args; },
     YuyuOverviewView(args) { work = args; },

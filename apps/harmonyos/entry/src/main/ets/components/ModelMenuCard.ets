@@ -136,6 +136,7 @@ struct VendorMark {
 struct MenuSearchBox {
   @Prop query: string = '';
   @Prop promptText: string = '';
+  @Prop clearLabel: string = '';
   @Prop palette: ThemePalette;
   onQuery: (text: string) => void = () => {};
 
@@ -144,7 +145,7 @@ struct MenuSearchBox {
       YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.faint });
       TextInput({ placeholder: this.promptText, text: this.query })
         .layoutWeight(1)
-        .height(36)
+        .constraintSize({ minHeight: 38 })
         .fontSize(15)
         .fontColor(this.palette.ink)
         .placeholderColor(this.palette.faint)
@@ -153,13 +154,20 @@ struct MenuSearchBox {
         .onChange((value: string) => this.onQuery(value));
       if (this.query.length > 0) {
         Row() {
-          YuyuIcon({ icon: 'x-circle', iconSize: 15, tint: this.palette.faint });
+          YuyuIcon({ icon: 'x-circle', iconSize: 15, tint: this.palette.faint })
+            .accessibilityLevel('no-hide-descendants');
         }
+        .width(28)
+        .height(28)
+        .justifyContent(FlexAlign.Center)
+        .responseRegion({ x: -10, y: -10, width: 48, height: 48 })
+        .accessibilityRole(AccessibilityRoleType.BUTTON)
+        .accessibilityText(this.clearLabel)
         .onClick(() => this.onQuery(''));
       }
     }
     .width('100%')
-    .height(36)
+    .constraintSize({ minHeight: 40 })
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
     .backgroundColor(this.palette.hover)
@@ -951,7 +959,7 @@ export struct ModelMenuCard {
   private MoreLevel() {
     Column() {
       this.BackRow(this.strings.moreModels, this.moreCountText());
-      MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, palette: this.palette,
+      MenuSearchBox({ query: this.query, promptText: this.strings.searchModels, clearLabel: this.strings.clear, palette: this.palette,
         onQuery: (text: string): void => {
           this.query = text;
         } });
@@ -1056,7 +1064,7 @@ export struct ModelMenuCard {
     Column() {
       this.BackRow(this.strings.switchAgent, '');
       if (this.agents.length > 7) {
-        MenuSearchBox({ query: this.query, promptText: this.strings.switchAgent, palette: this.palette,
+        MenuSearchBox({ query: this.query, promptText: this.strings.switchAgent, clearLabel: this.strings.clear, palette: this.palette,
           onQuery: (text: string): void => {
             this.query = text;
           } });
@@ -1174,4 +1182,5 @@ export interface MenuStrings {
   loadingModels?: string;
   offlineNotice?: string;
   signedOutModels?: string;
+  clear: string;
 }

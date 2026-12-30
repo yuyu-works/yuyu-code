@@ -416,11 +416,15 @@ export struct SessionPanelSheet {
             Row() {
               BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.closeSubView() });
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .justifyContent(FlexAlign.Center)
-            .borderRadius(17)
+            .borderRadius(18)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.back)
             .onClick((): void => this.closeSubView());
           }
           Column({ space: 1 }) {
@@ -445,24 +449,32 @@ export struct SessionPanelSheet {
           if (!this.hasSubView() && this.panel !== 'board' &&
             (this.panel !== 'files' || this.store.hostOnline(this.hostId()))) {
             Row() {
-              YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 });
+              YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 })
+                .accessibilityLevel('no-hide-descendants');
             }
-            .width(34)
-            .height(34)
+            .width(36)
+            .height(36)
             .justifyContent(FlexAlign.Center)
-            .borderRadius(17)
+            .borderRadius(18)
             .backgroundColor(this.palette.subtle)
+            .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(this.strings.acctRefresh)
             .onClick((): void => { void this.loadPanel(); });
           }
 
           Row() {
-            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 });
+            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink3 })
+              .accessibilityLevel('no-hide-descendants');
           }
-          .width(34)
-          .height(34)
+          .width(36)
+          .height(36)
           .justifyContent(FlexAlign.Center)
-          .borderRadius(17)
+          .borderRadius(18)
           .backgroundColor(this.palette.subtle)
+          .responseRegion({ x: -6, y: -6, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.nsClose)
           .onClick((): void => this.onClose());
         }
         .width('100%')
@@ -586,12 +598,13 @@ export struct SessionPanelSheet {
             .placeholderColor(this.palette.faint)
             .backgroundColor(Color.Transparent)
             .layoutWeight(1)
-            .height(34)
+            .constraintSize({ minHeight: 38 })
+            .padding({ top: 6, bottom: 6 })
             .onChange((val: string): void => { this.fileFilter = val; });
         }
-        .padding({ left: 12, right: 12 })
+        .padding({ left: 12, right: 12, top: 2, bottom: 2 })
         .margin({ left: 16, right: 16, top: 10 })
-        .height(38)
+        .constraintSize({ minHeight: 40 })
         .borderRadius(12)
         .backgroundColor(this.palette.subtle);
 

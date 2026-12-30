@@ -90,7 +90,7 @@ function interactiveCard(overrides = {}) {
 
 function requestPanel(t, entry) {
   let viewer;
-  const scope = { ...parts, ...requests, botAsksText, GenUiCard: interactiveCard(),
+  const scope = { ...parts, ...requests, botAsksText, yuyuUiCopy, GenUiCard: interactiveCard(),
     ArtifactViewerPage: props => { viewer = props; } };
   for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
     'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
@@ -1215,7 +1215,7 @@ function terminalSubmitHarness(t) {
     PermissionTargetBox: () => {},
     QuestionCard: () => {},
     ReadOnlyStepScope: () => {},
-    YuyuIcon: () => {},
+    YuyuIcon: () => ({ accessibilityLevel() {} }),
     BackArrow: () => {},
     askWorktreeRemoval: () => {},
     confirmBotDiscard: () => {},

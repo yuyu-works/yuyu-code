@@ -1022,24 +1022,15 @@ export struct YuyuComputersPage {
         YuyuIcon({ icon: 'apps', iconSize: 17, tint: this.palette.ink2 })
           .accessibilityLevel('no-hide-descendants');
       }
-      if (status && this.store.textSizeIndex > 2) {
-        Column({ space: 2 }) {
-          Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
-            .fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD);
-          Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
-            .wordBreak(WordBreak.BREAK_WORD);
-        }.alignItems(HorizontalAlign.Start).flexShrink(1);
-      } else {
-        Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
-          .fontWeight(FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD).flexShrink(1);
-        if (status) {
-          Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
-            .constraintSize({ maxWidth: '48%' }).wordBreak(WordBreak.BREAK_WORD);
-        }
+      Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
+        .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+      if (status) {
+        Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }
     .id('computer-chip-' + id).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-    .constraintSize({ minHeight: BarSize.button, maxWidth: this.headingWidth > 0 ? this.headingWidth : undefined })
+    .constraintSize({ minHeight: BarSize.button })
     .backgroundColor(this.palette.card)
     .border({ width: this.selected() === id ? 1.5 : 0.5, color: this.selected() === id ? this.palette.control : this.palette.line })
     .borderRadius(HomeSize.selectedRadius).accessibilityGroup(true).accessibilityText(title + ' ' + status)
@@ -1148,7 +1139,7 @@ export struct YuyuComputersPage {
             this.Chip(host.id, host.name, host.platform, this.route(host));
           }, (host: HostSummary): string => JSON.stringify([host.id, host.name, host.platform, this.route(host)]));
         }
-      }.id('computer-chips').width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      }.id('computer-chips').width('100%').scrollable(ScrollDirection.Horizontal).align(Alignment.Start).scrollBar(BarState.Off)
       .onSizeChange((): void => this.revealChoice());
     }
   }
@@ -1200,10 +1191,10 @@ export struct YuyuComputersPage {
           isDark: this.isDark, onTap: (): void => void this.onOpen('refresh') });
       }
       .constraintSize({ maxWidth: 760 }).width('100%').alignItems(HorizontalAlign.Start)
-      .padding({ left: BarSize.edge, right: BarSize.edge, bottom: BarSize.edge,
+      .padding({ left: BarSize.edge, right: BarSize.edge, bottom: BarSize.edge + this.bottomInset,
         top: this.showBack || this.advanced || this.adding ? BarSize.edge : 0 });
     }
-    .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+    .width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
     .accessibilityLevel(this.drawerOpen || this.menuOpen ? 'no-hide-descendants' : 'auto');
   }
 
@@ -1236,7 +1227,7 @@ export struct YuyuComputersPage {
           onClose: (): void => { this.menuOpen = false; } });
       }
       .id('computers-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset }).onSizeChange((): void => { this.menuOpen = false; });
+      .padding({ top: this.topInset }).onSizeChange((): void => { this.menuOpen = false; });
     }
   }
 }
