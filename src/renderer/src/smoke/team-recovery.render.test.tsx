@@ -143,6 +143,8 @@ it('retries only the stored recovery when a computer resumes with a pending prop
     const detail = snapshot.byTeamId.team!
     const summary = {
       ...detail.summary,
+      connection: 'partial' as const,
+      syncedAt: null,
       pendingRecovery: true as const,
       pendingRecoveryId: 'staged',
     }
@@ -151,7 +153,8 @@ it('retries only the stored recovery when a computer resumes with a pending prop
     })
   })
   expect(screen.queryByText('Next')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: /^(retry|try again)$/i }))
+  const retry = screen.getAllByRole('button', { name: /^(retry|try again)$/i })
+  fireEvent.click(retry[retry.length - 1]!)
   await settle()
   expect(recoverTeamWithCode).toHaveBeenLastCalledWith({ teamId: 'team', retryPending: 'staged' })
 })

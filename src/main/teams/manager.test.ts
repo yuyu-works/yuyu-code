@@ -4247,6 +4247,12 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const posts = () => sent.filter((s) => s.startsWith('POST') && path.test(s))
     expect(posts()).toHaveLength(0)
     expect(summaryOf(restarted, teamId)?.pendingRecoveryId).toBe(retry.retryPending)
+    expect(pending.proposal).toBeDefined()
+    expect(summaryOf(restarted, teamId)).toMatchObject({
+      myRole: 'owner',
+      connection: 'partial',
+      myDeviceStatus: 'pending-enroll',
+    })
     expect(
       (await restarted.recoverTeamWithCode({ teamId, retryPending: generateUuidV4() })).ok,
     ).toBe(false)

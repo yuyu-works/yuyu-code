@@ -2057,15 +2057,17 @@ export class TeamManager {
       if (!settled) {
         const pending = local.secrets.pendingRecovery
         const { proposal } = pending
-        // Only a deliberate retry against the original verified parent can send this proposal.
-        // A stale read or a concurrent writer can only produce a duplicate or a conflict.
-        if (
-          retryPending === pending.device.deviceId &&
+        const originalParent =
           proposal &&
           pulled.ok &&
           endsAt(chain, pulled.head) &&
           replay.state.head?.[0] === pending.seq - 1 &&
           toBase64(replay.state.head[1]) === proposal.parent &&
+          replay.state.owner === bytesToHex(uuidToBytes(ctx.accountId))
+        // Only a deliberate retry against the original verified parent can send this proposal.
+        if (
+          retryPending === pending.device.deviceId &&
+          originalParent &&
           meta &&
           !meta.restoreReplayMode &&
           !isLocked(localState) &&
@@ -2079,7 +2081,11 @@ export class TeamManager {
           // Even a successful retry must be confirmed by its exact slot. Do not retry recursively.
           return this.syncPass(account, teamId, undefined, undefined, budget)
         }
-        return asSaved('partial', { ok: false, code: 'network' })
+        const waiting = asSaved('partial', { ok: false, code: 'network' })
+        // A new computer has no offline detail yet. Show the verified owner's retry control
+        // without treating the staged device as approved or caching its role.
+        if (originalParent && waiting.detail) waiting.detail.summary.myRole = 'owner'
+        return waiting
       }
       // Save the whole swap before any approval or revocation can act on the old keys.
       try {
