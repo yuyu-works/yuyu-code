@@ -187,6 +187,7 @@ export function CommentDraft({
   sends = false,
   canSave = true,
   disabledReason = null,
+  note = null,
   waiting = null,
   onCancel,
   onSave,
@@ -208,6 +209,8 @@ export function CommentDraft({
   canSave?: boolean
   /** Explanation shown above the actions when submitting is disabled. */
   disabledReason?: string | null
+  /** Supplemental note shown inside the box (e.g. older-host whole-page fallback). */
+  note?: string | null
   /** Said while the computer is away: the comment is saved once it is back. */
   waiting?: string | null
   onCancel: () => void
@@ -382,6 +385,11 @@ export function CommentDraft({
             </p>
           )}
           {!disabledReason && waiting && !draft.error && <p className="k-vt-waiting">{waiting}</p>}
+          {note && (
+            <p role="status" className="k-vt-waiting">
+              {note}
+            </p>
+          )}
           <span className="k-vt-pop__foot">
             <Button variant="ghost" size="sm" onClick={cancelAndStash}>
               {t('comments.cancel')}

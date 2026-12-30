@@ -1021,6 +1021,8 @@
     "clusterHint": "Zoom in to separate",
     "clusterCount": "{{count}}",
     "nowhereToPin": "Nothing here to pin to; put back where it was",
+    "olderHostSpot": "{{host}} runs an older version, so this comment will apply to the whole page. Update that computer to keep the exact spot.",
+    "olderHostSpotGeneric": "That computer runs an older version, so this comment will apply to the whole page. Update it to keep the exact spot.",
     "deleteThreadConfirm": "Delete {{count}}"
   },
   "edit": {

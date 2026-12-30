@@ -1148,7 +1148,10 @@ export function DeckSheet({
                 </span>
               )}
               {(() => {
-                const draftArea = draft?.slide === current ? (draft.area ?? null) : null
+                const draftArea =
+                  surface.supportsAnchorExtras && draft?.slide === current
+                    ? (draft.area ?? null)
+                    : null
                 const focusId = openThread ?? surface.hoveredThreadId
                 const focusArea = focusId
                   ? (pins.find((p) => p.thread.id === focusId)?.thread.anchor.area ?? null)
@@ -1168,7 +1171,10 @@ export function DeckSheet({
                   />
                 )
               })()}
-              {draft && draft.slide === current && (draft.point || draft.area) && (
+              {surface.supportsAnchorExtras &&
+                draft &&
+                draft.slide === current &&
+                (draft.point || draft.area) && (
                 <span
                   aria-hidden
                   className="k-cpin"

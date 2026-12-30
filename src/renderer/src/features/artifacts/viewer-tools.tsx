@@ -32,7 +32,7 @@ import {
 import { setPaneSelection } from '@renderer/stores/artifacts'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openSessionWithArtifact, useViewStore } from '@renderer/stores/view'
-import { anchorLabel, anchorOf, anchorsOfGroup } from './anchors'
+import { anchorLabel, anchorOf, anchorsOfGroup, normalizeAnchorForHost } from './anchors'
 import { AskPop } from './ask-pop'
 import {
   anchorChip,
@@ -42,9 +42,12 @@ import {
   type AskMessage,
 } from './ask-subject'
 import {
+  artifactSupportsAnchorExtrasNow,
   useArtifactHostConnected,
   useArtifactHostName,
+  useArtifactOlderSpotNote,
   useArtifactRecord,
+  useArtifactSupportsAnchorExtras,
   whenArtifactHostConnected,
 } from './artifact-host'
 import type { CanvasControls } from './canvas-controls'
@@ -197,6 +200,8 @@ export function useViewerTools(input: ToolsInput) {
   const beside = input.beside
   const offline = !useArtifactHostConnected(id)
   const hostName = useArtifactHostName(id)
+  const supportsAnchorExtras = useArtifactSupportsAnchorExtras(id)
+  const olderSpotNote = useArtifactOlderSpotNote(id)
   // A comment written while the computer is away stays in its draft and is saved once it is back.
   const waiting = offline
     ? hostName
@@ -277,6 +282,7 @@ export function useViewerTools(input: ToolsInput) {
     id: number
     artifactId: string
     anchor: CommentAnchor
+    droppedSpot: boolean
     page: number | null
     at: Box | null
   } | null>(null)
@@ -330,9 +336,21 @@ export function useViewerTools(input: ToolsInput) {
   }, [editor, closeCardThread])
   // A click in Comment pins a draft there, or reuses an existing open thread on the same element.
   const draftPick = editing.mode === 'comment' ? editing.picked : null
-  const draftAnchor = draftPick && !repinning && shown && latest ? anchorOf(draftPick, shown) : null
+  const rawDraftAnchor =
+    draftPick && !repinning && shown && latest ? anchorOf(draftPick, shown) : null
+  const normalizedDraft = rawDraftAnchor
+    ? normalizeAnchorForHost(rawDraftAnchor, supportsAnchorExtras)
+    : null
+  const draftAnchor = normalizedDraft?.anchor ?? null
+  const draftDroppedSpot = normalizedDraft?.droppedSpot ?? false
+  const activeForcedNormalized = activeForcedDraft
+    ? normalizeAnchorForHost(activeForcedDraft.anchor, supportsAnchorExtras)
+    : null
+  const activeForcedAnchor = activeForcedNormalized?.anchor ?? null
+  const activeForcedDroppedSpot =
+    (activeForcedDraft?.droppedSpot ?? false) || (activeForcedNormalized?.droppedSpot ?? false)
   const matchedPickThread =
-    draftAnchor && holdDraftPick !== draftPick
+    draftAnchor && !draftDroppedSpot && holdDraftPick !== draftPick
       ? matchingOpenThread(threads ?? [], draftAnchor, selected)
       : null
   const activeCardThread = commentsOpen && !editing.pin && !matchedPickThread ? cardThread : null
@@ -431,9 +449,9 @@ export function useViewerTools(input: ToolsInput) {
     }
   } else if (marqueeGroup) {
     activeAnchorSpec = { page: marqueeGroup.page, target: 'picked' }
-  } else if (activeForcedDraft && shown && latest) {
-    if (!activeForcedDraft.anchor.missing && activeForcedDraft.anchor.offset !== null) {
-      activeAnchorSpec = { page: activeForcedDraft.page, target: activeForcedDraft.anchor.offset }
+  } else if (activeForcedDraft && activeForcedAnchor && shown && latest) {
+    if (!activeForcedAnchor.missing && activeForcedAnchor.offset !== null) {
+      activeAnchorSpec = { page: activeForcedDraft.page, target: activeForcedAnchor.offset }
     }
   } else if (openThread) {
     if (!openThread.anchor.missing && openThread.anchor.offset !== null && !summary?.type) {
@@ -476,8 +494,9 @@ export function useViewerTools(input: ToolsInput) {
   }, [editor])
 
   const repinThread = useCallback(
-    async (threadId: string, anchor: CommentAnchor): Promise<boolean> => {
+    async (threadId: string, rawAnchor: CommentAnchor): Promise<boolean> => {
       if (!canRepin) return false
+      const { anchor } = normalizeAnchorForHost(rawAnchor, artifactSupportsAnchorExtrasNow(id))
       try {
         await host('artifacts.repin', { id, threadId, anchor })
         return true
@@ -496,12 +515,16 @@ export function useViewerTools(input: ToolsInput) {
   }, [t])
 
   const openDraft = useCallback(
-    (anchor: CommentAnchor, at: Box | null) => {
+    (rawAnchor: CommentAnchor, at: Box | null) => {
       if (!latest || input.editable !== 'yes') return
       editor?.clearPin()
       editor?.clearPick()
       closeCardThread()
-      setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, page: null, at })
+      const { anchor, droppedSpot } = normalizeAnchorForHost(
+        rawAnchor,
+        artifactSupportsAnchorExtrasNow(id),
+      )
+      setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, droppedSpot, page: null, at })
     },
     [latest, input.editable, editor, closeCardThread, id],
   )
@@ -565,10 +588,11 @@ export function useViewerTools(input: ToolsInput) {
         return
       }
       setRepinning(null)
+      const safeAnchor = normalizeAnchorForHost(anchor, artifactSupportsAnchorExtrasNow(id)).anchor
       host('artifacts.repin', {
         id,
         threadId: repinning,
-        anchor,
+        anchor: safeAnchor,
       }).catch((reason: unknown) =>
         toast(t('comments.repinFailed', { error: errorMessage(reason) }), undefined, {
           tone: 'warning',
@@ -876,7 +900,11 @@ export function useViewerTools(input: ToolsInput) {
                 {
                   label: t('menu.undo'),
                   onClick: () => {
-                    void host('artifacts.comment', { id, anchor, body }).catch(() => {})
+                    const safeAnchor = normalizeAnchorForHost(
+                      anchor,
+                      artifactSupportsAnchorExtrasNow(id),
+                    ).anchor
+                    void host('artifacts.comment', { id, anchor: safeAnchor, body }).catch(() => {})
                   },
                 },
                 { tone: 'info' },
@@ -919,10 +947,15 @@ export function useViewerTools(input: ToolsInput) {
             {
               label: t('menu.undo'),
               onClick: () => {
+                const supports = artifactSupportsAnchorExtrasNow(id)
                 void Promise.all(
                   restore.map((item) =>
                     item.body
-                      ? host('artifacts.comment', { id, anchor: item.anchor, body: item.body })
+                      ? host('artifacts.comment', {
+                          id,
+                          anchor: normalizeAnchorForHost(item.anchor, supports).anchor,
+                          body: item.body,
+                        })
                       : Promise.resolve(),
                   ),
                 ).catch(() => {})
@@ -1094,8 +1127,9 @@ export function useViewerTools(input: ToolsInput) {
   }
 
   /** A saved comment shows in the card, on its tab, picked. */
-  const saveComment = async (anchor: CommentAnchor, body: string) => {
+  const saveComment = async (rawAnchor: CommentAnchor, body: string) => {
     await whenArtifactHostConnected(id)
+    const { anchor } = normalizeAnchorForHost(rawAnchor, artifactSupportsAnchorExtrasNow(id))
     const thread = await host('artifacts.comment', { id, anchor, body })
     setViewerState(id, { right: 'comments' })
     setSelected(thread.id)
@@ -1103,18 +1137,22 @@ export function useViewerTools(input: ToolsInput) {
   }
 
   /** What a document, deck, sheet or diagram opens beside a pin: a draft or a thread. */
-  const docDraft = (anchor: CommentAnchor, close: () => void) => (
-    <CommentDraft
-      artifactId={id}
-      anchor={anchor}
-      at={null}
-      waiting={waiting}
-      inline
-      onCancel={close}
-      onSave={(body) => saveComment(anchor, body)}
-      onSaved={close}
-    />
-  )
+  const docDraft = (rawAnchor: CommentAnchor, close: () => void) => {
+    const { anchor, droppedSpot } = normalizeAnchorForHost(rawAnchor, supportsAnchorExtras)
+    return (
+      <CommentDraft
+        artifactId={id}
+        anchor={anchor}
+        at={null}
+        note={droppedSpot ? olderSpotNote : null}
+        waiting={waiting}
+        inline
+        onCancel={close}
+        onSave={(body) => saveComment(anchor, body)}
+        onSaved={close}
+      />
+    )
+  }
   const docThread = (
     thread: CommentThread,
     n: number,
@@ -1455,18 +1493,19 @@ export function useViewerTools(input: ToolsInput) {
         onClose={() => editor?.clearPick()}
       />
     )
-  } else if (activeForcedDraft && shown && latest) {
+  } else if (activeForcedDraft && activeForcedAnchor && shown && latest) {
     popover = (
       <CommentDraft
         key={`new:${activeForcedDraft.id}`}
         artifactId={id}
-        anchor={activeForcedDraft.anchor}
+        anchor={activeForcedAnchor}
         at={activeForcedDraft.at}
         liveAnchor={liveAnchor}
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
+        note={activeForcedDroppedSpot ? olderSpotNote : null}
         waiting={waiting}
         onCancel={() => setForcedDraft(null)}
-        onSave={(body) => saveComment(activeForcedDraft.anchor, body)}
+        onSave={(body) => saveComment(activeForcedAnchor, body)}
         onSaved={() => setForcedDraft(null)}
       />
     )
@@ -1512,17 +1551,28 @@ export function useViewerTools(input: ToolsInput) {
         onNewThread={
           canStartNewHere && shown
             ? () => {
-                const anchor = draftAnchor ?? {
+                const rawAnchor = draftAnchor ?? {
                   ...openThread.anchor,
                   version: shown.version,
                   missing: false,
                 }
+                const { anchor, droppedSpot } = normalizeAnchorForHost(
+                  rawAnchor,
+                  artifactSupportsAnchorExtrasNow(id),
+                )
                 const at = editor?.getAnchor()?.box ?? openThreadAt
                 const page = openThreadPage
                 editor?.clearPin()
                 editor?.clearPick()
                 closeCardThread()
-                setForcedDraft({ id: ++popSeq.current, artifactId: id, anchor, page, at })
+                setForcedDraft({
+                  id: ++popSeq.current,
+                  artifactId: id,
+                  anchor,
+                  droppedSpot,
+                  page,
+                  at,
+                })
               }
             : null
         }
@@ -1551,6 +1601,7 @@ export function useViewerTools(input: ToolsInput) {
         at={draftPick.box ?? (draftPick.point ? pointBox(draftPick.point) : null)}
         liveAnchor={liveAnchor}
         onReturnToAnchor={liveAnchor ? returnToAnchor : null}
+        note={draftDroppedSpot ? olderSpotNote : null}
         waiting={waiting}
         onCancel={() => {
           setHoldDraftPick(null)
@@ -1604,6 +1655,7 @@ export function useViewerTools(input: ToolsInput) {
       showResolved,
       sendOpen,
       canRepin,
+      supportsAnchorExtras,
       repin: repinThread,
       warnNowhereToPin,
       hoveredThreadId,
@@ -1613,7 +1665,7 @@ export function useViewerTools(input: ToolsInput) {
       },
       threads,
       activeThreadId: openThread?.id ?? selected,
-      draftAnchor: activeForcedDraft?.anchor ?? draftAnchor,
+      draftAnchor: activeForcedAnchor ?? draftAnchor,
       pinsVisible: latest && commentsOpen,
       focusThread,
       openDraft,
@@ -1628,6 +1680,7 @@ export function useViewerTools(input: ToolsInput) {
       showResolved,
       sendOpen,
       canRepin,
+      supportsAnchorExtras,
       repinThread,
       warnNowhereToPin,
       hoveredThreadId,
@@ -1635,7 +1688,7 @@ export function useViewerTools(input: ToolsInput) {
       threads,
       openThread?.id,
       selected,
-      activeForcedDraft?.anchor,
+      activeForcedAnchor,
       draftAnchor,
       latest,
       commentsOpen,
