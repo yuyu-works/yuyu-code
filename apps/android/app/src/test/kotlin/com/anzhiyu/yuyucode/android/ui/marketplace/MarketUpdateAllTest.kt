@@ -313,8 +313,20 @@ class MarketUpdateAllTest {
             reloadPlugins = {
                 listOf(
                     heldDuringCheck.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")),
-                    escalatedOnConflict.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")),
-                    escalatedOnRestricted.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0")),
+                    if ("p-conflict" in appliedIds) {
+                        escalatedOnConflict.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0"))
+                    } else {
+                        escalatedOnConflict.copy(
+                            availableUpdate = PluginAvailableUpdate(version = "1.1.0", revision = "1.1.0"),
+                        )
+                    },
+                    if ("p-restricted" in appliedIds) {
+                        escalatedOnRestricted.copy(held = PluginHeldUpdate(version = "1.1.0", revision = "1.1.0"))
+                    } else {
+                        escalatedOnRestricted.copy(
+                            availableUpdate = PluginAvailableUpdate(version = "1.1.0", revision = "1.1.0"),
+                        )
+                    },
                 )
             },
             onPluginsUpdated = { currentPlugins = mergeUpdatedPlugins(currentPlugins, it) },
