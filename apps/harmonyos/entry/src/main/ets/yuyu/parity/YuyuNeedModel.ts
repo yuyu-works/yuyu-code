@@ -1,8 +1,9 @@
 import {
   groupResolvedByDay, overviewAnswerMatches, permissionAnswerKey, permissionToVerify, resolveBatchPermissionTarget,
 } from '../../../../../../yuyu_kit/src/main/ets/index';
-import type { OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
+import type { OpenRequest, OverviewDoneDayGroup } from '../../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem, PendingSessionAskState } from '../../state/RequestStore';
+import { withSessionChanges } from '../../state/SessionUpdates';
 import type { TeamOverviewRow } from '../YuyuTeamViewText';
 
 export interface NeedHost {
@@ -85,10 +86,24 @@ export function needKey(line: NeedLine): string {
   return scopedKey(line.hostId, line.key);
 }
 
+function requestWithoutGenUiDraft(request: OpenRequest | undefined): OpenRequest | undefined {
+  if (request === undefined) return undefined;
+  let entry = request.entry;
+  if (entry !== undefined && entry.genUi !== undefined) {
+    entry = withSessionChanges(entry, {
+      genUi: withSessionChanges(entry.genUi, { stateJson: '' }),
+    });
+  }
+  const asks = request.asks !== undefined ? requestWithoutGenUiDraft(request.asks) : undefined;
+  if (entry === request.entry && asks === request.asks) return request;
+  if (entry !== request.entry && asks !== request.asks) return withSessionChanges(request, { entry, asks });
+  return entry !== request.entry ? withSessionChanges(request, { entry }) : withSessionChanges(request, { asks });
+}
+
 // Rebuild the card whenever its send check would reject a replacement.
-export function needCardIdentity(item: NeedItem): string {
+export function needCardIdentity(item: NeedItem, activeRequest?: OpenRequest): string {
   return JSON.stringify([item.hostId, item.id, item.sessionId, item.kind, item.task?.id, item.askedAt,
-    item.botHomeHostId, item.botId, item.request]);
+    item.botHomeHostId, item.botId, requestWithoutGenUiDraft(item.request ?? activeRequest)]);
 }
 
 export function batchIdentity(item: NeedItem): string {

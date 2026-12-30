@@ -37,6 +37,7 @@ export interface GenUiStateSession {
   commitState<T>(action: (state: GenUiStateMap) => Promise<T> | T): Promise<T>;
   beginTerminalAction(): void;
   endTerminalAction(succeeded: boolean): void;
+  isTerminalSettled(): boolean;
   attach(): void;
   dispose(flush?: boolean): void;
 }
@@ -801,6 +802,7 @@ export function createGenUiStateCoordinator(): GenUiStateCoordinator {
       commitState,
       beginTerminalAction,
       endTerminalAction,
+      isTerminalSettled: (): boolean => record.terminalSettled,
       attach,
       dispose,
     };

@@ -23,7 +23,6 @@ import type {
   GenUiStateSession,
   GenUiTabItem,
   GenUiTableColumn,
-  ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { webview } from '@kit.ArkWeb';
@@ -239,6 +238,7 @@ export struct GenUiCard {
   @State stateJson: string = '{}';
   @State activeTabByNode: Record<string, number> = {};
   @State private pendingTick: number = 0;
+  @State private terminalLocked: boolean = false;
   @State promotedId: string = '';
   @State htmlDynamicHeight: number = 0;
   private boundKey: string = '';
@@ -275,9 +275,7 @@ export struct GenUiCard {
     if (this.sessionId.length > 0 && entryId.length > 0) {
       const store = this.store;
       if (store !== undefined) {
-        const thread = store.threads !== undefined ? store.threads[this.sessionId] : undefined;
-        const fromThread = thread?.entries.find((e: ThreadEntry): boolean =>
-          e.kind === 'genui' && e.genUi?.id === entryId)?.genUi;
+        const fromThread = store.liveThreadGenUiEntry(this.sessionId, entryId);
         if (fromThread !== undefined) {
           return fromThread;
         }
@@ -329,6 +327,7 @@ export struct GenUiCard {
     this.promotedId = this.entry?.artifactId ?? '';
     if (nextKey.length === 0) {
       this.draftSession = undefined;
+      this.terminalLocked = false;
       this.stateJson = this.entry?.stateJson ?? '{}';
       return;
     }
@@ -352,6 +351,7 @@ export struct GenUiCard {
       },
     });
     this.draftSession = session;
+    this.terminalLocked = session.isTerminalSettled();
     this.stateJson = JSON.stringify(session.currentDraft());
     session.attach();
   }
@@ -428,6 +428,7 @@ export struct GenUiCard {
       if (nextJson !== this.stateJson) {
         this.stateJson = nextJson;
       }
+      this.terminalLocked = session.isTerminalSettled();
       session.setOnline(this.isHostOnlineNow());
     }
     if (this.entry.artifactId !== undefined && this.entry.artifactId.length > 0) {
@@ -491,7 +492,7 @@ export struct GenUiCard {
     return buildGenUiHtmlDocument(
       this.entry.html ?? '',
       this.stateJson,
-      !this.online || this.isSettled(),
+      !this.online || this.isLocked(),
       this.palette,
       this.isDark,
     );
@@ -551,7 +552,7 @@ export struct GenUiCard {
   }
 
   private openDatePickerFor(node: GenUiNode): void {
-    if (!this.online || this.isSettled() || node.disabled === true || node.bind === undefined) return;
+    if (!this.online || this.isLocked() || node.disabled === true || node.bind === undefined) return;
     const bindKey = node.bind;
     const selected = parseIsoDate(this.readString(bindKey)) ?? new Date();
     const start = parseIsoDate(node.minDate) ?? new Date(1970, 0, 1);
@@ -626,6 +627,7 @@ export struct GenUiCard {
   }
 
   private writeKey(key: string, value: GenUiStateScalar): void {
+    if (this.isLocked()) return;
     const session = this.draftSession;
     if (session !== undefined) {
       session.setOnline(this.isHostOnlineNow());
@@ -646,8 +648,12 @@ export struct GenUiCard {
       status === 'expired' || status === 'error';
   }
 
+  private isLocked(): boolean {
+    return this.isSettled() || this.terminalLocked;
+  }
+
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
-    if (!this.online || this.isSettled() || this.pendingActions.isGroupPending('genui')) return;
+    if (!this.online || this.isLocked() || this.pendingActions.isGroupPending('genui')) return;
     const session = this.draftSession;
     session?.beginTerminalAction();
     let succeeded = false;
@@ -657,8 +663,11 @@ export struct GenUiCard {
       async (): Promise<void> => {
         const result = await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
         succeeded = result !== false;
-        if (succeeded && ended) {
-          session?.endTerminalAction(true);
+        if (succeeded) {
+          this.terminalLocked = true;
+          if (ended) {
+            session?.endTerminalAction(true);
+          }
         }
       },
       {
@@ -670,12 +679,15 @@ export struct GenUiCard {
     );
     if (res.status !== 'deduped') {
       ended = true;
+      if (succeeded) {
+        this.terminalLocked = true;
+      }
       session?.endTerminalAction(succeeded);
     }
   }
 
   private async triggerDismiss(): Promise<void> {
-    if (!this.online || this.isSettled() || this.pendingActions.isGroupPending('genui')) return;
+    if (!this.online || this.isLocked() || this.pendingActions.isGroupPending('genui')) return;
     const session = this.draftSession;
     session?.beginTerminalAction();
     let succeeded = false;
@@ -685,8 +697,11 @@ export struct GenUiCard {
       async (): Promise<void> => {
         const result = await this.onDismiss(this.entry.id);
         succeeded = result !== false;
-        if (succeeded && ended) {
-          session?.endTerminalAction(true);
+        if (succeeded) {
+          this.terminalLocked = true;
+          if (ended) {
+            session?.endTerminalAction(true);
+          }
         }
       },
       {
@@ -698,6 +713,9 @@ export struct GenUiCard {
     );
     if (res.status !== 'deduped') {
       ended = true;
+      if (succeeded) {
+        this.terminalLocked = true;
+      }
       session?.endTerminalAction(succeeded);
     }
   }
@@ -720,7 +738,7 @@ export struct GenUiCard {
   }
 
   private resetState(): void {
-    if (this.isSettled()) return;
+    if (this.isLocked()) return;
     const initial = parseGenUiStateJson(this.entry.initialStateJson);
     const session = this.draftSession;
     if (session !== undefined) {
@@ -923,7 +941,7 @@ export struct GenUiCard {
                   .backgroundColor(this.chartColor(pt, idx))
                   .borderRadius(3)
                   .onClick((): void => {
-                    if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                    if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                       this.writeKey(node.bindSelected, pt.label);
                     }
                   });
@@ -958,7 +976,7 @@ export struct GenUiCard {
                 .backgroundColor(node.bindSelected !== undefined && this.readString(node.bindSelected) === pt.label
                   ? this.palette.controlTint : Color.Transparent)
                 .onClick((): void => {
-                  if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                  if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                     this.writeKey(node.bindSelected, pt.label);
                   }
                 });
@@ -1006,7 +1024,7 @@ export struct GenUiCard {
                 .backgroundColor(node.bindSelected !== undefined && this.readString(node.bindSelected) === pt.label
                   ? this.palette.controlTint : Color.Transparent)
                 .onClick((): void => {
-                  if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                  if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                     this.writeKey(node.bindSelected, pt.label);
                   }
                 });
@@ -1055,7 +1073,7 @@ export struct GenUiCard {
               .backgroundColor(node.bindSelected !== undefined && this.readString(node.bindSelected) === pt.label
                 ? this.palette.controlTint : Color.Transparent)
               .onClick((): void => {
-                if (node.bindSelected !== undefined && this.online && !this.isSettled()) {
+                if (node.bindSelected !== undefined && this.online && !this.isLocked()) {
                   this.writeKey(node.bindSelected, pt.label);
                 }
               });
@@ -1177,7 +1195,7 @@ export struct GenUiCard {
         .padding({ left: 11, right: 11, top: 9, bottom: 9 })
         .backgroundColor(this.palette.subtle)
         .borderRadius(10)
-        .opacity(this.online && !this.isSettled() && node.disabled !== true ? 1 : 0.55)
+        .opacity(this.online && !this.isLocked() && node.disabled !== true ? 1 : 0.55)
         .onClick((): void => this.openDatePickerFor(node));
       }
       .width('100%')
@@ -1202,7 +1220,7 @@ export struct GenUiCard {
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
             .constraintSize({ minHeight: 56, maxHeight: 140 })
-            .enabled(this.online && !this.isSettled() && node.disabled !== true)
+            .enabled(this.online && !this.isLocked() && node.disabled !== true)
             .onFocus((): void => {
               const id = this.genUiFieldId(node);
               if (id.length > 0) this.onFieldFocus(id);
@@ -1230,7 +1248,7 @@ export struct GenUiCard {
             .fontColor(this.palette.ink)
             .backgroundColor(this.palette.subtle)
             .borderRadius(10)
-            .enabled(this.online && !this.isSettled() && node.disabled !== true)
+            .enabled(this.online && !this.isLocked() && node.disabled !== true)
             .onFocus((): void => {
               const id = this.genUiFieldId(node);
               if (id.length > 0) this.onFieldFocus(id);
@@ -1276,7 +1294,7 @@ export struct GenUiCard {
           .backgroundColor(this.palette.subtle)
           .borderRadius(10)
           .constraintSize({ minHeight: 56, maxHeight: 140 })
-          .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .enabled(this.online && !this.isLocked() && node.disabled !== true)
           .onFocus((): void => {
             const id = this.genUiFieldId(node);
             if (id.length > 0) this.onFieldFocus(id);
@@ -1303,7 +1321,7 @@ export struct GenUiCard {
           .layoutWeight(1);
         Toggle({ type: ToggleType.Switch, isOn: this.readBool(node.bind) })
           .selectedColor(this.palette.switchOn)
-          .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .enabled(this.online && !this.isLocked() && node.disabled !== true)
           .onChange((isOn: boolean): void => {
             if (node.bind !== undefined) this.writeKey(node.bind, isOn);
           });
@@ -1333,7 +1351,7 @@ export struct GenUiCard {
                 .backgroundColor(this.readString(node.bind) === opt.value ? this.palette.card : Color.Transparent)
                 .borderRadius(8)
                 .onClick((): void => {
-                  if (!this.online || this.isSettled() || node.disabled === true || node.bind === undefined) return;
+                  if (!this.online || this.isLocked() || node.disabled === true || node.bind === undefined) return;
                   this.writeKey(node.bind, opt.value);
                 });
             }, (opt: GenUiOption): string => `${pathKey}.seg.${opt.value}`);
@@ -1385,7 +1403,7 @@ export struct GenUiCard {
             : this.readString(node.bind) === opt.value)
             ? this.palette.controlTint : Color.Transparent)
           .onClick((): void => {
-            if (!this.online || this.isSettled() || node.disabled === true || node.bind === undefined) return;
+            if (!this.online || this.isLocked() || node.disabled === true || node.bind === undefined) return;
             if (node.type === 'multiselect' || node.type === 'checkbox_group') {
               const cur = this.readList(node.bind);
               const next = cur.includes(opt.value)
@@ -1420,7 +1438,7 @@ export struct GenUiCard {
           step: node.step ?? 1,
         })
           .selectedColor(this.palette.control)
-          .enabled(this.online && !this.isSettled() && node.disabled !== true)
+          .enabled(this.online && !this.isLocked() && node.disabled !== true)
           .onChange((val: number): void => {
             if (node.bind !== undefined) this.writeKey(node.bind, val);
           });
@@ -1469,7 +1487,7 @@ export struct GenUiCard {
         .borderRadius(10)
         .padding({ left: 14, right: 14 })
         .enabled((node.behavior === 'copy' || node.behavior === 'reset' || this.online) &&
-          !this.isBusy() && !this.isSettled() && node.disabled !== true)
+          !this.isBusy() && !this.isLocked() && node.disabled !== true)
         .onClick((): void => {
           this.handleGenUiAction(
             node.actionId ?? node.action ?? 'submit',
@@ -1613,7 +1631,7 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(this.online && !this.isBusy())
+                .enabled(this.online && !this.isBusy() && !this.isLocked())
                 .onClick((): void => { void this.triggerDismiss(); });
             }
             if (this.entry.mode === 'spec') {
@@ -1624,7 +1642,7 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(9)
                 .padding({ left: 10, right: 10 })
-                .enabled(!this.isBusy())
+                .enabled(!this.isBusy() && !this.isLocked())
                 .onClick((): void => this.resetState());
             } else if (this.promotedId.length === 0) {
               Button({ type: ButtonType.Normal }) {
@@ -1677,7 +1695,7 @@ export struct GenUiCard {
                     : (act.variant === 'secondary' || act.variant === 'ghost' ? this.palette.subtle : this.palette.primaryBg))
                   .borderRadius(9)
                   .padding({ left: 12, right: 12 })
-                  .enabled((act.behavior === 'copy' || act.behavior === 'reset' || this.online) && !this.isBusy())
+                  .enabled((act.behavior === 'copy' || act.behavior === 'reset' || this.online) && !this.isBusy() && !this.isLocked())
                   .onClick((): void => {
                     this.handleGenUiAction(
                       act.actionId ?? act.action ?? act.id ?? 'submit',
@@ -1705,7 +1723,7 @@ export struct GenUiCard {
                 .backgroundColor(this.palette.primaryBg)
                 .borderRadius(9)
                 .padding({ left: 14, right: 14 })
-                .enabled(this.online && !this.isBusy())
+                .enabled(this.online && !this.isBusy() && !this.isLocked())
                 .onClick((): void => { void this.triggerSubmit('submit', requestStrings(this.lang).genUiSubmitAction); });
             }
           }

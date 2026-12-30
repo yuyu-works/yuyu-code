@@ -14,6 +14,7 @@ import { pendingErrorMessage } from '../main/ets/yuyu/YuyuPendingText.ts';
 import { botAsksText } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { resolvePlanOptionLabel, rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
+import { needCardIdentity } from '../main/ets/yuyu/parity/YuyuNeedModel.ts';
 
 const url = 'yuyu://artifact/art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3/frame/prototype';
 const markdown = '[See prototype](' + url + ')';
@@ -520,6 +521,7 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
     const store = {
       textSizeIndex: 2,
       isHostConnected: () => connected,
+      liveThreadGenUiEntry: (sid, eid) => store.threads[sid]?.entries.find(e => e.kind === 'genui' && e.genUi?.id === eid)?.genUi,
       threads: { 'chat/bot': { entries: row.entries } },
       pendingAsksBySession: { 'chat/bot': { loading: false, requests: [staleRequest] } },
       genUiSaveState: async (...args) => { saves.push(args); },
@@ -734,6 +736,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
     const store = {
       textSizeIndex: 2,
       isHostConnected: () => true,
+      liveThreadGenUiEntry: (sid, eid) => store.threads[sid]?.entries.find(e => e.kind === 'genui' && e.genUi?.id === eid)?.genUi,
       threads: {},
       pendingAsksBySession: {},
       genUiSaveState: async (...args) => { saves.push(args); },
@@ -996,6 +999,8 @@ test('#2387: GenUiCard retries failed saves, keeps offline reset, syncs dual mou
     });
     const mountThread = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
       const row = { id: `row-${genUi.id}`, revision: 0, entries: [{ id: genUi.id, kind: 'genui', genUi }] };
+      store.activeSessionId = sessionId;
+      store.readySession = sessionId;
       store.threads[sessionId] = { entries: row.entries };
       const page = open(StoreThreadEntryView, {
         ...ui, store, hostId: 'chat', sessionId,
@@ -1298,6 +1303,8 @@ function terminalSubmitHarness(t) {
 
   const mountThread = (genUi, { sessionId = 'chat/bot', online = connected } = {}) => {
     const row = { id: `row-${genUi.id}`, revision: 0, entries: [{ id: genUi.id, kind: 'genui', genUi }] };
+    store.activeSessionId = sessionId;
+    store.readySession = sessionId;
     store.threads[sessionId] = { entries: row.entries };
     const page = open(StoreThreadEntryView, {
       ...ui,
@@ -1716,6 +1723,15 @@ test('#2387 round3: saving in RequestSheet without a loaded thread updates pendi
   }
 
   const wireCalls = [];
+  const saveClient = {
+    wire: {
+      genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }),
+    },
+    call: async req => {
+      wireCalls.push(req);
+      return {};
+    },
+  };
   const id = 'r3-sheet-only-real-save';
   const genUi = {
     id,
@@ -1753,15 +1769,7 @@ test('#2387 round3: saving in RequestSheet without a loaded thread updates pendi
     dropArtifactLink() {},
     target: sid => ({
       id: sid.split('/')[1],
-      client: {
-        wire: {
-          genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }),
-        },
-        call: async req => {
-          wireCalls.push(req);
-          return {};
-        },
-      },
+      client: saveClient,
     }),
   });
   // Intentionally do NOT populate store.threads['chat/bot'].
@@ -1850,6 +1858,8 @@ test('#2387 round3: terminal status in store.threads stops saves in RequestSheet
 
       // Thread copy transitions to terminal while pendingAsksBySession still says waiting.
       const settled = { ...h.blockingForm(id, '{}'), status };
+      h.store.activeSessionId = 'chat/bot';
+      h.store.readySession = 'chat/bot';
       h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: settled }] };
 
       assert.equal(view.card().isSettled(), true, `${surface}/${status}`);
@@ -1900,5 +1910,455 @@ test('#2387 round3: OverviewDetailPage locks form and clears owed draft when sub
     assert.equal(reopened.card().stateJson, '{}', action);
     assert.equal(h.saves.length, 1, action);
     reopened.unmount();
+  }
+});
+
+
+test('#2387 round4: saving a GenUI draft keeps RequestSheet identity stable and only redraws on request or status change', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const inlineItemRequest of [true, false]) {
+    const GenUiCard = interactiveCard();
+    const securityLock = { isLocked: false, lockCount: 0 };
+    const accountSession = { sessionGeneration: 1 };
+    const scope = {
+      ...parts,
+      ...requests,
+      ...requestFeedback,
+      botAsksText,
+      pendingErrorMessage,
+      yuyuUiCopy,
+      needCardIdentity,
+      securityLock,
+      accountSession,
+      accountScopeKey: () => 'test-account',
+      GenUiCard,
+      ArtifactViewerPage: () => {},
+      showSwitchedTitle: () => {},
+      showAppToast() {},
+      HOST_FOREGROUND_KEY: 'hostForeground',
+    };
+    for (const file of [
+      'theme/OverviewStrings',
+      'theme/ProjectStrings',
+      'theme/BotStrings',
+      'theme/SessionStrings',
+      'components/RequestCopy',
+      'components/ArtifactLinkHosts',
+      'components/ReviewItemTitle',
+      'components/RequestDock',
+      'components/RequestSheet',
+    ]) {
+      Object.assign(scope, load(file + '.ets', scope));
+    }
+
+    const id = `r4-sheet-stable-${inlineItemRequest ? 'with-req' : 'fallback-req'}`;
+    const makeGenUi = (overrides = {}) => ({
+      id,
+      title: 'Choose',
+      status: 'waiting',
+      interaction: 'blocking',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'spec',
+      specBody: [{ type: 'input', bind: 'first' }, { type: 'input', bind: 'second' }],
+      specFooterActions: [{ id: 'go', actionId: 'submit', label: 'Send' }],
+      ...overrides,
+    });
+    const baseItem = () => {
+      const pendingReq = store.pendingAsksBySession['chat/bot']?.requests?.[0];
+      return {
+        id: 'need',
+        kind: 'session',
+        title: 'Design',
+        sessionId: 'chat/bot',
+        hostId: 'chat',
+        hostName: 'Chat',
+        hostOnline: true,
+        projectName: 'Design',
+        folder: '',
+        askedAt: 0,
+        agentIds: [],
+        request: inlineItemRequest ? pendingReq : undefined,
+      };
+    };
+
+    const wireCalls = [];
+    const saveClient = {
+      wire: { genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }) },
+      call: async req => {
+        wireCalls.push(req);
+        return {};
+      },
+    };
+    const store = Object.assign(openApp(new Map(), requests).store, {
+      textSizeIndex: 2,
+      foreground: true,
+      requestSheetOpen: true,
+      requestSheetVisit: 1,
+      isHostConnected: () => true,
+      hostOnline: () => true,
+      hostPairingKey: host => `pair-${host}`,
+      hostConnectionGeneration: () => 1,
+      refreshPendingAsks() {},
+      swarmCoordinatorIdFor: () => null,
+      scheduleNotificationSync() {},
+      overviewResolutionScope: host => host,
+      globalNeedItems: () => [baseItem()],
+      workflowOwner: () => 'owner',
+      openArtifactLink() {},
+      dropArtifactLink() {},
+      target: sid => ({
+        id: sid.split('/')[1],
+        client: saveClient,
+      }),
+    });
+
+    const initialReq = kit.waitingOpenRequests([{ id, kind: 'genui', genUi: makeGenUi() }])[0];
+    store.setPendingAskState('chat/bot', {
+      resolutionScope: 'chat',
+      requests: [initialReq],
+      readKey: 'current',
+      answeredHere: false,
+      loading: false,
+    });
+
+    let visible = true;
+    const page = open(scope.RequestSheet, {
+      ...ui,
+      store,
+      getUIContext: () => ({}),
+      onDismiss: () => { visible = false; },
+      onOpenArtifactLink() {},
+      onOpenSession() {},
+      onRevise() {},
+      build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
+    });
+    t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+    textOn(page);
+
+    const cardBefore = mountedComponent(page, GenUiCard);
+    const redrawsBefore = page.redraws;
+    const pagerGuardBefore = page.pagerCurrent;
+    assert.equal(typeof pagerGuardBefore, 'function', String(inlineItemRequest));
+    assert.equal(pagerGuardBefore(), true, String(inlineItemRequest));
+
+    // Auto-save updates pendingAsksBySession with new stateJson.
+    all(page, 'TextInput')[0].onChange[0]('hello');
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(wireCalls.length, 1, String(inlineItemRequest));
+    const savedStateJson = store.pendingAsksBySession['chat/bot'].requests[0].entry.genUi.stateJson;
+    assert.deepEqual(JSON.parse(savedStateJson), { first: 'hello' }, String(inlineItemRequest));
+
+    // Trigger @ObjectLink @Watch('onItemsChanged') -> protectPager() -> ForEach redraw check.
+    textOn(page);
+    assert.equal(page.redraws, redrawsBefore, `save must not redraw RequestSheet (${inlineItemRequest})`);
+    assert.equal(page.pagerCurrent, pagerGuardBefore, `save must not invalidate pagerCurrent (${inlineItemRequest})`);
+    assert.equal(pagerGuardBefore(), true, `concurrent submit check must stay valid (${inlineItemRequest})`);
+    assert.equal(mountedComponent(page, GenUiCard), cardBefore, `GenUiCard must not rebuild (${inlineItemRequest})`);
+    // needCardIdentity must not mutate original request objects.
+    assert.equal(store.pendingAsksBySession['chat/bot'].requests[0].entry.genUi.stateJson, savedStateJson);
+
+    // Replacing the request with a changed status or form content MUST redraw and invalidate the old guard.
+    const changedEntry = { id, kind: 'genui', genUi: makeGenUi({ stateJson: savedStateJson, title: 'Updated' }) };
+    store.setPendingAskState('chat/bot', {
+      resolutionScope: 'chat',
+      requests: [kit.waitingOpenRequests([changedEntry])[0]],
+      readKey: 'next-title',
+      answeredHere: false,
+      loading: false,
+    });
+    textOn(page);
+    assert.equal(page.redraws, redrawsBefore + 1, `title change must redraw (${inlineItemRequest})`);
+    assert.equal(pagerGuardBefore(), false, `title change must invalidate old pager guard (${inlineItemRequest})`);
+
+    const guardAfterTitle = page.pagerCurrent;
+    const redrawsAfterTitle = page.redraws;
+    const expiredReq = {
+      ...store.pendingAsksBySession['chat/bot'].requests[0],
+      entry: { id, kind: 'genui', genUi: makeGenUi({ stateJson: savedStateJson, title: 'Updated', status: 'expired' }) },
+    };
+    store.setPendingAskState('chat/bot', {
+      resolutionScope: 'chat',
+      requests: [expiredReq],
+      readKey: 'expired',
+      answeredHere: false,
+      loading: false,
+    });
+    textOn(page);
+    assert.equal(page.redraws, redrawsAfterTitle + 1, `status change must redraw (${inlineItemRequest})`);
+    assert.equal(guardAfterTitle(), false, `status change must invalidate old pager guard (${inlineItemRequest})`);
+
+    visible = false;
+    textOn(page);
+    page.aboutToDisappear();
+  }
+});
+
+test('#2387 round4: closed or stale session thread does not mask newer pendingAsksBySession content', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const surface of ['sheet', 'overview']) {
+    const h = terminalSubmitHarness(t);
+    const id = `r4-closed-thread-${surface}`;
+
+    // 1. User visits the session while the form has {"first":"v1"}, then closes the session.
+    h.store.activeSessionId = 'chat/bot';
+    h.store.readySession = 'chat/bot';
+    const threadView = h.mountThread(h.blockingForm(id, JSON.stringify({ first: 'v1' })));
+    assert.deepEqual(JSON.parse(threadView.card().stateJson), { first: 'v1' }, surface);
+    threadView.unmount();
+    h.store.closeSession();
+    assert.equal(h.store.activeSessionId, null, surface);
+    assert.equal(h.store.readySession, null, surface);
+    assert.ok(h.store.threads['chat/bot'], 'closed session keeps cached thread in store.threads');
+
+    // 2. Host updates the form to {"first":"v2"}, which arrives in pendingAsksBySession.
+    const view = surface === 'sheet'
+      ? h.mountSheet(h.blockingForm(id, JSON.stringify({ first: 'v2' })))
+      : h.mountOverview(h.blockingForm(id, JSON.stringify({ first: 'v2' })));
+    assert.deepEqual(JSON.parse(view.card().stateJson), { first: 'v2' }, surface);
+
+    // 3. Typing the second field saves {"first":"v2","second":"world"}, not stale v1.
+    all(view.page, 'TextInput')[1].onChange[0]('world');
+    t.mock.timers.tick(350);
+    await Promise.resolve();
+    assert.deepEqual(h.saves, [['chat/bot', id, { first: 'v2', second: 'world' }, true]], surface);
+    view.unmount();
+  }
+
+  // Also check unready active session and staleAskThreads (e.g. after re-pairing same hostId).
+  for (const mode of ['not-ready', 'stale-thread']) {
+    const h = terminalSubmitHarness(t);
+    const id = `r4-thread-guard-${mode}`;
+    const staleEntry = h.blockingForm(id, JSON.stringify({ first: 'old-pair' }));
+    h.store.threads['chat/bot'] = { entries: [{ id, kind: 'genui', genUi: staleEntry }] };
+    h.store.activeSessionId = 'chat/bot';
+    h.store.readySession = mode === 'not-ready' ? null : 'chat/bot';
+    if (mode === 'stale-thread') {
+      h.store.forgetRequestScope('chat');
+    }
+
+    const view = h.mountSheet(h.blockingForm(id, JSON.stringify({ first: 'fresh' })));
+    assert.deepEqual(JSON.parse(view.card().stateJson), { first: 'fresh' }, mode);
+    view.unmount();
+  }
+});
+
+test('#2387 round4: gone reply in OverviewDetailPage disables controls and blocks repeat submit/dismiss/reset without showing settled', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const action of ['submit', 'dismiss']) {
+    const h = terminalSubmitHarness(t);
+    const id = `r4-overview-lock-${action}`;
+    if (action === 'submit') {
+      h.setSubmitImpl(async () => ({ gone: true }));
+    } else {
+      h.setDismissImpl(async () => ({ gone: true }));
+    }
+
+    const richForm = {
+      id,
+      title: 'Review',
+      status: 'waiting',
+      interaction: 'blocking',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'spec',
+      specBody: [
+        { type: 'input', bind: 'first' },
+        { type: 'textarea', bind: 'notes' },
+        { type: 'toggle', bind: 'agree', label: 'Agree' },
+        { type: 'slider', bind: 'score', label: 'Score', min: 0, max: 10 },
+        { type: 'button', label: 'Inline send', actionId: 'inline' },
+      ],
+      specFooterActions: [
+        { id: 'send', actionId: 'submit', label: 'Send now' },
+      ],
+    };
+
+    const view = h.mountOverview(richForm);
+    all(view.page, 'TextInput')[0].onChange[0]('alpha');
+    assert.equal(all(view.page, 'TextInput')[0].enabled?.[0], true, action);
+
+    if (action === 'submit') {
+      await view.card().triggerSubmit('submit');
+      assert.equal(h.submits.length, 1, action);
+    } else {
+      await view.card().triggerDismiss();
+      assert.equal(h.dismisses.length, 1, action);
+    }
+
+    // Must NOT mark isSettled() (otherwise build() would render RequestDoneLine as submitted/dismissed).
+    assert.equal(view.card().isSettled(), false, action);
+
+    // Every input control and every button (inline + Dismiss + Reset + footer submit) must be disabled.
+    assert.equal(all(view.page, 'TextInput').every(n => n.enabled?.[0] === false), true, `${action}: TextInput disabled`);
+    assert.equal(all(view.page, 'TextArea').every(n => n.enabled?.[0] === false), true, `${action}: TextArea disabled`);
+    assert.equal(all(view.page, 'Toggle').every(n => n.enabled?.[0] === false), true, `${action}: Toggle disabled`);
+    assert.equal(all(view.page, 'Slider').every(n => n.enabled?.[0] === false), true, `${action}: Slider disabled`);
+    const buttons = all(view.page, 'Button');
+    assert.ok(buttons.length >= 4, `${action}: expected inline + dismiss + reset + footer buttons`);
+    assert.equal(buttons.every(n => n.enabled?.[0] === false), true, `${action}: all buttons disabled`);
+
+    // Repeat submit, dismiss, and reset must be no-ops.
+    await view.card().triggerSubmit('submit');
+    await view.card().triggerDismiss();
+    view.card().resetState();
+    assert.equal(h.submits.length, action === 'submit' ? 1 : 0, `${action}: no repeat submit`);
+    assert.equal(h.dismisses.length, action === 'dismiss' ? 1 : 0, `${action}: no repeat dismiss`);
+    assert.deepEqual(JSON.parse(view.card().stateJson), { first: 'alpha' }, `${action}: reset blocked`);
+
+    // A second view opening the same still-mounted locked card initializes locked too.
+    const secondView = h.mountSheet(richForm);
+    assert.equal(all(secondView.page, 'TextInput')[0].enabled?.[0], false, `${action}: second mount starts locked`);
+    secondView.unmount();
+
+    // Switching the same card component to another open card clears the lock.
+    const card = view.card();
+    card.entry = h.blockingForm(`${id}-other`, '{}');
+    card.syncFromEntry();
+    assert.equal(all(card, 'TextInput')[0].enabled?.[0], true, `${action}: switched card unlocked`);
+
+    view.unmount();
+  }
+
+  // HTML mode form must also render readOnly=true after gone while keeping isSettled() === false.
+  const h = terminalSubmitHarness(t);
+  const htmlId = 'r4-overview-lock-html';
+  h.setSubmitImpl(async () => ({ gone: true }));
+  const htmlForm = {
+    id: htmlId,
+    title: 'Web form',
+    status: 'waiting',
+    interaction: 'blocking',
+    stateJson: '{}',
+    initialStateJson: '{}',
+    mode: 'html',
+    html: '<form><input /></form>',
+  };
+  const view = h.mountOverview(htmlForm);
+  assert.match(view.card().preparedHtml(), /var readOnly=false;/);
+  await view.card().triggerSubmit('submit');
+  assert.equal(view.card().isSettled(), false);
+  assert.match(view.card().preparedHtml(), /var readOnly=true;/);
+  await view.card().triggerSubmit('submit');
+  await view.card().triggerDismiss();
+  assert.equal(h.submits.length, 1);
+  assert.equal(h.dismisses.length, 0);
+  view.unmount();
+});
+
+test('#2387 round4: AppStore.genUiSaveState skips pendingAsksBySession writeback when pending state, client, or status changed in flight', async () => {
+  const id = 'r4-save-guard';
+  const makeReq = (stateJson, status = 'waiting') => ({
+    id,
+    kind: 'genui',
+    entryId: id,
+    calm: false,
+    answeredInline: true,
+    closesOnExpire: true,
+    entry: {
+      id,
+      kind: 'genui',
+      genUi: {
+        id,
+        title: 'Choose',
+        status,
+        interaction: 'blocking',
+        stateJson,
+        initialStateJson: '{}',
+        mode: 'spec',
+      },
+    },
+  });
+
+  // Case 1: pendingAsksBySession updated while save is in flight -> must not overwrite newer snapshot.
+  {
+    const { store } = openApp(new Map(), requests);
+    store.swarmCoordinatorIdFor = () => null;
+    store.scheduleNotificationSync = () => {};
+    let resolveCall;
+    const clientA = {
+      wire: { genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }) },
+      call: () => new Promise(resolve => { resolveCall = resolve; }),
+    };
+    store.target = () => ({ id: 'bot', client: clientA });
+    store.setPendingAskState('chat/bot', {
+      resolutionScope: 'chat',
+      requests: [makeReq('{}')],
+      readKey: 'v1',
+      answeredHere: false,
+      loading: false,
+    });
+
+    const saving = store.genUiSaveState('chat/bot', id, { first: 'old-save' });
+    const newerPending = {
+      resolutionScope: 'chat',
+      requests: [makeReq(JSON.stringify({ first: 'remote-new' }))],
+      readKey: 'v2',
+      answeredHere: false,
+      loading: false,
+    };
+    store.setPendingAskState('chat/bot', newerPending);
+    resolveCall({});
+    assert.equal(await saving, true);
+    assert.equal(store.pendingAsksBySession['chat/bot'], newerPending);
+    assert.deepEqual(JSON.parse(store.pendingAsksBySession['chat/bot'].requests[0].entry.genUi.stateJson), { first: 'remote-new' });
+  }
+
+  // Case 2: host connection/client changed while save is in flight -> must not write back.
+  {
+    const { store } = openApp(new Map(), requests);
+    store.swarmCoordinatorIdFor = () => null;
+    store.scheduleNotificationSync = () => {};
+    let resolveCall;
+    const clientA = {
+      wire: { genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }) },
+      call: () => new Promise(resolve => { resolveCall = resolve; }),
+    };
+    const clientB = {
+      wire: { genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }) },
+      call: async () => ({}),
+    };
+    let activeClient = clientA;
+    store.target = () => ({ id: 'bot', client: activeClient });
+    store.setPendingAskState('chat/bot', {
+      resolutionScope: 'chat',
+      requests: [makeReq('{}')],
+      readKey: 'v1',
+      answeredHere: false,
+      loading: false,
+    });
+    const pendingBefore = store.pendingAsksBySession['chat/bot'];
+
+    const saving = store.genUiSaveState('chat/bot', id, { first: 'from-client-a' });
+    activeClient = clientB;
+    resolveCall({});
+    assert.equal(await saving, true);
+    assert.equal(store.pendingAsksBySession['chat/bot'], pendingBefore);
+    assert.equal(store.pendingAsksBySession['chat/bot'].requests[0].entry.genUi.stateJson, '{}');
+  }
+
+  // Case 3: request is no longer waiting/active -> must not write back.
+  {
+    const { store } = openApp(new Map(), requests);
+    store.swarmCoordinatorIdFor = () => null;
+    store.scheduleNotificationSync = () => {};
+    const clientA = {
+      wire: { genUiSaveState: (rawId, entryId, state) => ({ rawId, entryId, state }) },
+      call: async () => ({}),
+    };
+    store.target = () => ({ id: 'bot', client: clientA });
+    store.setPendingAskState('chat/bot', {
+      resolutionScope: 'chat',
+      requests: [makeReq('{}', 'submitted')],
+      readKey: 'v1',
+      answeredHere: false,
+      loading: false,
+    });
+    const pendingBefore = store.pendingAsksBySession['chat/bot'];
+    assert.equal(await store.genUiSaveState('chat/bot', id, { first: 'late' }), true);
+    assert.equal(store.pendingAsksBySession['chat/bot'], pendingBefore);
+    assert.equal(store.pendingAsksBySession['chat/bot'].requests[0].entry.genUi.stateJson, '{}');
   }
 });

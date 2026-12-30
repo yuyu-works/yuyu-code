@@ -180,7 +180,7 @@ export struct RequestSheet {
     return JSON.stringify([this.store.requestSheetVisit, accountScopeKey(), accountSession.sessionGeneration,
       this.store.workflowOwner(), securityLock.lockCount, this.store.hostPairingKey(item.hostId),
       this.store.hostConnectionGeneration(item.hostId), home ? this.store.hostPairingKey(home) : '',
-      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item), item.request ? undefined : request]);
+      home ? this.store.hostConnectionGeneration(home) : 0, needCardIdentity(item, request)]);
   }
 
   // A swipe back to the same request starts a new visit. Unrelated inbox updates do not.
