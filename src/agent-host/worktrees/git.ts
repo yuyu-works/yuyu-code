@@ -77,7 +77,7 @@ import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delive
 import { cleanSubmodules, findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
-import { laneMerged, parallelTargets, retainedBranches } from './retained-branches'
+import { laneMerged, laneOf, laneKey, parallelTargets, retainedBranches } from './retained-branches'
 import { gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
@@ -277,24 +277,33 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     repoPath: string,
     worktreePath: string,
     force: readonly string[],
+    state?: object,
   ): Promise<ExecResult> {
-    return inTurn([repoPath], () =>
-      git(
+    return inTurn([repoPath], async () => {
+      const expected = laneOf(state)
+      if (expected) {
+        const now = await entryOf(repoPath, worktreePath)
+        if (now?.head !== expected.head || now?.branch !== expected.branch) {
+          throw new HostError('conflict', t('worktree.changedSinceInspected'))
+        }
+      }
+      return git(
         repoPath,
         [...longPaths, 'worktree', 'remove', ...force, '--', worktreePath],
         WORKTREE_REMOVE_TIMEOUT_MS,
-      ),
-    )
+      )
+    })
   }
 
-  async function removeRegisteredWorktreeWithRetry(
+  async function removeWorktreeWithRetry(
     repoPath: string,
     worktreePath: string,
     force: readonly string[],
+    state: object,
     containerRoot?: string,
   ): Promise<void> {
     for (let attempt = 0; ; attempt++) {
-      const result = await runWorktreeRemove(repoPath, worktreePath, force)
+      const result = await runWorktreeRemove(repoPath, worktreePath, force, state)
       if (ok(result)) return
       if (!isRetryableWorktreeRemoveError(result)) {
         throw gitError('git worktree remove', result)
@@ -302,7 +311,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       // Windows 上 git worktree remove 可能已注销 Git 登记但因目录句柄占用而 rmdir 失败；
       // 若已不在 listWorktrees 中且目录仍在，改走安全残留目录清理（自带 EBUSY 重试）。
       if (!(await entryOf(repoPath, worktreePath))) {
-        await dropEntry(repoPath, worktreePath)
+        await dropEntry(repoPath, worktreePath, undefined, state)
         if (await dropEmptiedLink(worktreePath)) return
         if (await isSafeLeftoverDir(repoPath, worktreePath, containerRoot)) {
           await removeContainerSafely(worktreePath, platform, {
@@ -2257,7 +2266,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
-    const run = (args: string[]) => git(repoPath, args)
+    const run = (args: string[]) => git(repoPath, into ? ['--no-replace-objects', ...args] : args)
     const retained =
       into || head === baseOid
         ? await retainedBranches(run, branch, into, fold, baseRefName, baseOid)
@@ -2294,7 +2303,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         ? await unsavedCommits(repoPath, own, checkout, known, Boolean(into))
         : null
     const stopped =
-      own !== undefined && own.detached && (await stoppedMidway(worktreePath, platform))
+      own &&
+      (own.detached || (there && into)) &&
+      (await stoppedMidway(worktreePath, platform, !!into))
     const headUnmerged =
       !into && own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, targets))
     const unsavedHead = Boolean(unsaved || stopped || (there && checkout === null))
@@ -2307,7 +2318,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         : into
           ? await laneMerged(exec, repoPath, baseOid, head, targets)
           : await mergedInto(repoPath, head, targets))
-    const merged = result === true
+    const merged = result === true || result === 'content'
     const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     const unreachable =
       outOfReach || (!folderThere && !(await isDirectory(p.dirname(containerRoot ?? worktreePath))))
@@ -2318,6 +2329,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       uncommitted,
       unpushed,
       merged,
+      ...(into && purpose === 'remove'
+        ? { [laneKey]: { branch: own?.branch, head: own?.head, backup: result === 'content' } }
+        : {}),
       ...(result === null || uncertainDelivery ? { [incompleteMergeCheck]: true } : {}),
       ...(checkout === null ? {} : { checkout }),
       ...(head !== null && unpushed > 0 && !merged
@@ -2483,6 +2497,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     repoPath: string,
     worktreePath: string,
     options?: RemoveWorktreeOptions,
+    state?: object,
   ): Promise<void> {
     const own = await entryOf(repoPath, worktreePath)
     if (!own || (own.locked && !options?.onlySettled)) return
@@ -2491,7 +2506,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       await assertNothingHidden(repoPath, own.path)
     }
     // Without its folder, git knows it only by the path it lists.
-    const result = await runWorktreeRemove(repoPath, own.path, [])
+    const result = await runWorktreeRemove(repoPath, own.path, [], state)
     if (!ok(result)) throw gitError('git worktree remove', result)
   }
 
@@ -2618,11 +2633,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           ))
         ) {
           // No automatic retry with a stale inspection.
-          const result = await runWorktreeRemove(projectPath, record.path, ['--force'])
+          const result = await runWorktreeRemove(projectPath, record.path, ['--force'], state)
           if (!ok(result)) throw gitError('git worktree remove', result)
         } else {
           const force = state.uncommitted > 0 ? ['--force'] : []
-          await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
+          await removeWorktreeWithRetry(projectPath, record.path, force, state)
         }
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
@@ -2633,7 +2648,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         throw new HostError('conflict', t('worktree.notOfProject'))
       }
     } else if (await isDirectory(projectPath)) {
-      await dropEntry(projectPath, record.path, options)
+      await dropEntry(projectPath, record.path, options, state)
     }
 
     if (options.branch === 'keep') return { branchDeleted: false, ...saved }
@@ -2668,7 +2683,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     }
     const leaving: LeavingCommit[] = []
     if (state.head !== null && (removal === 'discard' || (removal === 'delete' && state.merged))) {
-      leaving.push({ oid: state.head, branch: at.branch, goes: true, tell: !state.merged })
+      const backup = laneOf(state)?.backup
+      leaving.push({ oid: state.head, branch: at.branch, goes: true, tell: !state.merged, backup })
     }
     if (state.checkout !== undefined) {
       const branch = own?.branch ?? at.branch
@@ -2747,7 +2763,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           throw new HostError('conflict', t('worktree.changedSinceInspected'))
         }
         if (own && !samePath(own.path, await canonicalOrResolved(entry.repo), platform)) {
-          await removeRegisteredWorktreeWithRetry(entry.repo, entry.path, [], record.path)
+          await removeWorktreeWithRetry(entry.repo, entry.path, [], repoState, record.path)
         } else if (await isSafeLeftoverDir(entry.repo, entry.path, record.path)) {
           await removeContainerSafely(entry.path, platform, {
             retryDelaysMs: removeRetryDelaysMs,
@@ -2768,7 +2784,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           await mkdir(entry.path, { recursive: true })
         }
       } else if (await isDirectory(entry.repo)) {
-        await dropEntry(entry.repo, entry.path, options)
+        await dropEntry(entry.repo, entry.path, options, repoState)
       }
 
       if (options.branch !== 'keep') {

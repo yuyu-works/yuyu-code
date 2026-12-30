@@ -20,100 +20,117 @@ export async function retainedBranches(
     return result.stdout
   }
   const remote = await remoteBranches(ask)
-  const all = [...remote]
-  const task: string[] = []
-  const names = new Set(into?.map(fold))
   const heads = 'refs/heads/'
   const local = await ask('for-each-ref', '--format=%(refname)%00%(symref)', heads)
-  for (const line of local.split(/\r?\n/)) {
+  const refs = local.split(/\r?\n/).flatMap((line) => {
     const [ref, symref] = line.split('\0')
-    if (!ref?.startsWith(heads) || symref !== '') continue
-    const name = ref.slice(heads.length)
-    if (fold(name) === fold(branch)) continue
-    all.push(ref)
-    if (names.has(fold(name))) task.push(ref)
+    return ref?.startsWith(heads) && symref === '' ? [ref] : []
+  })
+  const other = refs.filter((ref) => fold(ref) !== fold(heads + branch))
+  const task = new Set<string>()
+  const select = (name: string): boolean => {
+    const exact = heads + name
+    const matches = refs.includes(exact) ? [exact] : refs.filter((ref) => fold(ref) === fold(exact))
+    if (matches.length === 1 && other.includes(matches[0]!)) task.add(matches[0]!)
+    return matches.length > 0
   }
   if (into) {
-    // Single-repository lanes often record only the fork commit, not a branch name.
-    const fromTask = base === baseOid || names.has(fold(base))
-    const defaults = fromTask ? ['main', 'master'] : [base]
-    for (const name of defaults) {
-      const ref = all.find((ref) => fold(ref) === fold(heads + name))
-      if (!ref) continue
-      if (!task.includes(ref)) task.push(ref)
-      break
-    }
+    for (const name of into) select(name)
+    if (base === baseOid || into.some((name) => fold(name) === fold(base))) {
+      if (!select('main')) select('master')
+    } else select(base)
   }
-  task.push(...remote)
-  return { all, task }
+  return { all: [...remote, ...other], task: [...task, ...remote] }
 }
 
-/** A past cherry-pick or merge may have been reverted. Check the current trees instead. */
+/** Internal to the removal inspection, including each repository in a task folder. */
+export const laneKey = Symbol('laneKey')
+export interface LaneRemoval {
+  branch: string | null | undefined
+  head: string | null | undefined
+  backup: boolean
+}
+
+export function laneOf(state: object | undefined): LaneRemoval | undefined {
+  return (state as { [laneKey]?: LaneRemoval } | undefined)?.[laneKey]
+}
+
+/** Preserve path bytes, even for filenames that do not decode as UTF-8. */
+function rawPaths(result: ExecResult): Set<string> | null {
+  if (result.failure || !result.stdoutBytes) return null
+  const raw = result.stdoutBytes.toString('latin1')
+  // With --exit-code, an empty stream is valid only for identical trees.
+  if (result.code === 0 && raw === '') return new Set()
+  if (result.code !== 1 || !raw.endsWith('\0')) return null
+  const fields = raw.slice(0, -1).split('\0')
+  const paths = new Set<string>()
+  const header =
+    /^:[0-7]{6} [0-7]{6} [0-9a-f]{40}(?:[0-9a-f]{24})? [0-9a-f]{40}(?:[0-9a-f]{24})? [ADMT]$/
+  for (let i = 0; i < fields.length; i += 2) {
+    const path = fields[i + 1]
+    if (!path || !header.test(fields[i]!)) return null
+    paths.add(path)
+  }
+  return paths
+}
+
+/** All changed paths must agree with one current descendant of the fork. */
 export async function laneMerged(
   exec: Exec,
   cwd: string,
   base: string,
   head: string,
   targets: readonly string[],
-): Promise<boolean> {
+): Promise<boolean | 'content'> {
   if (!targets.length) return false
-  const run = (args: string[], stdin?: string) =>
-    exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS, stdin })
-  const refs = [base, head, ...targets].map((ref) => `${ref}^{tree}`)
-  const resolved = await run(['rev-parse', '--revs-only', '--end-of-options', ...refs, ...targets])
-  if (!ok(resolved)) return false
-  const [start, tip, ...values] = resolved.stdout.trim().split(/\r?\n/)
-  if (!start || !tip || start === tip || values.length !== targets.length * 2) return false
-  const trees = values.slice(0, targets.length)
-  const commits = values.slice(targets.length)
-  if (trees.every((tree) => tree === start)) return false
-
-  // At least one retained branch must keep the inherited work alive, even after a reset.
-  const kept = await run([
+  const run = (...args: string[]) =>
+    exec('git', ['--no-replace-objects', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS, bytes: true })
+  const diff = async (from: string, to: string) =>
+    rawPaths(
+      await run(
+        'diff-tree',
+        '-r',
+        '-z',
+        '--no-renames',
+        '--raw',
+        '--no-abbrev',
+        '--exit-code',
+        '--ignore-submodules=none',
+        from,
+        to,
+        '--',
+      ),
+    )
+  const changed = await diff(base, head)
+  if (!changed?.size) return false
+  const kept = await run(
     'for-each-ref',
-    `--contains=${base}`,
-    '--format=%(objectname)',
+    '--contains=' + base,
+    '--format=%(refname)%00%(objectname)%00%(symref)%00',
     ...targets,
-  ])
-  if (!ok(kept)) return false
-  const descendants = new Set(kept.stdout.trim().split(/\r?\n/))
-  if (!commits.some((oid) => descendants.has(oid))) return false
+  )
+  if (!ok(kept) || !kept.stdout.endsWith('\0\n')) return false
   const candidates = new Map<string, string>()
-  trees.forEach((tree, index) => {
-    const oid = commits[index]!
-    if (tree !== start && (!candidates.has(tree) || descendants.has(oid))) {
-      candidates.set(tree, oid)
-    }
-  })
-  const exact = candidates.get(tip)
-  if (exact && descendants.has(exact)) return true
-  candidates.delete(tip)
-
-  // Use the original fork even when head is already an ancestor. A clean merge must
-  // leave the target unchanged. An ancestor or patch-id alone can survive a revert.
-  const matches = exact ? [exact] : []
-  if (candidates.size) {
-    const stdin = [...candidates.values()].map((oid) => `${base} -- ${oid} ${head}\n`).join('')
-    const merged = await run(['merge-tree', '--stdin', '--name-only', '--no-messages'], stdin)
-    if (!ok(merged)) return false
-    // Each record ends with an empty path. Conflicts start with 0 and list paths.
-    const records = merged.stdout.split('\0\0')
-    if (records.pop() !== '' || records.length !== candidates.size) return false
-    let index = 0
-    for (const [tree, oid] of candidates) {
-      if (records[index++] === `1\0${tree}`) matches.push(oid)
-    }
+  for (const line of kept.stdout.slice(0, -1).split('\n')) {
+    const fields = line.split('\0')
+    const [ref, oid, symref, end] = fields
+    if (!ref || fields.length !== 4 || end !== '') return false
+    if (!oid || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) return false
+    if (!symref && oid !== base) candidates.set(ref, oid)
   }
-  if (matches.some((oid) => descendants.has(oid))) return true
-
-  // Squashing the entire task can omit the fork. Require evidence the target actually
-  // changed the lane's files: an older main can already lack a file the lane deleted.
-  const target = matches[0]
-  if (!target) return false
-  const diff = ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none']
-  const lane = await run([...diff, base, head, '--'])
-  const changed = await run([...diff, '--merge-base', base, target, '--'])
-  if (!ok(lane) || !ok(changed) || !lane.stdout) return false
-  const files = new Set(changed.stdout.split('\0'))
-  return lane.stdout.split('\0').every((file) => files.has(file))
+  const seen = new Set<string>()
+  for (const ref of targets) {
+    const oid = candidates.get(ref)
+    if (!oid || seen.has(oid)) continue
+    seen.add(oid)
+    const different = await diff(head, oid)
+    if (!different) return false
+    if ([...changed].some((path) => different.has(path))) continue
+    // Only actual local ancestry can replace a recovery ref. Tracking refs can be stale.
+    if (ref.startsWith('refs/heads/')) {
+      if (head === oid || ok(await run('merge-base', '--is-ancestor', head, oid))) return true
+    }
+    return 'content'
+  }
+  return false
 }
