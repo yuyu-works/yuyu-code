@@ -175,7 +175,8 @@ export class RelayFeatures {
       rd: boolean,
     ): Promise<Expiring>
   }): Pick<RelayTokenOptions, 'exchange' | 'ordinary'> {
-    const request = (rd: boolean): NonNullable<RelayTokenOptions['exchange']> =>
+    const request =
+      (rd: boolean): NonNullable<RelayTokenOptions['exchange']> =>
       async (_, isCurrent, invalidate) =>
         (await this.has(RELAY_TOKENS_FEATURE)) && isCurrent()
           ? account.relayToken(invalidate, rd)

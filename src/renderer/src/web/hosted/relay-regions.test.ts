@@ -356,6 +356,48 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(relay.allowed([MAIN, HK])).toEqual([MAIN])
   })
 
+  it.each(['profile', 'exchange'])('keeps node refusals after a 401 (%s)', async (source) => {
+    const at = exchangeClock()
+    const expiresAt = Date.now() + 3_600_000
+    const node = { token: 'kr2.eyJuIjoiaGstMSJ9.sig', expiresAt }
+    const grant = { token: 'main', expiresAt, nodeTokens: { 'hk-1': node } }
+    const exchange = vi.fn(async () => Response.json(grant))
+    mockNetwork({ exchange })
+    let invalidate: () => void = () => {}
+    const account = {
+      ...fakeAccount,
+      accountId: 'first' as string | null,
+      onRelayInvalidated: (listener: () => void) => {
+        invalidate = listener
+      },
+    }
+    const relay = new HostedRelay(
+      account as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('main')
+    await relay.refreshSpeeds()
+    expect(relay.credentials(() => null).tokenFor(HK)).toBe(node.token)
+    relay.refused(HK, node.token)
+    if (source === 'profile') {
+      invalidate()
+    } else {
+      exchange.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      expect(await relay.token()).toBeNull()
+      at(15_000)
+    }
+    expect(await relay.token()).toBe('main')
+    expect(relay.credentials(() => null).tokenFor(HK)).toBeNull()
+    account.accountId = null
+    invalidate()
+    account.accountId = 'first'
+    expect(await relay.token()).toBe('main')
+    expect(relay.credentials(() => null).tokenFor(HK)).toBe(node.token)
+  })
+
   it('forgets only a refused node and ignores a late refusal after rotation', async () => {
     const at = exchangeClock()
     const grant = (version: number) => {

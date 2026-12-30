@@ -215,7 +215,10 @@ export class HostedRelay {
       },
       log: (level, message) => console[level](message),
     })
-    this.account.onRelayInvalidated?.(() => this.resetAccountRelay(this.account.accountId))
+    this.account.onRelayInvalidated?.(() => {
+      const id = this.account.accountId
+      this.resetAccountRelay(id, id !== null && id === this.poolAccountId)
+    })
     this.account.onChanged?.((status) => {
       const nextAccountId = status.state === 'signed-in' ? status.account.id : null
       if (status.state === 'signed-out' || nextAccountId !== this.poolAccountId) {
@@ -628,7 +631,7 @@ export class HostedRelay {
             this.needsRenewal = true
             return this.cachedRelayToken()
           }
-          this.resetAccountRelay(accountId)
+          this.resetAccountRelay(accountId, true)
           this.account.refuseAccess?.(access)
           this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
           return null
@@ -642,8 +645,7 @@ export class HostedRelay {
             EXCHANGE_MAX_BACKOFF_MS,
             60_000 * 2 ** Math.min(this.exchangeRateLimitStreak - 1, 4),
           )
-          const retryAfterMs =
-            error.retryAfter !== null ? Math.ceil(error.retryAfter * 1000) : 0
+          const retryAfterMs = error.retryAfter !== null ? Math.ceil(error.retryAfter * 1000) : 0
           this.exchangeRetryAt = failNow + Math.max(backoff, retryAfterMs)
         } else {
           this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS

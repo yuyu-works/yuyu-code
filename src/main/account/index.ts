@@ -778,7 +778,8 @@ export class Account {
     rd = SPONSOR_NODES,
   ): ReturnType<AccountApi['relayToken']> {
     const generation = this.generation
-    const result = await this.relayAccess.exchange(
+    type Grant = Awaited<ReturnType<AccountApi['relayToken']>>
+    const result = await this.relayAccess.exchange<Grant>(
       (call, retry) => this.withAccessToken(call, retry),
       (token) => this.options.api.relayToken(token, rd),
       () => generation === this.generation,
