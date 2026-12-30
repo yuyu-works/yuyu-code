@@ -45,6 +45,7 @@ import {
 import { applyLanguage } from '@renderer/lib/i18n'
 import { learnSessionHosts } from '@renderer/lib/host'
 import { leaveThread } from '@renderer/features/session/reading-position'
+import { canTrimHistory } from '@renderer/features/session/live-history-guard'
 import { setDraftDelegateTarget } from '@renderer/features/session/composer/delegation'
 import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { revealMessage, useRevealStore } from '@renderer/stores/reveal'
@@ -229,6 +230,39 @@ afterEach(async () => {
 })
 
 describe('returning to a reading position from a kept page', () => {
+  it('holds live history while reading, selecting, inspecting details or finding', async () => {
+    leaveThread(SESSION, null)
+    const guard = mountGuard()
+    render(<SessionView sessionId={SESSION} />, guard.rootOptions)
+    await settle()
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-kettu-region="thread"] [aria-label]',
+    )!
+    Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 500 })
+    Object.defineProperty(viewport, 'scrollHeight', { configurable: true, value: 2500 })
+    const allows = () => canTrimHistory(SESSION, new Set(['tail-0']))
+    viewport.scrollTop = 1800
+    expect(allows()).toBe(false)
+    viewport.scrollTop = 2000
+    expect(allows()).toBe(true)
+
+    const item = viewport.querySelector<HTMLElement>('[data-message-id="tail-0"]')!
+    const details = document.createElement('details')
+    item.append(details)
+    details.open = true
+    expect(allows()).toBe(false)
+    details.remove()
+    const selection = document.getSelection()!
+    selection.selectAllChildren(item)
+    expect(allows()).toBe(false)
+    selection.removeAllRanges()
+    expect(allows()).toBe(true)
+
+    act(() => emitAppEvent({ kind: 'find-in-session' }))
+    expect(allows()).toBe(false)
+    guard.expectNoCrash('Holding the live history')
+  })
+
   it.each([
     'turn_failed',
     'agent_stopped',

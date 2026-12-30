@@ -18,6 +18,7 @@ import type { RoutineView } from '@shared/routines'
 import { resolveRoutineBot } from '@shared/routine-bot'
 import { rawSessionId, sessionKey } from '@shared/session-keys'
 import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { isEntryWaiting } from '@shared/thread-waiting'
 import type {
   AgentId,
   Attachment,
@@ -8437,6 +8438,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const line = { bytesPerSecond, freeAt: 0 }
       /** Methods whose next request times out. */
       const failing = new Set<string>()
+      const unsupported = new Set<string>()
       /** The sessions watched on this connection, the only ones whose changes come over it. */
       const watching = new Set<string>()
       /** What is asked while there is no connection, and goes out in order once one opens. */
@@ -8460,6 +8462,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         return index < 0 ? rows.length : index
       }
       const read = (method: string, params: Record<string, unknown>): unknown => {
+        if (unsupported.has(method)) {
+          throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' })
+        }
         const id = params.sessionId as string
         const known = thread(id)
         const from = params.from as number | undefined
@@ -8481,9 +8486,15 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
             const end = at(known, params.before as number)
             return cut(known, Math.max(0, end - PAGE), end)
           }
+          case 'sessions.requests':
+            return { entries: known.rows.map((row) => row.entry).filter(isEntryWaiting) }
           case 'sessions.pageWindow': {
-            const start = at(known, from ?? 0)
+            const start =
+              from === undefined
+                ? known.rows.findIndex(({ entry }) => entry.id === params.entryId)
+                : at(known, from)
             const bound = at(known, params.before as number)
+            if (start < 0 || start >= bound) return { entries: [], older: null, newer: null }
             const end = Math.min(bound, start + PAGE)
             return { ...cut(known, start, end), newer: end < bound ? known.rows[end]!.pos : null }
           }
@@ -8537,6 +8548,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         asked,
         line,
         failing,
+        unsupported,
         watching,
         most,
         /** The connection goes, and with it what was watched on it. */
@@ -8801,6 +8813,570 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       ]
       return { setting, artifact, end, changed }
     }
+
+    describe('live thread retention', () => {
+      async function stream(
+        host: ReturnType<typeof farHost>,
+        protectedEntry?: ThreadEntry,
+        extra: [number, ThreadEntry][] = [],
+      ) {
+        host.session('S', { status: 'running', turnStartedAt: 1 })
+        const view = await shown('S', 1)
+        const entries = texts('e', 0, 2100)
+        for (let i = 0; i < entries.length; i += 20) {
+          entries[i] = { kind: 'user', id: `u${i}`, content: [{ type: 'text', text: 'go' }], at: i }
+          for (let j = 1; j <= 16; j++) entries[i + j] = tool(`t${i + j}`, 'completed')
+          if (i + 20 < entries.length) {
+            entries[i + 19] = {
+              kind: 'turn_end',
+              id: `end${i}`,
+              stopReason: 'end_turn',
+              durationMs: 10,
+            }
+          }
+        }
+        entries[2] = {
+          kind: 'plan',
+          id: 'plan',
+          items: [{ content: 'Build', status: 'in_progress', priority: 'high' }],
+        }
+        if (protectedEntry) entries[3] = protectedEntry
+        for (const [index, entry] of extra) entries[index] = entry
+        // A rewind left unused positions in the first page. Counting entries would lose history.
+        for (const batch of [
+          entries.slice(0, 300),
+          entries.slice(300, 1200),
+          entries.slice(1200),
+        ]) {
+          const from = host.seq('S') + 1
+          host.add('S', batch, batch[0] === entries[300] ? 31 : 0)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        return view
+      }
+
+      it('pages out complete turns and reads them back after switching, reconnecting and jumping', async () => {
+        const host = farHost()
+        const view = await stream(host)
+        const { threads, run } = view
+        const first = host.ids('S').indexOf(view.order()[0]!)
+        expect(first).toBeGreaterThanOrEqual(500)
+        expect(view.held()[0]?.kind).toBe('user')
+        expect(view.order()).toEqual(host.ids('S').slice(first))
+        expect(view.replica().state!.byId.u0).toBeUndefined()
+        expect(view.replica().older).toBe(first + 31)
+        expect(view.replica().plan?.id).toBe('plan')
+
+        threads.keepWatched(['other'])
+        await run(threads.focusSession('other'))
+        threads.keepWatched(['S'])
+        await run(threads.focusSession('S'))
+        host.disconnect()
+        host.add('S', texts('new', 0, 5))
+        host.connect()
+        await view.reconnect()
+        expect(view.order()).toEqual(host.ids('S').slice(first))
+        await run(threads.loadForJump('S', { pos: null, entryId: 'u40' }))
+        expect(view.order()).toContain('u40')
+        expect(view.order().at(-1)).toBe('new4')
+        await view.readAll('after')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      it('keeps a long reply intact and cancels an in-flight trim when reading starts', async () => {
+        const { leaveThread } = await import('@renderer/features/session/reading-position')
+        const host = farHost()
+        const view = await shown('S', 1)
+        const entries = texts('e', 0, 2600)
+        for (const i of [0, 550]) {
+          entries[i] = { kind: 'user', id: `u${i}`, content: [{ type: 'text', text: 'go' }], at: i }
+        }
+        const append = (batch: ThreadEntry[]) => {
+          const from = host.seq('S') + 1
+          host.add('S', batch)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+        }
+        append(entries.slice(0, 900))
+        append(entries.slice(900, 1800))
+        append(entries.slice(1800))
+        expect(host.asked.at(-1)).toMatchObject({ method: 'sessions.pageWindow', entryId: 'u550' })
+        leaveThread('S', { item: 'u0', entry: 'u0', from: 'u0', older: null, offset: 3 })
+        try {
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(view.order()).toEqual(host.ids('S'))
+        } finally {
+          leaveThread('S', null)
+        }
+        append(texts('new', 0, 1))
+        append(texts('new', 1, 1))
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(view.replica().older).toBe(550)
+        expect(view.order()).toEqual(host.ids('S').slice(550))
+      })
+
+      it('keeps the live history on hosts without page windows', async () => {
+        const host = farHost()
+        host.unsupported.add('sessions.pageWindow')
+        const view = await stream(host)
+        expect(host.asked.some(({ method }) => method === 'sessions.pageWindow')).toBe(true)
+        expect(view.replica()).toMatchObject({ status: 'ready', older: null, error: null })
+        expect(view.order()).toEqual(host.ids('S'))
+      })
+
+      it('honors a saved reading position, an open viewer and a draft comment', async () => {
+        const { leaveThread } = await import('@renderer/features/session/reading-position')
+        const { writeDraftComments } = await import('@renderer/features/session/composer/drafts')
+        const { openViewer, closedViewer } = await import('./viewer')
+        const host = farHost()
+        leaveThread('S', { item: 'u0', entry: 'u0', from: 'u0', older: null, offset: 3 })
+        const view = await stream(host)
+        expect(view.order()).toEqual(host.ids('S'))
+        leaveThread('S', null)
+        const append = async (id: string) => {
+          const entries = texts(id, 0, 1)
+          host.add('S', entries)
+          view.receive(host.seq('S'), host.seq('S'), [{ op: 'entry.add', entry: entries[0]! }])
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+        openViewer({
+          sessionId: 'S',
+          from: null,
+          draft: null,
+          projectPath: null,
+          item: { key: 'p', name: null, alt: '', source: { kind: 'file', path: 'test.png' } },
+        })
+        await append('picture')
+        expect(view.order()).toEqual(host.ids('S'))
+        closedViewer()
+        writeDraftComments('S', [
+          { id: 'note', entryId: 'e17', passage: '17', start: 0, end: 2, comment: 'check' },
+        ])
+        await append('comment')
+        expect(view.order()).toEqual(host.ids('S'))
+        writeDraftComments('S', [])
+        await append('released')
+        expect(view.replica().older).not.toBeNull()
+        await view.readAll('before')
+        expect(view.held()).toEqual(host.entries('S'))
+      })
+
+      const edit: ToolEntry = {
+        ...tool('edit', 'completed'),
+        toolKind: 'edit',
+        content: [{ type: 'diff', path: 'file.ts', oldText: 'a', newText: 'b' }],
+        locations: [{ path: '/repo/other.ts' }],
+      }
+      const { artifact, setting } = mutableCards()
+      const waiting = { ...setting, asked: true, outcome: null }
+      const protectedEntries: ThreadEntry[] = [tool('running', 'in_progress'), waiting]
+      it.each(protectedEntries)('keeps an older page containing $id', async (entry) => {
+        const host = farHost()
+        const view = await stream(host, entry)
+        expect(view.replica().older).toBeNull()
+        expect(view.replica().state!.byId[entry.id]).toEqual(entry)
+        expect(view.order()).toEqual(host.ids('S'))
+      })
+
+      it('releases answered requests on the next addition', async () => {
+        const host = farHost()
+        const view = await stream(host, waiting)
+        expect(view.replica().older).toBeNull()
+        host.set('S', setting)
+        view.receive(host.seq('S'), host.seq('S'), [
+          { op: 'entry.update', id: setting.id, changes: { outcome: setting.outcome } },
+        ])
+        const entry = texts('next', 0, 1)[0]!
+        host.add('S', [entry])
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'entry.add', entry }])
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(view.replica().older).not.toBeNull()
+        expect(view.replica().state!.byId.setting).toBeUndefined()
+      })
+
+      it('shows renewed requests from outside the live window and jumps to their new versions', async () => {
+        const host = farHost()
+        const decision: ThreadEntry = {
+          kind: 'decision',
+          id: 'choice',
+          format: 1,
+          version: 1,
+          title: 'Choose',
+          context: '',
+          options: [],
+          compare: 'side',
+          blocking: false,
+          status: 'answered',
+          answer: { kind: 'pick', optionId: 'a', answeredAt: 2 },
+          fallbackMarkdown: 'Choose',
+          after: null,
+          at: 1,
+        }
+        const form: ThreadEntry = {
+          kind: 'genui',
+          id: 'form',
+          format: 1,
+          mode: 'html',
+          title: 'Form',
+          interaction: 'blocking',
+          status: 'submitted',
+          html: '<div>Form</div>',
+          state: {},
+          after: null,
+        }
+        const view = await stream(host, decision, [[4, form]])
+        expect(view.replica().older).toBe(631)
+        const { entryToInboxItem, reconcileWaitingEntries } =
+          await import('@renderer/features/inbox/requests-model')
+        const summary = {
+          id: 'S',
+          projectPath: '/repo',
+          title: 'Session',
+          updatedAt: 2,
+          agentId: 'codex',
+        } as SessionSummary
+        const renewed: ThreadEntry[] = [
+          { ...decision, status: 'waiting', answer: null, version: 2 },
+          { ...form, status: 'waiting', title: 'Again' },
+        ]
+        for (const entry of renewed) {
+          host.set('S', entry)
+          view.receive(host.seq('S'), host.seq('S'), [
+            { op: 'entry.update', id: entry.id, changes: { status: 'waiting' } },
+          ])
+          expect(view.replica().state!.byId[entry.id]).toBeUndefined()
+        }
+        const pending = hostMock('sessions.requests', { sessionId: 'S' })
+        await vi.advanceTimersByTimeAsync(100)
+        const bucket = { entries: (await pending).entries, loaded: true, error: null }
+        const requests = () => reconcileWaitingEntries(bucket, view.replica().state, true)
+        expect(requests().map((e) => entryToInboxItem(e, summary, undefined)?.requestKind)).toEqual(
+          ['decision', 'form'],
+        )
+        await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'choice' }))
+        for (const entry of renewed) expect(view.replica().state!.byId[entry.id]).toEqual(entry)
+        expect(requests()).toEqual(renewed)
+      })
+
+      it('retains running commands and background logs across a trim', async () => {
+        const host = farHost()
+        const view = await stream(host, { ...tool('old', 'completed'), rawInput: 'pwd' }, [
+          [4, { ...tool('job', 'completed'), rawInput: 'build' }],
+          [900, { ...tool('current', 'in_progress'), rawInput: 'watch' }],
+        ])
+        const { collectSessionCommandRuns } =
+          await import('@renderer/features/board/command-runs-model')
+        const runs = () =>
+          collectSessionCommandRuns({
+            sessionId: 'S',
+            thread: view.replica().state,
+            projectPath: '/repo',
+            harness: 'claude-code',
+            backgroundTasks: [
+              {
+                id: 'build',
+                kind: 'shell',
+                title: 'Build',
+                command: 'build',
+                entryId: 'job',
+                status: 'completed',
+                startedAt: 1,
+                endedAt: 2,
+                summary: null,
+                outputReadable: true,
+              },
+              {
+                id: 'live',
+                kind: 'shell',
+                title: 'Watch',
+                command: 'watch',
+                status: 'running',
+                startedAt: 2,
+                endedAt: null,
+                summary: null,
+                outputReadable: true,
+              },
+            ],
+          })
+        expect(view.replica().older).toBe(631)
+        expect(runs().find((r) => r.id === 'old')).toBeUndefined()
+        expect(runs().find((r) => r.id === 'current')?.status).toBe('running')
+        expect(
+          runs()
+            .filter((r) => r.outputReadable)
+            .map((r) => r.taskId)
+            .sort(),
+        ).toEqual(['build', 'live'])
+        await view.readAll('before')
+        expect(runs().find((r) => r.id === 'old')).toMatchObject({ outputReadable: false })
+      })
+
+      it('carries the same lists when a background trim drops a page or a jumped prefix', async () => {
+        const { trimBackgroundReplica } = await import('./thread-trim')
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        await view.readAll('before')
+        const replica = { ...view.replica(), earlier: undefined }
+        const boundary = { entryId: 'u600', older: 631 }
+        const pages = new Map([['S', [boundary]]])
+        const gap = { from: 551, before: 631, beforeEntryId: 'u600', loading: false, failure: null }
+        for (const current of [replica, { ...replica, gap }]) {
+          const trimmed = trimBackgroundReplica('S', current, 1500, pages, vi.fn())
+          expect(trimmed?.earlier?.paths).toEqual(new Set(['file.ts', '/repo/other.ts']))
+          expect(trimmed?.earlier?.artifacts).toMatchObject([
+            { entryId: 'card', artifactId: 'chart' },
+          ])
+          expect(trimmed?.state?.byId.edit).toBeUndefined()
+        }
+      })
+
+      it('forgets earlier lists on a replacement snapshot', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        expect(view.replica().earlier?.artifacts).toHaveLength(1)
+        host.rewind('S', 'u0')
+        host.add('S', texts('replacement', 0, 2))
+        await view.reconnect()
+        expect(view.order()).toEqual(host.ids('S'))
+        expect(view.replica().earlier).toBeUndefined()
+      })
+
+      async function sessionLists(view: Awaited<ReturnType<typeof stream>>) {
+        const { collectSessionRepoPaths } =
+          await import('@renderer/features/git/pane/session-changes')
+        const { threadArtifacts } = await import('@renderer/features/board/board-model')
+        return () => {
+          const replica = view.replica()
+          return {
+            artifacts: threadArtifacts(replica.state!, replica),
+            paths: collectSessionRepoPaths(replica.state, '/repo', '/repo', replica.earlier),
+          }
+        }
+      }
+
+      it('keeps earlier lists when the last prompt is taken back without reading older pages', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        const lists = await sessionLists(view)
+        const before = lists()
+        expect(before.artifacts).toHaveLength(1)
+        expect(before.paths.size).toBe(2)
+        host.rewind('S', 'u2080')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u2080' }])
+        expect(view.order().at(-1)).toBe('end2060')
+        expect(lists()).toEqual(before)
+      })
+
+      it('removes only writes taken back inside a reloaded page', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [
+          [4, artifact],
+          [582, { ...artifact, id: 'second', artifactId: 'plot' }],
+        ])
+        const lists = await sessionLists(view)
+        await view.run(view.threads.loadOlder('S'))
+        expect(view.order()).toContain('second')
+        expect(view.order()).not.toContain('card')
+        host.rewind('S', 'u580')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u580' }])
+        expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+        expect(lists().paths.size).toBe(2)
+      })
+
+      it.each(['live', 'reconnect'])(
+        'drops an artifact in a gap taken back on %s but keeps earlier writes',
+        async (mode) => {
+          const host = farHost()
+          const view = await stream(host, edit, [
+            [4, artifact],
+            [142, { ...artifact, id: 'second', artifactId: 'plot' }],
+          ])
+          const lists = await sessionLists(view)
+          await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'u20' }))
+          expect(view.replica()).toMatchObject({ older: 20, gap: { from: 80 } })
+          expect(view.order()).not.toContain('second')
+          expect(lists().artifacts).toHaveLength(2)
+
+          if (mode === 'live') {
+            host.rewind('S', 'u60')
+            view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u60' }])
+          } else {
+            host.disconnect()
+            // The new last page starts at u60, overlapping the page we jumped to.
+            host.rewind('S', 'u120')
+            host.connect()
+            await view.reconnect()
+          }
+          expect(view.replica()).toMatchObject({ older: 20, gap: null })
+          expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+          expect(lists().paths.size).toBe(2)
+        },
+      )
+
+      it('keeps a write just inside a sparse gap across a reconnect and a tail truncate', async () => {
+        const host = farHost()
+        // The 31 unused positions before entry 300 put this write at 352, not 321.
+        const view = await stream(host, edit, [[321, artifact]])
+        const lists = await sessionLists(view)
+        await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'u260' }))
+        const check = () => {
+          expect(view.replica()).toMatchObject({ older: 260, gap: { from: 351 } })
+          expect(view.order()).not.toContain('card')
+          expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+        }
+        check()
+        host.disconnect()
+        host.connect()
+        await view.reconnect()
+        check()
+        host.rewind('S', 'u2080')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u2080' }])
+        expect(view.order().at(-1)).toBe('end2060')
+        check()
+      })
+
+      it('keeps earlier lists across a reconnect gap', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        const lists = await sessionLists(view)
+        const before = lists()
+        host.disconnect()
+        host.add('S', texts('later', 0, 200))
+        host.connect()
+        await view.reconnect()
+        expect(view.replica().gap).not.toBeNull()
+        expect(lists()).toEqual(before)
+        await view.readAll('after')
+        expect(lists()).toEqual(before)
+      })
+
+      it('drops earlier lists when a reread rejects the kept prefix', async () => {
+        const host = farHost()
+        const view = await stream(host, edit, [[4, artifact]])
+        expect(view.replica().earlier).toBeDefined()
+        host.disconnect()
+        host.rewind('S', 'u0')
+        host.add('S', texts('replacement', 0, 200))
+        host.connect()
+        await view.reconnect()
+        expect(host.asked.some((q) => q.method === 'sessions.entry')).toBe(true)
+        expect(view.order()).toEqual(host.ids('S').slice(-PAGE))
+        expect(view.replica().earlier).toBeUndefined()
+      })
+
+      it.each(['scroll', 'jump'])(
+        'orders writes before the first open page on %s',
+        async (action) => {
+          const host = farHost()
+          const old = texts('old', 0, 160)
+          old[0] = { ...artifact, id: 'original' }
+          old[1] = { ...artifact, id: 'draft', artifactId: 'plot' }
+          host.add('S', old)
+          const view = await stream(host, edit, [
+            [4, { ...artifact, id: 'deleted', action: 'delete', version: null }],
+            [
+              5,
+              {
+                ...artifact,
+                id: 'latest',
+                artifactId: 'plot',
+                action: 'update',
+                title: 'Latest',
+                version: 2,
+              },
+            ],
+          ])
+          const lists = await sessionLists(view)
+          const latest = [{ entryId: 'latest', artifactId: 'plot' }]
+          expect(lists().artifacts).toEqual(latest)
+          if (action === 'jump') {
+            await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'original' }))
+            expect(view.replica().gap).not.toBeNull()
+          } else {
+            await view.readAll('before')
+          }
+          expect(view.order()[0]).toBe('original')
+          expect(lists().artifacts).toEqual(latest)
+        },
+      )
+
+      it('forgets earlier lists on reset', async () => {
+        const host = farHost()
+        const next = await stream(host, edit, [[4, artifact]])
+        expect(next.replica().earlier?.artifacts).toHaveLength(1)
+        next.receive(host.seq('S') + 1, host.seq('S') + 1, [{ op: 'thread.reset' }])
+        expect(next.replica().earlier).toBeUndefined()
+      })
+
+      it('carries files and artifacts through multiple trims, readback and deletion', async () => {
+        const host = farHost()
+        const second = { ...artifact, id: 'second', artifactId: 'plot' }
+        const view = await stream(host, edit, [
+          [4, artifact],
+          [640, { ...edit, id: 'later', content: [], locations: [{ path: 'later.ts' }] }],
+          [642, second],
+        ])
+        expect(view.replica().older).toBe(631)
+        const { collectSessionRepoPaths } =
+          await import('@renderer/features/git/pane/session-changes')
+        const { artifactDetails, threadArtifacts } =
+          await import('@renderer/features/board/board-model')
+        const files = () =>
+          collectSessionRepoPaths(view.replica().state, '/repo', '/repo', view.replica().earlier)
+        const written = () => threadArtifacts(view.replica().state!, view.replica())
+        const check = () => {
+          expect(artifactDetails(view.replica(), 'card')).toMatchObject({
+            title: 'Chart',
+            version: 1,
+          })
+          expect(files()).toEqual(new Set(['file.ts', 'other.ts', 'later.ts']))
+          expect(written()).toEqual([
+            { entryId: 'second', artifactId: 'plot' },
+            { entryId: 'card', artifactId: 'chart' },
+          ])
+        }
+        const append = async (batch: ThreadEntry[]) => {
+          const from = host.seq('S') + 1
+          host.add('S', batch)
+          view.receive(
+            from,
+            host.seq('S'),
+            batch.map((entry) => ({ op: 'entry.add', entry })),
+          )
+          await vi.advanceTimersByTimeAsync(1000)
+        }
+        check()
+        await append(texts('more', 0, 500))
+        expect(view.replica().older).toBe(1131)
+        expect(view.replica().earlier?.artifacts).toHaveLength(2)
+        expect(view.replica().state!.byId.later).toBeUndefined()
+        check()
+        await view.reconnect()
+        check()
+        await view.readAll('before')
+        check()
+        await append(texts('again', 0, 1))
+        check()
+        expect(view.replica().older).toBe(1131)
+        expect(view.replica().earlier?.artifacts).toHaveLength(2)
+        await append([{ ...artifact, id: 'delete', action: 'delete', version: null }])
+        expect(written()).toEqual([{ entryId: 'second', artifactId: 'plot' }])
+        await view.readAll('before')
+        expect(written()).toEqual([{ entryId: 'second', artifactId: 'plot' }])
+        host.rewind('S', 'u20')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u20' }])
+        expect(files()).toEqual(new Set(['file.ts', 'other.ts']))
+        expect(written()).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+      })
+    })
 
     it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
       const host = farHost()

@@ -127,7 +127,9 @@ import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.UserContent
+import com.anzhiyu.yuyucode.kit.model.hostFailureReason
 import com.anzhiyu.yuyucode.kit.model.menuAgents
+import com.anzhiyu.yuyucode.kit.model.reportedExitCode
 import com.anzhiyu.yuyucode.kit.model.startValues
 import com.anzhiyu.yuyucode.kit.yuyu.shownName
 import java.text.SimpleDateFormat
@@ -597,7 +599,11 @@ private fun BackgroundTaskBoardItem(
                             BackgroundTask.Status.OTHER -> task.status.rawValue
                         },
                     )
-                    if (!task.summary.isNullOrBlank()) add(task.summary!!)
+                    if (task.status == BackgroundTask.Status.FAILED || task.status == BackgroundTask.Status.COMPLETED) {
+                        val detail = task.reportedExitCode?.let { YuyuStrings.tf("Exit %@", it.toString()) }
+                            ?: task.hostFailureReason
+                        if (detail != null) add(detail)
+                    }
                 }.joinToString(" · ")
                 Text(
                     text = meta,

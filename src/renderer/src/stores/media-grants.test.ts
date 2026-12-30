@@ -1430,3 +1430,48 @@ describe('markdownFiles with ui gallery cards', () => {
     ])
   })
 })
+
+it('releases history without dropping late highlights or restarting the worker', async () => {
+  const { plainResult, WORKER_MIN_CHARS } =
+    await import('@renderer/features/session/markdown/code-highlight-shared')
+  const { _codePluginCacheForTests: cache, createCodePlugin } =
+    await import('@renderer/features/session/markdown/code-plugin')
+  const { releaseHistoryCaches } = await import('@renderer/features/session/markdown/history-cache')
+  const worker = {
+    terminate: vi.fn(),
+    postMessage({ id, code }: { id: number; code: string }) {
+      queueMicrotask(() =>
+        worker.onmessage?.(
+          new MessageEvent('message', { data: { id, result: plainResult(code) } }),
+        ),
+      )
+    },
+  } as unknown as Worker
+  cache.clear()
+  cache.setWorkerFactory(() => worker)
+  const plugin = createCodePlugin()
+  const code = 'x'.repeat(WORKER_MIN_CHARS)
+  function highlight(): Promise<void> {
+    return new Promise((resolve) => {
+      const result = plugin.highlight(
+        { code, language: 'javascript', themes: ['github-light', 'github-dark'] },
+        () => resolve(),
+      )
+      if (result) resolve()
+    })
+  }
+  try {
+    const pending = highlight()
+    releaseHistoryCaches('s', new Set(['old']))
+    await pending
+    expect(cache.size()).toBe(0)
+    await highlight()
+    expect(cache.size()).toBe(1)
+    releaseHistoryCaches('s', new Set(['more']))
+    expect(cache.size()).toBe(0)
+    expect(cache.cost()).toBe(0)
+    expect(worker.terminate).not.toHaveBeenCalled()
+  } finally {
+    cache.clear()
+  }
+})
