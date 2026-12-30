@@ -1795,9 +1795,10 @@
     },
     "src/renderer/src/features/usage/plan-limits.tsx": {
       "reads": {
+        "entry.target": 1,
         "entry.title": 1
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Lookup only. The element an IntersectionObserver reports, read for its card key. entry.title reviewed across all four platforms in #2227."
     },
     "src/renderer/src/features/workflows/editor-dag-canvas.tsx": {
       "reads": {

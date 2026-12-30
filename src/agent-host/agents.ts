@@ -541,7 +541,7 @@ export class AgentManager {
       isDisabled: (agentId) => this.isDisabled(agentId),
       slot: (agentId) => this.slot(agentId),
       detectAll: () => this.detectAll(),
-      ensureReady: (id) => this.warmPrograms.ensureForLimits(id, () => this.ensureReadyCore(id)),
+      ensureReady: (id) => this.warmPrograms.ensureForLimits(() => this.ensureReadyCore(id)),
       programVersion: (h, spec) => this.programVersion(h, spec),
       startEnv: (slot) => this.startEnv(slot),
       driver: (slot) => this.driver(slot),

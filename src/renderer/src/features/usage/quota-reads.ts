@@ -65,10 +65,9 @@ export interface QuotaReadIndex<TCard extends IndexableQuotaCard> {
 }
 
 /**
- * Expands a set of card keys to include every `:`-delimited way-key prefix so membership checks
- * (`cardKey === wayKey || cardKey.startsWith(wayKey + ':')`) run in O(1) without scanning.
+ * Returns the owning agent way key for a provider card (`host/agent:provider` -> `host/agent`),
+ * or null for non-provider cards, so card-to-way membership checks run in O(1) without scanning.
  */
-/** Returns the owning agent way key for a provider card (`host/agent:provider` -> `host/agent`), or null. */
 export function providerCardOwnerKey(cardKey: string): string | null {
   if (cardKey.startsWith('account:')) return null
   const slash = cardKey.indexOf('/')

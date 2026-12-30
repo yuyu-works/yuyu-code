@@ -45,13 +45,9 @@ export class WarmPrograms {
   ) {}
 
   /** Wraps an `ensureReady` call made by plan-limit reads so the runtime may join the warm cap. */
-  async ensureForLimits(
-    agentId: AgentId,
-    open: () => Promise<AgentRuntime>,
-  ): Promise<AgentRuntime> {
+  async ensureForLimits(open: () => Promise<AgentRuntime>): Promise<AgentRuntime> {
     const runtime = await open()
     this.limitsRuntimes.add(runtime)
-    void agentId
     return runtime
   }
 
