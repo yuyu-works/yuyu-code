@@ -27,6 +27,7 @@ import {
   isBotPermissionModeAllowed,
   isKimiAuto,
   picksFullAccess,
+  resolveBotEmptyPermissionMode,
   routableBots,
   modelNameOnly,
   sessionFolderOf,
@@ -776,10 +777,21 @@ export struct BotChatPage {
   }
 
   private effectiveModeValue(): string {
-    if (this.pickedMode.length > 0) return this.pickedMode;
     const cfg = this.modeConfig();
-    if (cfg !== undefined && typeof cfg.value === 'string') return cfg.value;
-    return '';
+    const fallback = cfg !== undefined && typeof cfg.value === 'string' ? cfg.value : '';
+    const bot = this.liveBot();
+    if (bot === undefined || cfg === undefined) {
+      return this.pickedMode.length > 0 ? this.pickedMode : fallback;
+    }
+    return resolveBotEmptyPermissionMode(
+      this.effectiveAgentId(),
+      bot,
+      this.liveChat(),
+      cfg.choices,
+      this.pickedMode.length > 0 ? this.pickedMode : undefined,
+      this.currentAgentOptions()?.startMode,
+      fallback,
+    );
   }
 
   private effectiveModeName(): string {

@@ -6,9 +6,14 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -1016,6 +1021,380 @@ class BotTypesV2Test {
             val out = (bad as ThreadEntry.BotTargetAccess).entry.outcome as BotTargetAccessOutcome.Allowed
             assertTrue(out.registrationIncomplete)
             assertNull(out.registrationStatus)
+        }
+    }
+
+    @Test
+    fun `BotPermissionMode resolves empty chat startMode pins ceilings and settings confirmation`() {
+        val claudeChoices = listOf(
+            ConfigOption.Choice("default", "Ask"),
+            ConfigOption.Choice("acceptEdits", "Accept edits"),
+            ConfigOption.Choice("auto", "Auto"),
+            ConfigOption.Choice("bypassPermissions", "Full access"),
+        )
+        val claudeNoFullChoices = claudeChoices.filterNot { it.value == "bypassPermissions" }
+        val codexChoices = listOf(
+            ConfigOption.Choice("read-only", "Read only"),
+            ConfigOption.Choice("workspace-write", "Workspace write"),
+            ConfigOption.Choice("agent", "Agent"),
+            ConfigOption.Choice("agent-full-access", "Full access"),
+        )
+        val kimiChoices = listOf(
+            ConfigOption.Choice("default", "Default"),
+            ConfigOption.Choice("auto", "Auto"),
+            ConfigOption.Choice("yolo", "YOLO"),
+        )
+
+        val mainChat = BotChat(id = "main", kind = BotChatKind.MAIN)
+        val userChat = BotChat(id = "u1", kind = BotChatKind.USER)
+        val pinnedChat = BotChat(id = "u2", kind = BotChatKind.USER, level = BotGrantLevel.WRITE)
+        val channelDm = BotChat(
+            id = "c-dm",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "dm-1", direct = true),
+        )
+        val outsideGroup = BotChat(
+            id = "c-grp",
+            kind = BotChatKind.CHANNEL,
+            channel = BotChatChannel(channelKey = "plugin:tg:bot", chatId = "grp-1"),
+        )
+
+        val unpinnedBot = BotView(
+            id = "b1",
+            name = "Dev",
+            handle = "dev",
+            agentId = "claude-code",
+            channels = mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = BotGrantLevel.WRITE)),
+            chatLevel = null,
+        )
+        val readBot = BotView(
+            id = "b2",
+            name = "Reader",
+            handle = "reader",
+            agentId = "claude-code",
+            chatLevel = BotGrantLevel.READ,
+        )
+
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, mainChat))
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, userChat))
+        assertTrue(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, null))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(readBot, mainChat))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, pinnedChat))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, channelDm))
+        assertFalse(BotPermissionMode.shouldInheritAgentStartMode(unpinnedBot, outsideGroup))
+
+        // Unpinned personal chat inherits agentStartMode (full access, ask, and cross-agent full-access alias).
+        assertEquals(
+            "bypassPermissions",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, userChat, claudeChoices, null, "default", "auto",
+            ),
+        )
+        assertEquals(
+            "bypassPermissions",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "full-access", "default",
+            ),
+        )
+
+        // Pinned Bot level or pinned chat level overrides agentStartMode.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", readBot, mainChat, claudeChoices, null, "bypassPermissions", "auto",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, pinnedChat, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+
+        // Outside groups and channel DMs never inherit agentStartMode; outside groups cap at entry ceiling.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, outsideGroup, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, outsideGroup, claudeChoices, "bypassPermissions", "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, channelDm, claudeChoices, null, "bypassPermissions", "default",
+            ),
+        )
+
+        // Switching agent uses that agent's startMode.
+        assertEquals(
+            "agent-full-access",
+            BotPermissionMode.resolveEmptyMode(
+                "codex", unpinnedBot, mainChat, codexChoices, null, "agent-full-access", "workspace-write",
+            ),
+        )
+        assertEquals(
+            "read-only",
+            BotPermissionMode.resolveEmptyMode(
+                "codex", unpinnedBot, mainChat, codexChoices, null, "read-only", "agent",
+            ),
+        )
+
+        // Full-access startMode clamps to highest non-full mode when Full access is not offered;
+        // unrecognized, empty, or absent startMode falls back to the host-gated asking mode.
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeNoFullChoices, null, "bypassPermissions", "default",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "unknown-mode", "auto",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, "   ", "auto",
+            ),
+        )
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "claude-code", unpinnedBot, mainChat, claudeChoices, null, null, "auto",
+            ),
+        )
+
+        // Kimi keeps host-reported value until explicitly picked.
+        assertEquals(
+            "default",
+            BotPermissionMode.resolveEmptyMode(
+                "kimi~work", unpinnedBot, mainChat, kimiChoices, null, null, "default",
+            ),
+        )
+        assertEquals(
+            "auto",
+            BotPermissionMode.resolveEmptyMode(
+                "kimi~work", unpinnedBot, mainChat, kimiChoices, "auto", null, "default",
+            ),
+        )
+
+        // Bot settings chat level selection policy.
+        fun agentOpts(agentId: String, modeValue: String, choices: List<ConfigOption.Choice>, startMode: String?) =
+            AgentOptions(
+                agentId = agentId,
+                config = listOf(
+                    ConfigOption(
+                        id = "mode",
+                        name = "Mode",
+                        category = ConfigOption.Category.MODE,
+                        type = "select",
+                        value = ConfigValue.Text(modeValue),
+                        choices = choices,
+                    ),
+                ),
+                startMode = startMode,
+            )
+
+        val claudeFullOpts = agentOpts("claude-code", "default", claudeChoices, "bypassPermissions")
+        val claudeAskOpts = agentOpts("claude-code", "default", claudeChoices, "default")
+        val kimiAutoOpts = agentOpts("kimi~work", "auto", kimiChoices, null)
+
+        // Unloaded options disable Follow agent default.
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", null),
+        )
+
+        // Switching from non-full to Follow when agent default is Full access requires confirmation.
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.COMMANDS, null, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "kimi~work", kimiAutoOpts),
+        )
+
+        // Switching to Follow when agent default is not Full access (or from Full) applies immediately.
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.COMMANDS, null, "claude-code", claudeAskOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.FULL, null, "claude-code", claudeFullOpts),
+        )
+
+        // Selecting Full access from Follow always requires confirmation (even if agent default is Full or unloaded).
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", claudeAskOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", null),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(chatLevel = BotGrantLevel.FULL)),
+            BotPermissionMode.chatLevelSelectionAction(null, BotGrantLevel.FULL, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.FULL, BotGrantLevel.FULL, "claude-code", claudeFullOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.Ignore,
+            BotPermissionMode.chatLevelSelectionAction(null, null, "claude-code", claudeAskOpts),
+        )
+
+        // Host full-access aliases (always-approve / always_approve) require confirmation when Full access is offered.
+        val claudeAlwaysApprove = agentOpts("claude-code", "default", claudeChoices, "always-approve")
+        val claudeAlwaysApproveUnderscore = agentOpts("claude-code", "default", claudeChoices, "always_approve")
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", claudeAlwaysApprove),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(
+                BotGrantLevel.READ, null, "claude-code", claudeAlwaysApproveUnderscore,
+            ),
+        )
+
+        // Recognized non-full alias (codex ask -> read-only) applies directly.
+        val codexAskOpts = agentOpts("codex", "agent", codexChoices, "ask")
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "codex", codexAskOpts),
+        )
+
+        // When Full access is not offered in choices, ranked full-access startMode clamps down and does not confirm.
+        val codexNoFullChoices = codexChoices.filter { it.value != "agent-full-access" }
+        val codexClampedOpts = agentOpts("codex", "read-only", codexNoFullChoices, "agent-full-access")
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "codex", codexClampedOpts),
+        )
+
+        // Unlisted & unrecognized startMode is treated conservatively as possibly Full access.
+        val claudeMysteryOpts = agentOpts("claude-code", "default", claudeChoices, "mystery-mode")
+        val claudeFullWordMystery = agentOpts("claude-code", "default", claudeChoices, "careful-full-check")
+        val opencodeChoices = listOf(ConfigOption.Choice("plan", "Plan"), ConfigOption.Choice("build", "Build"))
+        val opencodeMysteryOpts = agentOpts("opencode", "build", opencodeChoices, "custom-unknown")
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", claudeMysteryOpts),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", claudeFullWordMystery),
+        )
+        assertEquals(
+            BotChatLevelSelectionAction.ConfirmFullAccess(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "opencode", opencodeMysteryOpts),
+        )
+
+        // Listed mode whose name merely contains "full" is not guessed as Full access.
+        val customListedChoices = claudeChoices + ConfigOption.Choice("helpful-full-review", "Careful full review")
+        val listedFullWordOpts = agentOpts("claude-code", "default", customListedChoices, "helpful-full-review")
+        assertEquals(
+            BotChatLevelSelectionAction.Apply(BotChanges(clearChatLevel = true)),
+            BotPermissionMode.chatLevelSelectionAction(BotGrantLevel.READ, null, "claude-code", listedFullWordOpts),
+        )
+    }
+
+    @Test
+    fun `matches every row in shared bot-empty-modes fixture`() {
+        fun parseLevel(raw: String?): BotGrantLevel? = when (raw) {
+            null -> null
+            "read" -> BotGrantLevel.READ
+            "write" -> BotGrantLevel.WRITE
+            "commands" -> BotGrantLevel.COMMANDS
+            "full" -> BotGrantLevel.FULL
+            else -> error("Unknown BotGrantLevel: $raw")
+        }
+
+        val text = BotTypesV2Test::class.java.getResourceAsStream("/bot-empty-modes.json")
+            ?.bufferedReader()
+            ?.use { it.readText() }
+            ?: listOf(
+                File("../../src/shared/yuyu/bot-empty-modes.json"),
+                File("../../../src/shared/yuyu/bot-empty-modes.json"),
+            ).firstOrNull { it.isFile }?.readText()
+            ?: error("bot-empty-modes.json fixture not found")
+
+        val cases = ModelJson.parseToJsonElement(text).jsonObject.getValue("cases").jsonArray
+        assertTrue(cases.size > 150)
+
+        for (elem in cases) {
+            val row = elem.jsonObject
+            val name = row.getValue("name").jsonPrimitive.content
+            val agentId = row.getValue("agentId").jsonPrimitive.content
+            val choices = row.getValue("choices").jsonArray.map {
+                val value = it.jsonPrimitive.content
+                ConfigOption.Choice(value, value)
+            }
+            val fallbackValue = row.getValue("fallbackValue").jsonPrimitive.content
+            val startMode = row["startMode"]?.jsonPrimitive?.contentOrNull
+            val botLevel = parseLevel(row["botChatLevel"]?.jsonPrimitive?.contentOrNull)
+            val chatLevel = parseLevel(row["chatLevel"]?.jsonPrimitive?.contentOrNull)
+            val chatKind = row.getValue("chatKind").jsonPrimitive.content
+            val channelDirect = row["channelDirect"]?.jsonPrimitive?.booleanOrNull
+            val channelMaxLevel = parseLevel(row["channelMaxLevel"]?.jsonPrimitive?.contentOrNull)
+            val explicitMode = row["explicitMode"]?.jsonPrimitive?.contentOrNull
+            val expected = row.getValue("expected").jsonPrimitive.content
+
+            val bot = BotView(
+                id = "b1",
+                name = "Bot",
+                handle = "bot",
+                agentId = agentId,
+                channels = channelMaxLevel?.let {
+                    mapOf("plugin:tg:bot" to BotChannelBinding(enabled = true, maxLevel = it))
+                },
+                chatLevel = botLevel,
+            )
+            val chat: BotChat? = when (chatKind) {
+                "none" -> null
+                "main" -> BotChat(id = "c1", kind = BotChatKind.MAIN, level = chatLevel)
+                "user" -> BotChat(id = "c1", kind = BotChatKind.USER, level = chatLevel)
+                "channel" -> BotChat(
+                    id = "c1",
+                    kind = BotChatKind.CHANNEL,
+                    level = chatLevel,
+                    channel = BotChatChannel(
+                        channelKey = "plugin:tg:bot",
+                        chatId = "chat-1",
+                        direct = if (channelDirect == true) true else null,
+                    ),
+                )
+                else -> error("Unknown chatKind: $chatKind")
+            }
+
+            val actual = BotPermissionMode.resolveEmptyMode(
+                agentId = agentId,
+                bot = bot,
+                chat = chat,
+                choices = choices,
+                explicitMode = explicitMode,
+                agentStartMode = startMode,
+                fallbackValue = fallbackValue,
+            )
+            assertEquals(expected, actual, name)
         }
     }
 }

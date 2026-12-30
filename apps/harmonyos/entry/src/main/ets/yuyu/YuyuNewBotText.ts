@@ -43,6 +43,11 @@ export function reconfirmFullChatLevelMessage(language: string, botName: string,
   return `In chats on “${safeComputer}”, ${subject} will be able to edit files and run commands without asking each step.`;
 }
 
+/** Label shown in Bot settings when chatLevel is unset and personal chats follow each agent's default. */
+export function chatLevelFollowAgentText(language: string): string {
+  return isZh(language) ? '跟随智能体默认' : 'Follow agent default';
+}
+
 /** Biometric / device-lock verification prompt title when granting full access on NewBotPage. */
 export function fullAccessVerifyPrompt(language: string): string {
   return isZh(language) ? '授予完全访问权限' : 'Grant full access';

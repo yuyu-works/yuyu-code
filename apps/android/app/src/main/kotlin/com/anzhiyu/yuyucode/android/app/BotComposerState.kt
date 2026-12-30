@@ -188,12 +188,16 @@ internal fun resolveBotModeOption(
         ?: return null
     val choices = baseMode.choices.orEmpty()
     val picked = (preSessionPicks[baseMode.id] as? ConfigValue.Text)?.value
-    val ceiling = bot.chatCeiling(chat)
-    val effectiveValue = when {
-        picked != null && BotPermissionMode.isAllowed(effectiveAgentId, picked, ceiling) -> picked
-        else -> BotPermissionMode.defaultMode(choices, bot.effectiveChatLevel(chat), effectiveAgentId)
-            ?: (baseMode.value as? ConfigValue.Text)?.value
-    }
+    val fallbackValue = (baseMode.value as? ConfigValue.Text)?.value
+    val effectiveValue = BotPermissionMode.resolveEmptyMode(
+        agentId = effectiveAgentId,
+        bot = bot,
+        chat = chat,
+        choices = choices,
+        explicitMode = picked,
+        agentStartMode = entry.startMode,
+        fallbackValue = fallbackValue,
+    )
     if (effectiveValue == null) return baseMode
     return baseMode.copy(value = ConfigValue.Text(effectiveValue))
 }

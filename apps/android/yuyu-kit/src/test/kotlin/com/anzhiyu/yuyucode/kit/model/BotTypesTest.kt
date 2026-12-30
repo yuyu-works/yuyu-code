@@ -1047,6 +1047,15 @@ class BotTypesTest {
         assertEquals("Release Lead", changesJson.str("name"))
         assertEquals(JsonNull, changesJson["model"])
         assertEquals(JsonNull, changesJson["effort"])
+        assertFalse("chatLevel" in changesJson)
+
+        val clearLevelJson = BotChanges(clearChatLevel = true).toJsonObject()
+        assertEquals(setOf("chatLevel"), clearLevelJson.keys)
+        assertEquals(JsonNull, clearLevelJson["chatLevel"])
+
+        val setLevelJson = BotChanges(chatLevel = BotGrantLevel.WRITE).toJsonObject()
+        assertEquals(setOf("chatLevel"), setLevelJson.keys)
+        assertEquals("write", setLevelJson.str("chatLevel"))
     }
 
     @Test
