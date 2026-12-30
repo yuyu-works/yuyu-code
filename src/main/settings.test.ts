@@ -63,7 +63,7 @@ import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { SettingsStore } from './settings'
 import { forgetUnread } from './unread-files'
-import { applySettingsChange } from './settings-call'
+import { applyRemoteSettingsChange, applySettingsChange } from './settings-call'
 import { inWriteTurn } from './atomic-write'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
 import { installRoots, ownsInstallRoot, readableRoots } from '../agent-host/agent-install-roots'
@@ -7841,6 +7841,40 @@ describe('appearance.sidebarStyle default, validation, persistence, and portabil
     await save({ version: 1, appearance: { sidebarStyle: 'bogus' } })
     const fallback = await SettingsStore.load(dir)
     expect(fallback.get().appearance.sidebarStyle).toBe('classic')
+  })
+})
+
+describe('remote account switches', () => {
+  const os = 'linux'
+  const keys = { editedBy: <T>(_device: string, apply: () => T): T => apply() }
+
+  it('keeps both accounts disabled when two devices edit the same snapshot', async () => {
+    const store = await SettingsStore.load(dir)
+    const snapshot = store.get().disabledAgents
+    const disable = (id: string) =>
+      applyRemoteSettingsChange(store, { disabledAgents: [...snapshot, id] }, keys, id, os, [id])
+    await Promise.all([disable('codex'), disable('claude-code')])
+    await store.flush()
+    expect(store.get().disabledAgents).toEqual(['codex', 'claude-code'])
+
+    await applyRemoteSettingsChange(store, { disabledAgents: [] }, keys, 'phone', os, ['codex'])
+    expect(store.get().disabledAgents).toEqual(['claude-code'])
+    await applyRemoteSettingsChange(store, { disabledAgents: [] }, keys, 'legacy', os)
+    await store.flush()
+    expect(store.get().disabledAgents).toEqual([])
+  })
+
+  it('rejects missing lists and invalid account targets without enabling anything', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ disabledAgents: ['codex'] })
+    await store.flush()
+    expect(() => applyRemoteSettingsChange(store, {}, keys, 'phone', os, ['codex'])).toThrow()
+    for (const ids of [null, [], ['unknown!'], ['codex', 'codex']]) {
+      expect(() =>
+        applyRemoteSettingsChange(store, { disabledAgents: [] }, keys, 'phone', os, ids),
+      ).toThrow()
+    }
+    expect(store.get().disabledAgents).toEqual(['codex'])
   })
 })
 

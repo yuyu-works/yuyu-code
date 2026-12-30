@@ -82,27 +82,18 @@ extension HostClient {
 
   /// 增量更新已有 Bot 的配置、资源授权、权限上限、协作/通知开关或 ROLE.md（`bots.update`）；
   /// 若旧版宿主机拒绝新折纸预设 ID，则自动回退旧 ID 重试。
-  public func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
+  public func updateBot(_ botId: String, changes: BotChanges, baseGrants: [BotGrant]? = nil) async throws -> BotView {
+    var params: JSONObject = ["botId": .string(botId), "changes": try JSONValue(encoding: changes)]
+    if changes.grants != nil, let baseGrants { params["baseGrants"] = try JSONValue(encoding: baseGrants) }
     do {
-      return try await call(
-        "bots.update",
-        [
-          "botId": .string(botId),
-          "changes": try JSONValue(encoding: changes),
-        ]
-      )
+      return try await call("bots.update", .object(params))
     } catch let error as HostRequestError
       where Self.isLegacyAvatarPresetRejection(error, avatar: changes.avatar)
     {
       var fallback = changes
       fallback.avatar = changes.avatar?.legacyCompat
-      return try await call(
-        "bots.update",
-        [
-          "botId": .string(botId),
-          "changes": try JSONValue(encoding: fallback),
-        ]
-      )
+      params["changes"] = try JSONValue(encoding: fallback)
+      return try await call("bots.update", .object(params))
     }
   }
 

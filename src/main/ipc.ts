@@ -237,7 +237,7 @@ import type { TrayPanel } from './tray-panel'
 import { readPanelComponents } from './tray-themes'
 import { pageHostId, pageSessionId, pageToKeep, type SessionPages } from './session-pages'
 import type { SettingsStore } from './settings'
-import { applySettingsChange } from './settings-call'
+import { applySettingsChange, mergeDisabledAgents } from './settings-call'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
 import { listWslDistros } from './wsl-distros'
@@ -1236,13 +1236,18 @@ export function registerIpcHandlers({
     ),
   )
   handle('settings:update', 1, async (_, patch) => {
-    const validated = validateSettingsPatch(patch)
-    const merged = mergeSettings(settings.get(), validated)
-    await assertSafeScratchSettingsOnDisk(merged, validated, {
-      userDataPath: settings.dataPath,
-    })
-    if (validated.general?.openAtLogin !== undefined) {
-      await applyLoginItemChange(validated.general.openAtLogin, settings)
+    if (patch && typeof patch === 'object' && 'disabledAgentIds' in patch) {
+      const { disabledAgentIds, ...change } = patch
+      patch = mergeDisabledAgents(settings, change, disabledAgentIds)
+    } else {
+      const validated = validateSettingsPatch(patch)
+      const merged = mergeSettings(settings.get(), validated)
+      await assertSafeScratchSettingsOnDisk(merged, validated, {
+        userDataPath: settings.dataPath,
+      })
+      if (validated.general?.openAtLogin !== undefined) {
+        await applyLoginItemChange(validated.general.openAtLogin, settings)
+      }
     }
     const next = await applySettingsChange(settings, patch)
     actionLog.info('settings.update', { patch: settingsPatchForLog(withoutAgentPictures(patch)) })

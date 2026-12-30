@@ -800,7 +800,7 @@ fun BotChatScreen(
 
     // Pre-session composer controller (used before the chat has a backing sessionId).
     // It belongs to the computer's model, so what it holds is still there on the next visit.
-    val botComposer = remember(host, bot.id, activeChatId) { host.botComposer(bot.id, activeChatId) }
+    val botComposer = host.botComposer(bot.id, activeChatId)
     LaunchedEffect(botComposer, host.isOnline) {
         botComposer.checkRestoredAttachments()
         botComposer.checkPendingSends()
@@ -3043,7 +3043,8 @@ fun BotChatScreen(
                     }
                     BotComposerBar(
                         host = host,
-                        composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
+                        composerKey = botComposer to sessionModel,
+                        acceptsVoice = { sessionModel?.isScopeActive ?: !botComposer.disposed },
                         botName = bot.name,
                         isPersonalAgent = isPersonalAgent,
                         hostName = hostState.name,
@@ -4494,7 +4495,8 @@ internal fun botProjectsChipText(bot: BotView): String {
 @Composable
 private fun BotComposerBar(
     host: HostModel,
-    composerKey: String,
+    composerKey: Any,
+    acceptsVoice: () -> Boolean,
     botName: String,
     isPersonalAgent: Boolean = false,
     hostName: String,
@@ -4640,8 +4642,11 @@ private fun BotComposerBar(
     val effectiveRunningMode = runningSendMode.effectiveMode(supportsSteering = supportsSteering)
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
     val canReturnSubmit = hasDraftPayload && readyToSend
-    val voice = compositionKey(composerKey, isChatArchived) {
-        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel) { text, send ->
+    val voice = compositionKey(host, composerKey, isChatArchived) {
+        rememberVoiceInput(
+            host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline, draftHost = host,
+        ) { text, send ->
+            if (!acceptsVoice()) return@rememberVoiceInput
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, latestModelDraft())
                 ?: return@rememberVoiceInput
             textFieldValue = next

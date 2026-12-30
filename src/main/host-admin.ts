@@ -421,6 +421,7 @@ export interface AdminStorage {
 export interface HostAdminDeps {
   settings: SettingsStore
   agentFolders: AgentFolders
+  agentStatuses?(): Promise<AgentStatus[]>
   platform: Platform
   remote: AdminRemote
   remoteStatus(): RemoteStatus
@@ -857,14 +858,14 @@ export class HostAdmin {
   }
 
   private async run(deviceId: string, method: HostAdminMethod, params: unknown): Promise<unknown> {
-    const { settings, agentFolders, platform, remote } = this.deps
+    const { settings, agentFolders, platform, remote, marketKeys } = this.deps
     const reason = settings.unread ? t('hostAdmin.settingsUnread') : settings.cannotSaveReason
     if (reason && writesHostSettings(method)) throw new AdminError('unavailable', reason)
     switch (method) {
       case 'settings.get':
         return this.hostPart()
       case 'settings.update': {
-        const { patch } = fields(params)
+        const { patch, disabledAgentIds: targets } = fields(params)
         const record = fields(patch)
         const webRemoteAdmin = this.canWebAdminDevice(deviceId)
         const readOnly = readOnlyHostKeys(record, { webRemoteAdmin })
@@ -891,12 +892,11 @@ export class HostAdmin {
         }
         assertRemoteSettingsPatchAllowed(settings.get(), record, platform)
         const validated = validateSettingsPatch(record)
-        const { versions } = this.deps.marketKeys
+        const { versions } = marketKeys
         const merged = mergeSettings(settings.get(), validated, { versions })
-        await assertSafeScratchSettingsOnDisk(merged, validated, {
-          userDataPath: settings.dataPath,
-        })
-        await applyRemoteSettingsChange(settings, record, this.deps.marketKeys, deviceId, platform)
+        const userDataPath = settings.dataPath
+        await assertSafeScratchSettingsOnDisk(merged, validated, { userDataPath })
+        await applyRemoteSettingsChange(settings, record, marketKeys, deviceId, platform, targets)
         return this.hostPart()
       }
       case 'settings.addAgent': {
@@ -925,8 +925,8 @@ export class HostAdmin {
         return null
       }
       case 'settings.removeAgent': {
-        const { agentId, trash } = fields(params)
-        await agentFolders.remove(agentId, trash)
+        const { agentId, trash, expectedLoginId } = fields(params)
+        await agentFolders.remove(agentId, trash, expectedLoginId, this.deps.agentStatuses)
         return null
       }
       case 'settings.setAgentBinary': {
@@ -945,7 +945,7 @@ export class HostAdmin {
         return this.hostPart()
       }
       case 'marketplace.setKeys':
-        return setDeviceKeys(this.deps.marketKeys, fields(params), deviceId)
+        return setDeviceKeys(marketKeys, fields(params), deviceId)
       case 'marketplace.setAgentEnv': {
         const { agentId, variable, value } = fields(params)
         if (
@@ -955,7 +955,7 @@ export class HostAdmin {
         ) {
           throw invalid('The agent environment key request is invalid')
         }
-        return this.deps.marketKeys.setAgentEnv(agentId, variable, value)
+        return marketKeys.setAgentEnv(agentId, variable, value)
       }
       case 'remote.status':
         return this.remoteStatusFor(deviceId)

@@ -157,6 +157,9 @@ suspend fun HostClient.updateBot(botId: String, changes: BotChanges): BotView = 
     buildJsonObject {
         put("botId", botId)
         put("changes", changes.toJsonObject())
+        changes.baseGrants?.let { grants ->
+            put("baseGrants", JsonArray(grants.map { it.toJsonObject() }))
+        }
     },
 )
 

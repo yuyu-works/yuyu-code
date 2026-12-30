@@ -9,6 +9,7 @@
 
 import { accountSession } from '../state/AccountState';
 import { showAppAlert } from '../state/AppAlert';
+import { HostCallError } from '../state/HostSessions';
 import { securityLock } from '../state/SecurityLockStore';
 import {
   fullAccessVerifyPrompt,
@@ -623,6 +624,7 @@ export struct BotSettingsPage {
         if (changes.grants !== undefined || changes.chatLevel !== undefined) {
           // Earlier actions may have replaced the grants while this edit waited its turn.
           const grants = effectiveBotGrants(latest);
+          if (changes.grants !== undefined) changes.baseGrants = grants;
           const before = JSON.stringify(grants);
           const name = latest.name;
           const home = this.hostName();
@@ -694,6 +696,12 @@ export struct BotSettingsPage {
         if (editsGrants) this.savingGrants = true;
         try {
           await store.updateBot(hostId, botId, changes, canSend);
+        } catch (error) {
+          if (editsGrants && error instanceof HostCallError && error.code === 'conflict') {
+            throw new Error(lang === 'zh-CN' ? 'Bot 授权已更改，请刷新后重试。' :
+              'Bot access changed. Refresh and try again.');
+          }
+          throw error as Error;
         } finally {
           if (editsGrants) this.savingGrants = false;
         }
