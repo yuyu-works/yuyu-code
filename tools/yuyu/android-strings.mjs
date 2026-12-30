@@ -1641,11 +1641,7 @@ function brandTable(source) {
       '%@ could not continue this session.',
       '%@ 无法继续此会话。',
     ],
-    [
-      'Continue in a new conversation',
-      'Continue in a new conversation',
-      '用新对话继续',
-    ],
+    ['Continue in a new conversation', 'Continue in a new conversation', '用新对话继续'],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,
