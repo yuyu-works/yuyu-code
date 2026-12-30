@@ -9221,6 +9221,28 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      it('keeps a write just inside a sparse gap across a reconnect and a tail truncate', async () => {
+        const host = farHost()
+        // The 31 unused positions before entry 300 put this write at 352, not 321.
+        const view = await stream(host, edit, [[321, artifact]])
+        const lists = await sessionLists(view)
+        await view.run(view.threads.loadForJump('S', { pos: null, entryId: 'u260' }))
+        const check = () => {
+          expect(view.replica()).toMatchObject({ older: 260, gap: { from: 351 } })
+          expect(view.order()).not.toContain('card')
+          expect(lists().artifacts).toEqual([{ entryId: 'card', artifactId: 'chart' }])
+        }
+        check()
+        host.disconnect()
+        host.connect()
+        await view.reconnect()
+        check()
+        host.rewind('S', 'u2080')
+        view.receive(host.seq('S'), host.seq('S'), [{ op: 'thread.truncate', id: 'u2080' }])
+        expect(view.order().at(-1)).toBe('end2060')
+        check()
+      })
+
       it('keeps earlier lists across a reconnect gap', async () => {
         const host = farHost()
         const view = await stream(host, edit, [[4, artifact]])

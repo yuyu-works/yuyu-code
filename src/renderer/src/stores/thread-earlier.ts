@@ -30,10 +30,10 @@ export function reconcileEarlierArtifacts(
   const artifacts = earlier.artifacts.filter(({ entryId, position }) => {
     if (entryId in state.byId) return true
     if (before && entryId in before.byId) return false
-    // A rewind can take back an entire gap. Check missing writes only in the now
-    // continuous range. Holes can underestimate a position and leave a stale row,
-    // but cannot move an older surviving write into the range.
-    return position < start || (gap !== null && position >= gap.from)
+    // Holes can put a write inside the gap earlier than gap.from in our estimate.
+    // Only check positions once the loaded range is continuous. An underestimate
+    // can then leave a stale row, but cannot remove an older surviving write.
+    return gap !== null || position < start
   })
   return artifacts.length === earlier.artifacts.length ? earlier : { ...earlier, artifacts }
 }
