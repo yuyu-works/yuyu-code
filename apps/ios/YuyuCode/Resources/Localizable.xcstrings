@@ -116416,6 +116416,16 @@
           }
         }
       }
+    },
+    "Follow agent default": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟随智能体默认"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

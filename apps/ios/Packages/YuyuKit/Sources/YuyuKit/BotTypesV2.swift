@@ -863,6 +863,117 @@ public enum BotPermissionMode {
       return firstMatching { $0 == "default" || $0 == "read-only" || $0 == "ask" }
     }
   }
+
+  /// Whether a Bot chat inherits the selected agent's configured default `startMode`.
+  /// Applies only to personal chats (not channel DMs or outside groups) when neither the chat nor
+  /// the Bot pins an explicit permission level.
+  public static func shouldInheritAgentStartMode(bot: BotView, chat: BotChat?) -> Bool {
+    if let chat, chat.kind == .channel || chat.isOutsideGroup { return false }
+    return chat?.level == nil && bot.chatLevel == nil
+  }
+
+  /// Resolves the displayed permission mode value before a Bot chat's first message:
+  /// 1. Explicit pick in the composer (capped by entry ceiling on outside groups);
+  /// 2. Selected agent's `startMode` for personal chats with no pinned Bot/chat level, when offered
+  ///    in `choices` (mapping cross-agent full-access aliases to an offered full-access choice so
+  ///    Full access is never under-displayed);
+  /// 3. Kimi keeps the host-reported value until the user chooses one;
+  /// 4. Mapped default mode for `chat.level ?? bot.chatLevel ?? .commands` capped by entry ceiling,
+  ///    falling back to `fallbackValue`.
+  public static func resolveEmptyMode(
+    agentId: String,
+    bot: BotView,
+    chat: BotChat?,
+    choices: [ConfigOption.Choice],
+    explicitMode: String?,
+    agentStartMode: String?,
+    fallbackValue: String?
+  ) -> String? {
+    func hasChoice(_ value: String) -> Bool {
+      choices.contains { $0.value == value }
+    }
+    let ceiling = bot.chatCeiling(for: chat)
+
+    // 1. Explicit composer pick (outside groups remain capped at their entry ceiling).
+    if let rawExplicit = explicitMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawExplicit.isEmpty,
+      hasChoice(rawExplicit),
+      isAllowed(agentId: agentId, mode: rawExplicit, ceiling: ceiling)
+    {
+      return rawExplicit
+    }
+
+    // 2. Personal chat with no pinned Bot/chat level inherits the selected agent's startMode.
+    if shouldInheritAgentStartMode(bot: bot, chat: chat),
+      let rawStart = agentStartMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStart.isEmpty
+    {
+      if hasChoice(rawStart) {
+        return rawStart
+      }
+      if harness(of: agentId) != "kimi", isFullAccess(rawStart, agentId: agentId),
+        let fullChoice = choices.first(where: { isFullAccess($0.value, agentId: agentId, name: $0.name) })
+      {
+        return fullChoice.value
+      }
+    }
+
+    // 3. Kimi preserves the host-reported value until the user explicitly chooses another mode.
+    if harness(of: agentId) == "kimi" {
+      return fallbackValue
+    }
+
+    // 4. Fall back to chat level -> Bot level -> commands, capped at entry ceiling.
+    return defaultMode(choices: choices, level: bot.effectiveChatLevel(for: chat), agentId: agentId)
+      ?? fallbackValue
+  }
+
+  /// Whether the agent's default permission mode runs with Full access.
+  public static func isAgentDefaultFullAccess(
+    agentId: String,
+    agentOptions: AgentOptions?
+  ) -> Bool {
+    guard let entry = agentOptions else { return false }
+    let modeOption = entry.config.first { $0.category == .mode && !$0.isBoolean }
+    let choices = modeOption?.choices ?? []
+    if let rawStart = entry.startMode?.trimmingCharacters(in: .whitespacesAndNewlines), !rawStart.isEmpty {
+      let choiceName = choices.first(where: { $0.value == rawStart })?.name ?? ""
+      return isFullAccess(rawStart, agentId: agentId, name: choiceName)
+    }
+    if let fallback = modeOption?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
+      let choiceName = choices.first(where: { $0.value == fallback })?.name ?? ""
+      return isFullAccess(fallback, agentId: agentId, name: choiceName)
+    }
+    return false
+  }
+
+  /// Action taken when choosing a Bot's chat level in settings (`nil` = Follow agent default).
+  public static func chatLevelSelectionAction(
+    current: BotGrantLevel?,
+    target: BotGrantLevel?,
+    agentId: String,
+    agentOptions: AgentOptions?
+  ) -> BotChatLevelSelectionAction {
+    if target == current { return .ignore }
+    guard let target else {
+      guard agentOptions != nil else { return .ignore }
+      let changes = BotChanges(clearChatLevel: true)
+      if current != .full && isAgentDefaultFullAccess(agentId: agentId, agentOptions: agentOptions) {
+        return .confirmFullAccess(changes)
+      }
+      return .apply(changes)
+    }
+    let changes = BotChanges(chatLevel: target)
+    if target == .full {
+      return .confirmFullAccess(changes)
+    }
+    return .apply(changes)
+  }
+}
+
+/// Decision for a chat-level selection in Bot settings.
+public enum BotChatLevelSelectionAction: Equatable, Sendable {
+  case ignore
+  case apply(BotChanges)
+  case confirmFullAccess(BotChanges)
 }
 
 /// `bots.newChat` 返回的新对话 ID 与刷新后的 Bot 快照。

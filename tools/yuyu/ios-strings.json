@@ -370,6 +370,7 @@
     "Active Bots": "活跃 Bot",
     "Agent & model": "智能体与模型",
     "Agent default": "跟随智能体默认",
+    "Follow agent default": "跟随智能体默认",
     "Agent is using": "智能体正在使用",
     "Agent tools": "智能体工具",
     "Agents can't use %@ until you sign in again": "重新登录前，智能体无法使用 %@",
