@@ -201,3 +201,55 @@ test('Review cleanup: ModelMenuCard uses localized clear string instead of CJK r
   const nsc = readEts('components/NewSessionComposer.ets');
   assert.match(nsc, /clear:\s*this\.strings\.storageClear/);
 });
+
+test('Narrow 320vp large-text layout: dynamic ModeChip cap and zero hit-target overlap on wrapped controls', () => {
+  // ComposerBar and NewSessionComposer compute ModeChip maxWidth from remaining controls-row width
+  // so ModelChip keeps >= 86vp on 320vp screens with stop/workflow buttons, while speaking full mode labels.
+  for (const rel of ['components/ComposerBar.ets', 'components/NewSessionComposer.ets']) {
+    const src = readEts(rel);
+    assert.match(src, /const MODEL_SLOT_MIN_VP:\s*number\s*=\s*86;/, `${rel} should reserve >= 86vp for ModelChip`);
+    assert.match(src, /private modeTextMaxWidth\(\):\s*number/, `${rel} should compute mode label maxWidth dynamically`);
+    assert.match(src, /this\.controlsWide\s*=\s*next\.width/, `${rel} should measure controls row width via onSizeChange`);
+    assert.match(src, /\.constraintSize\(\{\s*maxWidth:\s*this\.modeTextMaxWidth\(\)\s*\}\)/, `${rel} ModeChip should bind dynamic maxWidth`);
+    assert.doesNotMatch(src, /this\.trayWide >= 460 \? 180 : 1(?:26|32)/, `${rel} should drop static narrow-tier ModeChip caps`);
+    assert.match(src, /private modeChipSpoken\(\):\s*string/, `${rel} should expose full mode spoken label`);
+    const modeBlock = src.slice(src.indexOf('private ModeChip()'), src.indexOf('private modelLineMaxWidth()'));
+    assert.match(modeBlock, /\.textOverflow\(\{\s*overflow:\s*TextOverflow\.Ellipsis\s*\}\)/);
+    assert.match(modeBlock, /\.accessibilityGroup\(true\)/);
+    assert.match(modeBlock, /\.accessibilityText\(this\.modeChipSpoken\(\)\)/);
+  }
+
+  // SessionDetailPage startup failure wrapped buttons: minTouchRegion(38) expands 5vp vertically,
+  // so wrapped top margin must be >= 5vp (set to 6vp) to avoid overlapping the row above.
+  const sdp = readEts('pages/SessionDetailPage.ets');
+  const startupStart = sdp.indexOf("this.botWorkFailureState()?.kind === 'startup' && this.switchAgentChoices().targets.length > 0");
+  assert.ok(startupStart >= 0, 'SessionDetailPage startup failure card not found');
+  const startupBlock = sdp.slice(startupStart, startupStart + 2400);
+  const topMargins = [...startupBlock.matchAll(/\.responseRegion\(minTouchRegion\(38\)\)\s*\n\s*\.margin\(\{[^}]*\btop:\s*(\d+)/g)]
+    .map(m => Number(m[1]));
+  assert.equal(topMargins.length, 2, 'Both wrapped startup failure buttons should specify top margin after minTouchRegion(38)');
+  for (const top of topMargins) {
+    assert.ok(top >= 5, `Wrapped startup failure button top margin (${top}vp) must be >= 5vp to prevent hot-zone overlap`);
+  }
+
+  // ArchivedSessionsPage filter rail: search box bottom margin + filter Scroll top margin >= 0
+  // so minTouchRegion(30) (9vp upward expansion inside top: 9 padding) does not invade the search box.
+  const asp = readEts('pages/ArchivedSessionsPage.ets');
+  const searchEnd = asp.indexOf('// Horizontal Project & Agent filter chips');
+  assert.ok(searchEnd > 0);
+  const searchBlock = asp.slice(searchEnd - 400, searchEnd);
+  const searchBottomMatch = searchBlock.match(/\.margin\(\{[^}]*bottom:\s*(\d+)\s*\}\)/);
+  assert.ok(searchBottomMatch, 'ArchivedSessionsPage search box bottom margin not found');
+  const filterEnd = asp.indexOf('// Archived sessions list', searchEnd);
+  const filterBlock = asp.slice(searchEnd, filterEnd > searchEnd ? filterEnd : searchEnd + 4000);
+  const innerTopMatch = filterBlock.match(/\.padding\(\{[^}]*top:\s*(\d+)[^}]*\}\);\s*\n\s*\}\s*\n\s*\.margin\(\{\s*top:\s*(-?\d+)/);
+  assert.ok(innerTopMatch, 'ArchivedSessionsPage filter Scroll negative top margin not found');
+  const searchBottom = Number(searchBottomMatch[1]);
+  const innerTop = Number(innerTopMatch[1]);
+  const scrollTopMargin = Number(innerTopMatch[2]);
+  assert.ok(innerTop >= 9, `Filter row top padding (${innerTop}vp) must cover minTouchRegion(30) 9vp upward pad`);
+  assert.ok(
+    searchBottom + scrollTopMargin >= 0,
+    `ArchivedSessionsPage filter Scroll margin top (${scrollTopMargin}) invades search box bottom margin (${searchBottom})`,
+  );
+});

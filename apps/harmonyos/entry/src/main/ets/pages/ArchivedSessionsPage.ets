@@ -660,7 +660,7 @@ export struct ArchivedSessionsPage {
               }
               .padding({ left: 16, right: 16, top: 9, bottom: 9 });
             }
-            .margin({ top: -9, bottom: -1 })
+            .margin({ top: -8, bottom: -1 })
             .scrollable(ScrollDirection.Horizontal)
             .scrollBar(BarState.Off)
             .width('100%');

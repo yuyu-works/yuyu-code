@@ -5,6 +5,8 @@
 // computer and project menus in cards right at their buttons, as on iOS.
 
 import { VoiceButton, VoiceRecordingBar } from './VoiceRecordingBar';
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
 import type { VoiceDraft } from '../state/VoiceInputController';
 import { modelRefreshFailedText, noSentMessagesText, sentMessagesText, workflowAttachmentHint } from '../yuyu/YuyuSessionText';
 import type { SentText } from '../state/ComposerInput';
@@ -68,6 +70,16 @@ import { minTouchRegion } from '../theme/TouchRegion';
 
 /** The icons of the tray's row and the gaps around them. */
 const TRAY_MARKS = 99;
+const CONTROLS_ROW_PADDING_VP: number = 16;
+const CONTROLS_ROW_GAP_VP: number = 4;
+const ATTACH_BUTTON_VP: number = 34;
+const MODE_CHIP_CHROME_VP: number = 30;
+const WORKFLOW_BUTTON_VP: number = 30;
+const MODEL_SLOT_MIN_VP: number = 86;
+const VOICE_BUTTON_VP: number = 34;
+const SEND_BUTTON_VP: number = 34;
+const MODE_LABEL_MAX_VP: number = 180;
+const MODE_LABEL_FALLBACK_VP: number = 132;
 
 export type ComposerCardKind = 'none' | 'mode' | 'model' | 'computer' | 'project' | 'commands' | 'history';
 
@@ -103,7 +115,9 @@ struct SendFace {
 @Component
 export struct NewSessionComposer {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(VOLCENGINE_SELECTED) voiceCloud: boolean = false;
   @State private voice: VoiceDraft | null = null;
+  @State private controlsWide: number = 0;
   /** What the tray's row has between its paddings. */
   @State private trayWide: number = 0;
   @State private modelSlotWide: number = 0;
@@ -419,6 +433,9 @@ export struct NewSessionComposer {
         .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
         .width('100%')
         .padding({ left: 8, right: 8, bottom: 8 })
+        .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+          if (typeof next.width === 'number' && next.width > 0) this.controlsWide = next.width;
+        })
         .onAreaChange((_old: Area, next: Area): void => {
           this.controlsY = Number(next.globalPosition.y);
           this.measure();
@@ -610,6 +627,29 @@ export struct NewSessionComposer {
     .accessibilityText(sessionStrings(this.strings.language).addAttachment);
   }
 
+  private showsVoiceButton(): boolean {
+    return !this.starting && this.parent === undefined && (this.voiceCloud || supportsVoiceInput() === true);
+  }
+
+  /** Remaining controls-row width for the mode label after reserving model and trailing buttons. */
+  private modeTextMaxWidth(): number {
+    const rowWide = this.controlsWide > 0 ? this.controlsWide : (this.trayWide > 0 ? this.trayWide + 36 : 0);
+    if (rowWide <= 0) return MODE_LABEL_FALLBACK_VP;
+    let reserved = CONTROLS_ROW_PADDING_VP + MODE_CHIP_CHROME_VP +
+      (this.agentId.length > 0 ? MODEL_SLOT_MIN_VP : 0) + SEND_BUTTON_VP + CONTROLS_ROW_GAP_VP * 2;
+    if (!this.workflowMode) reserved += ATTACH_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    if (this.hasWorkflows) reserved += WORKFLOW_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    if (this.showsVoiceButton()) reserved += VOICE_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    return Math.max(0, Math.min(MODE_LABEL_MAX_VP, rowWide - reserved));
+  }
+
+  /** Full mode button label for screen readers even when the visible text ellipsizes. */
+  private modeChipSpoken(): string {
+    const title = this.strings.nsPermissionMode;
+    const label = this.modeChipLabel();
+    return label.length > 0 ? `${title}: ${label}` : title;
+  }
+
   @Builder
   private ModeChip() {
     if (this.modeOption() !== undefined) {
@@ -619,7 +659,8 @@ export struct NewSessionComposer {
           iconSize: 18,
           tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.agentId)
             ? this.palette.dangerStrong : this.palette.ink,
-        });
+        })
+          .accessibilityLevel('no-hide-descendants');
         Text(this.modeChipLabel())
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
@@ -627,16 +668,17 @@ export struct NewSessionComposer {
             ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: this.trayWide >= 460 ? 180 : 132 });
+          .constraintSize({ maxWidth: this.modeTextMaxWidth() });
       }
       .constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
       .responseRegion(minTouchRegion(34))
+      .accessibilityGroup(true)
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => this.onCardToggle('mode'))
-      .accessibilityText(this.strings.nsPermissionMode);
+      .accessibilityText(this.modeChipSpoken());
     }
   }
 

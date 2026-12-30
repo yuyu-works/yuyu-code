@@ -11,6 +11,8 @@
 // - Used / Left plan-limit display mode & keyboard-aware tray folding
 
 import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
+import { supportsVoiceInput } from '../state/SystemVoiceInput';
+import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
 import type { VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import {
   acceptedSuggestionText,
@@ -122,6 +124,16 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { minTouchRegion } from '../theme/TouchRegion';
 
 const TRAY_PADDING_VP: number = 8;
+const CONTROLS_ROW_PADDING_VP: number = 16;
+const CONTROLS_ROW_GAP_VP: number = 4;
+const ATTACH_BUTTON_VP: number = 34;
+const MODE_CHIP_CHROME_VP: number = 30;
+const MODEL_SLOT_MIN_VP: number = 86;
+const VOICE_BUTTON_VP: number = 34;
+const STOP_BUTTON_VP: number = 30;
+const SEND_BUTTON_VP: number = 34;
+const MODE_LABEL_MAX_VP: number = 180;
+const MODE_LABEL_FALLBACK_VP: number = 126;
 const KEYCODE_TAB = 2049;
 const KEYCODE_ENTER = 2054;
 
@@ -198,7 +210,9 @@ struct HandoverBanner {
 export struct ComposerBar {
   @Prop cardInset: number = 0;
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
+  @StorageProp(VOLCENGINE_SELECTED) voiceCloud: boolean = false;
   @State private voice: VoiceDraft | null = null;
+  @State private controlsWide: number = 0;
   @State private trayWide: number = 0;
   @State private modelSlotWide: number = 0;
   @State private voiceIssue: VoiceIssue | null = null;
@@ -1711,6 +1725,9 @@ export struct ComposerBar {
           .visibility(this.voice === null ? Visibility.Visible : Visibility.None)
           .width('100%')
           .padding({ left: 8, right: 8, bottom: 8 })
+          .onSizeChange((_old: SizeOptions, next: SizeOptions): void => {
+            if (typeof next.width === 'number' && next.width > 0) this.controlsWide = next.width;
+          })
           .onAreaChange((_old: Area, next: Area): void => {
             this.controlsY = Number(next.globalPosition.y);
             this.measure();
@@ -1907,6 +1924,28 @@ export struct ComposerBar {
     .accessibilityText(sessionStrings(this.strings.language).addAttachment);
   }
 
+  private showsVoiceButton(): boolean {
+    return !this.isPrimaryBusy() && (this.voiceCloud || supportsVoiceInput() === true);
+  }
+
+  /** Remaining controls-row width for the mode label after reserving model and trailing buttons. */
+  private modeTextMaxWidth(): number {
+    const rowWide = this.controlsWide > 0 ? this.controlsWide : this.trayWide;
+    if (rowWide <= 0) return MODE_LABEL_FALLBACK_VP;
+    let reserved = CONTROLS_ROW_PADDING_VP + ATTACH_BUTTON_VP + MODE_CHIP_CHROME_VP +
+      MODEL_SLOT_MIN_VP + SEND_BUTTON_VP + CONTROLS_ROW_GAP_VP * 3;
+    if (this.showsVoiceButton()) reserved += VOICE_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    if (this.controls().separateStop) reserved += STOP_BUTTON_VP + CONTROLS_ROW_GAP_VP;
+    return Math.max(0, Math.min(MODE_LABEL_MAX_VP, rowWide - reserved));
+  }
+
+  /** Full mode button label for screen readers even when the visible text ellipsizes. */
+  private modeChipSpoken(): string {
+    const title = sessionStrings(this.strings.language).mode;
+    const label = this.modeChipLabel();
+    return label.length > 0 ? `${title}: ${label}` : title;
+  }
+
   @Builder
   private ModeChip() {
     if (this.modeOption() !== undefined) {
@@ -1916,7 +1955,8 @@ export struct ComposerBar {
           iconSize: 18,
           tint: isFullAccessMode(this.modeChipValue(), this.modeChipName(), this.session.agentId)
             ? this.palette.dangerStrong : this.palette.ink,
-        });
+        })
+          .accessibilityLevel('no-hide-descendants');
         Text(shortPermissionModeLabel(
           this.modeChipValue(), this.modeChipName(), this.strings.language, this.modeChipLabel(), this.session.agentId))
           .fontSize(14)
@@ -1925,7 +1965,7 @@ export struct ComposerBar {
             ? this.palette.dangerStrong : this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .constraintSize({ maxWidth: this.trayWide >= 460 ? 180 : 126 });
+          .constraintSize({ maxWidth: this.modeTextMaxWidth() });
       }
       .constraintSize({ minHeight: 34 })
       .padding({ left: 4, right: 4 })
@@ -1933,11 +1973,12 @@ export struct ComposerBar {
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
       .opacity(this.draft.switchTaken ? 0.45 : 1)
       .responseRegion(minTouchRegion(34))
+      .accessibilityGroup(true)
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => {
         if (!this.draft.switchTaken) this.onCardToggle('mode');
       })
-      .accessibilityText(sessionStrings(this.strings.language).mode);
+      .accessibilityText(this.modeChipSpoken());
     }
   }
 
