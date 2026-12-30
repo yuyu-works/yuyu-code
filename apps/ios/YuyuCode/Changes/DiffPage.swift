@@ -128,11 +128,9 @@ struct CommitDiffPage: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .background(Palette.app)
     .task(id: LoadTrigger(connected: changes.host.state.isConnected, attempt: retryAttempt)) {
+      guard !Task.isCancelled else { return }
       let manualRetry = retryAttempt != lastManualAttempt
       if manualRetry { lastManualAttempt = retryAttempt }
-      guard manualRetry || changes.commitLoadState.shouldLoadCommit(connected: changes.host.state.isConnected) else {
-        return
-      }
       await changes.loadCommit(force: manualRetry)
     }
   }
