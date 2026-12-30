@@ -284,6 +284,38 @@ describe('unreadable Codex lines', () => {
     expect(JSON.stringify({ logs, traffic })).not.toContain(secret)
   })
 
+  it.each([
+    ['oversized request', JSON.stringify({ id: 1, params: { body }, method: 'ask' })],
+    ['malformed request', '{"id":1,"params":{"result":},"method":"ask"}'],
+    ['truncated method', '{"id":1,"method":"' + body],
+    ['truncated ID', '{"id":'.padEnd(4095) + '12,"result":false}'],
+  ])('ignores an ambiguous %s before the real reply', async (_, line) => {
+    const { peer, stdout, logs, sent } = open()
+    const pending = peer.request('config/read')
+    stdout.write(line + '\n{"id":1,"result":true}\n')
+    await expect(pending).resolves.toBe(true)
+    await tick()
+    expect(sent).toHaveLength(1)
+    expect(logs).toHaveLength(1)
+    expect(logs[0]).not.toContain('config/read')
+    peer.close()
+  })
+
+  it('leaves an abandoned config read private until its actual reply', async () => {
+    const { peer, stdout, traffic } = open()
+    const controller = new AbortController()
+    const read = peer.request('config/read', {}, undefined, controller.signal, 'activity')
+    controller.abort()
+    await expect(read).rejects.toThrow()
+    stdout.write('{"id":1,"params":}\n')
+    expect(peer.receivedCount).toBe(0)
+    stdout.write('{"method":"configWarning","params":{"message":"' + secret + '"}}\n')
+    expect(JSON.stringify(traffic)).not.toContain(secret)
+    stdout.write('{"id":1,"error":' + body + '}\n')
+    expect(peer.receivedCount).toBe(2)
+    peer.close()
+  })
+
   it('isolates nested IDs and answers server requests with overlapping IDs', async () => {
     const { peer, stdout, logs, sent, traffic } = open()
     const pending = peer.request('other')

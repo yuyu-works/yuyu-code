@@ -75,7 +75,7 @@ const PREFIX_BYTES = 4096
 
 // Only inspect leading envelope fields. A nested ID in params must never settle a request.
 function envelope(prefix: string): { id?: RequestId; request: boolean } {
-  const field = /\s*"(id|jsonrpc|method)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+)\s*(?=[,}]|$)/y
+  const field = /\s*"(id|jsonrpc|method)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+)\s*(?=[,}])/y
   const start = /^\s*\{/.exec(prefix)
   if (!start) return { request: false }
   field.lastIndex = start[0].length
@@ -92,10 +92,15 @@ function envelope(prefix: string): { id?: RequestId; request: boolean } {
         break
       }
     }
+    if (request && id !== undefined) return { id, request }
     if (prefix[field.lastIndex] !== ',') break
     field.lastIndex++
+    // Both peers allocate IDs. Only the next top-level key can confirm a reply.
+    if (id !== undefined && /^\s*"(?:result|error)"\s*:/.test(prefix.slice(field.lastIndex))) {
+      return { id, request: false }
+    }
   }
-  return { id, request }
+  return { request: false }
 }
 
 interface Pending {
