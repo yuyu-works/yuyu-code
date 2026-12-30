@@ -767,12 +767,18 @@ describe('Settings links', () => {
       const view = render(<SettingsContent />, guard.rootOptions)
       await settle()
 
+      const replyCardOff = i18n.t('settings:conversation.replyCards.off')
+      const hasReplyCardButtons = (row: Element | null) =>
+        [...(row?.querySelectorAll('button') ?? [])].some((b) =>
+          b.textContent?.includes(replyCardOff),
+        )
+
       const olderRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
       expect(olderRow).not.toBeNull()
       expect(olderRow!.querySelector('[data-older-host]')?.textContent).toContain(
         i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
       )
-      expect(olderRow!.querySelector('[data-slot="toggle-group"]')).toBeNull()
+      expect(hasReplyCardButtons(olderRow)).toBe(false)
       expect(remotePatches).toEqual([])
 
       // 2. Local desktop: segmented control renders and applies changes.
@@ -819,7 +825,7 @@ describe('Settings links', () => {
         const flexRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
         expect(flexRow).not.toBeNull()
         expect(flexRow!.querySelector('[data-older-host]')).toBeNull()
-        expect(flexRow!.querySelector('[data-slot="toggle-group"]')).not.toBeNull()
+        expect(hasReplyCardButtons(flexRow)).toBe(true)
       }
 
       // 5. Cold start (status: null) with kept 0.2.17 hides editable control on frame 1.
@@ -847,7 +853,7 @@ describe('Settings links', () => {
       expect(keptRow!.querySelector('[data-older-host]')?.textContent).toContain(
         i18n.t('common:errors.hostTooOld', { host: 'Studio' }),
       )
-      expect(keptRow!.querySelector('[data-slot="toggle-group"]')).toBeNull()
+      expect(hasReplyCardButtons(keptRow)).toBe(false)
 
       // Cold start (status: null) with empty kept keeps Reply Cards editable.
       act(() => {
@@ -856,7 +862,7 @@ describe('Settings links', () => {
       await settle()
       const unknownColdRow = view.baseElement.querySelector('[data-setting-row="reply-cards"]')
       expect(unknownColdRow!.querySelector('[data-older-host]')).toBeNull()
-      expect(unknownColdRow!.querySelector('[data-slot="toggle-group"]')).not.toBeNull()
+      expect(hasReplyCardButtons(unknownColdRow)).toBe(true)
 
       act(() => {
         useHostsStore.setState({ status: prevStatus, kept: [] })

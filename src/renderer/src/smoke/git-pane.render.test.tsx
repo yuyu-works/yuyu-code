@@ -1034,7 +1034,12 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
       await settle()
       const listEl = narrow.container.querySelector<HTMLElement>('[role="listbox"]')
       expect(listEl).not.toBeNull()
-      const ev = new KeyboardEvent('keydown', { key: 'f', metaKey: true, cancelable: true, bubbles: true })
+      const ev = new KeyboardEvent('keydown', {
+        key: 'f',
+        metaKey: true,
+        cancelable: true,
+        bubbles: true,
+      })
       listEl!.dispatchEvent(ev)
       await settle()
       expect(ev.defaultPrevented).toBe(false)
@@ -1053,14 +1058,18 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
         guard.rootOptions,
       )
       await waitFor(() => {
-        expect(singleDetails.container.querySelector('[data-history-file="shared.ts"]')).not.toBeNull()
+        expect(
+          singleDetails.container.querySelector('[data-history-file="shared.ts"]'),
+        ).not.toBeNull()
       })
       fireEvent.contextMenu(
         singleDetails.container.querySelector('[data-history-file="shared.ts"]')!,
         { clientX: 20, clientY: 20 },
       )
       await settle()
-      const wtItem = document.querySelector<HTMLElement>('[data-file-action="compare-working-tree"]')
+      const wtItem = document.querySelector<HTMLElement>(
+        '[data-file-action="compare-working-tree"]',
+      )
       expect(wtItem).not.toBeNull()
       expect(wtItem!.getAttribute('aria-disabled')).toBe('true')
       expect(wtItem!.getAttribute('data-multiline')).toBe('')
@@ -1079,7 +1088,9 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
         guard.rootOptions,
       )
       await waitFor(() => {
-        expect(multiDetails.container.querySelector('[data-history-file="shared.ts"]')).not.toBeNull()
+        expect(
+          multiDetails.container.querySelector('[data-history-file="shared.ts"]'),
+        ).not.toBeNull()
       })
       fireEvent.contextMenu(
         multiDetails.container.querySelector('[data-history-file="shared.ts"]')!,
@@ -1143,9 +1154,9 @@ describe('older computer (0.2.17) Git history and Git operations gating', () => 
 
       const menuView = render(<MenuProbe />, guard.rootOptions)
       await settle()
-      expect(menuView.container.querySelector('[data-menu-init]')?.getAttribute('data-menu-init')).toBe(
-        'false',
-      )
+      expect(
+        menuView.container.querySelector('[data-menu-init]')?.getAttribute('data-menu-init'),
+      ).toBe('false')
 
       act(() => seedRemoteVersion('0.2.18'))
       await waitFor(() => {

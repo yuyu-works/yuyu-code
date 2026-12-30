@@ -333,9 +333,7 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
         status: {
           self: { name: 'This Mac', platform: 'darwin', version: '0.2.18', model: 'Mac' },
           hosts: baseHosts.map((h) =>
-            h.id === 'studio'
-              ? { ...h, version, connection: { state: 'online', peer: true } }
-              : h,
+            h.id === 'studio' ? { ...h, version, connection: { state: 'online', peer: true } } : h,
           ),
           plainTextKey: false,
           keyFailed: false,
@@ -343,9 +341,7 @@ it('disables diagram editing on an older computer (0.2.17) and keeps it enabled 
         kept: [],
       })
       const flexId =
-        version === undefined
-          ? 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E5'
-          : 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E6'
+        version === undefined ? 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E5' : 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2E6'
       learnArtifactHost(flexId, 'studio')
       const flex = render(
         <TooltipProvider delay={0}>

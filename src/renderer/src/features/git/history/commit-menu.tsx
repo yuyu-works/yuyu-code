@@ -191,11 +191,7 @@ export function CommitContextMenuItems({
         data-multiline={tagReason ? '' : undefined}
         onClick={() => onCreateTag(primary)}
       >
-        <Glyph
-          icon={Tag01Icon}
-          size={14}
-          className={tagReason ? 'mt-0.5 self-start' : undefined}
-        />
+        <Glyph icon={Tag01Icon} size={14} className={tagReason ? 'mt-0.5 self-start' : undefined} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate">{t('pane.history.menu.tag')}</span>
           {tagReason && <span className="truncate text-caption text-secondary">{tagReason}</span>}
