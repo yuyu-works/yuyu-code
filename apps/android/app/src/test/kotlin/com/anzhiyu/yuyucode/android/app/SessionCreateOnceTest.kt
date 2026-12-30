@@ -33,6 +33,7 @@ import com.anzhiyu.yuyucode.android.ui.newsession.syncNewSessionGitMetadata
 import com.anzhiyu.yuyucode.android.ui.session.delegateViaCreateSession
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BranchInfo
@@ -40,7 +41,6 @@ import com.anzhiyu.yuyucode.kit.model.BranchList
 import com.anzhiyu.yuyucode.kit.model.BranchName
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.GitStatus
-import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftDocument
 import com.anzhiyu.yuyucode.kit.model.NewWorktree
 import com.anzhiyu.yuyucode.kit.model.PluginMentionRef
@@ -172,7 +172,7 @@ class SessionCreateOnceTest {
                 } else {
                     makeSummary(params)
                 }
-                ModelJson.encodeToJsonElement(summary)
+                YuyuJson.encodeToJsonElement(summary)
             }
             "attachments.add" -> {
                 attachmentSeq += 1
@@ -180,7 +180,7 @@ class SessionCreateOnceTest {
                 val name = source?.str("name") ?: "file-$attachmentSeq"
                 val mimeType = source?.str("mimeType") ?: "image/png"
                 uploadedNames += name
-                ModelJson.encodeToJsonElement(
+                YuyuJson.encodeToJsonElement(
                     Attachment(
                         id = "att-$attachmentSeq",
                         type = "image",
@@ -199,11 +199,11 @@ class SessionCreateOnceTest {
                 recordedDelegations += (params.str("delegationId") to params.str("phase"))
                 buildJsonObject { put("entryId", "entry-${recordedDelegations.size}") }
             }
-            "projects.worktreeSettings" -> ModelJson.encodeToJsonElement(ProjectWorktreeSettings())
+            "projects.worktreeSettings" -> YuyuJson.encodeToJsonElement(ProjectWorktreeSettings())
             "git.status" -> {
                 val path = params.str("projectPath").orEmpty()
                 val branch = branchByProject[path] ?: "main"
-                ModelJson.encodeToJsonElement(
+                YuyuJson.encodeToJsonElement(
                     GitStatus(
                         projectPath = path,
                         head = GitStatus.Head(branch = branch),
@@ -214,7 +214,7 @@ class SessionCreateOnceTest {
             "git.branches" -> {
                 val path = params.str("projectPath").orEmpty()
                 val branch = branchByProject[path] ?: "main"
-                ModelJson.encodeToJsonElement(
+                YuyuJson.encodeToJsonElement(
                     BranchList(branches = listOf(BranchInfo(name = branch, current = true))),
                 )
             }
