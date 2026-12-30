@@ -339,16 +339,20 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     }
     const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
     known.push(...(await publishedPin(gitDir, entries)))
-    const commits = await askGitDir(
+    const commits = await git(
       gitDir,
-      'rev-list',
-      ...(review ? [] : ['--count']),
-      '--all',
-      // A reset may leave the last copy in any linked checkout's HEAD reflog.
-      ...(module ? ['--reflog'] : []),
-      '--not',
-      ...known,
-      '--', // The loose refs are also files in this working directory.
+      [
+        '--git-dir=.',
+        '--work-tree=.',
+        'rev-list',
+        ...(review ? [] : ['--count']),
+        '--all',
+        // A reset may leave the last copy in any linked checkout's HEAD reflog.
+        ...(module ? ['--reflog'] : []),
+        '--stdin',
+        '--', // The loose refs are also files in this working directory.
+      ],
+      known.map((ref) => '^' + ref + '\n').join(''),
     )
     if (review) review.record([gitDir, commits])
     return commits.trim() !== (review ? '' : '0')

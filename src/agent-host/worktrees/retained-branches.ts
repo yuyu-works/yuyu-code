@@ -43,6 +43,30 @@ export async function retainedBranches(
   return { all: [...remote, ...other], task: [...task, ...remote] }
 }
 
+/** Exact lists can exceed the Windows command line limit. Older Git needs options on argv. */
+export async function countOutside(
+  exec: Exec,
+  cwd: string,
+  head: string | null,
+  known: readonly string[],
+  exact: boolean,
+  noReplace = false,
+): Promise<number> {
+  if (head === null) return 0
+  const args = noReplace ? ['--no-replace-objects'] : []
+  args.push('rev-list', '--count')
+  let stdin: string | undefined
+  if (exact) {
+    args.push('--stdin')
+    stdin = [head, ...known.map((ref) => '^' + ref)].join('\n') + '\n'
+  } else {
+    args.push(head, '--not', '--remotes', ...known)
+  }
+  const count = await exec('git', args, { cwd, timeoutMs: GIT_TIMEOUT_MS, stdin })
+  if (!ok(count) || !/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
+  return Number(count.stdout.trim())
+}
+
 /** Internal to the removal inspection, including each repository in a task folder. */
 export const laneKey = Symbol('laneKey')
 export interface LaneRemoval {
@@ -85,25 +109,27 @@ export async function laneMerged(
   if (!targets.length) return false
   const run = (...args: string[]) =>
     exec('git', ['--no-replace-objects', ...args], { cwd, timeoutMs: GIT_TIMEOUT_MS })
+  const wanted = new Set(targets)
+  const patterns = targets.filter((ref) => !ref.startsWith('refs/remotes/'))
+  if (patterns.length !== targets.length) patterns.push('refs/remotes/')
   const containing = async (commit: string): Promise<Map<string, string>> => {
     const kept = await run(
       'for-each-ref',
       '--contains=' + commit,
       '--format=%(refname)%00%(objectname)%00%(symref)%00',
-      ...targets,
+      ...patterns,
     )
     // Abort the inspection on read errors: a zero unpushed count alone can allow removal.
     if (!ok(kept)) throw gitError('git for-each-ref', kept)
     const refs = new Map<string, string>()
     if (kept.stdout === '') return refs
     const malformed = () => gitError('git for-each-ref', { ...kept, message: 'Invalid ref list' })
-    if (kept.stdout.includes('\uFFFD') || !kept.stdout.endsWith('\0\n')) {
-      throw malformed()
-    }
+    if (!kept.stdout.endsWith('\0\n')) throw malformed()
     for (const line of kept.stdout.slice(0, -1).split('\n')) {
       const fields = line.split('\0')
       const [ref, oid, symref, end] = fields
-      if (!ref || fields.length !== 4 || end !== '') throw malformed()
+      if (!ref || !wanted.has(ref)) continue
+      if (line.includes('\uFFFD') || fields.length !== 4 || end !== '') throw malformed()
       if (!oid || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(oid)) throw malformed()
       if (!symref) refs.set(ref, oid)
     }
