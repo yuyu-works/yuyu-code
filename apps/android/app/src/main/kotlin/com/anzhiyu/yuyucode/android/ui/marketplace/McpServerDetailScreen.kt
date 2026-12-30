@@ -1260,6 +1260,8 @@ fun McpServerDetailScreen(
     // OAuth reconnect flow sheet
     reconnectStage?.let { stage ->
         MarketMcpInstallFlowSheet(
+            pageScope = scope,
+            onKeysNeeded = { error = it },
             app = app,
             hosts = listOf(host),
             activeHost = host,

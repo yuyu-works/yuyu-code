@@ -1,4 +1,6 @@
 
+import { mcpCheckFailure } from './McpLibraryModels';
+import type { McpCheck } from './McpLibraryModels';
 import type { HostSummary } from './DomainModels';
 import { YUYU_CHINESE_NAME, YUYU_MARKET_PUBLISHER, YUYU_NAME } from '../yuyu/YuyuBrand';
 
@@ -182,6 +184,8 @@ export interface MarketplaceInstalledItem {
   external: boolean;
   status: MarketplaceInstalledStatus;
   statusDetail: string | null;
+  /** The installed snapshot survives language changes. Host messages have no translation. */
+  mcpFailureZh?: string;
   needsAttention: boolean;
   attentionReason: string | null;
   attentionKind?: MarketplaceAttentionKind;
@@ -1646,7 +1650,8 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
       const version = asOptionalString(srv['version']);
       const source = asTrimmedString(srv['source']) || 'registry';
       const listingId = extractKettuListingId(itemId);
-      const specInfo = inspectMcpSpec(asRecord(srv['spec']));
+      const spec = asRecord(srv['spec']);
+      const specInfo = inspectMcpSpec(spec);
 
       const conn = connectionsMap !== null ? asRecord(connectionsMap[itemId]) : null;
       const connState = conn !== null ? asTrimmedString(conn['state']) : '';
@@ -1656,6 +1661,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
 
       let status: MarketplaceInstalledStatus = enabled ? 'ready' : 'off';
       let statusDetail: string | null = null;
+      let mcpFailureZh: string | undefined = undefined;
       let needsAttention = false;
       let attentionReason: string | null = null;
       let attentionKind: MarketplaceAttentionKind | undefined = undefined;
@@ -1677,8 +1683,21 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
           attention.mcpAuth++;
         } else if (connState === 'error' || checkState === 'error') {
           status = 'error';
-          statusDetail = (conn !== null ? asOptionalString(conn['message']) : null)
-            ?? (check !== null ? asOptionalString(check['detail']) ?? asOptionalString(check['reason']) : null);
+          statusDetail = conn !== null ? asOptionalString(conn['message']) : null;
+          if (statusDetail === null && check !== null && checkState === 'error') {
+            const failure: McpCheck = {
+              state: 'error',
+              reason: asTrimmedString(check['reason']),
+              detail: asTrimmedString(check['detail']),
+              step: asTrimmedString(check['step']),
+              seconds: asFiniteNumber(check['seconds']) ?? undefined,
+              status: asFiniteNumber(check['status']) ?? undefined,
+            };
+            const command = spec !== null ? asTrimmedString(spec['command']) : '';
+            const url = spec !== null ? asTrimmedString(spec['url']) : '';
+            statusDetail = mcpCheckFailure(failure, command, url, 'en');
+            mcpFailureZh = mcpCheckFailure(failure, command, url, 'zh');
+          }
           needsAttention = true;
           attentionReason = statusDetail ?? 'Connection error';
           if (statusDetail === null) attentionKind = 'connection_error';
@@ -1730,6 +1749,7 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
         external: false,
         status,
         statusDetail,
+        mcpFailureZh,
         needsAttention,
         attentionReason,
         attentionKind,
@@ -2203,6 +2223,11 @@ export function buildInstalledSummary(sources: MarketplaceInstalledRawSources): 
   };
 }
 
+export function marketplaceAttentionReason(item: MarketplaceInstalledItem, language: string): string {
+  if (item.mcpFailureZh && language.toLowerCase().startsWith('zh')) return item.mcpFailureZh;
+  return item.attentionReason ?? item.statusDetail ?? '';
+}
+
 export function filterInstalledItems(
   items: ReadonlyArray<MarketplaceInstalledItem>,
   category: MarketplaceCategory,
@@ -2226,7 +2251,7 @@ export function filterInstalledItems(
         item.publisher,
         item.sourceLabel,
         item.kind,
-        item.statusDetail ?? '',
+        item.mcpFailureZh ? marketplaceAttentionReason(item, language) : item.statusDetail ?? '',
       ].join(' ').toLowerCase();
       let ok = true;
       for (let t = 0; t < terms.length; t++) {

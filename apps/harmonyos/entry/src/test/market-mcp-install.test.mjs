@@ -112,6 +112,27 @@ test('new servers save inputs before sign-in and replacements wait for success',
   }
 });
 
+test('new MCP inputs use the rechecked target version only when the host supplies it', async () => {
+  for (const version of ['a'.repeat(64), undefined]) {
+    const { page } = install([]);
+    page.item.oauthFlow = null;
+    page.inputValues = { workspace: 'sample' };
+    const saved = [];
+    const request = page.store.requestHost;
+    page.store.requestHost = async (host, method, params) => {
+      const reply = await request(host, method, params);
+      if (method === 'settings.get' && version) reply.mcpKeyTargetVersions = { [old.id]: version };
+      if (method === 'marketplace.setKeys') saved.push(params);
+      return reply;
+    };
+    await page.submitInstall();
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].patch.serverId, old.id);
+    assert.equal('expectedTargetVersion' in saved[0], version !== undefined);
+    assert.equal(saved[0].expectedTargetVersion, version);
+  }
+});
+
 test('cancel, closing the sheet and failed sign-in restore the original raw entry on its computer', async () => {
   for (const exit of ['cancel', 'close', 'error', 'connect', 'legacy']) {
     const s = install();

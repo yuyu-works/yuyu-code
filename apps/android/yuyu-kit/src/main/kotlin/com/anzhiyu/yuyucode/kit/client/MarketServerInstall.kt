@@ -1,0 +1,107 @@
+package com.anzhiyu.yuyucode.kit.client
+
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.MarketAgents
+import com.anzhiyu.yuyucode.kit.model.MarketServer
+import com.anzhiyu.yuyucode.kit.model.MarketSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+
+/** One open form, bound to its original computer and server. Never retain the submitted keys. */
+class MarketServerInstall(
+    private val client: HostClient,
+    private val id: String,
+    private val pageScope: CoroutineScope? = null,
+    private val sameHost: () -> Boolean = { true },
+) {
+    private var targetVersion: String? = null
+    var registeredAgents: MarketAgents? = null
+        private set
+    val registered: Boolean get() = registeredAgents != null
+
+    fun nameFor(current: List<MarketServer>, sourceId: String = id): String =
+        MarketServer.nameFor(sourceId, current.filterNot { it.id == id })
+
+    private suspend fun checkPage() {
+        currentCoroutineContext().ensureActive()
+        if (!sameHost()) throw CancellationException()
+    }
+
+    /** A lost reply can confirm installation on readback, but must not start a key write. */
+    private suspend fun register(
+        added: MarketServer,
+        current: () -> Boolean,
+        onRegistered: (MarketSettings) -> Unit,
+    ): Boolean {
+        var uncertain: Exception? = null
+        val updated = try {
+            client.editMarketServers(put = listOf(added), isCurrent = current)
+        } catch (error: Exception) {
+            checkPage()
+            if (error is CancellationException && error !is TimeoutCancellationException) throw error
+            if (error is HostRpcException) {
+                val uncertainCodes = setOf("internal", "offline", "timeout", "host_restarted")
+                if (error.notSent || error.code !in uncertainCodes) throw error
+            }
+            uncertain = error
+            client.marketplace()
+        }
+        checkPage()
+        val saved = updated.mcp.firstOrNull { it.id == id }
+        if (uncertain != null && saved?.spec != added.spec) {
+            onRegistered(updated)
+            throw uncertain
+        }
+        targetVersion = updated.mcpKeyTargetVersions[id]
+        registeredAgents = saved?.agents ?: added.agents
+        onRegistered(updated)
+        return uncertain == null
+    }
+
+    /** Registration errors propagate. False means only the key write needs another attempt. */
+    suspend fun install(
+        values: Map<String, String>,
+        onRegistered: (MarketSettings) -> Unit,
+        isCurrent: () -> Boolean = { true },
+        onKeysNeeded: () -> Unit = {},
+        prepare: suspend () -> MarketServer,
+    ): Boolean {
+        val sheet = currentCoroutineContext().job
+        fun current() = sheet.isActive && sameHost() && isCurrent()
+        if (!current()) throw CancellationException()
+        val filled = values.mapValues { it.value.trim() }.filterValues { it.isNotEmpty() }
+        if (!registered) {
+            val added = prepare()
+            require(added.id == id)
+            if (!current()) throw CancellationException()
+            val needsKeys = filled.isNotEmpty()
+            // Only the registration receipt belongs to the page. Closing the sheet stops
+            // any further writes, including the legacy full-list fallback.
+            val page = pageScope ?: CoroutineScope(currentCoroutineContext())
+            val confirmed = page.async {
+                runCatching {
+                    val acknowledged = register(added, ::current, onRegistered)
+                    if (needsKeys && !current() && sameHost()) onKeysNeeded()
+                    acknowledged
+                }
+            }.await().getOrThrow()
+            if (!current()) throw CancellationException()
+            if (!confirmed && needsKeys) return false
+        }
+        if (filled.isEmpty()) return true
+        val saved = try {
+            client.setMarketKeys(id, filled, targetVersion)
+            true
+        } catch (_: Exception) {
+            // An error returned by a host may echo the input.
+            false
+        }
+        if (!current()) throw CancellationException()
+        return saved
+    }
+}

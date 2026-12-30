@@ -1,5 +1,5 @@
 import { image } from '@kit.ImageKit';
-import { formatTerminalNameList, workflowStepAt } from '@yuyu/kit';
+import { formatTerminalNameList, marketplaceAttentionReason, workflowStepAt } from '@yuyu/kit';
 import type { ArtifactSummary, MarketplaceInstalledItem, Routine, TaskViewSummary } from '@yuyu/kit';
 import { cachedArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
@@ -291,7 +291,7 @@ export struct YuyuLibraryPage {
   private marketNote(row: LibraryItem): string {
     const m = marketplaceStrings(this.strings.language);
     const item = row.item;
-    if (item.isProblem) return item.attentionReason || item.statusDetail || m.installedNeedsAttentionTitle;
+    if (item.isProblem) return marketplaceAttentionReason(item, this.strings.language) || m.installedNeedsAttentionTitle;
     const kind = marketplaceCategoryLabel(item.kind, m);
     return row.updateAvailable ? kind + ' · ' + m.installedStatusUpdateAvailable : kind;
   }

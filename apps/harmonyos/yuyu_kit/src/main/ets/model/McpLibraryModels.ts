@@ -18,6 +18,45 @@ export interface McpCheck {
   held?: boolean;
 }
 
+export function mcpCheckFailure(check: McpCheck, command: string | undefined, url: string | undefined,
+  language: string): string {
+  const zh = language.toLowerCase().startsWith('zh');
+  const detail = check.detail?.trim() ?? '';
+  const suffix = detail ? (zh ? '（' + detail + '）' : ' (' + detail + ')') : '';
+  if (check.reason === 'command-not-found') {
+    const name = detail || command?.trim();
+    if (!name) return zh ? '找不到命令' : 'Command not found';
+    return zh ? '找不到命令：' + name : 'Command not found: ' + name;
+  }
+  if (check.reason === 'exited') return (zh ? '启动后退出' : 'Exited after start') + suffix;
+  if (check.reason === 'timeout') {
+    const step = check.step?.trim();
+    if (!step || check.seconds === undefined || !Number.isFinite(check.seconds)) {
+      return zh ? '等待回答超时' : 'The check timed out';
+    }
+    return zh ? step + ' ' + check.seconds + ' 秒没有回答' : 'No answer to ' + step + ' in ' + check.seconds + ' s';
+  }
+  if (check.reason === 'missing-variable') {
+    if (!detail) return zh ? '未设置所需的环境变量' : 'A required environment variable is not set';
+    return zh ? '没设 ' + detail : detail + ' is not set';
+  }
+  if (check.reason === 'http' || check.reason === 'cannot-connect') {
+    // Show only the host, never the credentials, path or query.
+    const match = /^https?:\/\/([^/?#\s]+)/i.exec(url?.trim() ?? '');
+    const authority = match ? match[1] : '';
+    const host = authority.slice(authority.lastIndexOf('@') + 1);
+    if (check.reason === 'http') {
+      if (!host || check.status === undefined || !Number.isFinite(check.status)) {
+        return zh ? 'HTTP 请求失败' : 'HTTP request failed';
+      }
+      return host + (zh ? ' 返回 HTTP ' : ' returned HTTP ') + check.status;
+    }
+    if (!host) return zh ? '连不上服务器' : 'Can’t connect to the server';
+    return (zh ? '连不上 ' : 'Can’t connect to ') + host;
+  }
+  return (zh ? '检查失败' : 'Check failed') + suffix;
+}
+
 export interface McpCheckStep {
   phase: 'start' | 'initialize' | 'tools';
   ms: number;

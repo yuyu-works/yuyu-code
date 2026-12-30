@@ -48,7 +48,13 @@ vi.mock('./hosts', () => ({
 
 import { formatUsageCsv, formatUsageJson } from '@renderer/features/usage/export'
 import { pageOfPlaces, type UsagePlace } from '@renderer/features/usage/merge'
-import { dayTotals, figures, modelRows, type WindowChoice } from '@renderer/features/usage/model'
+import {
+  dayOf,
+  dayTotals,
+  figures,
+  modelRows,
+  type WindowChoice,
+} from '@renderer/features/usage/model'
 import {
   clearUsageRecord,
   followUsageHosts,
@@ -369,6 +375,87 @@ describe('usage changes across computers', () => {
     )
     expect(tiles.map(([hostId]) => hostId)).toEqual([null, 'remote'])
   })
+
+  it('counts the tile from the answer behind the figures under Kettu only', async () => {
+    const at = Date.now()
+    const answerNow = hostAt.getMockImplementation()!
+    // The logs hold more than Kettu ran, so another source would show in the tile.
+    hostAt.mockImplementation((id, method, params) =>
+      method === 'usage.summary'
+        ? Promise.resolve(
+            answer(
+              [{ at, agentId: 'codex', tokens: params.scope === 'kettu' ? 115 : 143 }],
+              params,
+            ),
+          )
+        : answerNow(id, method, params),
+    )
+    const today = () => {
+      const { page, tile, filters } = useUsageStore.getState()
+      const days = dayTotals(page!.summary, page!.starts, filters.agent)
+      return { page: figures(days, page!.range).tokens, tile: tile!.todayTokens }
+    }
+    usageChanged(null)
+    usageChanged('remote')
+    hostAt.mockClear()
+    setUsageFilters({ range: { kind: '1' }, scope: 'kettu' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(today()).toEqual({ page: 230, tile: 230 })
+    const scopes = hostAt.mock.calls.flatMap(([, method, params]) =>
+      method === 'usage.summary' ? [params.scope] : [],
+    )
+    expect(new Set(scopes)).toEqual(new Set(['kettu']))
+
+    // A drill-down narrows the figures and leaves the tile, which still counts the same source.
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(today().tile).toBe(230)
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(today().tile).toBe(230)
+
+    setUsageFilters({ scope: 'computer' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(today().tile).toBe(286)
+  })
+
+  it.each([{ scope: 'kettu' as const }, { project: '/work' }])(
+    'reads the tile of a new day beside a slow computer and a busy one (%o)',
+    async (filter) => {
+      const use = (tokens: number) => {
+        for (const id of [null, 'remote']) {
+          used.set(id, [...(used.get(id) ?? []), { at: Date.now(), agentId: 'codex', tokens }])
+          usageChanged(id)
+        }
+      }
+      use(100)
+      setUsageFilters({ range: { kind: '1' } })
+      await vi.advanceTimersByTimeAsync(0)
+      setUsageFilters(filter)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useUsageStore.getState().tile?.todayTokens).toBe(200)
+      usagePageShown(false)
+      await vi.advanceTimersByTimeAsync(24 * HOUR)
+      use(7)
+
+      const answerNow = hostAt.getMockImplementation()!
+      hostAt.mockImplementation((id, method, params) => {
+        if (id === null) return answerNow(id, method, params) as Promise<unknown>
+        const slow = Promise.withResolvers<unknown>()
+        setTimeout(() => slow.resolve(answerNow(id, method, params)), 23_000)
+        return slow.promise
+      })
+      usagePageShown(true)
+      for (let i = 0; i < 60; i++) {
+        usageChanged(null)
+        await vi.advanceTimersByTimeAsync(2_000)
+      }
+      expect(useUsageStore.getState().tile).toMatchObject({
+        today: dayOf(Date.now()),
+        todayTokens: 14,
+      })
+    },
+  )
 
   it('keeps changes during a full read and skips a page that has closed', async () => {
     const page = loadUsagePage()

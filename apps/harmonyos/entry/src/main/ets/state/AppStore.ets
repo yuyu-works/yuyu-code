@@ -21582,8 +21582,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async setMcpKeys(hostId: string, serverId: string, values: Record<string, string | null>,
-    current?: () => boolean): Promise<void> {
-    await this.requestHost(hostId, 'marketplace.setKeys', buildMarketplaceSetKeysParams(serverId, values),
+    current?: () => boolean, expectedTargetVersion?: string): Promise<void> {
+    await this.requestHost(hostId, 'marketplace.setKeys', buildMarketplaceSetKeysParams(serverId, values, expectedTargetVersion),
       undefined, current, current ? 'noReplay' : undefined);
   }
 
@@ -22011,7 +22011,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       }
       try {
         await this.setMcpKeys(change.hostId, change.id, nonEmpty,
-          (): boolean => current() && this.hasMcpInstall(change));
+          (): boolean => current() && this.hasMcpInstall(change), found?.keyTargetVersion);
         // A cancellation can arrive while the host saves inputs separately from the server entry.
         change.checkKeys = change.previous !== null;
       } catch (err) {
