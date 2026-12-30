@@ -1308,6 +1308,23 @@ describe('isThreadEntry', () => {
     expect(isThreadEntry({ ...mcp, servers: [{ name: 'db' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, decision: 'allow' })).toBe(false)
     expect(isThreadEntry({ ...mcp, after: undefined })).toBe(false)
+
+    const baseNotice = { kind: 'notice', id: 'n:mcp', severity: 'warning', title: 'context7' }
+    for (const why of ['held', 'key', 'sign-in', 'failed'] as const) {
+      expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 'manual:context7', why } })).toBe(true)
+    }
+    // Forward compatibility: unknown why strings from newer hosts must not reject the notice.
+    expect(
+      isThreadEntry({ ...baseNotice, mcpServer: { id: 'kettu:abcdefgh23', why: 'future-why' } }),
+    ).toBe(true)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: { why: 'held' } })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: '', why: 'held' } })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: '   ', why: 'held' } })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 123, why: 'held' } })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 'manual:x' } })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: { id: 'manual:x', why: 42 } })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: null })).toBe(false)
+    expect(isThreadEntry({ ...baseNotice, mcpServer: 'manual:x' })).toBe(false)
     expect(isThreadEntry({ ...mcp, items: [{ kind: 'secret', target: 'x' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, items: [{ kind: 'env' }] })).toBe(false)
     expect(isThreadEntry({ ...mcp, files: ['.mcp.json', 3] })).toBe(false)

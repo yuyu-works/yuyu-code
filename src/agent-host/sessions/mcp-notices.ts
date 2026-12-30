@@ -2,9 +2,10 @@
 // a notice in the thread, and a note the thread does not show with the next prompt. Each once.
 
 import { harnessOf } from '@shared/agents'
-import type { StopReason } from '@shared/thread'
+import type { McpNoticeServer, StopReason } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { McpProblem } from '../host/mcp-problems'
+import { PROJECT_SERVER } from '../mcp-router/tool-changes'
 import { t } from '../i18n'
 import type { SessionManagerDeps } from './deps'
 import type { Live } from './live'
@@ -13,12 +14,20 @@ export interface McpNotice {
   severity: 'warning'
   title: string
   description: string
+  mcpServer?: McpNoticeServer
 }
 
 const NAMES_SHOWN = 8
 
+function noticeServer(
+  id: string,
+  why: McpNoticeServer['why'],
+): { mcpServer: McpNoticeServer } | Record<string, never> {
+  return id.startsWith(PROJECT_SERVER) ? {} : { mcpServer: { id, why } }
+}
+
 function problemNotice(problem: McpProblem, agent: string): McpNotice {
-  const { server, why } = problem
+  const { id, server, why } = problem
   switch (why) {
     case 'held': {
       const { tools } = problem
@@ -28,6 +37,7 @@ function problemNotice(problem: McpProblem, agent: string): McpNotice {
         severity: 'warning',
         title: t('notice.mcp.held.title', { server, count: tools.length }),
         description: t('notice.mcp.held.description', { names }),
+        ...noticeServer(id, 'held'),
       }
     }
     case 'copy':
@@ -48,6 +58,7 @@ function problemNotice(problem: McpProblem, agent: string): McpNotice {
           problem.missingCommand !== undefined
             ? t('notice.mcp.commandNotFound', { command: problem.missingCommand })
             : problem.reason,
+        ...noticeServer(id, 'failed'),
       }
     case 'key':
     case 'sign-in':
@@ -55,6 +66,7 @@ function problemNotice(problem: McpProblem, agent: string): McpNotice {
         severity: 'warning',
         title: t('notice.mcp.missing', { server }),
         description: t(why === 'key' ? 'notice.mcp.key' : 'notice.mcp.signIn'),
+        ...noticeServer(id, why),
       }
   }
 }

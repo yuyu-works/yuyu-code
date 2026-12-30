@@ -1555,6 +1555,8 @@ export type ThreadEntry =
       runsOn?: { providerId: string | null }
       /** An external Bot waits for an answer it takes only in its service's own app. */
       answerThere?: FromExternalApp
+      /** The library server an MCP notice is about, whose page its button opens; none on older hosts. */
+      mcpServer?: McpNoticeServer
     })
   | {
       kind: 'compaction'
@@ -3686,6 +3688,15 @@ export function threadEntries(state: ThreadState): ThreadEntry[] {
 
 type Notice = Extract<ThreadEntry, { kind: 'notice' }>
 
+/**
+ * The library server an MCP notice is about, whose page its button opens. Future hosts may send
+ * other `why` values; clients accept any string and treat unknown ones as "Open server".
+ */
+export interface McpNoticeServer {
+  id: string
+  why: 'held' | 'key' | 'sign-in' | 'failed'
+}
+
 /** A workflow version a Full access session approved without the user, as its notice names it. */
 export interface ApprovedWorkflowNotice {
   /** The workflow's id in the session host's library, for the link to its page. */
@@ -4801,7 +4812,12 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.restarted === undefined || value.restarted === true) &&
         (value.runsOn === undefined ||
           (isRecord(value.runsOn) &&
-            (value.runsOn.providerId === null || typeof value.runsOn.providerId === 'string')))
+            (value.runsOn.providerId === null || typeof value.runsOn.providerId === 'string'))) &&
+        (value.mcpServer === undefined ||
+          (isRecord(value.mcpServer) &&
+            typeof value.mcpServer.id === 'string' &&
+            value.mcpServer.id.trim().length > 0 &&
+            typeof value.mcpServer.why === 'string'))
       )
     case 'compaction':
       return (

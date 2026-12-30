@@ -52,7 +52,14 @@ import { forgetSession, rewatchAll, useThreadsStore, type Replica } from '@rende
 import { useAgentsStore } from '@renderer/stores/agents'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import type { MarketServer } from '@shared/marketplace'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { ListingPage } from '@renderer/features/marketplace/listing'
+import { onHost } from '@renderer/lib/host-paths'
+import { scopeOfHost } from '@renderer/stores/host-scope'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { useViewStore } from '@renderer/stores/view'
 import { shownPage } from '@renderer/stores/session-pages'
 import {
   resetPreviewChatStore,
@@ -3579,5 +3586,305 @@ describe('returning to a reading position from a kept page', () => {
     expect(labels).not.toContain('Report a problem')
     expect(labels).not.toContain('Retry')
     guard.expectNoCrash('Kept failed notice without retryable content')
+  })
+})
+
+describe('MCP notice action button', () => {
+  const makeServer = (id: string, name = 'context7'): MarketServer => ({
+    id,
+    name,
+    title: name,
+    source: 'manual',
+    version: null,
+    spec: { type: 'stdio', command: 'npx', args: ['-y', name], env: [] },
+    agents: 'all',
+    on: true,
+  })
+
+  function mountNotice(sessionId: string, entry: Extract<ThreadEntry, { kind: 'notice' }>) {
+    const page = snapshot()
+    page.session = { ...page.session, id: sessionId }
+    page.entries = [page.entries[0]!, entry]
+    useThreadsStore.setState((current) => ({
+      replicas: {
+        ...current.replicas,
+        [sessionId]: {
+          state: threadFromSnapshot(page),
+          seq: 5,
+          status: 'ready' as const,
+          error: null,
+          older: 0,
+          loadingOlder: false,
+          olderFailure: null,
+          gap: null,
+          plan: null,
+          writingStalled: false,
+        },
+      },
+    }))
+    const guard = mountGuard()
+    const view = render(<NoticeEntry sessionId={sessionId} entryId={entry.id} />, guard.rootOptions)
+    return { guard, view }
+  }
+
+  afterEach(() => {
+    useSettingsStore.setState({ settings: DEFAULT_SETTINGS, loaded: true, error: null })
+    useViewStore.setState({
+      main: { kind: 'launch' },
+      lastMarketplaceView: null,
+      hostFilter: null,
+    })
+  })
+
+  it('shows the right label per why, falls back to Open server for unknown why, and renders no button without mcpServer', async () => {
+    const server = makeServer('manual:context7')
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [server] },
+      },
+      loaded: true,
+      error: null,
+    })
+
+    const cases: { why: string; en: string; zh: string }[] = [
+      { why: 'held', en: 'Review changes', zh: '查看改动' },
+      { why: 'key', en: 'Fill in', zh: '去填写' },
+      { why: 'sign-in', en: 'Sign in', zh: '去登录' },
+      { why: 'failed', en: 'Open server', zh: '打开服务器' },
+      { why: 'future-reason', en: 'Open server', zh: '打开服务器' },
+    ]
+
+    for (const item of cases) {
+      applyLanguage('en')
+      const { guard, view } = mountNotice(SESSION, {
+        kind: 'notice',
+        id: `mcp-${item.why}`,
+        severity: 'warning',
+        title: 'context7 needs attention',
+        description: 'Open the server page in the Marketplace.',
+        mcpServer: {
+          id: server.id,
+          why: item.why as 'held' | 'key' | 'sign-in' | 'failed',
+        },
+      })
+      await settle()
+      expect(view.getByRole('button', { name: item.en })).toBeTruthy()
+      await act(async () => {
+        applyLanguage('zh-CN')
+        await settle()
+      })
+      expect(view.getByRole('button', { name: item.zh })).toBeTruthy()
+      guard.expectNoCrash(`MCP notice label for ${item.why}`)
+      view.unmount()
+    }
+
+    applyLanguage('en')
+    const { guard, view } = mountNotice(SESSION, {
+      kind: 'notice',
+      id: 'mcp-old',
+      severity: 'warning',
+      title: 'context7 has 2 tools held back',
+      description: 'Older host without mcpServer field.',
+    })
+    await settle()
+    expect(view.queryByRole('button')).toBeNull()
+    guard.expectNoCrash('Older MCP notice without mcpServer')
+  })
+
+  it('opens the matching Marketplace page on this computer with explicit hostId null even when sidebar filters another host, without calling acceptMcpTools', async () => {
+    const manual = makeServer('manual:context7')
+    const community = makeServer('kettu:abcdefgh23', 'ctx-community')
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [manual, community] },
+      },
+      loaded: true,
+      error: null,
+    })
+    useViewStore.setState({ hostFilter: 'studio' })
+
+    const { guard, view } = mountNotice(SESSION, {
+      kind: 'notice',
+      id: 'mcp-local-held',
+      severity: 'warning',
+      title: 'context7 has 2 tools held back',
+      description: 'Review and accept the changes.',
+      mcpServer: { id: manual.id, why: 'held' },
+    })
+    await settle()
+
+    fireEvent.click(view.getByRole('button', { name: 'Review changes' }))
+    await settle()
+
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      item: 'mcp:manual:context7',
+      tab: 'installed',
+      subtab: 'all',
+      hostId: null,
+      from: { kind: 'session', sessionId: SESSION, projectPath: '/Users/me/code/app' },
+    })
+    expect(refreshes.map((r) => r.method)).not.toContain('market.acceptMcpTools')
+    guard.expectNoCrash('Local MCP notice click')
+    view.unmount()
+
+    const { guard: g2, view: v2 } = mountNotice(SESSION, {
+      kind: 'notice',
+      id: 'mcp-community-key',
+      severity: 'warning',
+      title: 'ctx-community needs a key',
+      description: 'Fill it in on the server page.',
+      mcpServer: { id: community.id, why: 'key' },
+    })
+    await settle()
+    fireEvent.click(v2.getByRole('button', { name: 'Fill in' }))
+    await settle()
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      item: 'community:abcdefgh23',
+      tab: 'installed',
+      subtab: 'all',
+      hostId: null,
+      from: { kind: 'session', sessionId: SESSION, projectPath: '/Users/me/code/app' },
+    })
+    expect(refreshes.map((r) => r.method)).not.toContain('market.acceptMcpTools')
+    g2.expectNoCrash('Community MCP notice click')
+  })
+
+  it('opens the server page on the remote session host when the session belongs to another computer', async () => {
+    const remoteHostId = 'a'.repeat(32)
+    const remoteSessionId = `${remoteHostId}::remote-s1`
+    const remotePath = onHost(remoteHostId, '/Users/studio/repo')
+    const existing = useSessionsStore.getState().byId[SESSION]!
+    // Local settings do not have this server; the remote host does.
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [] },
+      },
+      loaded: true,
+      error: null,
+    })
+    useSessionsStore.getState().upsert({
+      ...existing,
+      id: remoteSessionId,
+      projectPath: remotePath,
+    })
+    const remoteScope = scopeOfHost(remoteHostId)
+    remoteScope.useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [makeServer('manual:context7')] },
+      },
+      loaded: true,
+      error: null,
+    })
+
+    const { guard, view } = mountNotice(remoteSessionId, {
+      kind: 'notice',
+      id: 'mcp-remote-signin',
+      severity: 'warning',
+      title: 'context7 needs sign-in',
+      description: 'Sign in on the server page.',
+      mcpServer: { id: 'manual:context7', why: 'sign-in' },
+    })
+    await settle()
+
+    fireEvent.click(view.getByRole('button', { name: 'Sign in' }))
+    await settle()
+
+    expect(useViewStore.getState().main).toEqual({
+      kind: 'marketplace',
+      item: 'mcp:manual:context7',
+      tab: 'installed',
+      subtab: 'all',
+      hostId: remoteHostId,
+      from: { kind: 'session', sessionId: remoteSessionId, projectPath: remotePath },
+    })
+    expect(refreshes.map((r) => r.method)).not.toContain('market.acceptMcpTools')
+    forgetSession(remoteSessionId)
+    guard.expectNoCrash('Remote MCP notice click')
+  })
+
+  it('hides the button once loaded host settings omit the server, and keeps showing it while settings are unread or failed', async () => {
+    const entry: Extract<ThreadEntry, { kind: 'notice' }> = {
+      kind: 'notice',
+      id: 'mcp-deleted-check',
+      severity: 'warning',
+      title: 'context7 did not connect',
+      description: 'Check its page in the Marketplace.',
+      mcpServer: { id: 'manual:context7', why: 'failed' },
+    }
+
+    // Loaded without error and server absent -> button hidden.
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [] },
+      },
+      loaded: true,
+      error: null,
+    })
+    const { guard, view } = mountNotice(SESSION, entry)
+    await settle()
+    expect(view.queryByRole('button', { name: 'Open server' })).toBeNull()
+
+    // Unread settings -> button shown.
+    await act(async () => {
+      useSettingsStore.setState({ loaded: false, error: null })
+      await settle()
+    })
+    expect(view.getByRole('button', { name: 'Open server' })).toBeTruthy()
+
+    // Failed settings read -> button still shown.
+    await act(async () => {
+      useSettingsStore.setState({ loaded: true, error: 'Host unreachable' })
+      await settle()
+    })
+    expect(view.getByRole('button', { name: 'Open server' })).toBeTruthy()
+    guard.expectNoCrash('MCP notice button visibility with settings state')
+  })
+
+  it('lets Back on an MCP server page opened from a session return to that session', async () => {
+    const server = makeServer('manual:context7')
+    useSettingsStore.setState({
+      settings: {
+        ...DEFAULT_SETTINGS,
+        marketplace: { ...DEFAULT_SETTINGS.marketplace, mcp: [server] },
+      },
+      loaded: true,
+      error: null,
+    })
+    const from = {
+      kind: 'session' as const,
+      sessionId: SESSION,
+      projectPath: '/Users/me/code/app',
+    }
+    const guard = mountGuard()
+    const view = render(
+      <ListingPage item="mcp:manual:context7" tab="installed" hostId={null} from={from} />,
+      guard.rootOptions,
+    )
+    await settle()
+    const backBtn = view.getByRole('button', { name: /Back to the session/i })
+    fireEvent.click(backBtn)
+    await settle()
+    expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: SESSION })
+    guard.expectNoCrash('MCP server page back to session')
+    view.unmount()
+
+    useViewStore.setState({ main: { kind: 'launch' } })
+    const g2 = mountGuard()
+    const v2 = render(
+      <ListingPage item="community:abcdefgh23" tab="installed" hostId={null} from={from} />,
+      g2.rootOptions,
+    )
+    await settle()
+    fireEvent.click(v2.getByRole('button', { name: /Back to the session/i }))
+    await settle()
+    expect(useViewStore.getState().main).toEqual({ kind: 'session', sessionId: SESSION })
+    g2.expectNoCrash('Community MCP listing page back to session')
   })
 })
