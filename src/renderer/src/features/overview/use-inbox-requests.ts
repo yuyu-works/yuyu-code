@@ -361,10 +361,13 @@ export function useInboxRequests(
   const versions = useInboxRequestsStore((s) => s.versions)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
-  // Subscribe only to waiting sessions' replicas so unrelated background streaming stays quiet
-  // while staleness or status transitions recompute reconciliation.
-  const waitingReplicas = useThreadsStore(
-    useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id])),
+  // Subscribe only to waiting sessions' ThreadState and freshness (status/kept/stale) so unrelated
+  // streaming and non-state replica fields (loadingOlder, writingStalled, etc.) do not re-render.
+  const waitingReplicaStates = useThreadsStore(
+    useShallow((s) => waitingSessions.map((summary) => s.replicas[summary.id]?.state ?? null)),
+  )
+  const waitingReplicaFresh = useThreadsStore(
+    useShallow((s) => waitingSessions.map((summary) => isReplicaFresh(s.replicas[summary.id]))),
   )
 
   const referencedSessionIds = useMemo(() => {
@@ -380,12 +383,11 @@ export function useInboxRequests(
       const summary = waitingSessions[i]!
       const summaryHost = hostOfSession(summary)
       const bucket = buckets[summary.id]
-      const replica = waitingReplicas[i]
       const version = versions[summary.id] ?? 0
       for (const entry of reconcileWaitingEntries(
         bucket,
-        replica?.state,
-        isReplicaFresh(replica),
+        waitingReplicaStates[i],
+        waitingReplicaFresh[i] ?? false,
         version,
       )) {
         if (entry.kind === 'bot_work_request') {
@@ -398,7 +400,7 @@ export function useInboxRequests(
       }
     }
     return [...ids]
-  }, [rows, waitingSessions, buckets, versions, waitingReplicas])
+  }, [rows, waitingSessions, buckets, versions, waitingReplicaStates, waitingReplicaFresh])
 
   const referencedSessions = useSessionsStore(
     useShallow((s) => {
@@ -451,14 +453,13 @@ export function useInboxRequests(
     for (let i = 0; i < waitingSessions.length; i++) {
       const summary = waitingSessions[i]!
       const bucket = buckets[summary.id]
-      const replica = waitingReplicas[i]
       const version = versions[summary.id] ?? 0
       let addedForSession = 0
 
       for (const entry of reconcileWaitingEntries(
         bucket,
-        replica?.state,
-        isReplicaFresh(replica),
+        waitingReplicaStates[i],
+        waitingReplicaFresh[i] ?? false,
         version,
       )) {
         // bot_work tool permissions are handled by the owning Bot or escalated to bot_main;
@@ -546,7 +547,8 @@ export function useInboxRequests(
     waitingSessions,
     buckets,
     versions,
-    waitingReplicas,
+    waitingReplicaStates,
+    waitingReplicaFresh,
     suggestionsById,
     referencedSessions,
     rows,

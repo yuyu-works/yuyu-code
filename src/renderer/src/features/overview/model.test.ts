@@ -19,6 +19,7 @@ import {
   pickFresherRequestEntry,
   reconcileWaitingEntries,
   shouldIncludeReplicaOnlyWaiting,
+  waitingEntriesOfState,
 } from './inbox-model'
 import { messagePreview } from './message-preview'
 import { frontStep, overviewRows, runningJobs, taskSteps } from './model'
@@ -1373,5 +1374,28 @@ describe('inbox-model built-in tool and server branding (#2227)', () => {
       'dec-keep',
       'dec-old',
     ])
+  })
+
+  it('caches waiting entries per ThreadState so repeated reconciliations do not rescan order', () => {
+    const waiting = {
+      kind: 'decision',
+      id: 'dec-1',
+      status: 'waiting',
+    } as unknown as ThreadEntry
+    let orderReads = 0
+    const state = {
+      get order() {
+        orderReads++
+        return ['dec-1']
+      },
+      byId: { 'dec-1': waiting },
+    } as never
+
+    const first = waitingEntriesOfState(state)
+    const second = waitingEntriesOfState(state)
+    expect(second).toBe(first)
+    expect(reconcileWaitingEntries(null, state, true, 0).map((e) => e.id)).toEqual(['dec-1'])
+    expect(reconcileWaitingEntries(null, state, true, 0).map((e) => e.id)).toEqual(['dec-1'])
+    expect(orderReads).toBe(1)
   })
 })

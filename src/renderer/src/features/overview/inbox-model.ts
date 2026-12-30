@@ -286,6 +286,21 @@ export function shouldIncludeReplicaOnlyWaiting(
  * Replica-only waiting entries are skipped only when the host bucket loaded cleanly for
  * `currentVersion` and the local replica is not fresh.
  */
+const waitingEntriesCache = new WeakMap<ThreadState, readonly ThreadEntry[]>()
+
+/** Cached waiting entries of a `ThreadState`, shared across Overview and Swarm reconciliation. */
+export function waitingEntriesOfState(state: ThreadState): readonly ThreadEntry[] {
+  const cached = waitingEntriesCache.get(state)
+  if (cached) return cached
+  const out: ThreadEntry[] = []
+  for (const entryId of state.order) {
+    const entry = state.byId[entryId]
+    if (entry && isEntryWaiting(entry)) out.push(entry)
+  }
+  waitingEntriesCache.set(state, out)
+  return out
+}
+
 export function reconcileWaitingEntries(
   bucket: WaitingRequestsBucketLike | null | undefined,
   replicaState: ThreadState | null | undefined,
@@ -305,10 +320,8 @@ export function reconcileWaitingEntries(
     }
   }
   if (replicaState && shouldIncludeReplicaOnlyWaiting(bucket, replicaFresh, currentVersion)) {
-    for (const entryId of replicaState.order) {
-      if (seen.has(entryId)) continue
-      const entry = replicaState.byId[entryId]
-      if (!entry || !isEntryWaiting(entry)) continue
+    for (const entry of waitingEntriesOfState(replicaState)) {
+      if (seen.has(entry.id)) continue
       seen.add(entry.id)
       out.push(entry)
     }

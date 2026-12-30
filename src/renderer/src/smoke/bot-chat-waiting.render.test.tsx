@@ -1202,4 +1202,46 @@ describe('ChatWaitingRow', () => {
       sessionId: SESSION_ID,
     })
   })
+
+  it('does not re-render useInboxRequests when unrelated replica metadata fields change', async () => {
+    const keepCard = decisionCardEntry('dec-keep', 'Choose deploy region')
+    setReplicaEntries([keepCard])
+    installRequestsMock(async () => ({
+      entries: [keepCard],
+      askedAt: { 'dec-keep': 2_000 },
+      suggestions: [],
+    }))
+
+    const summary = makeSummary({ permissionCount: 1, updatedAt: 2_000 })
+    useSessionsStore.getState().setAll([summary])
+    await settle()
+
+    let renders = 0
+    function InboxProbe() {
+      renders++
+      useInboxRequests([], 'en')
+      return null
+    }
+
+    render(<InboxProbe />, guard.rootOptions)
+    await settle()
+    const afterLoad = renders
+
+    act(() => {
+      const current = useThreadsStore.getState().replicas[SESSION_ID]!
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION_ID]: {
+            ...current,
+            loadingOlder: true,
+            writingStalled: true,
+            olderFailure: { message: 'timeout', count: 1, retryAt: 5_000 },
+          },
+        },
+      })
+    })
+    await settle()
+
+    expect(renders).toBe(afterLoad)
+  })
 })

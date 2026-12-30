@@ -344,10 +344,16 @@ export function useSwarmApprovals(
       return waitingIdsKey.split('\0').map((id) => s.versions[id] ?? 0)
     }),
   )
-  const threadReplicas = useThreadsStore(
+  const threadReplicaStates = useThreadsStore(
     useShallow((s) => {
       if (!waitingIdsKey) return []
-      return waitingIdsKey.split('\0').map((id) => s.replicas[id] ?? null)
+      return waitingIdsKey.split('\0').map((id) => s.replicas[id]?.state ?? null)
+    }),
+  )
+  const threadReplicaFresh = useThreadsStore(
+    useShallow((s) => {
+      if (!waitingIdsKey) return []
+      return waitingIdsKey.split('\0').map((id) => isReplicaFresh(s.replicas[id]))
     }),
   )
 
@@ -370,11 +376,10 @@ export function useSwarmApprovals(
     for (let i = 0; i < waitingBindings.length; i++) {
       const binding = waitingBindings[i]!
       const bucket = buckets[i]
-      const threadReplica = threadReplicas[i]
       const entries = reconcileWaitingEntries(
         bucket,
-        threadReplica?.state,
-        isReplicaFresh(threadReplica),
+        threadReplicaStates[i],
+        threadReplicaFresh[i] ?? false,
         versions[i] ?? 0,
       )
       const askedAt = bucket?.askedAt ?? {}
@@ -401,7 +406,7 @@ export function useSwarmApprovals(
       }
     }
     return out
-  }, [waitingBindings, buckets, versions, threadReplicas, fallbackTitle])
+  }, [waitingBindings, buckets, versions, threadReplicaStates, threadReplicaFresh, fallbackTitle])
 
   const memberTurnStartedAt = useMemo(() => {
     const map: Record<string, number> = {}
