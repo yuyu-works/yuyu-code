@@ -17,7 +17,7 @@ function inputs(raw: unknown) {
   return item?.kind === 'mcp_values' ? item.values : undefined
 }
 
-function declared(raw: unknown): string[] {
+export function declared(raw: unknown): string[] {
   const item = raw as PortableMcpItem | undefined
   return item?.kind === 'server' ? specInputs(item.spec).map(({ name }) => name) : []
 }
@@ -37,17 +37,56 @@ function waiting(state: PersistedSyncState, command: string): boolean {
   )
 }
 
+// After rejection the old command remains installed. Use the cloud declarations
+// until this computer publishes a replacement.
+function cloudInputs(state: PersistedSyncState, id: string, command: unknown, publishing: boolean) {
+  const server = state.items[itemKey('mcp', id)]
+  if (!server?.gated || waiting(state, id)) return undefined
+  if (
+    publishing &&
+    (server.pendingUpload || computeSyncChecksum(command) !== server.record.checksum)
+  )
+    return undefined
+  return server.mcpCloudInputs
+}
+
+type View = {
+  exported: ExportedSyncItems
+  keyTargets: ReadonlyMap<string, KeyTargets>
+  localMcpInputs: Map<string, string[]>
+}
+
+function projectInputs(view: View, id: string, names: readonly string[], known: readonly string[]) {
+  const item = view.exported.secrets[id]
+  if (item?.kind !== 'mcp_values') return
+  const shared = new Set([...names, ...known])
+  const hidden = Object.keys(item.values).filter((name) => !shared.has(name))
+  if (!hidden.length) return
+  const { localMcpInputs } = view
+  localMcpInputs.set(item.serverId, [...(localMcpInputs.get(item.serverId) ?? []), ...hidden])
+  const lists = view.keyTargets.get(id)
+  for (const name of hidden) {
+    delete item.values[name]
+    if (lists) delete lists[name]
+  }
+  if (!Object.keys(item.values).length) delete view.exported.secrets[id]
+}
+
 // Use one view for comparison, pending-change detection and upload. Keep
 // inputs already shared with a peer even when only its command declares them.
 // Other undeclared names stay in the vault, including across incoming edits.
 export function project(
   state: PersistedSyncState,
   exported: ExportedSyncItems,
-  targets: Record<string, KeyTargets> = {},
+  vault: { mcpTargets?: Record<string, KeyTargets> } | undefined,
+  domains: ReadonlySet<string>,
 ) {
   const localMcpInputs = new Map<string, string[]>()
   const keyTargets = new Map(
-    Object.entries(targets).map(([id, lists]) => [prefix + id, withoutDigests(lists)]),
+    Object.entries(vault?.mcpTargets ?? {}).map(([id, lists]) => [
+      prefix + id,
+      withoutDigests(lists),
+    ]),
   )
   for (const [id, item] of Object.entries(exported.secrets)) {
     if (item.kind !== 'mcp_values') continue
@@ -62,16 +101,9 @@ export function project(
       if (!existing || entry.pendingUpload) continue
       known = Object.keys(existing)
     }
-    const names = new Set([...declared(command), ...(known ?? [])])
-    const hidden = Object.keys(item.values).filter((name) => !names.has(name))
-    if (!hidden.length) continue
-    localMcpInputs.set(item.serverId, hidden)
-    const lists = keyTargets.get(id)
-    for (const name of hidden) {
-      delete item.values[name]
-      if (lists) delete lists[name]
-    }
-    if (!Object.keys(item.values).length) delete exported.secrets[id]
+    const names = cloudInputs(state, serverId, command, domains.has('mcp')) ?? declared(command)
+    if (entry?.pendingApply && entry.mcpClears) known = [...(known ?? []), ...entry.mcpClears]
+    projectInputs({ exported, keyTargets, localMcpInputs }, id, names, known ?? [])
   }
   return { localMcpInputs, keyTargets }
 }
@@ -208,7 +240,9 @@ export function chooseLocal(entry: Entry, remote: unknown) {
   const fields = inputs(entry.record.value) ?? {}
   const removed = Object.keys(inputs(remote) ?? {}).filter((name) => !Object.hasOwn(fields, name))
   if (removed.length) entry.mcpClears = removed
-  entry.mcpNames = Object.keys(fields)
+  // Choosing the local value cannot publish a name belonging to a command
+  // that may still lose its own conflict. Project again after both choices.
+  entry.mcpNames = Object.keys(inputs(remote) ?? {}).filter((name) => Object.hasOwn(fields, name))
 }
 
 // Receipts in the vault expire on delivery. A peer that skipped this revision
@@ -249,14 +283,22 @@ export function hold(
 
 // A legacy sender can replace a whole record after pruning values its command
 // never saw. Missing declared fields of an established command are normal clears.
-export function ambiguous(
+export function projectIncoming(
   state: PersistedSyncState,
-  local: Vault,
+  local: Vault & View,
   id: string,
   remote: unknown,
   proof?: unknown,
 ): boolean {
   if (!id.startsWith(prefix)) return false
+  const command = serverOf(id)
+  const cloud = cloudInputs(state, command, local.exported.mcp[command], false)
+  if (cloud) {
+    // The arriving snapshot replaces the last shared names. A name that
+    // disappears from both the command and the snapshot now belongs here.
+    const cleared = Array.isArray(proof) ? proof : []
+    projectInputs(local, id, cloud, [...Object.keys(inputs(remote) ?? {}), ...cleared])
+  }
   const here = inputs(local.exported.secrets[id])
   if (!here) return false
   const missing = Object.keys(here).filter((name) => !Object.hasOwn(inputs(remote) ?? {}, name))

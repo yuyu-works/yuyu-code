@@ -659,6 +659,7 @@ interface PersistedItemState extends BesideItem, PendingApply, projectDeletes.Pr
   /** 为 true 时表示远端条目被门禁挂起/拒绝，未落盘到本机，绝不视为本机删除反向删云端。 */
   gated?: boolean
   mcpNames?: string[]
+  mcpCloudInputs?: string[]
   mcpAdded?: string[]
   missingAtApproval?: string[]
   /** Local checksum after applying a remote record that intentionally omitted local-only fields. */
@@ -798,7 +799,7 @@ interface SyncRound {
 
 /** One reading of this computer's content, with what could not be read. */
 interface LocalRead {
-  localMcpInputs: ReadonlyMap<string, readonly string[]>
+  localMcpInputs: Map<string, string[]>
   mcpClears: readonly McpClear[]
   exported: ExportedSyncItems
   bookmarks: NonNullable<LocalSyncInput['hostsNetwork']>['sshBookmarks']
@@ -3248,7 +3249,7 @@ export class ConfigSyncManager {
       knownPrefs,
       originals: localOriginals(raw),
       mcpClears: raw.secretsVault?.mcpClears ?? [],
-      ...mcpInputs.project(state, exported, raw.secretsVault?.mcpTargets),
+      ...mcpInputs.project(state, exported, raw.secretsVault, this.enabledDomains),
       providers: new Map(
         (raw.optional?.modelProviders ?? []).map(
           ({ id, endpoints, models, key, presetOrigins, removedModels, headers }) => [
@@ -3929,11 +3930,8 @@ export class ConfigSyncManager {
           return 'merged'
         }
       }
-      if (
-        side &&
-        !side.deleted &&
-        mcpInputs.ambiguous(state, local, itemId, value, decrypted.mcpClears)
-      ) {
+      const ask = mcpInputs.projectIncoming(state, local, itemId, value, decrypted.mcpClears)
+      if (side && !side.deleted && ask) {
         this.holdConflict(round, incomingKeys, side)
         return 'merged'
       }
@@ -4021,6 +4019,7 @@ export class ConfigSyncManager {
         state.items[key] = {
           ...remoteMeta,
           gated: true,
+          mcpCloudInputs: domain === 'mcp' ? mcpInputs.declared(value) : undefined,
           record: existing?.record ?? merged.record,
         }
         if (prior) delete state.stagedExecutables[slot]
@@ -4265,7 +4264,7 @@ export class ConfigSyncManager {
     // The key would go with it and is nowhere else, so its user decides.
     const holdsKey =
       incoming.keyOwners.has(key) ||
-      (domain === 'secrets' && mcpInputs.ambiguous(state, local, itemId, null))
+      (domain === 'secrets' && mcpInputs.projectIncoming(state, local, itemId, null))
     const merged = mergeCollectionItem(
       holdsKey ? { ...side, baseChecksum: null } : side,
       holdsKey ? { ...tombstone, baseChecksum: null } : tombstone,
