@@ -151,6 +151,56 @@ async function load(
 const fileText = (): Promise<string> => readFile(marketKeysFile(dir), 'utf8')
 
 describe('the Marketplace key store', () => {
+  it('keeps early sign-ins until declared and then lets them go on uninstall', async () => {
+    servers = [notes]
+    const keys = await load()
+    await keys.applySyncSecrets({ mcpOauth: { [linear.id]: SIGN_IN } })
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'one' } })
+    const again = await load()
+    await again.flush()
+    expect(again.contentsForHost().oauth[linear.id]).toBe(SIGN_IN)
+    servers.push(linear)
+    again.prune()
+    await again.flush()
+    servers = [notes]
+    again.prune([linear])
+    await again.flush()
+    expect(again.contentsForHost().oauth).toEqual({})
+  })
+
+  it('makes room for a local value before discarding an entire early entry', async () => {
+    const keys = await load()
+    await keys.applySyncSecrets({
+      mcpValues: {
+        [notes.id]: Object.fromEntries(
+          Array.from({ length: 64 }, (_, i) => ['OTHER_' + i, 'external']),
+        ),
+      },
+    })
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'local' } })
+    const again = await load()
+    await again.flush()
+    expect(again.values()[notes.id]?.NOTES_TOKEN).toBe('local')
+    expect(Object.keys(again.values()[notes.id]!)).toHaveLength(64)
+    expect(again.state()[notes.id]).toEqual(['NOTES_TOKEN'])
+  })
+
+  it('recognizes early values on upgrade and forgets them on a remote deletion', async () => {
+    const keys = await load()
+    await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'old' } })
+    const raw = JSON.parse(await fileText())
+    const contents = JSON.parse(flip(Buffer.from(raw.contents, 'base64')).toString())
+    delete contents.early
+    raw.contents = flip(Buffer.from(JSON.stringify(contents))).toString('base64')
+    await writeFile(marketKeysFile(dir), JSON.stringify(raw))
+    servers = []
+    const again = await load()
+    await again.flush()
+    expect(again.values()[notes.id]?.NOTES_TOKEN).toBe('old')
+    await again.applySyncSecrets({ mcpValues: { [notes.id]: null } })
+    expect(again.values()).toEqual({})
+  })
+
   it('keeps the backup key sealed, for good, once one is asked for', async () => {
     const keys = await load()
     expect(keys.contentsForHost().backupKey).toBeUndefined()

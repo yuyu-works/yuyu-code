@@ -819,6 +819,58 @@ describe('the values of a server that is not here yet', () => {
     }
   })
 
+  function approvedCommand(on: TestHost) {
+    const current = on.device.settings.get().marketplace.mcp.find((item) => item.id === ID)!
+    const run = serverCommand(current, keysOf(on), {}, undefined)
+    return typeof run === 'string' ? null : [run.args.join(' '), run.env.NOTES_KEY]
+  }
+
+  it.each(['new', 'update', 'restart', 'reject'])(
+    'retains a key before the command is approved (%s)',
+    async (mode) => {
+      const { gateway, a, b, settle } = await computers()
+      let client = { ...b, ...approving(b, gateway, 'dev-b') }
+      const install = (spec?: McpSpec) =>
+        a.device.settings.update({ marketplace: { mcp: spec ? [other, server(spec)] : [other] } })
+      install(
+        mode === 'update' ? { type: 'stdio', command: 'notes', args: ['old'], env: [] } : undefined,
+      )
+      await settle(a.sync, client.sync)
+      await client.approve()
+      install(command(['new']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, client.sync)
+      const [card] = await client.sync.listPendingApprovals()
+      expect(card).toBeDefined()
+      const target = a.keys.contentsForHost().keyTargets?.[ID]
+      gateway.requests.length = 0
+      if (mode === 'new' || mode === 'update') await save(client, OTHER_KEY)
+      if (mode === 'reject') await client.sync.rejectExecutables([card!.id])
+      if (mode === 'restart' || mode === 'reject') client = await restart(b, gateway)
+      await settle(client.sync, a.sync, client.sync, a.sync)
+      expect(approvedCommand(a)).toEqual(['new', KEY])
+      expect(client.keys.values()[ID]?.NOTES_KEY).toBe(KEY)
+      expect(client.keys.contentsForHost().keyTargets?.[ID]).toEqual(target)
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(
+        mode === 'new' || mode === 'update' ? 1 : 0,
+      )
+      if (mode === 'reject') {
+        expect(await client.sync.listPendingApprovals()).toEqual([])
+        // Offer the original target again after a different revision supersedes the rejection.
+        install(command(['revised']))
+        await settle(a.sync, client.sync)
+        install(command(['new']))
+        await settle(a.sync, client.sync)
+      }
+      await client.approve()
+      await settle(a.sync, client.sync)
+      expect(approvedCommand(client)).toEqual(['new', KEY])
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(
+        mode === 'new' || mode === 'update' ? 1 : 0,
+      )
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))
