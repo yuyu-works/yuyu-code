@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowEntry
 import com.anzhiyu.yuyucode.kit.model.WorkflowFile
 import com.anzhiyu.yuyucode.kit.model.WorkflowStep
 import com.anzhiyu.yuyucode.kit.model.WorkflowVersionDiff
+import com.anzhiyu.yuyucode.kit.model.WorkflowVersionReviewPolicy
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -145,6 +146,22 @@ class WorkflowVersionGuardTest {
         assertTrue("snapshot.isCurrentRead(readToken)" in detail)
         assertTrue("val readToken = currentReadGeneration()" in detail)
         assertTrue("current.entry.hash == targetHash" in detail)
+
+        // Version review sheet keys LaunchedEffect on live entry.pending?.hash without resetting remember state.
+        val sheetBlock = detail.substringAfter("private fun WorkflowFileSheet(")
+            .substringBefore("internal data class WorkflowUseRowState(")
+        assertTrue("val livePendingHash = if (isVersionReview) entry.pending?.hash else null" in sheetBlock)
+        assertTrue("sheetReadState.effectAction(" in sheetBlock)
+        assertTrue("sheetReadState.onReadStarted(" in sheetBlock)
+        assertTrue("sheetReadState.onReadFinished(" in sheetBlock)
+        assertTrue("sheetReadState.onDismissing()" in sheetBlock)
+        val launchedEffectBlock = sheetBlock.substringAfter("val currentIsBusy by rememberUpdatedState(isBusy)")
+            .substringBefore("val latestEntryState = rememberUpdatedState(entry)")
+        assertTrue("livePendingHash," in launchedEffectBlock)
+        val rememberBlock = sheetBlock.substringAfter("val livePendingHash =")
+            .substringBefore("LaunchedEffect(pauseGeneration, isVersionReview)")
+        assertFalse("remember(entry.id, livePendingHash" in rememberBlock)
+        assertFalse("livePendingHash)" in rememberBlock)
     }
 
     @Test
@@ -271,5 +288,314 @@ class WorkflowVersionGuardTest {
         val generic = workflowOfflineRetryHint("   ")
         assertTrue(generic.isNotBlank())
         assertFalse(generic.contains("%@"))
+    }
+
+    private fun pendingFileFixture(
+        pendingHash: String?,
+        pendingName: String = "Ship Next",
+        pendingVersion: String = "2.0.0",
+    ): WorkflowFile {
+        val pendingMeta = pendingHash?.let {
+            WorkflowEntry.PendingVersion(hash = it, version = pendingVersion, edited = true, keepable = true)
+        }
+        val entry = WorkflowEntry(
+            id = "ship",
+            name = "Ship",
+            workflow = sampleWorkflow("Ship A"),
+            approval = WorkflowApproval.APPROVED,
+            hash = "hash-a",
+            file = "/workflows/ship.yaml",
+            pending = pendingMeta,
+        )
+        val pendingRead = pendingHash?.let {
+            PendingWorkflowRead(
+                hash = it,
+                version = pendingVersion,
+                edited = true,
+                keepable = true,
+                text = "name: $pendingName\n",
+                workflow = sampleWorkflow(pendingName),
+            )
+        }
+        return WorkflowFile(
+            entry = entry,
+            text = "name: Ship A\n",
+            approved = null,
+            pending = pendingRead,
+        )
+    }
+
+    @Test
+    fun `sheet drops late read for B after pending switches to C and retries once for C`() {
+        val fileAB = pendingFileFixture(pendingHash = "hash-b", pendingName = "Ship B", pendingVersion = "2.0.0")
+        val fileAC = pendingFileFixture(pendingHash = "hash-c", pendingName = "Ship C", pendingVersion = "3.0.0")
+
+        val initial = WorkflowFileSheetState.initial(
+            isVersionReview = true,
+            reusableInitialFile = null,
+            reviewPendingHash = "hash-b",
+        )
+        assertEquals(
+            WorkflowSheetReadAction.READ,
+            initial.effectAction(livePendingHash = "hash-b", attempt = 0, currentReadGeneration = 0L, isBusy = false),
+        )
+        val startedB = initial.onReadStarted(attempt = 0, livePendingHash = "hash-b")
+        assertTrue(startedB.loading)
+        assertNull(startedB.loaded)
+
+        // While B's read is in flight, pending switches from B to C (current A unchanged) and generation bumps.
+        val staleB = startedB.onReadFinished(
+            result = Result.success(fileAB),
+            readToken = 0L,
+            currentReadGeneration = 1L,
+            startedPendingHash = "hash-b",
+            currentLivePendingHash = "hash-c",
+            isBusy = false,
+        )
+        assertNull(staleB.state.loaded)
+        assertTrue(staleB.state.loading)
+        assertEquals("hash-b", staleB.state.activeExpectedHash)
+        assertNull(staleB.state.reviewNotice)
+        assertNull(staleB.state.failure)
+        assertNull(staleB.notifyParent)
+        assertTrue(staleB.shouldRetry)
+        assertFalse(staleB.shouldDismiss)
+
+        // Even if parent learned C via a read without advancing readGeneration, a late B is still dropped.
+        val staleSameGen = startedB.onReadFinished(
+            result = Result.success(fileAB),
+            readToken = 0L,
+            currentReadGeneration = 0L,
+            startedPendingHash = "hash-b",
+            currentLivePendingHash = "hash-c",
+            isBusy = false,
+        )
+        assertNull(staleSameGen.state.loaded)
+        assertTrue(staleSameGen.state.loading)
+        assertTrue(staleSameGen.shouldRetry)
+
+        // Single retry reads C, clears loading, switches expected hash to C, restarts pause, and shows changed notice.
+        val retryC = staleB.state.onReadStarted(attempt = 0, livePendingHash = "hash-c")
+        val freshC = retryC.onReadFinished(
+            result = Result.success(fileAC),
+            readToken = 1L,
+            currentReadGeneration = 1L,
+            startedPendingHash = "hash-c",
+            currentLivePendingHash = "hash-c",
+            isBusy = false,
+        )
+        assertEquals(fileAC, freshC.state.loaded)
+        assertFalse(freshC.state.loading)
+        assertEquals("hash-c", freshC.state.activeExpectedHash)
+        assertTrue(!freshC.state.reviewNotice.isNullOrBlank())
+        assertTrue(freshC.state.pauseGeneration > retryC.pauseGeneration)
+        assertEquals(fileAC, freshC.notifyParent)
+        assertFalse(freshC.shouldRetry)
+        assertFalse(freshC.shouldDismiss)
+        assertEquals(
+            WorkflowSheetReadAction.NONE,
+            freshC.state.effectAction(livePendingHash = "hash-c", attempt = 0, currentReadGeneration = 1L, isBusy = false),
+        )
+    }
+
+    @Test
+    fun `sheet ignores late failure for superseded read without surfacing stale error`() {
+        val initial = WorkflowFileSheetState.initial(
+            isVersionReview = true,
+            reusableInitialFile = null,
+            reviewPendingHash = "hash-b",
+        )
+        val startedB = initial.onReadStarted(attempt = 0, livePendingHash = "hash-b")
+
+        val staleFailure = startedB.onReadFinished(
+            result = Result.failure(RuntimeException("stale network timeout")),
+            readToken = 0L,
+            currentReadGeneration = 1L,
+            startedPendingHash = "hash-b",
+            currentLivePendingHash = "hash-c",
+            isBusy = false,
+        )
+        assertNull(staleFailure.state.failure)
+        assertNull(staleFailure.state.loaded)
+        assertTrue(staleFailure.state.loading)
+        assertEquals("hash-b", staleFailure.state.activeExpectedHash)
+        assertNull(staleFailure.state.reviewNotice)
+        assertTrue(staleFailure.shouldRetry)
+        assertFalse(staleFailure.shouldDismiss)
+    }
+
+    @Test
+    fun `sheet reloads without exposing stale B when C arrives after B is already shown`() {
+        val fileAB = pendingFileFixture(pendingHash = "hash-b", pendingName = "Ship B", pendingVersion = "2.0.0")
+        val fileAC = pendingFileFixture(pendingHash = "hash-c", pendingName = "Ship C", pendingVersion = "3.0.0")
+
+        val initial = WorkflowFileSheetState.initial(
+            isVersionReview = true,
+            reusableInitialFile = null,
+            reviewPendingHash = "hash-b",
+        )
+        val shownB = initial
+            .onReadStarted(attempt = 0, livePendingHash = "hash-b")
+            .onReadFinished(
+                result = Result.success(fileAB),
+                readToken = 0L,
+                currentReadGeneration = 0L,
+                startedPendingHash = "hash-b",
+                currentLivePendingHash = "hash-b",
+                isBusy = false,
+            )
+            .state
+        assertEquals(fileAB, shownB.loaded)
+        assertFalse(shownB.loading)
+        assertNull(shownB.reviewNotice)
+
+        // While busy (approval/keep in flight), incoming C does not trigger a reload yet.
+        assertEquals(
+            WorkflowSheetReadAction.NONE,
+            shownB.effectAction(livePendingHash = "hash-c", attempt = 0, currentReadGeneration = 1L, isBusy = true),
+        )
+
+        // When idle, C triggers a reload that clears B immediately and disables approve/keep while loading.
+        assertEquals(
+            WorkflowSheetReadAction.READ,
+            shownB.effectAction(livePendingHash = "hash-c", attempt = 0, currentReadGeneration = 1L, isBusy = false),
+        )
+        val reloadingC = shownB.onReadStarted(attempt = 0, livePendingHash = "hash-c")
+        assertTrue(reloadingC.loading)
+        assertNull(reloadingC.loaded)
+        assertTrue(reloadingC.pauseGeneration > shownB.pauseGeneration)
+        val decisionWhileLoading = WorkflowVersionReviewPolicy.evaluate(
+            expectedHash = reloadingC.activeExpectedHash,
+            file = if (reloadingC.loading) null else reloadingC.loaded,
+            isOnline = true,
+            isBusy = false,
+            isPaused = true,
+            readError = reloadingC.failure,
+        )
+        assertFalse(decisionWhileLoading.canApprove)
+        assertFalse(decisionWhileLoading.canKeepMine)
+
+        val shownC = reloadingC.onReadFinished(
+            result = Result.success(fileAC),
+            readToken = 1L,
+            currentReadGeneration = 1L,
+            startedPendingHash = "hash-c",
+            currentLivePendingHash = "hash-c",
+            isBusy = false,
+        ).state
+        assertEquals(fileAC, shownC.loaded)
+        assertFalse(shownC.loading)
+        assertEquals("hash-c", shownC.activeExpectedHash)
+        assertTrue(!shownC.reviewNotice.isNullOrBlank())
+        assertTrue(shownC.pauseGeneration > reloadingC.pauseGeneration)
+    }
+
+    @Test
+    fun `sheet does not reload or flash changed notice when user approves or keeps own version`() {
+        val fileAB = pendingFileFixture(pendingHash = "hash-b", pendingName = "Ship B", pendingVersion = "2.0.0")
+        val shownB = WorkflowFileSheetState.initial(
+            isVersionReview = true,
+            reusableInitialFile = null,
+            reviewPendingHash = "hash-b",
+        )
+            .onReadStarted(attempt = 0, livePendingHash = "hash-b")
+            .onReadFinished(
+                result = Result.success(fileAB),
+                readToken = 0L,
+                currentReadGeneration = 0L,
+                startedPendingHash = "hash-b",
+                currentLivePendingHash = "hash-b",
+                isBusy = false,
+            )
+            .state
+
+        val acting = shownB.onActionStarted()
+        val closing = acting.onDismissing()
+        assertTrue(closing.dismissing)
+        assertNull(closing.loaded)
+        assertNull(closing.reviewNotice)
+        assertEquals(
+            WorkflowSheetReadAction.NONE,
+            closing.effectAction(livePendingHash = null, attempt = 0, currentReadGeneration = 1L, isBusy = true),
+        )
+        assertEquals(
+            WorkflowSheetReadAction.NONE,
+            closing.effectAction(livePendingHash = null, attempt = 0, currentReadGeneration = 1L, isBusy = false),
+        )
+        val lateAfterApprove = closing.onReadFinished(
+            result = Result.success(pendingFileFixture(pendingHash = null)),
+            readToken = 0L,
+            currentReadGeneration = 1L,
+            startedPendingHash = "hash-b",
+            currentLivePendingHash = null,
+            isBusy = false,
+        )
+        assertFalse(lateAfterApprove.shouldRetry)
+        assertFalse(lateAfterApprove.shouldDismiss)
+        assertNull(lateAfterApprove.notifyParent)
+        assertNull(lateAfterApprove.state.reviewNotice)
+    }
+
+    @Test
+    fun `normal open reads once, external pending removal dismisses, and current file sheet keeps reuse behavior`() {
+        val fileAB = pendingFileFixture(pendingHash = "hash-b", pendingName = "Ship B", pendingVersion = "2.0.0")
+        val initial = WorkflowFileSheetState.initial(
+            isVersionReview = true,
+            reusableInitialFile = null,
+            reviewPendingHash = "hash-b",
+        )
+        assertEquals(
+            WorkflowSheetReadAction.READ,
+            initial.effectAction(livePendingHash = "hash-b", attempt = 0, currentReadGeneration = 0L, isBusy = false),
+        )
+        val step = initial
+            .onReadStarted(attempt = 0, livePendingHash = "hash-b")
+            .onReadFinished(
+                result = Result.success(fileAB),
+                readToken = 0L,
+                currentReadGeneration = 0L,
+                startedPendingHash = "hash-b",
+                currentLivePendingHash = "hash-b",
+                isBusy = false,
+            )
+        assertFalse(step.shouldRetry)
+        assertFalse(step.shouldDismiss)
+        assertNull(step.state.reviewNotice)
+        assertEquals(fileAB, step.state.loaded)
+        assertEquals(
+            WorkflowSheetReadAction.NONE,
+            step.state.effectAction(livePendingHash = "hash-b", attempt = 0, currentReadGeneration = 0L, isBusy = false),
+        )
+
+        // If pending disappears elsewhere (e.g. approved on computer), sheet dismisses instead of showing stale B.
+        assertEquals(
+            WorkflowSheetReadAction.DISMISS,
+            step.state.effectAction(livePendingHash = null, attempt = 0, currentReadGeneration = 1L, isBusy = false),
+        )
+        val emptyFetched = pendingFileFixture(pendingHash = null)
+        val dismissedByRead = initial
+            .onReadStarted(attempt = 0, livePendingHash = "hash-b")
+            .onReadFinished(
+                result = Result.success(emptyFetched),
+                readToken = 0L,
+                currentReadGeneration = 0L,
+                startedPendingHash = "hash-b",
+                currentLivePendingHash = "hash-b",
+                isBusy = false,
+            )
+        assertTrue(dismissedByRead.shouldDismiss)
+        assertNull(dismissedByRead.state.loaded)
+        assertEquals(emptyFetched, dismissedByRead.notifyParent)
+
+        // Non-review sheet with reusable cached file stays idle and does not re-read.
+        val currentReusable = WorkflowFileSheetState.initial(
+            isVersionReview = false,
+            reusableInitialFile = emptyFetched,
+            reviewPendingHash = null,
+        )
+        assertEquals(
+            WorkflowSheetReadAction.NONE,
+            currentReusable.effectAction(livePendingHash = null, attempt = 0, currentReadGeneration = 0L, isBusy = false),
+        )
     }
 }

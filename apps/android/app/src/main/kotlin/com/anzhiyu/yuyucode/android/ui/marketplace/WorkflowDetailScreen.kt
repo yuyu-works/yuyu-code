@@ -1228,6 +1228,193 @@ internal data class WorkflowDetailSnapshot(
     }
 }
 
+internal enum class WorkflowSheetReadAction {
+    NONE,
+    READ,
+    DISMISS,
+}
+
+internal data class WorkflowFileSheetState(
+    val isVersionReview: Boolean,
+    val loaded: WorkflowFile? = null,
+    val loading: Boolean = false,
+    val failure: String? = null,
+    val activeExpectedHash: String = "",
+    val reviewNotice: String? = null,
+    val pauseGeneration: Int = 0,
+    val loadedReadGeneration: Long? = null,
+    val lastReadPendingHash: String? = null,
+    val lastAttempt: Int = -1,
+    val dismissing: Boolean = false,
+) {
+    data class ReadStep(
+        val state: WorkflowFileSheetState,
+        val notifyParent: WorkflowFile? = null,
+        val shouldRetry: Boolean = false,
+        val shouldDismiss: Boolean = false,
+    )
+
+    companion object {
+        fun initial(
+            isVersionReview: Boolean,
+            reusableInitialFile: WorkflowFile?,
+            reviewPendingHash: String?,
+        ): WorkflowFileSheetState = WorkflowFileSheetState(
+            isVersionReview = isVersionReview,
+            loaded = reusableInitialFile,
+            loading = isVersionReview || reusableInitialFile == null,
+            activeExpectedHash = reviewPendingHash.orEmpty(),
+        )
+    }
+
+    /** Decides whether the sheet effect should stay idle, fetch again, or dismiss. */
+    fun effectAction(
+        livePendingHash: String?,
+        attempt: Int,
+        currentReadGeneration: Long,
+        isBusy: Boolean,
+    ): WorkflowSheetReadAction {
+        if (dismissing || isBusy) return WorkflowSheetReadAction.NONE
+        if (!isVersionReview) {
+            return if (attempt == 0 && loaded != null) {
+                WorkflowSheetReadAction.NONE
+            } else if (attempt != lastAttempt || (loaded == null && failure == null)) {
+                WorkflowSheetReadAction.READ
+            } else {
+                WorkflowSheetReadAction.NONE
+            }
+        }
+        if (livePendingHash.isNullOrEmpty()) return WorkflowSheetReadAction.DISMISS
+        if (attempt != lastAttempt) return WorkflowSheetReadAction.READ
+        if (loadedReadGeneration != currentReadGeneration) return WorkflowSheetReadAction.READ
+        if (failure != null) {
+            return if (lastReadPendingHash != livePendingHash) {
+                WorkflowSheetReadAction.READ
+            } else {
+                WorkflowSheetReadAction.NONE
+            }
+        }
+        val currentLoaded = loaded ?: return WorkflowSheetReadAction.READ
+        val loadedEntryPending = currentLoaded.entry.pending?.hash
+        if (loadedEntryPending != livePendingHash) return WorkflowSheetReadAction.READ
+        val loadedPending = currentLoaded.pending?.hash
+        if (loadedPending != null && loadedPending != livePendingHash) return WorkflowSheetReadAction.READ
+        return WorkflowSheetReadAction.NONE
+    }
+
+    /** Marks the sheet as loading and drops stale review content before issuing a read. */
+    fun onReadStarted(attempt: Int, livePendingHash: String?): WorkflowFileSheetState = copy(
+        loaded = if (isVersionReview) null else loaded,
+        loading = true,
+        failure = null,
+        pauseGeneration = if (isVersionReview) pauseGeneration + 1 else pauseGeneration,
+        lastReadPendingHash = if (isVersionReview) livePendingHash else lastReadPendingHash,
+        lastAttempt = attempt,
+    )
+
+    /**
+     * Checks generation and live pending hash before touching sheet state. A stale success or
+     * failure is dropped wholesale so old review text or errors never surface, and a single
+     * fresh read is scheduled unless the sheet is busy or closing.
+     */
+    fun onReadFinished(
+        result: Result<WorkflowFile>,
+        readToken: Long,
+        currentReadGeneration: Long,
+        startedPendingHash: String?,
+        currentLivePendingHash: String?,
+        isBusy: Boolean,
+        changedNotice: String = YuyuStrings.t(
+            "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
+        ),
+        defaultError: String = YuyuStrings.t("Couldn't read the file"),
+    ): ReadStep {
+        if (dismissing) {
+            return ReadStep(state = this)
+        }
+        val pendingShifted = isVersionReview && currentLivePendingHash != startedPendingHash
+        if (currentReadGeneration != readToken || pendingShifted) {
+            if (isVersionReview && !isBusy && currentLivePendingHash.isNullOrEmpty()) {
+                return ReadStep(
+                    state = copy(loaded = null, loading = false, dismissing = true),
+                    shouldDismiss = true,
+                )
+            }
+            return ReadStep(
+                state = this,
+                shouldRetry = !isBusy,
+            )
+        }
+        if (result.isFailure) {
+            val message = result.exceptionOrNull()?.message ?: defaultError
+            return ReadStep(
+                state = copy(
+                    loading = false,
+                    failure = message,
+                    loadedReadGeneration = readToken,
+                    lastReadPendingHash = if (isVersionReview) startedPendingHash else lastReadPendingHash,
+                ),
+            )
+        }
+        val fetched = result.getOrThrow()
+        if (isVersionReview && fetched.entry.pending == null) {
+            return ReadStep(
+                state = copy(loaded = null, loading = false, dismissing = true),
+                notifyParent = fetched,
+                shouldDismiss = true,
+            )
+        }
+        var nextNotice = reviewNotice
+        var nextExpectedHash = activeExpectedHash
+        var nextPauseGen = pauseGeneration
+        if (isVersionReview) {
+            val fetchedPending = fetched.pending
+            if (fetchedPending != null && fetchedPending.hash == fetched.entry.pending?.hash) {
+                if (activeExpectedHash.isNotEmpty() && activeExpectedHash != fetchedPending.hash) {
+                    nextNotice = changedNotice
+                }
+                nextExpectedHash = fetchedPending.hash
+            }
+            nextPauseGen = pauseGeneration + 1
+        }
+        return ReadStep(
+            state = copy(
+                loaded = fetched,
+                loading = false,
+                failure = null,
+                activeExpectedHash = nextExpectedHash,
+                reviewNotice = nextNotice,
+                pauseGeneration = nextPauseGen,
+                loadedReadGeneration = readToken,
+                lastReadPendingHash = if (isVersionReview) fetched.entry.pending?.hash else lastReadPendingHash,
+            ),
+            notifyParent = fetched,
+        )
+    }
+
+    fun onConflictReload(
+        changedNotice: String = YuyuStrings.t(
+            "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
+        ),
+    ): WorkflowFileSheetState = copy(
+        loaded = if (isVersionReview) null else loaded,
+        loading = if (isVersionReview) true else loading,
+        failure = null,
+        reviewNotice = changedNotice,
+        pauseGeneration = pauseGeneration + 1,
+    )
+
+    fun onActionStarted(): WorkflowFileSheetState = copy(reviewNotice = null)
+
+    fun onActionError(message: String): WorkflowFileSheetState = copy(reviewNotice = message)
+
+    fun onDismissing(): WorkflowFileSheetState = copy(
+        loaded = if (isVersionReview) null else loaded,
+        loading = false,
+        dismissing = true,
+    )
+}
+
 private sealed class WorkflowFileSheetTarget {
     data object Current : WorkflowFileSheetTarget()
     data class PendingVersion(val hash: String) : WorkflowFileSheetTarget()
@@ -1323,22 +1510,33 @@ private fun WorkflowFileSheet(
         null
     }
 
-    var loaded by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
-        mutableStateOf(reusableInitialFile)
+    val rememberHash = if (isVersionReview) null else entry.hash
+    val rememberApproval = if (isVersionReview) null else entry.approval
+    val livePendingHash = if (isVersionReview) entry.pending?.hash else null
+
+    var sheetReadState by remember(entry.id, rememberHash, rememberApproval, reviewPendingHash) {
+        mutableStateOf(
+            WorkflowFileSheetState.initial(
+                isVersionReview = isVersionReview,
+                reusableInitialFile = reusableInitialFile,
+                reviewPendingHash = reviewPendingHash,
+            ),
+        )
     }
-    var loading by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
-        mutableStateOf(isVersionReview || reusableInitialFile == null)
-    }
-    var failure by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) { mutableStateOf<String?>(null) }
-    var attempt by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) { mutableStateOf(0) }
-    var mode by remember(entry.id, entry.hash, entry.approval, reviewPendingHash) {
+    var attempt by remember(entry.id, rememberHash, rememberApproval, reviewPendingHash) { mutableStateOf(0) }
+    var mode by remember(entry.id, rememberHash, rememberApproval, reviewPendingHash) {
         mutableStateOf(WorkflowFileSheetMode.CHANGES)
     }
     var busy by remember(entry.id, reviewPendingHash) { mutableStateOf<WorkflowVersionBusy?>(null) }
-    var reviewNotice by remember(entry.id, reviewPendingHash) { mutableStateOf<String?>(null) }
     var isPaused by remember(entry.id, reviewPendingHash) { mutableStateOf(isVersionReview) }
-    var pauseGeneration by remember(entry.id, reviewPendingHash) { mutableStateOf(0) }
-    var activeExpectedHash by remember(entry.id, reviewPendingHash) { mutableStateOf(reviewPendingHash.orEmpty()) }
+
+    val loaded = sheetReadState.loaded
+    val loading = sheetReadState.loading
+    val failure = sheetReadState.failure
+    val reviewNotice = sheetReadState.reviewNotice
+    val pauseGeneration = sheetReadState.pauseGeneration
+    val activeExpectedHash = sheetReadState.activeExpectedHash
+    val isBusy = busy != null
 
     LaunchedEffect(pauseGeneration, isVersionReview) {
         if (!isVersionReview) return@LaunchedEffect
@@ -1349,47 +1547,73 @@ private fun WorkflowFileSheet(
 
     val currentReadGeneration by rememberUpdatedState(readGeneration)
     val currentOnLoaded by rememberUpdatedState(onLoaded)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val currentLivePendingHash by rememberUpdatedState(livePendingHash)
+    val currentIsBusy by rememberUpdatedState(isBusy)
 
-    LaunchedEffect(entry.id, entry.hash, entry.approval, reviewPendingHash, attempt) {
-        if (!isVersionReview && attempt == 0 && loaded != null) return@LaunchedEffect
-        val readToken = currentReadGeneration()
-        loading = true
-        failure = null
-        if (isVersionReview) {
-            isPaused = true
-            pauseGeneration++
-        }
-        runCatchingActive { host.client.workflow(entry.id) }
-            .onSuccess { fetched ->
-                loaded = fetched
-                currentOnLoaded?.invoke(fetched, readToken)
-                if (isVersionReview) {
-                    val fetchedPending = fetched.pending
-                    if (fetchedPending != null && fetchedPending.hash == fetched.entry.pending?.hash) {
-                        if (activeExpectedHash.isNotEmpty() && activeExpectedHash != fetchedPending.hash) {
-                            reviewNotice = YuyuStrings.t(
-                                "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
-                            )
-                        }
-                        activeExpectedHash = fetchedPending.hash
-                    }
-                    isPaused = true
-                    pauseGeneration++
-                }
+    LaunchedEffect(
+        entry.id,
+        entry.hash,
+        entry.approval,
+        reviewPendingHash,
+        livePendingHash,
+        attempt,
+        isBusy,
+    ) {
+        when (
+            sheetReadState.effectAction(
+                livePendingHash = currentLivePendingHash,
+                attempt = attempt,
+                currentReadGeneration = currentReadGeneration(),
+                isBusy = currentIsBusy,
+            )
+        ) {
+            WorkflowSheetReadAction.NONE -> return@LaunchedEffect
+            WorkflowSheetReadAction.DISMISS -> {
+                sheetReadState = sheetReadState.onDismissing()
+                currentOnDismiss()
+                return@LaunchedEffect
             }
-            .onFailure { failure = it.message ?: YuyuStrings.t("Couldn't read the file") }
-        loading = false
+            WorkflowSheetReadAction.READ -> Unit
+        }
+        while (true) {
+            val readToken = currentReadGeneration()
+            val startedPendingHash = currentLivePendingHash
+            if (isVersionReview) isPaused = true
+            sheetReadState = sheetReadState.onReadStarted(attempt, startedPendingHash)
+            val outcome = runCatchingActive { host.client.workflow(entry.id) }
+            val step = sheetReadState.onReadFinished(
+                result = outcome,
+                readToken = readToken,
+                currentReadGeneration = currentReadGeneration(),
+                startedPendingHash = startedPendingHash,
+                currentLivePendingHash = currentLivePendingHash,
+                isBusy = currentIsBusy,
+            )
+            if (isVersionReview && step.state.pauseGeneration != sheetReadState.pauseGeneration) {
+                isPaused = true
+            }
+            sheetReadState = step.state
+            if (step.notifyParent != null) {
+                currentOnLoaded?.invoke(step.notifyParent, readToken)
+            }
+            if (step.shouldDismiss) {
+                currentOnDismiss()
+                return@LaunchedEffect
+            }
+            if (!step.shouldRetry) return@LaunchedEffect
+        }
     }
 
     val latestEntryState = rememberUpdatedState(entry)
     val latestLoadedState = rememberUpdatedState(loaded)
     val currentEntry = loaded?.entry ?: entry
-    val decision = remember(activeExpectedHash, loaded, loading, isOnline, busy, isPaused, failure) {
+    val decision = remember(activeExpectedHash, loaded, loading, isOnline, isBusy, isPaused, failure) {
         WorkflowVersionReviewPolicy.evaluate(
             expectedHash = activeExpectedHash,
             file = if (loading) null else loaded,
             isOnline = isOnline,
-            isBusy = busy != null,
+            isBusy = isBusy,
             isPaused = isPaused,
             readError = failure,
         )
@@ -1437,11 +1661,8 @@ private fun WorkflowFileSheet(
     }
 
     fun triggerConflictReload() {
-        reviewNotice = YuyuStrings.t(
-            "The file changed while you were looking at it. This is the new version; look at it again before you approve.",
-        )
         isPaused = true
-        pauseGeneration++
+        sheetReadState = sheetReadState.onConflictReload()
         attempt++
     }
 
@@ -1728,21 +1949,26 @@ private fun WorkflowFileSheet(
                         val shownHash = snapshot.keepMineHash ?: return@WorkflowVersionActionBar
                         if (!snapshot.canKeepMine || !isOnline) return@WorkflowVersionActionBar
                         busy = WorkflowVersionBusy.KEEP
-                        reviewNotice = null
+                        sheetReadState = sheetReadState.onActionStarted()
                         scope.launch {
+                            var succeeded = false
                             runCatching {
                                 host.client.keepMyWorkflow(entry.id, shownHash)
                             }.onSuccess { kept ->
+                                succeeded = true
+                                sheetReadState = sheetReadState.onDismissing()
                                 onKeptMine?.invoke(kept)
                                 onDismiss()
                             }.onFailure { err ->
                                 if ((err as? HostRpcException)?.code == "conflict") {
                                     triggerConflictReload()
                                 } else {
-                                    reviewNotice = YuyuStrings.tf("Couldn’t keep your version: %@", err.message ?: "")
+                                    sheetReadState = sheetReadState.onActionError(
+                                        YuyuStrings.tf("Couldn’t keep your version: %@", err.message ?: ""),
+                                    )
                                 }
                             }
-                            busy = null
+                            if (!succeeded) busy = null
                         }
                     },
                     onLater = { if (busy == null) onDismiss() },
@@ -1752,8 +1978,9 @@ private fun WorkflowFileSheet(
                         val reviewedText = snapshot.matchedPending?.text ?: return@WorkflowVersionActionBar
                         if (!snapshot.canApprove || !isOnline) return@WorkflowVersionActionBar
                         busy = WorkflowVersionBusy.APPROVE
-                        reviewNotice = null
+                        sheetReadState = sheetReadState.onActionStarted()
                         scope.launch {
+                            var succeeded = false
                             if (!host.answers.verifyAllow(allows = true)) {
                                 busy = null
                                 return@launch
@@ -1766,16 +1993,20 @@ private fun WorkflowFileSheet(
                             runCatching {
                                 host.client.approveWorkflow(entry.id, shownHash)
                             }.onSuccess { approved ->
+                                succeeded = true
+                                sheetReadState = sheetReadState.onDismissing()
                                 onApprovedPending?.invoke(approved, shownHash, reviewedText)
                                 onDismiss()
                             }.onFailure { err ->
                                 if ((err as? HostRpcException)?.code == "conflict") {
                                     triggerConflictReload()
                                 } else {
-                                    reviewNotice = YuyuStrings.tf("Couldn’t approve it: %@", err.message ?: "")
+                                    sheetReadState = sheetReadState.onActionError(
+                                        YuyuStrings.tf("Couldn’t approve it: %@", err.message ?: ""),
+                                    )
                                 }
                             }
-                            busy = null
+                            if (!succeeded) busy = null
                         }
                     },
                 )
