@@ -1071,8 +1071,8 @@ fun MarketplaceScreen(
                                             )
                                             result.summary?.let { summary ->
                                                 app.showToast(formatMarketUpdateAllSummary(summary))
-                                                reloadCore(refreshRemote = true)
                                             }
+                                            reloadCore(refreshRemote = true)
                                         } finally {
                                             marketStore.update { it.copy(updatingAll = false) }
                                         }

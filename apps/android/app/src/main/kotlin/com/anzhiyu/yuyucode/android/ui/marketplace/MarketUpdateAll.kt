@@ -74,11 +74,15 @@ internal suspend fun runMarketUpdateAll(
         val snap = latestState()
         when (cand) {
             is InstalledUpdateCandidate.PluginUpdate -> {
+                val standings = snap.communityInstalled?.standings
+                if (standings == null) {
+                    outcomes += MarketUpdateOutcome.FAILED
+                    continue
+                }
                 val current = snap.plugins.firstOrNull { it.id == cand.plugin.id } ?: continue
                 if (current.held != null) continue
                 val listingId = (current.source as? PluginSource.Yuyu)?.id ?: continue
-                val nextVer = snap.communityInstalled?.standings?.get(listingId)
-                    ?.updateFrom(current.contents.version)
+                val nextVer = standings[listingId]?.updateFrom(current.contents.version)
                 if (nextVer == null) continue
                 if (isPluginIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
 
@@ -119,10 +123,20 @@ internal suspend fun runMarketUpdateAll(
             }
 
             is InstalledUpdateCandidate.SkillUpdate -> {
+                val candListingId = CommunityIds.listingOf(cand.skill.id)
+                if (candListingId != null && cand.info == null && snap.communityInstalled == null) {
+                    outcomes += MarketUpdateOutcome.FAILED
+                    continue
+                }
                 val current = snap.skills.firstOrNull { it.id == cand.skill.id } ?: continue
                 val listingId = CommunityIds.listingOf(current.id)
+                val standings = snap.communityInstalled?.standings
+                if (listingId != null && cand.info == null && standings == null) {
+                    outcomes += MarketUpdateOutcome.FAILED
+                    continue
+                }
                 val hasCommunityUpdate = listingId != null &&
-                    snap.communityInstalled?.standings?.get(listingId)?.updateFrom(current.version) != null
+                    standings?.get(listingId)?.updateFrom(current.version) != null
                 val hasUpstreamUpdate = snap.skillUpdates.firstOrNull { it.id == current.id }?.hasUpdate == true
                 if (!hasCommunityUpdate && !hasUpstreamUpdate) continue
                 if (isSkillIndividuallyBusy(snap.installingKeys, current.id, listingId)) continue
@@ -153,10 +167,15 @@ internal suspend fun runMarketUpdateAll(
             }
 
             is InstalledUpdateCandidate.CommunityWorkflowUpdate -> {
+                val standings = snap.communityInstalled?.standings
+                if (standings == null) {
+                    outcomes += MarketUpdateOutcome.FAILED
+                    continue
+                }
                 val current = snap.workflows.firstOrNull { it.id == cand.workflow.id } ?: continue
                 if (current.pending != null) continue
                 val origin = current.origin as? WorkflowOrigin.Community ?: continue
-                if (snap.communityInstalled?.standings?.get(origin.listingId)?.updateFrom(origin.version) == null) {
+                if (standings[origin.listingId]?.updateFrom(origin.version) == null) {
                     continue
                 }
                 if (isWorkflowIndividuallyBusy(snap.installingKeys, current.id, origin.listingId)) continue
@@ -169,9 +188,14 @@ internal suspend fun runMarketUpdateAll(
             }
 
             is InstalledUpdateCandidate.ThemeUpdate -> {
+                val standings = snap.communityInstalled?.standings
+                if (standings == null) {
+                    outcomes += MarketUpdateOutcome.FAILED
+                    continue
+                }
                 val current = snap.installedThemes.firstOrNull { it.id == cand.theme.id } ?: continue
                 val source = current.marketplace ?: continue
-                if (snap.communityInstalled?.standings?.get(source.listingId)?.updateFrom(source.version) == null) {
+                if (standings[source.listingId]?.updateFrom(source.version) == null) {
                     continue
                 }
                 if (isThemeIndividuallyBusy(snap.installingKeys, snap.installingThemeListingId, source.listingId)) {

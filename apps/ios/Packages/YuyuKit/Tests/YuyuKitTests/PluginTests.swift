@@ -778,6 +778,57 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
       #expect(decoded.pending == nil)
     }
   }
+
+  @Test func countsRemainingUpdatesAsFailedWhenStandingsDisappearMidBatch() throws {
+    let listed: [String: CommunityStanding] = [
+      "aaaaaaaaaa": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "bbbbbbbbbb": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+      "cccccccccc": .listed(current: "1.1.0", versions: ["1.0.0", "1.1.0"], unlisted: false),
+    ]
+
+    // Three queued updates: first runs and succeeds, then standings clear (disconnect/account switch).
+    var standings: [String: CommunityStanding]? = listed
+    let items = [("aaaaaaaaaa", "1.0.0"), ("bbbbbbbbbb", "1.0.0"), ("cccccccccc", "1.0.0")]
+    var outcomes: [MarketUpdateOutcome] = []
+    for (listingId, version) in items {
+      switch MarketPendingUpdates.batchDecision(
+        standings: standings, listingId: listingId, installedVersion: version)
+      {
+      case .run:
+        outcomes.append(.updated)
+        standings = nil
+      case .skip:
+        break
+      case .fail:
+        outcomes.append(.failed)
+      }
+    }
+    let summary = MarketUpdateOutcome.batchSummary(outcomes)
+    #expect(summary == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 2))
+    #expect(summary?.ok == false)
+
+    // Pre-start disconnect: all 3 fail instead of producing an empty silent summary.
+    let preStartOutcomes: [MarketUpdateOutcome] = items.map { listingId, version in
+      MarketPendingUpdates.batchDecision(standings: nil, listingId: listingId, installedVersion: version) == .fail
+        ? .failed : .noUpdate
+    }
+    #expect(
+      MarketUpdateOutcome.batchSummary(preStartOutcomes)
+        == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 3))
+
+    // Readable standings with no newer version still skip cleanly without failing.
+    #expect(
+      MarketPendingUpdates.batchDecision(standings: listed, listingId: "aaaaaaaaaa", installedVersion: "1.1.0")
+        == .skip)
+
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let modelSrc = try String(
+      contentsOf: iosRoot.appendingPathComponent("YuyuCode/Marketplace/MarketplaceModel.swift"), encoding: .utf8)
+    #expect(modelSrc.contains("MarketPendingUpdates.batchDecision("))
+    #expect(modelSrc.contains("case .fail:"))
+  }
 }
 
 @Suite struct PluginThreadShapes {

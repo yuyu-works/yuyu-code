@@ -219,11 +219,14 @@ struct MarketFleet {
   func updateAll() {
     let connected = models.filter { $0.host.state.isConnected }
     let byHostId = Dictionary(connected.map { ($0.host.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let plan = MarketPendingUpdates.planHosts(
-      connected.map { (hostId: $0.host.id, selection: $0.pendingUpdateSelection()) })
+    let selections = connected.map { (hostId: $0.host.id, selection: $0.pendingUpdateSelection()) }
+    let selectionByHostId = Dictionary(
+      selections.map { ($0.hostId, $0.selection) }, uniquingKeysWith: { first, _ in first })
+    let plan = MarketPendingUpdates.planHosts(selections)
     for step in plan {
-      guard let model = byHostId[step.hostId] else { continue }
-      Task { await model.updateAll(includeThemes: step.includeThemes) }
+      guard let model = byHostId[step.hostId], var selection = selectionByHostId[step.hostId] else { continue }
+      if !step.includeThemes { selection.themeIds = [] }
+      Task { await model.updateAll(includeThemes: step.includeThemes, initial: selection) }
     }
   }
 

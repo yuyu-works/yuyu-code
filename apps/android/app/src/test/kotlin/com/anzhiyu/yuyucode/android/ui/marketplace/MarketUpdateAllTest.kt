@@ -539,4 +539,94 @@ class MarketUpdateAllTest {
             .substringBefore("if (loading && entry == null)")
         assertFalse("approve = true" in detailUpdateBlock, "Single workflow update must not pass approve = true")
     }
+
+    @Test
+    fun countsRemainingUpdatesAsFailedWhenStandingsDisappearMidBatchOrBeforeStart() = runTest {
+        val p1 = samplePlugin(id = "p1", listingId = "aaaaaaaaaa", version = "1.0.0")
+        val p2 = samplePlugin(id = "p2", listingId = "eeeeeeeeee", version = "1.0.0")
+        val theme = sampleTheme(id = "theme-1", listingId = "dddddddddd", version = "1.0.0")
+        val initialStandings = CommunityInstalled(
+            standings = mapOf(
+                "aaaaaaaaaa" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "eeeeeeeeee" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+                "dddddddddd" to CommunityStanding.Listed(current = "1.1.0", versions = listOf("1.0.0", "1.1.0")),
+            ),
+        )
+        val candidates = listOf(
+            InstalledUpdateCandidate.PluginUpdate(p1, "1.1.0"),
+            InstalledUpdateCandidate.PluginUpdate(p2, "1.1.0"),
+            InstalledUpdateCandidate.ThemeUpdate(theme, "dddddddddd", "1.1.0"),
+        )
+        var liveStandings: CommunityInstalled? = initialStandings
+        var currentPlugins = listOf(p1, p2)
+
+        val midBatch = runMarketUpdateAll(
+            candidates = candidates,
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = currentPlugins,
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = liveStandings,
+                    workflows = emptyList(),
+                    installedThemes = listOf(theme),
+                )
+            },
+            checkPluginUpdates = { id ->
+                assertEquals("p1", id)
+                val upgraded = p1.copy(revision = "1.1.0", contents = p1.contents.copy(version = "1.1.0"))
+                currentPlugins = listOf(upgraded, p2)
+                // Simulate disconnect / account change clearing standings after item 1 succeeds.
+                liveStandings = null
+                listOf(upgraded, p2)
+            },
+            applyPluginUpdate = { error("unexpected apply") },
+            reloadPlugins = { currentPlugins },
+            addSkill = { error("unexpected skill") },
+            reloadSkill = { error("unexpected reloadSkill") },
+            addCommunityWorkflow = { error("unexpected workflow") },
+            installTheme = { _, _ -> error("theme should fail immediately once standings clear") },
+        )
+
+        assertEquals(
+            listOf(MarketUpdateOutcome.UPDATED, MarketUpdateOutcome.FAILED, MarketUpdateOutcome.FAILED),
+            midBatch.outcomes,
+        )
+        assertEquals(MarketUpdateBatchSummary(updated = 1, needsConfirmation = 0, failed = 2), midBatch.summary)
+        assertFalse(midBatch.summary!!.ok)
+
+        val preStart = runMarketUpdateAll(
+            candidates = candidates,
+            latestState = {
+                MarketUpdateAllSnapshot(
+                    plugins = listOf(p1, p2),
+                    skills = emptyList(),
+                    skillUpdates = emptyList(),
+                    communityInstalled = null,
+                    workflows = emptyList(),
+                    installedThemes = listOf(theme),
+                )
+            },
+            checkPluginUpdates = { error("should not call host when standings already cleared") },
+            applyPluginUpdate = { error("unexpected") },
+            reloadPlugins = { emptyList() },
+            addSkill = { error("unexpected") },
+            reloadSkill = { error("unexpected") },
+            addCommunityWorkflow = { error("unexpected") },
+            installTheme = { _, _ -> error("unexpected") },
+        )
+        assertEquals(
+            listOf(MarketUpdateOutcome.FAILED, MarketUpdateOutcome.FAILED, MarketUpdateOutcome.FAILED),
+            preStart.outcomes,
+        )
+        assertEquals(MarketUpdateBatchSummary(updated = 0, needsConfirmation = 0, failed = 3), preStart.summary)
+
+        val marketScreen = File("src/main/kotlin/com/anzhiyu/yuyucode/android/ui/marketplace/MarketplaceScreen.kt")
+            .readText()
+        val afterSummary = marketScreen.substringAfter("result.summary?.let").substringBefore("} finally {")
+        assertTrue(
+            afterSummary.substringAfter("}").contains("reloadCore(refreshRemote = true)"),
+            "reloadCore should run even when result.summary is null",
+        )
+    }
 }

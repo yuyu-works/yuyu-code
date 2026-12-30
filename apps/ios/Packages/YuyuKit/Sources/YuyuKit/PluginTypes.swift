@@ -1243,6 +1243,27 @@ public enum MarketPendingUpdates {
     entry.block?.waits == true || entry.pending != nil
   }
 
+  /// Decision before running one community item inside a batch update.
+  public enum BatchItemDecision: Hashable, Sendable {
+    /// Standings are readable and still offer a newer version over `installedVersion`.
+    case run
+    /// Standings are readable and confirm no update is needed anymore (skip without counting).
+    case skip
+    /// Standings are unavailable (e.g. disconnected or account cleared); count as failed.
+    case fail
+  }
+
+  /// Evaluates whether a batch-update community item should run, skip, or fail given the latest
+  /// `standings` snapshot (`nil` when `communityInstalled` was cleared on disconnect/account switch).
+  public static func batchDecision(
+    standings: [String: CommunityStanding]?,
+    listingId: String,
+    installedVersion: String?
+  ) -> BatchItemDecision {
+    guard let standings else { return .fail }
+    return standings[listingId]?.update(from: installedVersion) != nil ? .run : .skip
+  }
+
   /// Plans batch updates across multiple online hosts so shared themes are updated at most once.
   public static func planHosts(
     _ selections: [(hostId: String, selection: Selection)]
