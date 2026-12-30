@@ -41,9 +41,11 @@ struct BotAvatarPicker: View {
   @State private var selectedPhotoItem: PhotosPickerItem?
   @State private var photoPickerPresented = false
   @State private var uploadedAvatar: BotAvatar?
+  @State private var pendingUpload: BotAvatarImage.Encoded?
+  @State private var pendingPreview: UIImage?
   @State private var keepingInitialPack: Bool
   @State private var uploading = false
-  @State private var failure: String?
+  @State private var uploadError: String?
 
   init(
     initialAvatar: BotAvatar,
@@ -141,18 +143,28 @@ struct BotAvatarPicker: View {
       }
       ScrollView {
         VStack(spacing: 18) {
-          BotAvatarView(
-            avatar: previewAvatar,
-            size: 84,
-            host: host,
-            botId: botId,
-            fallbackName: botName,
-            ground: Palette.app,
-            surface: .hero,
-            interactive: true,
-            pokeTrigger: previewPokeToken,
-            accessibilityHidden: false
-          )
+          Group {
+            if mode == .photo, let pendingPreview {
+              Image(uiImage: pendingPreview)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 84, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 84 * 0.265, style: .continuous))
+            } else {
+              BotAvatarView(
+                avatar: previewAvatar,
+                size: 84,
+                host: host,
+                botId: botId,
+                fallbackName: botName,
+                ground: Palette.app,
+                surface: .hero,
+                interactive: true,
+                pokeTrigger: previewPokeToken,
+                accessibilityHidden: false
+              )
+            }
+          }
           .accessibilityElement(children: .ignore)
           .accessibilityLabel(Text(verbatim: previewAccessibilityLabel))
           .accessibilityAddTraits(.isImage)
@@ -186,11 +198,14 @@ struct BotAvatarPicker: View {
     .drawerHeight(.half(560, tall: 700), fill: Palette.app)
     .onChange(of: mode) { _, newMode in
       if newMode == .monogram { keepingInitialPack = false }
+      uploadError = nil
     }
     .onChange(of: selectedPhotoItem) { _, item in
-      if let item { uploadPhoto(item) }
+      if let item {
+        selectedPhotoItem = nil
+        uploadPhoto(item)
+      }
     }
-    .failureAlert($failure)
   }
 
   private var palettePicker: some View {
@@ -316,16 +331,46 @@ struct BotAvatarPicker: View {
 
   private var photoUploader: some View {
     VStack(spacing: 12) {
+      if let uploadError {
+        Text(verbatim: uploadError)
+          .font(Typography.scaled(12.5, relativeTo: .caption))
+          .foregroundStyle(Palette.danger)
+          .multilineTextAlignment(.center)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, 24)
+      }
+
+      if pendingUpload != nil {
+        Button {
+          retryPendingUpload()
+        } label: {
+          HStack(spacing: 8) {
+            if uploading {
+              DotMatrix(phase: .chase, size: 15, tint: Palette.primaryInk)
+            }
+            Text(uploading ? "Uploading photo…" : "Retry")
+              .font(Typography.scaled(15, .semibold, relativeTo: .callout))
+              .foregroundStyle(Palette.primaryInk)
+          }
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 13)
+          .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(uploading)
+        .padding(.horizontal, 20)
+      }
+
       Button {
         photoPickerPresented = true
       } label: {
         HStack(spacing: 8) {
-          if uploading {
+          if uploading && pendingUpload == nil {
             DotMatrix(phase: .chase, size: 15, tint: Palette.primaryInk)
           } else {
             Image(icon: .image).font(Typography.icon(17))
           }
-          Text(uploading ? "Uploading photo…" : "Choose photo from library")
+          Text(uploading && pendingUpload == nil ? "Uploading photo…" : "Choose photo from library")
             .font(Typography.scaled(15, .semibold, relativeTo: .callout))
         }
         .frame(maxWidth: .infinity)
@@ -354,11 +399,14 @@ struct BotAvatarPicker: View {
   private func uploadPhoto(_ item: PhotosPickerItem) {
     guard let host, let botId else { return }
     uploading = true
+    uploadError = nil
+    pendingUpload = nil
+    pendingPreview = nil
     Task {
       defer { uploading = false }
       do {
         guard let transferred = try await item.loadTransferable(type: PickedImageTransfer.self) else {
-          failure = String(localized: "This picture can't be read.")
+          uploadError = String(localized: "This picture can't be read.")
           return
         }
         let raw: Data
@@ -366,26 +414,52 @@ struct BotAvatarPicker: View {
         case .data(let data):
           raw = data
         case .tooLarge:
-          failure = RemoteChannel.tooLarge
+          uploadError = RemoteChannel.tooLarge
           return
         case .unreadable:
-          failure = String(localized: "This picture can't be read.")
+          uploadError = String(localized: "This picture can't be read.")
           return
         case .failed(let message):
-          failure = message
+          uploadError = message
           return
         }
-        guard let image = UIImage(data: raw) else {
-          failure = String(localized: "This picture can't be read.")
-          return
-        }
-        let jpeg = image.jpegData(compressionQuality: 0.85) ?? raw
+        let encoded = try await Task.detached(priority: .userInitiated) {
+          try BotAvatarImage.prepare(raw)
+        }.value
+        let preview = UIImage(data: encoded.data)
+        pendingUpload = encoded
+        pendingPreview = preview
         let updated = try await host.uploadBotAvatar(
-          botId, mimeType: "image/jpeg", dataBase64: jpeg.base64EncodedString())
+          botId, mimeType: encoded.mimeType, dataBase64: encoded.dataBase64)
         keepingInitialPack = false
+        pendingUpload = nil
+        pendingPreview = nil
+        uploadedAvatar = updated.avatar
+      } catch BotAvatarImage.Failure.tooLarge {
+        uploadError = String(localized: "This picture is too large to send, even scaled down.")
+      } catch BotAvatarImage.Failure.unreadable {
+        uploadError = String(localized: "This picture can't be read.")
+      } catch {
+        uploadError = host.words(for: error)
+      }
+    }
+  }
+
+  private func retryPendingUpload() {
+    guard let host, let botId, let encoded = pendingUpload, !uploading else { return }
+    uploading = true
+    uploadError = nil
+    Task {
+      defer { uploading = false }
+      do {
+        let updated = try await host.uploadBotAvatar(
+          botId, mimeType: encoded.mimeType, dataBase64: encoded.dataBase64)
+        keepingInitialPack = false
+        pendingUpload = nil
+        pendingPreview = nil
         uploadedAvatar = updated.avatar
       } catch {
-        failure = host.words(for: error)
+        uploadError = host.words(for: error)
       }
     }
   }

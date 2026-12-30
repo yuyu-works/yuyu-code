@@ -4,7 +4,6 @@
 // store.uploadBotAvatar when editing an existing Bot).
 
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
 import {
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
@@ -31,13 +30,19 @@ import type {
   BotAvatarSet,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import { pickAttachments, prepareAttachment } from '../state/AttachmentPicker';
+import { pickAttachments } from '../state/AttachmentPicker';
+import { BotAvatarPhotoError, prepareBotAvatarPhoto } from '../state/BotAvatarPhotoPicker';
 import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings } from '../theme/BotV2Strings';
 import { scaledFont } from '../theme/Typography';
 import { AvatarPickerLayout, avatarPickerLayout } from './BotAvatarPickerLayout';
+import {
+  botAvatarPhotoErrorText,
+  isBotAvatarPayloadWithinLimits,
+  shouldSaveExistingPhotoCrop,
+} from './BotAvatarPhoto';
 import { BotAvatarView, BotFigureCanvas } from './BotAvatarView';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -172,17 +177,20 @@ export struct BotAvatarPickerSheet {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const uris = await pickAttachments('photos', 1, ctx);
       if (uris.length === 0) return;
-      const prep = await prepareAttachment(uris[0], 'photos');
-      const b64 = new util.Base64Helper().encodeToStringSync(prep.bytes);
-      this.photoMimeType = prep.mimeType;
-      this.photoBase64 = b64;
-      this.photoPreviewDataUrl = `data:${prep.mimeType};base64,${b64}`;
+      const encoded = await prepareBotAvatarPhoto(uris[0]);
+      this.photoMimeType = encoded.mimeType;
+      this.photoBase64 = encoded.dataBase64;
+      this.photoPreviewDataUrl = `data:${encoded.mimeType};base64,${encoded.dataBase64}`;
       this.keepsPack = false;
       this.cropScale = 1;
       this.cropX = 0;
       this.cropY = 0;
     } catch (error) {
-      this.errorMsg = friendlyErrorWords(error, this.lang);
+      if (error instanceof BotAvatarPhotoError) {
+        this.errorMsg = botAvatarPhotoErrorText(error.kind, this.chinese());
+      } else {
+        this.errorMsg = friendlyErrorWords(error, this.lang);
+      }
     }
   }
 
@@ -198,28 +206,35 @@ export struct BotAvatarPickerSheet {
         return;
       }
       if (this.photoBase64.length === 0) {
-        this.onDismiss();
+        if (!shouldSaveExistingPhotoCrop(this.initialAvatar, this.keepsPack, this.cropX, this.cropY, this.cropScale)) {
+          this.onDismiss();
+          return;
+        }
+      } else {
+        if (!isBotAvatarPayloadWithinLimits(this.photoMimeType, this.photoBase64)) {
+          this.errorMsg = botAvatarPhotoErrorText('too_large', this.chinese());
+          return;
+        }
+        this.uploading = true;
+        this.errorMsg = '';
+        try {
+          const crop: BotAvatarCrop = { x: this.cropX, y: this.cropY, scale: this.cropScale };
+          const updated = await this.store.uploadBotAvatar(
+            this.hostId,
+            this.botId,
+            this.photoMimeType,
+            this.photoBase64,
+            crop,
+          );
+          this.onPhotoUploaded(updated.avatar);
+          this.onDismiss();
+        } catch (error) {
+          this.errorMsg = friendlyErrorWords(error, this.lang);
+        } finally {
+          this.uploading = false;
+        }
         return;
       }
-      this.uploading = true;
-      this.errorMsg = '';
-      try {
-        const crop: BotAvatarCrop = { x: this.cropX, y: this.cropY, scale: this.cropScale };
-        const updated = await this.store.uploadBotAvatar(
-          this.hostId,
-          this.botId,
-          this.photoMimeType,
-          this.photoBase64,
-          crop,
-        );
-        this.onPhotoUploaded(updated.avatar);
-        this.onDismiss();
-      } catch (error) {
-        this.errorMsg = friendlyErrorWords(error, this.lang);
-      } finally {
-        this.uploading = false;
-      }
-      return;
     }
     if (!this.keepsPack) this.onPickAvatar(this.previewAvatar());
     this.onDismiss();

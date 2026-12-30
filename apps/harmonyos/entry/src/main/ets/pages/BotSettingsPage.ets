@@ -3545,7 +3545,7 @@ export struct BotSettingsPage {
           isDark: this.isDark,
           onDismiss: (): void => { this.avatarPickerOpen = false; },
           onPickAvatar: (avatar: BotAvatar): void => {
-            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
+            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.crop?.x ?? ''}:${avatar.crop?.y ?? ''}:${avatar.crop?.scale ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
             void this.queueBotPatch(`avatar:${avatarKey}`, (): BotChanges => ({ avatar }));
           },
           onPhotoUploaded: (): void => {},

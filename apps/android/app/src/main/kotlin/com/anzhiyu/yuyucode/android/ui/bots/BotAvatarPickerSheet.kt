@@ -1,9 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.bots
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -88,10 +86,7 @@ import com.anzhiyu.yuyucode.kit.model.BotAvatar
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPalette
 import com.anzhiyu.yuyucode.kit.model.BotAvatarPreset
 import com.anzhiyu.yuyucode.kit.model.BotAvatarSet
-import java.io.ByteArrayOutputStream
 import java.util.Locale
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 private enum class AvatarPickerTab {
@@ -165,7 +160,7 @@ fun BotAvatarPickerSheet(
         if (uri == null) return@rememberLauncherForActivityResult
         uploadError = null
         scope.launch {
-            val decoded = withContext(Dispatchers.IO) { decodeScaledBitmap(context.contentResolver, uri, maxDim = 1024) }
+            val decoded = withContext(Dispatchers.IO) { decodeOrientedAvatarBitmap(context.contentResolver, uri, maxDim = 1024) }
             if (decoded == null) {
                 uploadError = YuyuStrings.t("Couldn't read the selected image.")
             } else {
@@ -479,7 +474,12 @@ fun BotAvatarPickerSheet(
                                     uploading = true
                                     uploadError = null
                                     scope.launch {
-                                        val encoded = withContext(Dispatchers.Default) { encodeAvatarJpegBase64(bmp) }
+                                        val encoded = withContext(Dispatchers.Default) { encodeSquareBotAvatar(bmp) }
+                                        if (encoded == null) {
+                                            uploading = false
+                                            uploadError = YuyuStrings.t("This picture is too large to send, even scaled down.")
+                                            return@launch
+                                        }
                                         val crop = BotAvatar.Crop(
                                             x = cropX.toDouble(),
                                             y = cropY.toDouble(),
@@ -487,8 +487,8 @@ fun BotAvatarPickerSheet(
                                         )
                                         host.uploadBotAvatar(
                                             botId = botId,
-                                            mimeType = "image/jpeg",
-                                            dataBase64 = encoded,
+                                            mimeType = encoded.mimeType,
+                                            dataBase64 = encoded.dataBase64,
                                             crop = crop,
                                         ).onSuccess { updatedBot ->
                                             uploading = false
@@ -684,34 +684,4 @@ internal fun SemanticsPropertyReceiver.botPaletteSwatchSemantics(
 internal fun SemanticsPropertyReceiver.botPresetCellSemantics(isSelected: Boolean) {
     role = Role.Button
     selected = isSelected
-}
-
-private fun decodeScaledBitmap(
-    resolver: android.content.ContentResolver,
-    uri: Uri,
-    maxDim: Int,
-): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    val largest = max(bounds.outWidth, bounds.outHeight)
-    while (largest / (sample * 2) >= maxDim) {
-        sample *= 2
-    }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
-    val scale = min(1f, maxDim.toFloat() / max(raw.width, raw.height).toFloat())
-    if (scale >= 0.99f) return raw
-    val targetW = max(1, (raw.width * scale).toInt())
-    val targetH = max(1, (raw.height * scale).toInt())
-    return Bitmap.createScaledBitmap(raw, targetW, targetH, true).also {
-        if (it !== raw) raw.recycle()
-    }
-}
-
-private fun encodeAvatarJpegBase64(bitmap: Bitmap): String {
-    val out = ByteArrayOutputStream()
-    bitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
-    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 }
