@@ -3,12 +3,14 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
+import { realpath as fsRealpath } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -17,6 +19,7 @@ import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { UsageDb } from './db'
+import type { RealpathFn } from './locations'
 import { UsageManager } from './manager'
 import {
   estimateRowCost,
@@ -692,11 +695,16 @@ describe('Antigravity fallback & custom/third-party paths', () => {
     }
   })
 
-  function openAntigravityHost(options: { dbFile: string; home: string; platform: Platform }) {
+  function openAntigravityHost(options: {
+    dbFile: string
+    home: string
+    platform: Platform
+    realpath?: RealpathFn
+  }) {
     const readers = [antigravityReader]
     const store = new UsageStore({
       file: options.dbFile,
-      createWorker: (file) => inUsageWorker(file, readers),
+      createWorker: (file) => inUsageWorker(file, readers, options.realpath),
       log: () => {},
       onChanged: () => {},
       onProgress: () => {},
@@ -708,6 +716,7 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       fromComputer: true,
       platform: options.platform,
       home: options.home,
+      ...(options.realpath ? { realpath: options.realpath } : {}),
       env: async () => ({}),
       isScratch: () => false,
       log: () => {},
@@ -800,16 +809,31 @@ describe('Antigravity fallback & custom/third-party paths', () => {
   )
 
   it.skipIf(process.platform === 'win32')(
-    'reimports Antigravity accounts on macOS when stored cursors differ in path case',
+    'reimports Antigravity accounts on macOS when realpath resolves case variants to the same file',
     async () => {
-      const home = tempDir()
+      const home = realpathSync(tempDir())
       const dbFile = path.join(home, 'usage.db')
       const atIso = '2026-12-18T11:00:00.000Z'
       const atMs = Date.parse(atIso)
       const file1 = writeFixedTranscript(home, 1, 100, atIso)
       writeFixedTranscript(home, 2, 200, atIso)
 
-      const first = openAntigravityHost({ dbFile, home, platform: 'darwin' })
+      const lowerBrain = path.join(home, '.gemini', 'antigravity-cli', 'brain')
+      const casedBrain = path.join(home, '.Gemini', 'Antigravity-CLI', 'Brain')
+      // Simulate a case-insensitive volume where both spellings resolve to the same on-disk path.
+      const caseInsensitiveRealpath: RealpathFn = async (value) => {
+        if (value === casedBrain || value.startsWith(`${casedBrain}/`)) {
+          return fsRealpath(`${lowerBrain}${value.slice(casedBrain.length)}`)
+        }
+        return fsRealpath(value)
+      }
+
+      const first = openAntigravityHost({
+        dbFile,
+        home,
+        platform: 'darwin',
+        realpath: caseInsensitiveRealpath,
+      })
       try {
         await first.store.ready
         await first.manager.sync()
@@ -818,7 +842,7 @@ describe('Antigravity fallback & custom/third-party paths', () => {
         await first.manager.close()
       }
 
-      const cased = file1.replace('.gemini/antigravity-cli/brain', '.Gemini/Antigravity-CLI/Brain')
+      const cased = `${casedBrain}${file1.slice(lowerBrain.length)}`
       expect(cased).not.toBe(file1)
       const raw = new DatabaseSync(dbFile)
       try {
@@ -828,15 +852,20 @@ describe('Antigravity fallback & custom/third-party paths', () => {
         raw.close()
       }
 
-      // Same-size, same-mtime replacements on both sessions require the account to be cleared.
+      // Lowering session 2 with the same size and mtime requires the account to be cleared.
       writeFixedTranscript(home, 1, 110, atIso)
-      writeFixedTranscript(home, 2, 220, atIso)
+      writeFixedTranscript(home, 2, 150, atIso)
 
-      const second = openAntigravityHost({ dbFile, home, platform: 'darwin' })
+      const second = openAntigravityHost({
+        dbFile,
+        home,
+        platform: 'darwin',
+        realpath: caseInsensitiveRealpath,
+      })
       try {
         await second.store.ready
         await second.manager.reimport('antigravity')
-        expect(await second.inputs(atMs)).toEqual({ antigravity: 330 })
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 260 })
       } finally {
         await second.manager.close()
       }
@@ -868,16 +897,98 @@ describe('Antigravity fallback & custom/third-party paths', () => {
         rawCheck.close()
       }
 
-      writeFixedTranscript(home, 1, 120, atIso)
-      writeFixedTranscript(home, 2, 240, atIso)
+      writeFixedTranscript(home, 1, 105, atIso)
+      writeFixedTranscript(home, 2, 140, atIso)
 
-      const third = openAntigravityHost({ dbFile, home, platform: 'darwin' })
+      const third = openAntigravityHost({
+        dbFile,
+        home,
+        platform: 'darwin',
+        realpath: caseInsensitiveRealpath,
+      })
       try {
         await third.store.ready
         await third.manager.reimport('antigravity')
-        expect(await third.inputs(atMs)).toEqual({ antigravity: 330 })
+        expect(await third.inputs(atMs)).toEqual({ antigravity: 260 })
       } finally {
         await third.manager.close()
+      }
+
+      const rawOutside = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (rawOutside.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids).toContain(outside)
+      } finally {
+        rawOutside.close()
+      }
+    },
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps Antigravity history on macOS when a distinct case-only sibling directory is offline',
+    async () => {
+      const root = realpathSync(tempDir())
+      const upper = path.join(root, 'Work')
+      const lower = path.join(root, 'work')
+      const offline = path.join(root, 'Work-offline')
+      const dbFile = path.join(root, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+
+      // Import from the uppercase root first, then move it offline so the test works regardless of
+      // whether the host filesystem is case-sensitive.
+      const upperFile = writeFixedTranscript(upper, 2, 300, atIso)
+      const first = openAntigravityHost({ dbFile, home: upper, platform: 'darwin' })
+      try {
+        await first.store.ready
+        await first.manager.sync()
+        expect(await first.inputs(atMs)).toEqual({ antigravity: 300 })
+      } finally {
+        await first.manager.close()
+      }
+
+      renameSync(upper, offline)
+      writeFixedTranscript(lower, 1, 200, atIso)
+
+      // Simulate a case-sensitive macOS volume where offline `Work` does not resolve to `work`.
+      const caseSensitiveRealpath: RealpathFn = async (value) => {
+        if (value === upper || value.startsWith(`${upper}/`)) {
+          const error = new Error(`ENOENT: ${value}`) as NodeJS.ErrnoException
+          error.code = 'ENOENT'
+          throw error
+        }
+        return fsRealpath(value)
+      }
+
+      const second = openAntigravityHost({
+        dbFile,
+        home: lower,
+        platform: 'darwin',
+        realpath: caseSensitiveRealpath,
+      })
+      try {
+        await second.store.ready
+        await second.manager.sync()
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 500 })
+
+        // Lower session 1 with the same size and mtime; clearing would lose `Work` and drop to 150.
+        writeFixedTranscript(lower, 1, 150, atIso)
+        await second.manager.reimport('antigravity')
+        expect(await second.inputs(atMs)).toEqual({ antigravity: 500 })
+      } finally {
+        await second.manager.close()
+      }
+
+      const raw = new DatabaseSync(dbFile, { readOnly: true })
+      try {
+        const ids = (raw.prepare('SELECT id FROM cursors').all() as { id: string }[]).map(
+          (row) => row.id,
+        )
+        expect(ids).toContain(upperFile)
+      } finally {
+        raw.close()
       }
     },
   )

@@ -10,11 +10,10 @@ import { isAbsolutePath, isInside } from '../paths'
 import { startWalFolding, type WalFoldingOptions } from '../wal'
 import { UsageDb } from './db'
 import { FailedReads } from './failed-reads'
-import { canonicalLocationKey } from './locations'
+import { canonicalLocationKey, type RealpathFn } from './locations'
 import { releasePeerLogs } from './log-owners'
 import type { LogReader, ScanContext } from './model'
 import type { ScanRequest, ScanResult, UsageReply, UsageRequest } from './protocol'
-import { logPathKey } from './readers/omp'
 
 /** How often progress notices go out while a scan writes. */
 export const NOTICE_MS = 200
@@ -80,6 +79,7 @@ export function startUsageService(
   now?: () => number,
   reclaimOptions?: UsageReclaimOptions,
   walFolding?: WalFoldingOptions,
+  realpath?: RealpathFn,
 ): (request: UsageRequest) => void {
   const log = (level: 'info' | 'warn' | 'error', message: string): void =>
     reply({ type: 'log', level, message })
@@ -230,7 +230,7 @@ export function startUsageService(
           ...(isCodex && { codexOwner: (id: string) => store.codexOwner(id) }),
           ...(roots && {
             async ownsPath(file: string) {
-              const key = await canonicalLocationKey(file, request.home, request.platform)
+              const key = await canonicalLocationKey(file, request.home, request.platform, realpath)
               const owner = roots.find(
                 ({ root }) => key === root || isInside(key, root, request.platform),
               )
@@ -340,11 +340,11 @@ export function startUsageService(
           const clear = new Set(accounts)
           if (directories) {
             const resolveRealpath =
-              (platform === 'win32') === (process.platform === 'win32') ? fsRealpath : undefined
+              realpath ??
+              ((platform === 'win32') === (process.platform === 'win32') ? fsRealpath : undefined)
             const normalize = async (value: string): Promise<string | null> => {
               if (!isAbsolutePath(value, platform)) return null
-              const canonical = await canonicalLocationKey(value, home, platform, resolveRealpath)
-              return logPathKey(canonical, platform)
+              return canonicalLocationKey(value, home, platform, resolveRealpath)
             }
             // A missing layout matters only if this account actually imported files from it.
             // Keep the whole account when any old folder is outside the readable set.
