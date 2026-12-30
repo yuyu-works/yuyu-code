@@ -9,6 +9,7 @@ import type { SettingsFile } from '@shared/settings'
 import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
 import type { SettingsStore } from './settings'
+import { SettingsError, validateSettingsPatch } from './settings-schema'
 
 export interface SettingsOwner {
   settings: Pick<SettingsStore, 'get' | 'update'> &
@@ -54,6 +55,22 @@ export function applySettingsChange(
   })
 }
 
+/** Apply the selected switches to the current list immediately before publishing it. */
+export function mergeDisabledAgents(
+  settings: SettingsOwner['settings'],
+  patch: Record<string, unknown>,
+  disabledAgentIds: unknown,
+): { disabledAgents: AgentId[] } {
+  const targets = validateSettingsPatch({ disabledAgents: disabledAgentIds }).disabledAgents
+  const desired = validateSettingsPatch(patch).disabledAgents
+  if (!targets?.length || !desired || Object.keys(patch).length !== 1) {
+    throw new SettingsError('An account switch needs target agents and a disabled list.')
+  }
+  const ids = new Set(targets)
+  const kept = settings.get().disabledAgents.filter((id) => !ids.has(id))
+  return { disabledAgents: [...kept, ...desired.filter((id) => ids.has(id))] }
+}
+
 /** Directory checks and queued project edits may outlive a newer local settings change. */
 export function applyRemoteSettingsChange(
   settings: SettingsOwner['settings'],
@@ -61,7 +78,11 @@ export function applyRemoteSettingsChange(
   keys: Pick<MarketKeys, 'editedBy'>,
   deviceId: string,
   platform: Platform,
+  disabledAgentIds?: unknown,
 ): SettingsFile | Promise<SettingsFile> {
+  if (disabledAgentIds !== undefined) {
+    patch = mergeDisabledAgents(settings, patch, disabledAgentIds)
+  }
   return applySettingsChange(
     settings,
     patch,

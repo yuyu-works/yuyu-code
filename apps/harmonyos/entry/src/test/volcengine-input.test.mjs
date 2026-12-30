@@ -150,7 +150,7 @@ async function recording(t, options = {}) {
   const events = [], frames = [], replies = [], waiters = [];
   const policy = { allowOfficialAccount: true };
   const draft = { target: 'one', text: 'ab', caret: 1 };
-  let read, started = 0, connections = 0, stopped = 0, closed = 0, locked = false;
+  let interrupt, read, started = 0, connections = 0, stopped = 0, closed = 0, locked = false;
   function push(value) {
     if (waiters.length) waiters.shift()(value);
     else replies.push(value);
@@ -183,7 +183,7 @@ async function recording(t, options = {}) {
       assert.equal(capturerInfo.source, 'mic');
       await options.capture;
       return {
-        on(name, cb) { if (name === 'readData') read = cb; }, off() {},
+        on(name, cb) { if (name === 'readData') read = cb; if (name === 'audioInterrupt') interrupt = cb; }, off() {},
         async start() { started++; }, async stop() { stopped++; }, async release() {},
       };
     },
@@ -204,6 +204,7 @@ async function recording(t, options = {}) {
   const controller = new VoiceInputController({
     supported: true, request: async () => true, create: async () => engine,
     draft: () => ({ ...draft }), canCapture: () => !locked,
+    interrupted: options.interrupted,
     insert: text => events.push(text),
     changed: () => { if (controller.phase === 'failed') events.push(controller.failure); },
   });
@@ -213,6 +214,7 @@ async function recording(t, options = {}) {
   return {
     controller, frames, events, draft, vault, out,
     state: () => ({ connections, started, stopped, closed }),
+    interrupt: () => interrupt(),
     lock: () => { locked = true; },
     pcm: data => read?.(data.buffer),
     disconnect: () => push(new Error(secret + spoken)),
@@ -483,4 +485,18 @@ test('only fresh credentials and consent can replace a pending removal', () => {
   assert.equal(vault.load().auth.apiKey, 'replacement-key');
   assert.equal(vault.needsRemoval, false);
   assert.equal(vault.load().selected, true);
+});
+
+test('an incoming call preserves the latest cloud revision without sending or accepting a late final', async t => {
+  const saved = [];
+  const r = await recording(t, { interrupted: (draft, text) => saved.push([draft.target, text]) });
+  r.reply({ result: { text: 'one' } });
+  r.reply({ result: { text: 'one two' } });
+  await settle();
+  r.interrupt();
+  r.reply({ result: { text: 'late' } }, true);
+  await settle();
+  assert.deepEqual(saved, [['one', 'aone twob']]);
+  assert.deepEqual(r.events, []);
+  assert.equal(r.state().stopped, 1);
 });

@@ -2207,8 +2207,8 @@ final class HostModel: Identifiable {
   }
 
   /// 增量更新 Bot 配置、受管项目、权限上限或 ROLE.md，并刷新本地状态。
-  func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
-    let updated = try await client.updateBot(botId, changes: changes)
+  func updateBot(_ botId: String, changes: BotChanges, baseGrants: [BotGrant]? = nil) async throws -> BotView {
+    let updated = try await client.updateBot(botId, changes: changes, baseGrants: baseGrants)
     cache.applyBotAnswer(updated)
     saveLists()
     return updated
@@ -2935,6 +2935,7 @@ final class HostModel: Identifiable {
     let latest = try await client.hostSettings()
     guard current(), revision == settingsRevision, change.accepts(confirmed, in: agents) else { throw failed }
     acceptSettings(latest)
+    var expectedLoginId: String?
     switch change {
     case .use(let id):
       if let id, !agents.contains(where: { $0.id == id && canUseForSessions($0) }) { throw failed }
@@ -2944,6 +2945,10 @@ final class HostModel: Identifiable {
       guard !ids.isEmpty, ids.allSatisfy(registered.contains) else { throw failed }
     case .disabled(let id, _), .remove(let id):
       guard confirmed.count == 1, confirmed.first?.id == id else { throw failed }
+      if case .remove = change {
+        expectedLoginId = confirmed.first?.sessionLoginID
+        guard expectedLoginId != nil else { throw failed }
+      }
     }
     let asked = settingsRevision
     let reply: HostSettings
@@ -2952,13 +2957,26 @@ final class HostModel: Identifiable {
         change,
         stillCurrent: { [self] in
           current() && asked == settingsRevision && change.accepts(confirmed, in: agents)
-        }, from: latest
+        }, from: latest, expectedLoginId: expectedLoginId
       ) { [self] removed in
         cache.invalidateRegistration(removed)
         saveLists()
       }
+    } catch let error as HostRequestError where expectedLoginId != nil && error.code == "stale" {
+      // A resumed connection has a new generation. Refresh the account before another confirmation.
+      if !wasRemoved, app?.host(id) === self { await refreshAgents() }
+      throw error
     } catch {
-      if current(), let read = try? await client.hostSettings(), current() {
+      if case .disabled(_, false) = change, (error as? HostRequestError)?.code == "stale",
+        state.isConnected, !wasRemoved, app?.host(id) === self
+      {
+        let connection = welcomeGeneration
+        let revision = settingsRevision
+        if let read = try? await client.hostSettings(), connection == welcomeGeneration {
+          acceptSettings(read, askedAt: revision)
+        }
+        await refreshAgents()
+      } else if current(), let read = try? await client.hostSettings(), current() {
         acceptSettings(read, askedAt: asked)
         let accountsAt = cache.accountRevision
         if let fresh = try? await client.agents(), current(), cache.loadAgents(fresh, askedAt: accountsAt) {

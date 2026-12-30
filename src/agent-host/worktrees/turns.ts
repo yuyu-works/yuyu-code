@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 interface Turn {
   repos: ReadonlySet<string>
   keys: ReadonlySet<string>
+  keyByRepo: Map<string, string>
   open: boolean
 }
 
@@ -14,6 +15,12 @@ const last = new Map<string, Promise<void>>()
 const current = new AsyncLocalStorage<Turn>()
 
 export type WorktreeTurns = <T>(repos: readonly string[], run: () => Promise<T>) => Promise<T>
+
+/** Returns the turn key already resolved for `repo` by the active `worktreeTurns` call. */
+export function activeTurnKey(repo: string): string | undefined {
+  const store = current.getStore()
+  return store?.open ? store.keyByRepo.get(repo) : undefined
+}
 
 /**
  * Runs changes to worktrees in the order they were asked for, one at a time per key of `keyOf`.
@@ -26,14 +33,21 @@ export function worktreeTurns(keyOf: (repo: string) => Promise<string>): Worktre
     const store = current.getStore()
     const outer = store?.open ? store : undefined
     if (outer && repos.every((repo) => outer.repos.has(repo))) return run()
-    const keys = new Set(await Promise.all(repos.map(keyOf)))
+    const resolved = await Promise.all(
+      repos.map(async (repo) => [repo, await keyOf(repo)] as const),
+    )
+    const keyByRepo = new Map(resolved)
+    const keys = new Set(keyByRepo.values())
     if (outer) {
-      if ([...keys].every((key) => outer.keys.has(key))) return run()
+      if ([...keys].every((key) => outer.keys.has(key))) {
+        for (const [repo, key] of keyByRepo) outer.keyByRepo.set(repo, key)
+        return run()
+      }
       // Waiting here could wait for a turn that waits for this one.
       throw new Error('A worktree change cannot take in another repository once it has started')
     }
 
-    const turn: Turn = { repos: new Set(repos), keys, open: true }
+    const turn: Turn = { repos: new Set(repos), keys, keyByRepo, open: true }
     const done = Promise.all([...keys].map((key) => last.get(key)))
       .then(() => current.run(turn, run))
       .finally(() => {

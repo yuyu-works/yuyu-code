@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { openApp } from './app-store.mjs';
+import * as feedback from '../main/ets/state/BotActionFeedback.ts';
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { HostCallError, HostRequestNotStarted } from '../main/ets/state/HostSessions.ts';
 import { parseBotHostTargets } from '../main/ets/state/BotProtocol.ts';
@@ -1269,6 +1270,31 @@ test('only a readable list on the online project computer can rule out a grant',
 
 const sshExec = { kind: 'ssh', serverId: 'ops', name: 'untrusted', level: 'exec' };
 const server = { id: 'ops', name: 'Build Mac', alias: 'build', host: 'build.test', port: 2222, username: 'ops' };
+
+test('a conflicting SSH edit sends the original grants and asks for a refresh without retrying', async () => {
+  const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
+    ...kit, ...feedback, ...accessText, HostCallError, securityLock: {},
+  });
+  const { store } = openApp(new Map(), feedback);
+  store.bots = [{ hostId: 'h1', id: 'bot', name: 'Helper', grants: [sshExec] }];
+  store.botWriteGuard = () => () => true;
+  store.hostSupportsOrigamiAvatars = () => false;
+  const requests = [];
+  const notices = [];
+  store.showToast = message => notices.push(message);
+  store.clients.get('h1').call = async req => {
+    requests.push(req.params);
+    throw new HostCallError('conflict', 'The grants changed. Refresh and try again.');
+  };
+  const page = Object.assign(new BotSettingsPage.struct(), {
+    store, hostId: 'h1', botId: 'bot', strings: { language: 'zh-CN' },
+  });
+  page.removeGrantById(kit.botGrantId(sshExec));
+  await setImmediate();
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /刷新/);
+  assert.deepEqual(requests, [{ botId: 'bot', changes: { grants: [] }, baseGrants: [sshExec] }]);
+});
 
 function accessForm(language = 'en', parts = {}) {
   const dialogs = [];

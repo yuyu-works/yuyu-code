@@ -41,7 +41,7 @@ export function BotMcpToolGrants() {
     try {
       const latest = useBotsStore.getState().byId[botId]?.grants ?? []
       ensureBotHostRoute(botId)
-      await update(botId, { grants: removeBotMcpToolGrant(latest, server, tool) })
+      await update(botId, { grants: removeBotMcpToolGrant(latest, server, tool) }, latest)
     } catch (error) {
       toast(formatBotHostError(error).message, undefined, { tone: 'warning' })
     } finally {
