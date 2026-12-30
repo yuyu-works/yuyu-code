@@ -981,6 +981,7 @@ describe('independent review regressions', () => {
     const bBaseOid = runRealGit(repoB, ['rev-parse', 'HEAD'], gitEnv)
 
     const markerFile = path.join(root, 'hook-oid.txt')
+    const targetFile = path.join(root, 'hook-target.txt')
     const ranFlag = path.join(root, 'hook-ran.flag')
     const hookPath = path.join(repoA, '.git', 'hooks', 'post-checkout')
     await writeFile(
@@ -991,6 +992,7 @@ describe('independent review regressions', () => {
         `if [ -f "${ranFlag}" ]; then exit 0; fi`,
         `touch "${ranFlag}"`,
         `target="$PWD/sub-b"`,
+        `printf '%s\n' "$target" > "${targetFile}"`,
         `git -C "${repoB}" worktree add -b topic/review -- "$target" "${bBaseOid}"`,
         `printf 'hook-prep\n' > "$target/hook-prep.txt"`,
         `git -C "$target" add hook-prep.txt`,
@@ -1010,25 +1012,59 @@ describe('independent review regressions', () => {
         checkoutWorkers: 4,
       })
 
+      // Because the nested child worktree inside the container has a private hook commit,
+      // rollbackAdd refuses to delete the parent directory and preserves both branch and files.
+      await expect(
+        wtGit.create({
+          projectPath: root,
+          projectRoot: root,
+          projectRepositories: [repoA, repoB],
+          root: wtRoot,
+          branch: 'topic/review',
+          template: 'yuyu/{slug}',
+          text: 'nested hook collision',
+        }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+
+      const hookOid = (await readFile(markerFile, 'utf8')).trim()
+      const hookTarget = (await readFile(targetFile, 'utf8')).trim()
+      expect(hookOid).not.toBe(bBaseOid)
+      expect(runRealGit(repoB, ['rev-parse', '--verify', 'refs/heads/topic/review'], gitEnv)).toBe(
+        hookOid,
+      )
+      expect(await readFile(path.join(hookTarget, 'hook-prep.txt'), 'utf8')).toBe('hook-prep\n')
+
+      // When a parent hook creates a standalone child branch without a dirty nested checkout,
+      // re-reading pre-add state on the child layer preserves that branch and retries as -2.
+      const ranStandalone = path.join(root, 'hook-standalone.flag')
+      await writeFile(
+        hookPath,
+        [
+          '#!/bin/sh',
+          'set -e',
+          `if [ -f "${ranStandalone}" ]; then exit 0; fi`,
+          `touch "${ranStandalone}"`,
+          `git -C "${repoB}" branch topic/nested-branch "${hookOid}"`,
+        ].join('\n') + '\n',
+      )
+      await chmod(hookPath, 0o755)
+
       const record = await wtGit.create({
         projectPath: root,
         projectRoot: root,
         projectRepositories: [repoA, repoB],
         root: wtRoot,
-        branch: 'topic/review',
+        branch: 'topic/nested-branch',
         template: 'yuyu/{slug}',
-        text: 'nested hook collision',
+        text: 'nested standalone collision',
       })
-
-      expect(record.branch).toBe('topic/review-2')
-      const hookOid = (await readFile(markerFile, 'utf8')).trim()
-      expect(hookOid).not.toBe(bBaseOid)
-      const currentChildBranchOid = runRealGit(
+      expect(record.branch).toBe('topic/nested-branch-2')
+      const nestedBranchOid = runRealGit(
         repoB,
-        ['rev-parse', '--verify', 'refs/heads/topic/review'],
+        ['rev-parse', '--verify', 'refs/heads/topic/nested-branch'],
         gitEnv,
       )
-      expect(currentChildBranchOid).toBe(hookOid)
+      expect(nestedBranchOid).toBe(hookOid)
     } finally {
       await runner.killAll()
     }
