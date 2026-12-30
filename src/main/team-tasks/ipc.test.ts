@@ -136,6 +136,10 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...ref, attemptId: id() },
     { ...ref, attemptId: id() },
   ],
+  copyChanges: [
+    { ...ref, attemptId: id(), myAccountId: id() },
+    { ...ref, attemptId: id(), myAccountId: id() },
+  ],
   localResult: [
     { ...ref, attemptId: id(), myAccountId: id() },
     { ...ref, attemptId: id(), myAccountId: id(), retrySave: true },

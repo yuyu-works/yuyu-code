@@ -1029,3 +1029,55 @@
 :root[data-reduce-motion='always'] .yy-task-turns {
   transition: none;
 }
+
+.yy-copy-changes {
+  background: var(--bg-subtle);
+  min-width: 0;
+}
+.yy-copy-section {
+  padding: 4px 16px 12px;
+  min-width: 0;
+}
+.yy-copy-section h4 {
+  color: var(--muted);
+  font-size: var(--text-small);
+  margin: 8px 0;
+}
+.yy-copy-section ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  background: var(--bg-surface);
+  border-radius: 8px;
+}
+.yy-copy-file {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  text-align: start;
+  padding: 10px 12px;
+  font-size: var(--text-small);
+  color: var(--muted);
+}
+.yy-copy-file > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.yy-copy-file > :last-child {
+  flex: none;
+}
+button.yy-copy-file:hover {
+  background: var(--bg-hover);
+}
+button.yy-copy-file::before {
+  content: '›';
+  font-size: 16px;
+  line-height: 1;
+}
+button.yy-copy-file[aria-expanded='true']::before {
+  transform: rotate(90deg);
+}
+button.yy-copy-file:focus-visible {
+  outline: 2px solid var(--focus);
+}

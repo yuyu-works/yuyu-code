@@ -891,7 +891,25 @@ export interface TeamRemovalReceipt {
  * `window.kettu.teamTasks`, only on the desktop and only when team tasks are on. A command answers
  * with the task as it stands after it.
  */
+export interface TeamCopyFile {
+  path: string
+  bytes: number
+  kind: 'text' | 'binary' | 'large'
+  patch: string | null
+}
+export interface TeamCopyChanges {
+  committed: TeamCopyFile[]
+  pending: TeamCopyFile[]
+  fileCount: number
+  limited: boolean
+  sensitive: boolean
+  /** The exact bytes reviewed. Null when the complete patch would exceed a limit. */
+  patch: ArrayBuffer | null
+}
+export type CopyRequest = Omit<LocalTaskAttempt, 'retrySave'>
+
 export interface TeamTasksApi {
+  copyChanges(input: CopyRequest): Promise<TeamTaskResult<TeamCopyChanges>>
   modelPolicy(
     input: ModelMember & { replace?: ModelPolicy },
   ): Promise<TeamTaskResult<ModelPolicy & { conflict?: true }>>
@@ -993,6 +1011,7 @@ export const TEAM_TASK_CHANNELS = {
   inspectWorktree: 'team-tasks:inspect-worktree',
   modelPolicy: 'team-tasks:model-policy',
   inspectOrigin: 'team-tasks:inspect-origin',
+  copyChanges: 'team-tasks:copy-changes',
   localResult: 'team-tasks:local-result',
   recoveryCopies: 'team-tasks:recovery-copies',
   openWorktree: 'team-tasks:open-worktree',

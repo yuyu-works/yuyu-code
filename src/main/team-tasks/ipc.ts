@@ -202,6 +202,7 @@ export const TEAM_TASK_INPUTS: {
     decision: oneOf<TeamToolConfirmationDecision>(['allow_once', 'reject_once']),
   }),
   stop: record({ ...ref, attemptId: newId }),
+  copyChanges: record({ ...ref, attemptId: newId, myAccountId: id }),
   localResult: record({ ...ref, attemptId: newId, myAccountId: id, retrySave: optional(flag) }),
   modelPolicy: record({
     teamId: id,
@@ -261,6 +262,7 @@ export function teamTaskCalls(
     ackRemoval: (input) => removals.ackRemoval(input),
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
+    copyChanges: (input) => runner.copyChanges(input),
     localResult: (input) => runner.localResult(input),
     modelPolicy: (input) => tasks.modelPolicy(input),
     inspectOrigin: (input) => tasks.inspectOrigin(input),

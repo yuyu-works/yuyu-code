@@ -574,6 +574,7 @@ const api: YuyuApi = {
           stop: (input) => invoke('team-tasks:stop', input),
           modelPolicy: (input) => invoke('team-tasks:model-policy', input),
           inspectOrigin: (input) => invoke('team-tasks:inspect-origin', input),
+          copyChanges: (input) => invoke('team-tasks:copy-changes', input),
           localResult: (input) => invoke('team-tasks:local-result', input),
           recoveryCopies: (input) => invoke('team-tasks:recovery-copies', input),
           inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),

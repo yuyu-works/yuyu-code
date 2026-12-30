@@ -31,6 +31,16 @@ const credentials: ReadonlyArray<{ pattern: RegExp; check?: (value: string) => b
   },
 ]
 
+/** A local export only warns. Stop at the first match instead of collecting ranges for a whole diff. */
+export function hasDeliveryCredential(text: string) {
+  for (const { pattern, check } of credentials) {
+    for (const match of text.matchAll(pattern)) {
+      if (!check || check(match[1] ?? match[0])) return true
+    }
+  }
+  return false
+}
+
 /** The rest of a path. Most sentence ends and closing marks are not part of one. */
 const REST = String.raw`[^\s"'\`<>|*?:;,()[\]{}\u3000-\u303f\uff00-\uffef]*`
 const paths: readonly RegExp[] = [

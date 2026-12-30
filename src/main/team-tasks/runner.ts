@@ -37,6 +37,8 @@ import { takeComputerTurn } from './computer-turn'
 import { fail, failureOf, isUnanswered, type TeamTaskLog } from './failures'
 import { taskPath, type DeviceStanding, type ServerStart, type TaskWrite } from './http'
 import { LEASE_MS, systemClock, type LeaseClock } from './lease'
+import { readCopyChanges } from './copy-changes'
+import type { TeamCopyChanges, CopyRequest } from '@shared/teams'
 import { readLocalResult } from './local-result'
 import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
@@ -244,6 +246,22 @@ export class TeamTaskRunner {
     return this.local(input, async (store, userDataPath) =>
       ok(await store.recoveryCopies(input, userDataPath)),
     )
+  }
+
+  copyChanges(input: CopyRequest) {
+    return this.local<TeamCopyChanges>(input, async (store, userDataPath) => {
+      const run = await store.readRun(input.attemptId)
+      if (
+        !run?.launched ||
+        run.teamId !== input.teamId ||
+        run.projectId !== input.projectId ||
+        run.taskId !== input.taskId ||
+        run.attemptId !== input.attemptId
+      )
+        return fail('not_found')
+      if (run.endedAt === null) return fail('not_allowed')
+      return ok(await readCopyChanges(userDataPath, run.attemptId))
+    })
   }
 
   localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>> {
