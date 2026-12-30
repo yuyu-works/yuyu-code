@@ -1,5 +1,6 @@
 import {
   appendFileSync,
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
@@ -2098,6 +2099,91 @@ describe('reimport guards', () => {
           expect.objectContaining({ agentId: 'antigravity', source: 'log', rows: 2 }),
         ]),
       )
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Claude history and rescans readable files when one stored log denies read access',
+    async () => {
+      const root = tempDir()
+      const home = path.join(root, 'home')
+      const defaultClaude = path.join(home, '.claude')
+      const ts = '2026-12-10T15:00:00.000Z'
+      const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+      writeClaudeLog(defaultClaude, 'sess-readable', [
+        { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+      ])
+      const blockedFile = writeClaudeLog(defaultClaude, 'sess-blocked', [
+        { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 2000, output: 200 },
+      ])
+
+      const { store, manager } = createHarness({
+        root,
+        home,
+        envMap: () => ({ 'claude-code': {} }),
+      })
+      const claudeTotals = async () => {
+        const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+        return summary.days.find((day) => day.agentId === 'claude-code')
+      }
+
+      try {
+        await store.ready
+        await manager.sync()
+        expect(await claudeTotals()).toMatchObject({ input: 3000, output: 300 })
+
+        chmodSync(blockedFile, 0o000)
+        writeClaudeLog(defaultClaude, 'sess-readable', [
+          { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+          { id: 'msg_3', timestamp: ts, model: 'claude-sonnet-4-6', input: 500, output: 50 },
+        ])
+
+        await manager.reimport('claude-code')
+        expect(await claudeTotals()).toMatchObject({ input: 3500, output: 350 })
+      } finally {
+        chmodSync(blockedFile, 0o600)
+        await manager.close()
+      }
+    },
+  )
+
+  it('clears and reimports Claude history when a stored log was deleted', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-keep', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1000, output: 100 },
+    ])
+    const deletedFile = writeClaudeLog(defaultClaude, 'sess-delete', [
+      { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 2000, output: 200 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+    })
+    const claudeTotals = async () => {
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      return summary.days.find((day) => day.agentId === 'claude-code')
+    }
+
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await claudeTotals()).toMatchObject({ input: 3000, output: 300 })
+
+      rmSync(deletedFile)
+      await manager.reimport('claude-code')
+      expect(await claudeTotals()).toMatchObject({ input: 1000, output: 100 })
     } finally {
       await manager.close()
     }

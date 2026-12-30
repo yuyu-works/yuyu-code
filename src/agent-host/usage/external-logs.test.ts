@@ -1104,6 +1104,44 @@ describe('Antigravity fallback & custom/third-party paths', () => {
     },
   )
 
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps Antigravity history when one transcript file denies read access and clears once deleted',
+    async () => {
+      const home = realpathSync(tempDir())
+      const dbFile = path.join(home, 'usage.db')
+      const atIso = '2026-12-18T11:00:00.000Z'
+      const atMs = Date.parse(atIso)
+      writeFixedTranscript(home, 1, 100, atIso)
+      const blockedFile = writeFixedTranscript(home, 2, 200, atIso)
+
+      const host = openAntigravityHost({ dbFile, home, platform: process.platform })
+      try {
+        await host.store.ready
+        await host.manager.sync()
+        expect(await host.inputs(atMs)).toEqual({ antigravity: 300 })
+
+        chmodSync(blockedFile, 0o000)
+        // Same-size, same-mtime growth on session 1 proves a cursor-ignoring rescan ran.
+        writeFixedTranscript(home, 1, 150, atIso)
+        await host.manager.reimport('antigravity')
+        expect(await host.inputs(atMs)).toEqual({ antigravity: 350 })
+
+        chmodSync(blockedFile, 0o600)
+        rmSync(blockedFile)
+        writeFixedTranscript(home, 1, 120, atIso)
+        await host.manager.reimport('antigravity')
+        expect(await host.inputs(atMs)).toEqual({ antigravity: 120 })
+      } finally {
+        try {
+          chmodSync(blockedFile, 0o600)
+        } catch {
+          // Already removed in the deletion phase.
+        }
+        await host.manager.close()
+      }
+    },
+  )
+
   it('falls back to transcript.jsonl when session .db exists with zero usage rows and scans T3 Code paths', async () => {
     const root = tempDir('kettu-agy-fallback-')
     const sid = '11111111-2222-3333-4444-555555555555'

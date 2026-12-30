@@ -1091,25 +1091,31 @@ export class UsageManager {
       extraPaths: this.customLogPaths[agentId],
     })
     if (!this.canReimport(agentId)) return
-    const accounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])].filter(
+    const allAccounts = [agentId, ...(this.accountsByReader.get(agentId) ?? [])]
+    const accounts = allAccounts.filter(
       (id) => !directories || (directories.get(id)?.length ?? 0) > 0,
     )
     if (accounts.length === 0) {
       await this.fullRescan(agentId)
       return
     }
-    const removed = await store.removeLogs(agentId, {
+    const outcome = await store.removeLogs(agentId, {
       accounts,
       codexPeers,
       directories,
       home: this.deps.home,
       platform: this.deps.platform,
     })
-    if (removed === false || this.stopped || !this.logs.has(agentId)) return
-    this.logs.set(agentId, { found: null, syncedAt: null, error: null })
-    await this.refreshStats()
-    this.deps.changed()
+    if (outcome.cancelled || this.stopped || !this.logs.has(agentId)) return
+    if (outcome.cleared > 0) {
+      this.logs.set(agentId, { found: null, syncedAt: null, error: null })
+      await this.refreshStats()
+      this.deps.changed()
+    }
     if (!this.canReimport(agentId)) return
+    if (outcome.kept > 0 || accounts.length < allAccounts.length) {
+      this.pendingFullScan.add(agentId)
+    }
     const error = await this.scan([agentId])
     if (error) throw error
   }
