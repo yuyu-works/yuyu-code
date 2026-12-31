@@ -78,7 +78,7 @@ private fun fitsOverviewLine(text: String): Boolean {
 }
 
 // Check the shape before decoding. A JSON object decoder alone keeps the last duplicate key.
-private val readPathOnly = Regex(""" *\{ *"file_path" *: *"(?:[^"\\]++|\\.)*+" *\} *""")
+private val readPathOnly = Regex("""\s*\{\s*"file_path"\s*:\s*"(?:[^"\\]++|\\.)*+"\s*\}\s*""")
 
 private fun repeatsReadPath(raw: String, path: String): Boolean {
     if (!readPathOnly.matches(raw)) return false
@@ -95,8 +95,15 @@ private val legacySearchTitles = listOf(Regex("Search for '(.+)' in (.+)"), Rege
 private fun overviewAnswerCard(request: ThreadRequest.Permission): PermissionRequestPresentation? {
     val tool = request.tool
     val raw = tool.rawInput
-    if ((raw != null && hasLineControl(raw)) || tool.locations.any { hasLineControl(it.path) }) return null
+    if (tool.locations.any { hasLineControl(it.path) }) return null
     val card = buildPermissionRequestPresentation(request)
+    // Claude formats the object across lines. Only the decoded path is the request text.
+    if (tool.toolKind == ToolEntry.Kind.READ && raw != null && tool.locations.isNotEmpty()) {
+        val path = tool.locations.singleOrNull()?.path ?: return null
+        if (!repeatsReadPath(raw, path)) return null
+        return card.copy(inputText = null)
+    }
+    if (raw != null && hasLineControl(raw)) return null
     if (tool.toolKind == ToolEntry.Kind.SEARCH && raw.isNullOrBlank()) {
         // Older Codex hosts supplied the query and scope only in the original title.
         val title = tool.title
@@ -107,11 +114,6 @@ private fun overviewAnswerCard(request: ThreadRequest.Permission): PermissionReq
         val search = legacySearchTitles.firstNotNullOfOrNull { it.matchEntire(title) } ?: return null
         if (search.groupValues.drop(1).any { it.isBlank() }) return null
         return card.copy(toolName = shown, toolLineForLayout = title, agentWords = emptyList())
-    }
-    if (tool.toolKind == ToolEntry.Kind.READ && raw != null && tool.locations.isNotEmpty()) {
-        val path = tool.locations.singleOrNull()?.path ?: return null
-        if (!repeatsReadPath(raw, path)) return null
-        return card.copy(inputText = null)
     }
     return card
 }

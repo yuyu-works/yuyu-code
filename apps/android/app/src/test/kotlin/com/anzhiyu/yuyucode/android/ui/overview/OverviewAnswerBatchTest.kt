@@ -57,7 +57,7 @@ class OverviewAnswerBatchTest {
             channel = channel, deviceCache = null, dispatcher = Dispatchers.Unconfined,
         )
         val raw = """{"kind":"tool","id":"entry","title":"Read file","toolKind":"read","status":"pending",
-            "locations":[{"path":"notes.txt","line":1}],"rawInput":"{\"file_path\":\"notes.txt\"}","content":[],"permission":{"requestId":"$requestId",
+            "locations":[{"path":"notes.txt","line":1}],"rawInput":"{\n  \"file_path\": \"notes.txt\"\n}","content":[],"permission":{"requestId":"$requestId",
             ${if (mustAsk) "\"mustAsk\":true," else ""}"options":[
             {"kind":"allow_always","id":"always","name":"Always"},{"kind":"reject_always","id":"never","name":"Never"},
             {"kind":"allow_once","id":"yes$key","name":"Allow once"},{"kind":"reject_once","id":"no$key","name":"Deny"}]}}"""
@@ -244,7 +244,11 @@ class OverviewAnswerBatchTest {
     @Test fun readRequiresAnExactSinglePath() {
         val req = b.entry.request as ThreadRequest.Permission
         assertTrue(offered(req.tool))
+        assertTrue(offered(req.tool.copy(rawInput = """{"file_path":"notes.txt"}""")))
         assertTrue(offered(req.tool.copy(rawInput = null)))
+        assertTrue(!offered(req.tool.copy(
+            locations = listOf(ToolEntry.Location("notes\n.txt")), rawInput = """{"file_path":"notes\n.txt"}""",
+        )))
         for (raw in listOf(
             "notes.txt", """{"file_path":"other.txt"}""", """{"file_path":"notes.txt","offset":1}""",
             """{"file_path":"other.txt","file_path":"notes.txt"}""", "{\"file_path\":\"notes.txt\"",
