@@ -1796,6 +1796,7 @@ export class SessionManager {
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
   private readonly runRemovals = new RunRemovals()
+  private readonly removingRoutines = new Map<string, Map<string, RunRemoval | null>>()
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -3320,6 +3321,10 @@ export class SessionManager {
   }
 
   private indexRecordLinks(record: SessionRecord): void {
+    if (this.removingRoutines.size) {
+      this.reserveRunRemoval(record)
+      this.runRemovals.includeChild(record)
+    }
     this.syncRecordWaitingDecision(record)
     this.syncSessionBusy(record.id)
     this.syncSessionIndex(record)
@@ -10086,6 +10091,9 @@ export class SessionManager {
     for (;;) {
       // Found again after each, since one that still had its access may have started another.
       const below = startedBelow(runId, this.records, this.live.values())
+      for (const id of below) {
+        if (!done.has(id) && this.has(id)) this.runRemovals.includeChild(this.recordOf(id))
+      }
       const id = below.find((id) => !done.has(id))
       if (id === undefined) return
       done.add(id)
@@ -27707,7 +27715,19 @@ export class SessionManager {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
     const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) await keeping
+    if (keeping) {
+      // A kept child can reattach while its stored mode is inspected. No content is
+      // handed to the agent until every session in the family has been checked.
+      if (this.runRemovals.canReconnect(sessionId) && this.attachable(this.live.get(sessionId))) {
+        const reconnect = (async () => {
+          await this.assertSubagentCanPrompt(sessionId)
+          this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
+          const live = await this.revive(sessionId)
+          if (this.attachable(live)) await this.attachClosed(live)
+        })()
+        await Promise.all([keeping, reconnect])
+      } else await keeping
+    }
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -48746,8 +48766,43 @@ export class SessionManager {
     )
   }
 
+  /** Reserve each family before the first await, including the time spent reading history. */
+  beginRoutineRemoval(routineId: string): () => void {
+    if (this.removingRoutines.has(routineId)) throw new Error('Routine removal already in progress')
+    const guards = new Map<string, RunRemoval | null>()
+    this.removingRoutines.set(routineId, guards)
+    const finish = () => {
+      this.removingRoutines.delete(routineId)
+      for (const guard of guards.values()) guard?.end()
+    }
+    try {
+      for (const record of this.records.values()) this.reserveRunRemoval(record)
+      for (const live of this.live.values()) this.reserveRunRemoval(live.record)
+      return finish
+    } catch (error) {
+      finish()
+      throw error
+    }
+  }
+
+  private reserveRunRemoval(record: SessionRecord): void {
+    if (record.origin !== 'routine' || !record.routine) return
+    const guards = this.removingRoutines.get(record.routine.routineId)
+    if (!guards || guards.has(record.id)) return
+    const family = [...this.descendants(record.id), ...this.cascadeDescendants(record.id)]
+    guards.set(record.id, this.runRemovals.begin(record.id, family))
+  }
+
   beginRunRemoval(sessionId: string): RunRemoval {
-    return this.runRemovals.begin(sessionId, this.descendants(sessionId))
+    const family = this.descendants(sessionId)
+    const routine = this.recordOf(sessionId).routine
+    const guards = routine && this.removingRoutines.get(routine.routineId)
+    const guard = guards?.get(sessionId)
+    if (!guards || !guard) return this.runRemovals.begin(sessionId, family)
+    guard.include(family)
+    // The individual cleanup now owns the guard, even if the batch fails.
+    guards.set(sessionId, null)
+    return guard
   }
 
   /** Keep the whole run when any session in it is in use or cannot be checked. */

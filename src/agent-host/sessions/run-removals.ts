@@ -7,6 +7,9 @@ import { managedRun } from './routine-access'
 export type RunRemoval = ReturnType<RunRemovals['begin']>
 
 interface PendingRemoval {
+  root: string
+  keeping: boolean
+  members: Set<string>
   retained: boolean
   committed: boolean
   finished: Promise<boolean>
@@ -14,6 +17,23 @@ interface PendingRemoval {
 
 export class RunRemovals {
   private readonly pending = new Map<string, PendingRemoval>()
+
+  /** A newly started or moved session is still part of the same permission change. */
+  includeChild(record: SessionRecord): void {
+    if (!this.pending.size || this.pending.has(record.id)) return
+    for (const id of [record.parentId, record.startedBy, record.formerParentId]) {
+      const state = id && this.pending.get(id)
+      if (!state) continue
+      state.members.add(record.id)
+      this.pending.set(record.id, state)
+      return
+    }
+  }
+
+  canReconnect(id: string): boolean {
+    const state = this.pending.get(id)
+    return !!state?.keeping && state.root !== id
+  }
 
   /** An open can arrive before the device reports which session it is showing. */
   retain(id: string): PendingRemoval | undefined {
@@ -40,20 +60,25 @@ export class RunRemovals {
 
   begin(id: string, children: readonly { id: string }[] = []) {
     const { promise: finished, resolve } = Promise.withResolvers<boolean>()
-    const state = { retained: false, committed: false, finished }
+    const state: PendingRemoval = {
+      root: id,
+      members: new Set(),
+      retained: false,
+      committed: false,
+      keeping: false,
+      finished,
+    }
     const include = (records: readonly { id: string }[]) => {
       for (const { id } of records) {
         const other = this.pending.get(id)
         if (other && other !== state) throw new Error('Run removal already in progress')
       }
-      for (const { id } of records) this.pending.set(id, state)
-    }
-    include([{ id }, ...children])
-    const release = (except?: string) => {
-      for (const [key, value] of this.pending) {
-        if (value === state && key !== except) this.pending.delete(key)
+      for (const { id } of records) {
+        state.members.add(id)
+        this.pending.set(id, state)
       }
     }
+    include([{ id }, ...children])
     return {
       include,
       // A refused deletion goes through the routine's normal keep path.
@@ -61,10 +86,14 @@ export class RunRemovals {
         if (state.retained || inUse) throw new Error('Run is now in use')
         state.committed = true
       },
-      // Once the family stays, children can reconnect while narrowMode checks their stored modes.
-      keeping: () => release(id),
+      // Reconnecting for a mode check does not release any user writes.
+      keeping: () => {
+        state.keeping = true
+      },
       end: (kept = false) => {
-        release()
+        for (const key of state.members) {
+          if (this.pending.get(key) === state) this.pending.delete(key)
+        }
         resolve(kept)
       },
     }

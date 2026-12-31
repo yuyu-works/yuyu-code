@@ -1081,6 +1081,7 @@ export class RoutinesManager {
     const inFlight = this.deleting.get(routineId)
     if (inFlight) return inFlight
     const routine = this.routineOf(routineId)
+    const release = elsewhere ? this.deps.sessions.beginRoutineRemoval?.(routineId) : undefined
     let succeeded = false
     const deleting = Promise.resolve()
       .then(async () => {
@@ -1088,6 +1089,7 @@ export class RoutinesManager {
         succeeded = true
       })
       .finally(() => {
+        release?.()
         if (this.deleting.get(routineId) === deleting) this.deleting.delete(routineId)
         if (!succeeded && this.routines.has(routineId)) {
           this.scheduler.refresh()
