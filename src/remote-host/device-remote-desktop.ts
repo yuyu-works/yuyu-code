@@ -1,6 +1,7 @@
 // Bridges a paired remote device's `remoteDesktop.*` RPC requests and `sh.kettu.remote-desktop`
 // Data Lane streams (`rd/control`, `rd/video`) to the host's `RemoteDesktopHostService` in main.
 
+import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import { CLIP_CHANNEL, CLIP_WINDOW } from '@shared/remote-desktop-clip'
 import { desktopReason } from '@shared/message-templates'
 import { portError } from '@shared/hosts-text'
@@ -350,6 +351,7 @@ export function bridgeRemoteDesktopDataLane(
     video.host.connect(stream, options)
   }
   const optional = new Set<string>()
+  const resetting = new Map<string, Promise<void>>()
   let expected: string | null = REMOTE_DESKTOP_CONTROL_CHANNEL
   dedicated?.signal.addEventListener('abort', () => leaving.abort(), { once: true })
   // Main says goodbye on rd/control and closes both streams at once, on ports with no order between
@@ -400,6 +402,8 @@ export function bridgeRemoteDesktopDataLane(
     // An untrusted client cannot opt a phone or an ordinary relay into the capture controls.
     const meta =
       !key && request.meta?.media === true ? { ...request.meta, media: false } : request.meta
+    const clipKey = extra ? JSON.stringify([request.device.id, request.meta?.viewerId]) : undefined
+    if (clipKey && resetting.has(clipKey)) await resetting.get(clipKey)
     log('info', `${stage} opening`)
     const port = await openLanePort({
       device: { id: request.device.id, name: request.device.name },
@@ -463,8 +467,7 @@ export function bridgeRemoteDesktopDataLane(
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
         if (!pictures) {
           if (extra) {
-            void to
-              .write(data)
+            void writeClipFrame(to, data)
               .then(() => {
                 if (!ended) port.send({ type: 'lane.written' })
               })
@@ -589,8 +592,21 @@ export function bridgeRemoteDesktopDataLane(
           })
           stream.onClose((error) => {
             closeMedia()
+            if (extra && dedicated) optional.add(channel)
+            if (clipKey && error?.code === 'conflict') {
+              // The old port and a replacement open cross different IPC channels.
+              resetting.set(
+                clipKey,
+                new Promise<void>((resolve) =>
+                  port.onClose(() => {
+                    resetting.delete(clipKey)
+                    resolve()
+                  }),
+                ),
+              )
+            }
             port.send({ type: 'lane.close', ...(error ? { error } : {}) })
-            port.close()
+            if (!clipKey || error?.code !== 'conflict') port.close()
             if (!extra) dedicated?.release('device')
           })
           return

@@ -761,6 +761,7 @@ export class ViewerSession {
     if (from.viewer.clip.connected) {
       // The input route may stay live while a key is held. Revoke the old paste on it now.
       from.viewer.write({ type: 'clipboard.cancel' })
+      from.viewer.clip.withdraw()
       this.options.send({ type: 'clip', viewerId: from.viewer.id, open: false })
     }
     this.show(to)

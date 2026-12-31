@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { StreamMux, type MuxStream } from './remote/stream-mux'
 import { ViewerClipLane } from './remote-desktop-clip-lane'
 import type { RemoteDesktopHostToViewerControl } from './remote-desktop'
 import vectors from './remote/rd-clip-vectors.json'
@@ -20,6 +21,143 @@ const offer = (id: number, change = {}) =>
     ),
   )
 describe('rd/clip', () => {
+  it.each(['drain', 'credit', 'partial'])('withdraws a pending last frame at %s', async (stall) => {
+    const chunks: Uint8Array[] = []
+    let blocked = false,
+      released = false
+    const drained = Promise.withResolvers<void>()
+    const waiting = Promise.withResolvers<void>()
+    let server!: MuxStream
+    let opened = 0
+    const client = new StreamMux({
+      role: 'initiator',
+      transport: {
+        sendJson: async (msg) => {
+          queueMicrotask(() => host.handleJson(msg))
+        },
+        sendBytes: async (id, bytes) => {
+          queueMicrotask(() => host.handleBytes(id, bytes.slice()))
+        },
+        buffered: () => (blocked ? 1e7 : 0),
+        drained: () => {
+          waiting.resolve()
+          return drained.promise
+        },
+      },
+    })
+    const host = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async (msg) => {
+          queueMicrotask(() => client.handleJson(msg))
+        },
+        sendBytes: async (id, bytes) => {
+          queueMicrotask(() => client.handleBytes(id, bytes.slice()))
+        },
+      },
+      onIncoming: (req) => {
+        server = req.accept({ initWindow: stall === 'partial' ? 20 : 32 })
+        const receiver = server
+        server.onData((bytes) => {
+          chunks.push(bytes)
+          if (released) receiver.consume(bytes.length)
+        })
+      },
+    })
+    const lane = new ViewerClipLane(
+      'v',
+      (event) => {
+        if (event.open) opened++
+      },
+      (target, meta, initWindow) => client.openStream(target, { meta, initWindow }),
+    )
+    try {
+      lane.ready({
+        type: 'session.ready',
+        clipboard: true,
+        capabilities: ['clipboard.image'],
+      } as RemoteDesktopHostToViewerControl)
+      lane.video()
+      await vi.waitFor(() => expect(opened).toBe(1))
+      if (stall === 'credit') await lane.write('v', new Uint8Array(32))
+      blocked = stall === 'drain'
+      const last = lane.write('v', clipFrame(3, 7, 0, png))
+      if (blocked) await waiting.promise
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const first = server
+      const stop = lane.write('v', clipFrame(4, 7))
+      released = true
+      blocked = false
+      drained.resolve()
+      if (stall !== 'drain') first.consume(stall === 'credit' ? 32 : 20)
+      await Promise.all([last, stop])
+      if (stall === 'partial') {
+        expect(first.closed).toBe(true)
+        await vi.waitFor(() => expect(opened).toBe(2))
+        expect(chunks.map((b) => b.length)).toEqual([20])
+        await lane.write('v', clipFrame(2, 8))
+        expect(chunks.at(-1)?.[1]).toBe(2)
+      } else {
+        expect(chunks.filter((b) => b[1] === 3)).toHaveLength(0)
+        expect(chunks.at(-1)?.[1]).toBe(4)
+        expect(opened).toBe(1)
+      }
+    } finally {
+      lane.close()
+      client.close()
+      host.close()
+    }
+  })
+  it('renews the idle deadline on partial content only for the current offset and id', async () => {
+    vi.useFakeTimers()
+    const image = vi.fn(async () => {})
+    const write = vi.fn(async (_frame: Uint8Array) => {})
+    const link = new ClipTransfer({ write, image })
+    try {
+      for (const id of [1, 2]) {
+        link.read(offer(id))
+        const frame = clipFrame(3, id === 1 ? 1 : 99, 0, png)
+        for (let i = 0; i < 4; i++) {
+          await vi.advanceTimersByTimeAsync(10000)
+          link.read(frame.subarray(i * 21, i === 3 ? undefined : (i + 1) * 21))
+        }
+        await Promise.resolve()
+        expect(image).toHaveBeenCalledTimes(1)
+      }
+      expect(write.mock.calls.map(([b]) => b[1])).toEqual([2, 2, 4])
+    } finally {
+      link.close()
+      vi.useRealTimers()
+    }
+  })
+  it('uses small complete fragments when moving picture credit is scarce', async () => {
+    vi.useFakeTimers()
+    const pace = new ClipPace()
+    const sent: number[] = []
+    const link = new ClipTransfer({
+      pace,
+      image: async () => {},
+      write: async (bytes) => {
+        if (bytes[1] === 3) sent.push(bytes.length)
+      },
+    })
+    try {
+      const image = new Uint8Array(20000)
+      image.set(png)
+      pace.picture(100)
+      link.offer(image)
+      link.read(clipFrame(2, 1))
+      for (let i = 0; i < 15; i++) {
+        await vi.advanceTimersByTimeAsync(200)
+        pace.picture(100)
+      }
+      expect(sent.length).toBeGreaterThan(0)
+      expect(sent.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual((1600 * 3) / 7)
+    } finally {
+      link.close()
+      vi.useRealTimers()
+    }
+  })
   it.each(['request', 'receipt'])(
     'times out a missing %s and lets the next paste start',
     async (stage) => {

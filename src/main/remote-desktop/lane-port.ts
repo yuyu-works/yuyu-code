@@ -216,6 +216,7 @@ export function connectLanePort(
       if (typeof msg.stalled === 'boolean') sink.delivery?.pressure(msg.stalled, msg.startedSeq)
     } else if (msg.type === 'lane.end' || msg.type === 'lane.close') {
       notifyClosed()
+      if (waitForWrite && msg.type === 'lane.close') port.close()
     }
   })
   port.onClose(() => {

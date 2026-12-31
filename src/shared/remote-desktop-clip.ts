@@ -61,7 +61,7 @@ export class ClipDecoder {
   private readonly head = new DataView(new ArrayBuffer(HEADER))
   private offset = 0
   private data: Uint8Array = new Uint8Array();
-  *push(chunk: Uint8Array): Generator<Frame> {
+  *push(chunk: Uint8Array, partial?: (id: number, offset: number) => void): Generator<Frame> {
     let at = 0
     while (at < chunk.length) {
       const h = this.head
@@ -92,6 +92,8 @@ export class ClipDecoder {
       this.data.set(chunk.subarray(at, at + take), this.offset - HEADER)
       at += take
       this.offset += take
+      if (take && this.offset < HEADER + this.data.length && h.getUint8(1) === CONTENT)
+        partial?.(h.getUint32(4), h.getUint32(8))
       if (this.offset === HEADER + this.data.length) {
         this.offset = 0
         yield {
@@ -122,10 +124,14 @@ export class ClipPace {
     this.credit -= bytes
     return true
   }
-  async wait(bytes: number, current: () => boolean): Promise<void> {
-    do {
+  async take(limit: number, current: () => boolean): Promise<number> {
+    while (current()) {
       await new Promise<void>((resolve) => setTimeout(resolve, 2))
-    } while (current() && !this.allow(bytes))
+      if (performance.now() - this.last > 300) return limit
+      const bytes = Math.min(limit, Math.floor(this.credit) - HEADER)
+      if (bytes >= Math.min(256, limit) && this.allow(bytes + HEADER)) return bytes
+    }
+    return 0
   }
 }
 
@@ -192,7 +198,9 @@ export class ClipTransfer {
   read(chunk: Uint8Array): void {
     if (this.closed) return
     try {
-      for (const frame of this.decoder.push(chunk)) {
+      for (const frame of this.decoder.push(chunk, (id, offset) => {
+        if (this.incoming?.id === id && this.incoming.offset === offset) this.renew()
+      })) {
         if (!this.active()) {
           this.cancel()
           if (frame.kind === OFFER) this.send(clipFrame(CANCEL, frame.id))
@@ -242,7 +250,9 @@ export class ClipTransfer {
       const out = this.outgoing
       if (out?.id === id && out.offset === 0) {
         out.offset = -1
-        this.progress(0)
+        // During content transfer the receiver observes partial frames. A blocked
+        // writer cannot distinguish a slow drain from a stalled connection.
+        clearTimeout(this.idle)
         void this.transmit(out).catch(() => this.fail())
       }
       return
@@ -255,6 +265,7 @@ export class ClipTransfer {
     this.progress(item.offset / item.bytes.length)
     // A progress callback can synchronously switch displays or cancel this transfer.
     if (this.incoming !== item || item.offset !== item.bytes.length) return
+    clearTimeout(this.idle)
     const info = imageInfo(item.bytes)
     if (
       !info ||
@@ -279,14 +290,18 @@ export class ClipTransfer {
   }
   private async transmit(item: Transfer): Promise<void> {
     const current = () => this.outgoing === item && this.active()
-    for (let at = 0; at < item.bytes.length; at += PART) {
-      const bytes = clipFrame(CONTENT, item.id, at, item.bytes.subarray(at, at + PART))
-      await (this.options.pace ?? this.unpaced).wait(bytes.length, current)
+    const pace = this.options.pace ?? this.unpaced
+    for (let at = 0; at < item.bytes.length;) {
+      const length = await pace.take(Math.min(PART, item.bytes.length - at), current)
+      if (!current() || !length) return
+      await this.options.write(
+        clipFrame(CONTENT, item.id, at, item.bytes.subarray(at, at + length)),
+      )
       if (!current()) return
-      await this.options.write(bytes)
-      if (!current()) return
-      item.offset = at + bytes.length - HEADER
-      this.progress(item.offset / item.bytes.length)
+      at += length
+      item.offset = at
+      if (at === item.bytes.length && this.options.waitForReceipt) this.renew()
+      this.options.progress?.(at / item.bytes.length)
     }
     if (current() && !this.options.waitForReceipt) this.clear()
   }
@@ -297,9 +312,12 @@ export class ClipTransfer {
   private send(bytes: Uint8Array): void {
     void this.options.write(bytes).catch(() => this.fail())
   }
-  private progress(fraction: number): void {
+  private renew(): void {
     clearTimeout(this.idle)
     this.idle = setTimeout(() => this.cancel(), 30_000)
+  }
+  private progress(fraction: number): void {
+    this.renew()
     this.options.progress?.(fraction)
   }
   private clear(): void {

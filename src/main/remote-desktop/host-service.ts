@@ -105,6 +105,7 @@ import { deliverDataLaneVideoBytes } from './video-packets'
 import { PictureWrites } from '../../remote-host/rd-picture-writes'
 import { VideoDelivery } from './video-delivery'
 import { ControlWrites } from './control-writes'
+import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import { CLIP_CHANNEL } from '@shared/remote-desktop-clip'
 import { ClipboardShare, pasteKey, PASTE_MS, type CameText } from './clipboard'
 import {
@@ -1920,6 +1921,7 @@ export class RemoteDesktopHostService {
         const stream = acceptedStream
         if (pictures)
           pictures.push(data, (part, start) => stream.write(part, { start, sent: sink.picture }))
+        else if (channel === CLIP_CHANNEL) await writeClipFrame(stream, data)
         else await stream.write(data)
       },
       close: (error) => {
