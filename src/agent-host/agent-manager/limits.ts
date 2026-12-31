@@ -2795,7 +2795,12 @@ export class UsageLimits {
     }
     const gateway = throughGateway(slot)
     // Another account's sign-in: the name and email known are those of the one before.
-    if (usage.accountId && slot.account?.id && slot.account.id !== usage.accountId) {
+    if (
+      (usage.accountId || slot.def.id === 'kiro') &&
+      slot.account?.id &&
+      slot.account.id !== usage.accountId
+    ) {
+      if (slot.def.id === 'kiro' && !usage.accountId) slot.limitsOwner = null
       slot.account = null
     }
     if (usage.account && !gateway) {

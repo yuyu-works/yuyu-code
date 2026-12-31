@@ -7538,7 +7538,7 @@ export class AgentManager {
         slot.agyAcceptedEmail = entry.acceptedEmail ?? entry.account?.email ?? null
       }
       slot.subscription = entry.subscription ?? null
-      restoreLimitsOwner(slot, entry.limitsOwner)
+      if (restoreLimitsOwner(slot, entry.limitsOwner)) pruned = true
       if (slot.limits.size !== kept.length) pruned = true
       slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.usageLimits.decideSignIn(slot)

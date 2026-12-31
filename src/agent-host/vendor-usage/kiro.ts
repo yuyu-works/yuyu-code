@@ -17,6 +17,8 @@ import {
   type SignInPlace,
 } from './stored-sign-in'
 
+// Older hashes could represent a shared organization or client, not an individual.
+export const KIRO_USER_PREFIX = 'kiro-user-'
 const VENDOR = 'Kiro'
 
 /** The sign-ins the CLI keeps: a social account's, then an organization's. */
@@ -281,11 +283,8 @@ export async function readKiroUsage(place: SignInPlace): Promise<VendorUsage> {
   }
   const usage = parseKiroUsage(reply, place.now)
   if (!usage) throw new UsageReadError(t('usageRead.noPlanUsage', { vendor: VENDOR }))
-  const identity = profile?.arn ?? text(token.start_url) ?? text(token.client_id)
-  return identity
-    ? {
-        ...usage,
-        accountId: createHash('sha256').update(['kiro', identity].join('\0')).digest('hex'),
-      }
-    : usage
+  const userId = text(object(object(reply)?.userInfo)?.userId)
+  if (!userId) return usage
+  const hash = createHash('sha256').update(['kiro', userId].join('\0')).digest('hex')
+  return { ...usage, accountId: KIRO_USER_PREFIX + hash }
 }
