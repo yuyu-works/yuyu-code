@@ -55,7 +55,7 @@ import {
   type MarketKeyValues,
   type PluginVersionCheck,
 } from '../market-keys'
-import { keepSkillChoiceOpen, refreshSkillChoice, settleSkillChange } from './skill-writes'
+import * as skillWrites from './skill-writes'
 import { readJsonFile, UnreadFileError } from '../json-file'
 import type { CommandAdditions, CommandUndo } from './command-rollback'
 import { t } from '../i18n'
@@ -2240,7 +2240,7 @@ export class ConfigSyncManager {
       if (pair && local.gaps.has(pair.provider.domain, pair.provider.itemId)) {
         throw new Error('This item cannot be read on this computer right now')
       }
-      if (strategy === 'remote' && refreshSkillChoice(conflict, local, this.now)) {
+      if (strategy === 'remote' && skillWrites.refreshSkillChoice(conflict, local, this.now)) {
         delete conflict.pendingChoice
         await this.saveState()
         return this.publicConflictCopy(conflict)
@@ -2508,16 +2508,11 @@ export class ConfigSyncManager {
             })
           : undefined
       const beforeChoice = conflict.localChecksum
+      const readLocal = () => this.readLocal(this.state)
       if (
         domain === 'skills' &&
         local.exported.skills[itemId]?.kind === 'custom' &&
-        (await keepSkillChoiceOpen(
-          conflict,
-          batch,
-          applyResult,
-          () => this.readLocal(this.state),
-          this.now,
-        ))
+        (await skillWrites.keepSkillChoiceOpen(conflict, batch, applyResult, readLocal, this.now))
       ) {
         delete conflict.pendingChoice
         await this.saveState()
@@ -4499,7 +4494,7 @@ export class ConfigSyncManager {
       }
       const entry = state.items[itemKey(domain, itemId)]
       if (!entry) continue
-      const action = settleSkillChange(entry, before, after)
+      const action = skillWrites.settleSkillChange(entry, before, after)
       if (action === 'retry') round.rerun ||= 'folder'
       if (action === 'conflict')
         this.keepConcurrentChange(round, entry, exportedItem(after.exported, domain, itemId))
@@ -5500,17 +5495,7 @@ export class ConfigSyncManager {
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
-      // Wait for the pull in case the other computer has since reinstalled the skill.
-      if (domain === 'skills' && includeUnknown) {
-        for (const conflict of state.conflicts) {
-          const { itemId } = conflict
-          if (conflict.domain !== domain || conflict.resolved || conflict.pendingChoice) continue
-          if (!itemId.startsWith('custom:') || conflict.remoteChecksum !== 'deleted') continue
-          if (local.exported.skills[itemId] || local.gaps.has(domain, itemId)) continue
-          conflict.resolved = true
-          delete state.items[itemKey(domain, itemId)]
-        }
-      }
+      if (domain === 'skills' && includeUnknown) skillWrites.clearRemovedSkills(state, local)
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
         if (entry.record.domain !== domain || seen.has(itemId) || entry.record.deleted) continue
