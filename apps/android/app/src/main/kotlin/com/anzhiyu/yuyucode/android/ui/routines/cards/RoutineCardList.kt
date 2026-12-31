@@ -115,6 +115,7 @@ import com.anzhiyu.yuyucode.kit.model.routineListPlan
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -138,6 +139,9 @@ internal class ListClock(val now: Long, val zone: ZoneId, val zh: Boolean, use24
     fun time(at: Long) = local(at).format(timeFormat)
     fun time(at: String) = LocalTime.parse(at).format(timeFormat)
     fun date(at: Long) = local(at).format(dateFormat)
+
+    fun datedTime(at: ZonedDateTime) =
+        listOf(at.format(dateFormat), at.format(weekday), at.format(timeFormat)).joinToString(" ")
 
     fun day(at: Long): String? {
         val date = local(at).toLocalDate()
@@ -912,9 +916,11 @@ private fun resultLine(entry: ListEntry, line: Line?, clock: ListClock): String 
     }
 }
 
-private fun failureReason(run: RoutineRun, zh: Boolean): String =
-    run.error?.message?.takeIf { it.isNotBlank() } ?: run.reason?.takeIf { it.isNotBlank() }
-        ?: if (run.status == RunStatus.TimedOut) tr(zh, "Timed out", "超时") else tr(zh, "Failed", "没跑成")
+internal fun failureReason(run: RoutineRun, zh: Boolean, includeStatus: Boolean = false): String {
+    val status = if (run.status == RunStatus.TimedOut) tr(zh, "Timed out", "超时") else tr(zh, "Failed", "没跑成")
+    val reason = run.error?.message?.takeIf { it.isNotBlank() } ?: run.reason?.takeIf { it.isNotBlank() } ?: return status
+    return if (includeStatus && reason != status) "$status · $reason" else reason
+}
 
 @Composable
 private fun runResult(run: RoutineRun, zh: Boolean): String = when (run.status) {
