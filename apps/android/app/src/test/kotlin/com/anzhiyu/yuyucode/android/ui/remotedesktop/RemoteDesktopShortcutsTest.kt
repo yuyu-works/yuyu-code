@@ -6,6 +6,9 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragItemSlot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragLayoutSnapshot
 import com.anzhiyu.yuyucode.android.ui.home.VerticalDragReorderState
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopControllerInfo
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
@@ -19,8 +22,11 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 import com.anzhiyu.yuyucode.kit.model.RemoteShortcutKey
 import com.anzhiyu.yuyucode.kit.model.StickyModifierState
+import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
+import com.anzhiyu.yuyucode.kit.remote.ConnectionState
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -40,9 +46,18 @@ import org.junit.jupiter.api.Test
 class RemoteDesktopShortcutsTest {
     private val saved = hashMapOf<String, Any?>()
     private fun prefs() = RemoteDesktopPrefs(settings(saved), false)
-    private fun ControllerHarness.list(mac: Boolean = true, server: String = "one", accountId: String? = null) =
-        DesktopShortcutList(host, prefs(), server, mac, accountId)
+    private fun ControllerHarness.list(
+        mac: Boolean = true,
+        server: String = "one",
+        account: AccountStatus = AccountStatus.PlainSignedOut,
+        current: () -> Boolean = { true },
+    ) = DesktopShortcutList(host, prefs(), server, mac, account, controllerScope, current).also {
+        controllerScope.launch { it.watch() }
+    }
+
+    private fun signedIn(id: String) = AccountStatus.SignedIn(SignedInAccount(AccountProfile(id, ""), "none"))
     private val save = RemoteShortcut.presets.single { it.id == "save" }
+    private val search = RemoteShortcut.presets.single { it.id == "search" }
     private val combo = RemoteShortcut.custom(RemoteShortcutKey("KeyK", listOf(RemoteDesktopModifier.SHIFT)), "Commit")
 
     private fun TestScope.connect(h: ControllerHarness): FakeBinarySession {
@@ -80,59 +95,365 @@ class RemoteDesktopShortcutsTest {
         }
     }
 
+    private fun settingsFor(items: List<RemoteShortcut>) = hostSettings(buildJsonObject {
+        put("mac", RemoteShortcut.encode(items))
+        put("windows", JsonArray(emptyList()))
+    })
+
+    private fun written(params: JsonObject): List<RemoteShortcut> {
+        val patch = params.getValue("patch").jsonObject
+        val desktop = patch.getValue("remoteDesktop").jsonObject
+        val shortcuts = desktop.getValue("shortcuts").jsonObject
+        assertEquals(setOf("remoteDesktop"), patch.keys)
+        assertEquals(setOf("shortcuts"), desktop.keys)
+        assertEquals(setOf("mac"), shortcuts.keys)
+        return RemoteShortcut.read(shortcuts["mac"])
+    }
+
     @Test
-    fun olderHostKeepsEditsLocallyByComputerServerAndOS() = runTest {
-        val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
+    fun everyOpenWaitsForItsOwnReadAndRetriesInPlace() = runTest {
+        var allowed = true
+        var hold = false
+        val gate = CompletableDeferred<Unit>()
+        val channel = FakeHostChannel().handle("settings.get") { _, _ ->
+            if (hold) gate.await()
+            check(allowed)
+            settingsFor(listOf(save))
+        }
+        val h = createHarness(channel = channel)
         try {
             renderVideo(connect(h))
             val list = h.list()
-            assertTrue(h.host.state.value.hostSettingsLoaded)
-            assertEquals(RemoteShortcut.defaults, list.items(h.host.state.value))
-            RemoteShortcut.defaults.forEach { list.remove(it) }
-            list.add(combo)
-            list.add(save)
-            list.add(save)
-            assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
-            assertEquals(RemoteShortcut.defaults, h.list(false).items(h.host.state.value))
-            assertEquals(RemoteShortcut.defaults, h.list(server = "two").items(h.host.state.value))
-            list.remove(combo)
-            list.remove(save)
-            assertTrue(h.list().items(h.host.state.value).isEmpty())
+            list.open()
             runCurrent()
-            assertEquals(0, h.channel.count("settings.update"))
-            prefs().setShortcutsShown(false, false)
-            assertFalse(prefs().shortcutsShown(false))
-            assertTrue(prefs().shortcutsShown(true))
+            assertTrue(list.canEdit)
+            list.close()
+            val reads = channel.count("settings.get")
+            hold = true
+            allowed = false
+            list.open()
+            runCurrent()
+            assertEquals(reads + 1, channel.count("settings.get"))
+            assertTrue(list.loading)
+            assertFalse(list.canEdit)
+            list.add(search)
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(list.editing && list.readFailed)
+            list.remove(save)
+            allowed = true
+            list.retry()
+            runCurrent()
+            assertTrue(list.canEdit)
+            assertEquals(listOf(save), list.items)
+            assertEquals(reads + 2, channel.count("settings.get"))
+
+            val unknown = h.list(account = AccountStatus.SigningIn)
+            unknown.open()
+            runCurrent()
+            assertTrue(unknown.editing && unknown.readFailed)
+            unknown.add(combo)
+            runCurrent()
+            assertEquals(0, channel.count("settings.update"))
+            assertTrue(saved.isEmpty())
         } finally {
+            gate.complete(Unit)
             h.tearDown()
         }
     }
 
     @Test
-    fun olderHostSeparatesAccountsAndSignedOutEditsWithoutSync() = runTest {
+    fun oneChangeAtATimeAndFailureNeverEntersTheNextWrite() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val writes = mutableListOf<List<RemoteShortcut>>()
+        var confirmed = listOf(combo)
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> settingsFor(confirmed) }
+            .handle("settings.update") { count, params ->
+                writes += written(params)
+                if (count == 1) {
+                    gate.await()
+                    error("not saved")
+                }
+                confirmed = writes.last().reversed()
+                settingsFor(confirmed)
+            }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            list.open()
+            runCurrent()
+            list.add(save)
+            list.remove(combo)
+            runCurrent()
+            assertTrue(list.saving && !list.canEdit)
+            list.add(search)
+            assertEquals(listOf(combo), list.items)
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(list.saveFailed && list.canEdit)
+            assertEquals(listOf(combo), list.items)
+            assertEquals(listOf(listOf(combo, save)), writes)
+            list.close()
+            list.open()
+            runCurrent()
+            assertEquals(1, writes.size)
+            list.add(search)
+            runCurrent()
+            assertEquals(listOf(combo, search), writes.last())
+            assertEquals(listOf(search, combo), list.items)
+            assertFalse(list.saveFailed)
+            assertTrue(saved.isEmpty())
+        } finally {
+            gate.complete(Unit)
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun phonesRereadAfterPushAndWaitForTheWriteReply() = runTest {
+        var confirmed = emptyList<RemoteShortcut>()
+        val gate = CompletableDeferred<Unit>()
+        val phones = mutableListOf<FakeHostChannel>()
+        val writes = mutableListOf<List<RemoteShortcut>>()
+        fun notifyPhones() = phones.forEach {
+            it.emit(buildJsonObject {
+                put("type", "settings.changed")
+                // Never trust the notification, even when it looks like a complete list.
+                put("settings", settingsFor(listOf(combo)))
+            })
+        }
+        fun phone() = FakeHostChannel()
+            .handle("settings.get") { _, _ -> settingsFor(confirmed) }
+            .handle("settings.update") { _, params ->
+                confirmed = written(params)
+                writes += confirmed
+                val reply = settingsFor(confirmed)
+                notifyPhones()
+                if (writes.size == 1) gate.await()
+                reply
+            }.also { phones += it }
+        val a = createHarness(channel = phone())
+        val b = createHarness(channel = phone())
+        try {
+            renderVideo(connect(a))
+            renderVideo(connect(b))
+            val first = a.list(account = signedIn("first"))
+            val second = b.list(account = signedIn("second"))
+            first.open()
+            second.open()
+            runCurrent()
+            val reads = a.channel.count("settings.get")
+            first.add(save)
+            runCurrent()
+            assertTrue(first.items.isEmpty())
+            assertEquals(listOf(save), second.items)
+            second.add(search)
+            runCurrent()
+            first.add(combo)
+            runCurrent()
+            assertEquals(reads, a.channel.count("settings.get"))
+            assertEquals(2, writes.size)
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(reads + 1, a.channel.count("settings.get"))
+            assertEquals(listOf(save, search), first.items)
+            assertEquals(first.items, second.items)
+            assertTrue(first.canEdit)
+            first.add(combo)
+            runCurrent()
+            assertEquals(listOf(save, search, combo), writes.last())
+            assertEquals(3, writes.size)
+            assertEquals(first.items, second.items)
+            assertTrue(saved.isEmpty())
+        } finally {
+            gate.complete(Unit)
+            b.tearDown()
+            a.tearDown()
+        }
+    }
+
+    @Test
+    fun closingLetsTheWriteFinishAndNextOpenWaitsEvenOnFailure() = runTest {
+        for (success in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            var confirmed = emptyList<RemoteShortcut>()
+            val channel = FakeHostChannel()
+                .handle("settings.get") { _, _ -> settingsFor(confirmed) }
+                .handle("settings.update") { _, params ->
+                    gate.await()
+                    check(success)
+                    confirmed = written(params)
+                    settingsFor(confirmed)
+                }
+            val h = createHarness(channel = channel)
+            try {
+                renderVideo(connect(h))
+                val first = h.list()
+                first.open()
+                runCurrent()
+                first.add(save)
+                runCurrent()
+                val reads = channel.count("settings.get")
+                first.close()
+                val next = h.list()
+                next.open()
+                runCurrent()
+                assertTrue(next.loading && !next.canEdit)
+                assertEquals(reads, channel.count("settings.get"))
+                next.add(search)
+                gate.complete(Unit)
+                runCurrent()
+                assertFalse(first.editing || next.saveFailed)
+                assertTrue(next.canEdit)
+                assertEquals(if (success) listOf(save) else emptyList(), next.items)
+                assertEquals(reads + 1, channel.count("settings.get"))
+                assertEquals(1, channel.count("settings.update"))
+            } finally {
+                gate.complete(Unit)
+                h.tearDown()
+            }
+        }
+    }
+
+    @Test
+    fun hidingTheStripDuringASaveDoesNotCancelOrReplayIt() = runTest {
+        var confirmed = emptyList<RemoteShortcut>()
+        val gate = CompletableDeferred<Unit>()
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> settingsFor(confirmed) }
+            .handle("settings.update") { _, params ->
+                gate.await()
+                confirmed = written(params)
+                settingsFor(confirmed)
+            }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = DesktopShortcutList(h.host, prefs(), "one", true, AccountStatus.PlainSignedOut,
+                h.controllerScope) { true }
+            val visible = h.controllerScope.launch { list.watch() }
+            list.open()
+            runCurrent()
+            list.add(save)
+            runCurrent()
+            list.close()
+            visible.cancel()
+            runCurrent()
+            val reads = channel.count("settings.get")
+            gate.complete(Unit)
+            channel.emit(buildJsonObject { put("type", "settings.changed") })
+            runCurrent()
+            assertEquals(reads, channel.count("settings.get"))
+            h.controllerScope.launch { list.watch() }
+            runCurrent()
+            assertEquals(listOf(save), list.items)
+            assertEquals(reads + 1, channel.count("settings.get"))
+            assertEquals(1, channel.count("settings.update"))
+        } finally {
+            gate.complete(Unit)
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun resumeOrOwnerChangeClosesTheEditorAndIgnoresLateReads() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var hold = false
+        val channel = FakeHostChannel().handle("settings.get") { _, _ ->
+            if (hold) gate.await()
+            hostSettings(null)
+        }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            list.open()
+            runCurrent()
+            assertTrue(list.canEdit)
+            val epoch = h.host.state.value.connectionEpoch
+            h.host.handleChannelMessage(ChannelMessage.State(ConnectionState.Reconnecting))
+            h.host.handleChannelMessage(ChannelMessage.Resumed)
+            h.host.handleChannelMessage(ChannelMessage.State(ConnectionState.Online))
+            runCurrent()
+            assertEquals(epoch, h.host.state.value.connectionEpoch)
+            assertFalse(list.editing)
+            list.add(save)
+            var account = "first"
+            val other = h.list(account = signedIn(account)) { account == "first" }
+            hold = true
+            other.open()
+            runCurrent()
+            account = "second"
+            gate.complete(Unit)
+            runCurrent()
+            assertFalse(other.editing || other.canEdit)
+            other.add(search)
+            var paired = true
+            val computer = h.list { paired }
+            computer.open()
+            runCurrent()
+            assertTrue(computer.canEdit)
+            paired = false
+            assertFalse(computer.editing)
+            computer.remove(RemoteShortcut.defaults.first())
+            runCurrent()
+            assertEquals(0, channel.count("settings.update"))
+            assertTrue(saved.isEmpty())
+        } finally {
+            gate.complete(Unit)
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun olderHostKeepsConfirmedLocalListsByAccountComputerServerAndOS() = runTest {
         fun channel() = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) }
         val h = createHarness(channel = channel())
         val other = createHarness(channel = channel(), hostKey = ByteArray(32) { 0x22 })
         try {
             renderVideo(connect(h))
-            val state = h.host.state.value
-            h.list(accountId = "first").edit { listOf(combo) }
-            val second = h.list(accountId = "second")
-            assertEquals(RemoteShortcut.defaults, second.items(state))
-            second.edit { listOf(save) }
-            val signedOut = h.list()
-            assertEquals(RemoteShortcut.defaults, signedOut.items(state))
-            signedOut.edit { emptyList() }
-
-            assertEquals(listOf(combo), h.list(accountId = "first").items(state))
-            assertEquals(listOf(save), h.list(accountId = "second").items(state))
-            assertTrue(h.list().items(state).isEmpty())
-            assertEquals(RemoteShortcut.defaults, h.list(mac = false, accountId = "first").items(state))
             renderVideo(connect(other))
-            assertTrue(other.host.state.value.hostSettingsLoaded)
-            assertEquals(RemoteShortcut.defaults, other.list(accountId = "first").items(other.host.state.value))
+            val first = signedIn("first")
+            val second = signedIn("second")
+            fun read(list: DesktopShortcutList): List<RemoteShortcut> {
+                list.open()
+                runCurrent()
+                assertTrue(list.canEdit)
+                return list.items
+            }
+            val list = h.list(account = first)
+            assertEquals(RemoteShortcut.defaults, read(list))
+            for (item in RemoteShortcut.defaults) {
+                list.remove(item)
+                runCurrent()
+            }
+            list.add(combo)
             runCurrent()
+            list.add(save)
+            runCurrent()
+            list.add(save)
+            runCurrent()
+            assertEquals(listOf(combo, save), read(h.list(account = first)))
+            assertEquals(RemoteShortcut.defaults, read(h.list(false, account = first)))
+            assertEquals(RemoteShortcut.defaults, read(h.list(server = "two", account = first)))
+            assertEquals(RemoteShortcut.defaults, read(other.list(account = first)))
+            val signedOut = h.list()
+            assertEquals(RemoteShortcut.defaults, read(signedOut))
+            signedOut.add(search)
+            runCurrent()
+            assertEquals(RemoteShortcut.defaults + search, read(h.list()))
+            assertEquals(RemoteShortcut.defaults, read(h.list(account = second)))
+            list.remove(combo)
+            runCurrent()
+            list.remove(save)
+            runCurrent()
+            assertTrue(read(h.list(account = first)).isEmpty())
             assertEquals(0, h.channel.count("settings.update") + other.channel.count("settings.update"))
+            prefs().setShortcutsShown(false, false)
+            assertFalse(prefs().shortcutsShown(false))
+            assertTrue(prefs().shortcutsShown(true))
         } finally {
             other.tearDown()
             h.tearDown()
@@ -140,133 +461,13 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
-    fun phonesShareOnlyTheEditedListAndALateReplyCannotOverrideANewerPush() = runTest {
-        var lists = buildJsonObject { put("windows", JsonArray(emptyList())) }
-        val phones = mutableListOf<FakeHostChannel>()
-        val gate = CompletableDeferred<Unit>()
-        val writes = mutableListOf<JsonObject>()
-        fun phone() = FakeHostChannel()
-            .handle("settings.get") { _, _ -> hostSettings(lists) }
-            .handle("settings.update") { _, params ->
-                writes += params
-                val patch = params.getValue("patch").jsonObject.getValue("remoteDesktop").jsonObject
-                lists = JsonObject(lists + patch.getValue("shortcuts").jsonObject)
-                val reply = hostSettings(lists)
-                phones.forEach {
-                    it.emit(buildJsonObject {
-                        put("type", "settings.changed")
-                        put("settings", reply)
-                    })
-                }
-                if (writes.size == 1) gate.await()
-                reply
-            }.also { phones += it }
-        val a = createHarness(channel = phone())
-        var other: ControllerHarness? = null
-        try {
-            renderVideo(connect(a))
-            val first = a.list(accountId = "first")
-            assertEquals(RemoteShortcut.defaults, first.items(a.host.state.value))
-            first.edit { listOf(combo, save) }
-            assertEquals(listOf(combo, save), first.items(a.host.state.value))
-            runCurrent()
-            assertEquals(Json.parseToJsonElement(
-                """{"patch":{"remoteDesktop":{"shortcuts":{"mac":${RemoteShortcut.encode(listOf(combo, save))}}}}}""",
-            ), writes.single())
-            val b = createHarness(channel = phone()).also { other = it }
-            renderVideo(connect(b))
-            val second = b.list(accountId = "second")
-            assertEquals(listOf(combo, save), second.items(b.host.state.value))
-            second.edit { it.reversed() }
-            runCurrent()
-            gate.complete(Unit)
-            runCurrent()
-            assertEquals(listOf(save, combo), first.items(a.host.state.value))
-            assertEquals(listOf(save, combo), second.items(b.host.state.value))
-            assertEquals(JsonArray(emptyList()), lists["windows"])
-            assertEquals(2, writes.size)
-            assertTrue(saved.isEmpty())
-        } finally {
-            gate.complete(Unit)
-            other?.tearDown()
-            a.tearDown()
-        }
-    }
-
-    @Test
-    fun refreshBeforeTheWriteCommitsCannotHideTheSavedOrder() = runTest {
-        var lists = buildJsonObject {}
-        val gate = CompletableDeferred<Unit>()
-        val channel = FakeHostChannel()
-            .handle("settings.get") { _, _ -> hostSettings(lists) }
-            .handle("settings.update") { _, params ->
-                gate.await()
-                val patch = params.getValue("patch").jsonObject.getValue("remoteDesktop").jsonObject
-                lists = patch.getValue("shortcuts").jsonObject
-                hostSettings(lists)
-            }
-        val h = createHarness(channel = channel)
-        try {
-            renderVideo(connect(h))
-            val list = h.list()
-            list.edit { listOf(combo, save) }
-            runCurrent()
-            assertEquals(1, channel.count("settings.update"))
-            h.host.refreshHostSettings()
-            assertEquals(listOf(combo, save), list.items(h.host.state.value))
-            gate.complete(Unit)
-            runCurrent()
-            assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
-            assertEquals(1, channel.count("settings.update"))
-            assertTrue(saved.isEmpty())
-        } finally {
-            gate.complete(Unit)
-            h.tearDown()
-        }
-    }
-
-    @Test
-    fun rapidEditsSerializeAndFailedReadsNeverBecomeALocalList() = runTest {
-        var available = false
-        val gate = CompletableDeferred<Unit>()
-        val channel = FakeHostChannel()
-            .handle("settings.get") { _, _ ->
-                check(available)
-                hostSettings(buildJsonObject {})
-            }
-            .handle("settings.update") { count, params ->
-                if (count == 1) gate.await()
-                params.getValue("patch")
-            }
-        val h = createHarness(channel = channel)
-        try {
-            renderVideo(connect(h))
-            val list = h.list()
-            list.edit { listOf(save) }
-            assertTrue(saved.isEmpty())
-            available = true
-            h.host.refreshHostSettings()
-            list.edit { listOf(combo) }
-            runCurrent()
-            list.edit { it + save }
-            runCurrent()
-            assertEquals(1, channel.count("settings.update"))
-            gate.complete(Unit)
-            runCurrent()
-            assertEquals(2, channel.count("settings.update"))
-            assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
-        } finally {
-            gate.complete(Unit)
-            h.tearDown()
-        }
-    }
-
-    @Test
-    fun dragCommitsOnReleaseAndKeepsKeysAddedDuringTheGesture() = runTest {
+    fun dragCommitsOnReleaseAndIgnoresAnotherEditDuringTheWrite() = runTest {
         val h = createHarness(channel = FakeHostChannel().handle("settings.get") { _, _ -> hostSettings(null) })
         try {
             renderVideo(connect(h))
             val list = h.list()
+            list.open()
+            runCurrent()
             val ids = RemoteShortcut.defaults.map { it.id }
             val slots = ids.mapIndexed { index, id -> VerticalDragItemSlot(id, index, index * 50, 50) }
             val state = VerticalDragReorderState({ VerticalDragLayoutSnapshot(slots, 0, 500) }, {}, {}, {})
@@ -274,13 +475,14 @@ class RemoteDesktopShortcutsTest {
             start()
             state.onDragDelta(55f, 68f)
             state.endDrag(cancelled = true)
-            assertEquals(RemoteShortcut.defaults, list.items(h.host.state.value))
+            assertEquals(RemoteShortcut.defaults, list.items)
             start()
             state.onDragDelta(55f, 68f)
-            list.add(save)
+            assertEquals(RemoteShortcut.defaults, list.items)
             state.endDrag()
-            assertEquals(listOf("paste", "copy", "undo", "switchApp", "screenshot", "save"),
-                h.list().items(h.host.state.value).map { it.id })
+            list.add(save)
+            runCurrent()
+            assertEquals(listOf("paste", "copy", "undo", "switchApp", "screenshot"), list.items.map { it.id })
         } finally {
             h.tearDown()
         }
@@ -325,13 +527,20 @@ class RemoteDesktopShortcutsTest {
             )), typed)
             assertTrue(saved.isEmpty())
             val list = h.list()
+            list.open()
+            runCurrent()
             list.add(trial)
+            runCurrent()
             list.add(checkNotNull(draft.copy(key = RemoteShortcutKey("F12"), name = "Build").item()))
-            assertEquals("Build", h.list().items(h.host.state.value).last().label(false))
+            runCurrent()
+            assertEquals("Build", list.items.last().label(false))
             assertEquals("Digit2", draft.type("2").code)
             assertTrue(draft.copy(name = "x".repeat(17)).item() == null)
-            repeat(24) { list.add(checkNotNull(draft.item())) }
-            assertEquals(24, h.list().items(h.host.state.value).size)
+            repeat(24) {
+                list.add(checkNotNull(draft.item()))
+                runCurrent()
+            }
+            assertEquals(24, list.items.size)
         } finally {
             h.tearDown()
         }

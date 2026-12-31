@@ -22,6 +22,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class RdSessionTest {
+    @Test fun shortcutWritesCannotQueueOrReplayOnResume(): Unit = runBlocking {
+        fun shortcuts(os: String) = jsonObj("patch" to jsonObj("remoteDesktop" to jsonObj(
+            "shortcuts" to jsonObj(os to listOf(jsonObj("id" to "save"))),
+        )))
+        val other = jsonObj("patch" to jsonObj("remoteDesktop" to jsonObj("enabled" to false)))
+        RemoteChannelReconnectTest().checkResumedEdits("settings.update", listOf(shortcuts("mac"), shortcuts("windows")), other)
+    }
+
     @Test fun keepsOnlyOpenedDesktopsAndCancelsThemOnTheResumedConnection() {
         for (action in listOf("resume", "close", "forgets", "no-nodes", "timeout")) exercise(action)
     }

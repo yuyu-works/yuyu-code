@@ -447,7 +447,6 @@ data class HostUiState(
     val agentOrder: List<String> = emptyList(),
     /** Whether host settings have been loaded via `settings.get`, `settings.update`, or `settings.changed`. */
     val hostSettingsLoaded: Boolean = false,
-    val desktopShortcuts: JsonObject? = null,
     val settingsReadFinished: Boolean = false,
     val settingsReadFailed: Boolean = false,
     val reportsDefaultAgent: Boolean = false,
@@ -1286,7 +1285,7 @@ class HostModel(
     val terminals = TerminalClient(channel)
     val devices = MobileDeviceClient(channel)
     val remoteDesktop = RemoteDesktopClient(channel)
-    internal val desktopShortcutWrites = DesktopShortcutWrites(this, scope)
+    internal val desktopShortcuts = DesktopShortcutStore(scope)
 
     /** Parent job inherited by child [SessionModel] scopes so stopping the host cancels them automatically. */
     internal val scopeJob: Job?
@@ -2171,7 +2170,6 @@ class HostModel(
                         connectionEpoch = it.connectionEpoch + 1L,
                         hasSyncedBots = false,
                         hostSettingsLoaded = false,
-                        desktopShortcuts = null,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
                         reportsDefaultAgent = false,
@@ -2816,6 +2814,7 @@ class HostModel(
                     runCatching { model.handleHostEvent(parsed) }
                 }
                 if (parsed is HostEventMessage.Other) {
+                    if (parsed.type == "settings.changed") desktopShortcuts.changes.update { it + 1 }
                     if (parsed.type == "devices.restarted") {
                         deviceListWatcher.onDevicesRestarted()
                     }
@@ -5307,7 +5306,6 @@ class HostModel(
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
-                desktopShortcuts = settings.desktopShortcuts,
                 settingsReadFinished = true,
                 settingsReadFailed = false,
                 reportsDefaultAgent = settings.reportsDefaultAgent,

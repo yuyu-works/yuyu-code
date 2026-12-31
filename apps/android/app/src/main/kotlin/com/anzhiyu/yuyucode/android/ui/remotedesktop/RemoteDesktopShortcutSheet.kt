@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -34,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -62,21 +64,22 @@ internal val SheetFill = Color.White.copy(alpha = 0.07f)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RemoteDesktopShortcutSheet(
-    items: List<RemoteShortcut>,
     mac: Boolean,
     shortcuts: DesktopShortcutList,
     onSend: (RemoteShortcut) -> Unit,
     onClose: () -> Unit,
 ) {
-    var draft by remember { mutableStateOf<ShortcutDraft?>(null) }
+    val items = shortcuts.items
+    val ready = shortcuts.canEdit
+    var draft by remember(shortcuts) { mutableStateOf<ShortcutDraft?>(null) }
     val making = draft != null
     val canAdd = items.size < RemoteShortcut.LIMIT
     val listState = rememberLazyListState()
     val reorder = rememberVerticalDragReorderState(listState)
     val ids by rememberUpdatedState(items.map { it.id })
-    LaunchedEffect(ids) {
+    LaunchedEffect(ids, ready) {
         val dragging = reorder.draggingItemKey
-        if (dragging != null && dragging !in ids) reorder.endDrag(cancelled = true)
+        if (dragging != null && (!ready || dragging !in ids)) reorder.endDrag(cancelled = true)
     }
     ModalBottomSheet(
         onDismissRequest = onClose,
@@ -88,9 +91,12 @@ internal fun RemoteDesktopShortcutSheet(
     ) {
         val current = draft
         BackHandler(enabled = making) { draft = null }
-        val enabled = !making || (canAdd && current?.code != null)
+        val enabled = !making || (ready && canAdd && current?.code != null)
         Box(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 18.dp)) {
-            if (making) {
+            if (shortcuts.saving) {
+                CircularProgressIndicator(Modifier.align(Alignment.CenterStart).size(20.dp),
+                    color = DarkYuyuColors.control, strokeWidth = 2.dp)
+            } else if (making) {
                 Box(
                     Modifier.align(Alignment.CenterStart).size(44.dp)
                         .clickable(role = Role.Button) { draft = null },
@@ -120,13 +126,29 @@ internal fun RemoteDesktopShortcutSheet(
                     color = if (enabled) DarkYuyuColors.control else HudInkMuted)
             }
         }
+        if (shortcuts.saveFailed) {
+            Text(YuyuStrings.t("Couldn't save shortcuts. Try again."), color = DarkYuyuColors.danger,
+                style = YuyuType.body, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+        }
+        if (shortcuts.loading) {
+            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(24.dp), color = DarkYuyuColors.control, strokeWidth = 2.dp)
+            }
+            return@ModalBottomSheet
+        }
+        if (shortcuts.readFailed) {
+            ShortcutAction(YuyuStrings.t("Couldn't load shortcuts. Try again."), Modifier.padding(16.dp),
+                onClick = shortcuts::retry)
+            return@ModalBottomSheet
+        }
         if (current != null) {
             ShortcutMaker(current, mac, onChange = { draft = it }, onSend = onSend)
             return@ModalBottomSheet
         }
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxWidth().imePadding().sheetProtectedBody(),
+            modifier = Modifier.fillMaxWidth().imePadding().sheetProtectedBody().alpha(if (ready) 1f else 0.45f),
+            userScrollEnabled = ready,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 34.dp),
         ) {
             val ordered = reorder.orderedForGroup("shortcuts", items) { it.id }
@@ -144,7 +166,7 @@ internal fun RemoteDesktopShortcutSheet(
                 ) {
                     val label = item.label(mac)
                     Box(
-                        Modifier.size(48.dp).clickable(role = Role.Button) { shortcuts.remove(item) },
+                        Modifier.size(48.dp).clickable(enabled = ready, role = Role.Button) { shortcuts.remove(item) },
                         contentAlignment = Alignment.Center,
                     ) {
                         YuyuIconView(
@@ -172,8 +194,9 @@ internal fun RemoteDesktopShortcutSheet(
                         }
                         Box(
                             Modifier.size(48.dp)
-                                .semantics(mergeDescendants = true) { customActions = actions }
-                                .pointerInput(reorder, item.id) {
+                                .semantics(mergeDescendants = true) { if (ready) customActions = actions }
+                                .pointerInput(reorder, item.id, ready) {
+                                    if (!ready) return@pointerInput
                                     val threshold = 68.dp.toPx()
                                     detectDragGestures(
                                         onDragStart = {
@@ -196,12 +219,12 @@ internal fun RemoteDesktopShortcutSheet(
             }
             val available = RemoteShortcut.presets.filterNot { preset -> items.any { it.id == preset.id } }
             if (available.isNotEmpty() && canAdd) {
-                item { PresetChoices(available, mac, shortcuts::add) }
+                item { PresetChoices(available, mac, ready, shortcuts::add) }
             }
             if (canAdd) {
                 item {
-                    ShortcutAction(YuyuStrings.t("Create a shortcut"), Modifier.padding(top = 16.dp)) {
-                        draft = ShortcutDraft()
+                    ShortcutAction(YuyuStrings.t("Create a shortcut"), Modifier.padding(top = 16.dp), enabled = ready) {
+                        if (shortcuts.canEdit) draft = ShortcutDraft()
                     }
                 }
             }
@@ -243,7 +266,7 @@ private fun ShortcutLabel(item: RemoteShortcut, mac: Boolean, modifier: Modifier
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PresetChoices(items: List<RemoteShortcut>, mac: Boolean, onAdd: (RemoteShortcut) -> Unit) {
+private fun PresetChoices(items: List<RemoteShortcut>, mac: Boolean, enabled: Boolean, onAdd: (RemoteShortcut) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Text(
             YuyuStrings.t("Tap to add"),
@@ -255,7 +278,8 @@ private fun PresetChoices(items: List<RemoteShortcut>, mac: Boolean, onAdd: (Rem
             for (item in items) {
                 Row(
                     Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(SheetFill)
-                        .clickable(role = Role.Button) { onAdd(item) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                        .clickable(enabled = enabled, role = Role.Button) { onAdd(item) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

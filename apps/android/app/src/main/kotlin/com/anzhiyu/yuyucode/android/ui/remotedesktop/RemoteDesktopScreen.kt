@@ -155,7 +155,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -261,10 +260,23 @@ fun RemoteDesktopScreen(
     val account by app.account.status.collectAsState()
     val serverKey = settings.activeInstance.key
     val accountId = account.accountOrNull?.profile?.id
-    val shortcuts = remember(host, isMacHost, prefs, serverKey, accountId) {
-        DesktopShortcutList(host, prefs, serverKey, isMacHost, accountId)
+    val accountOwner = app.account.profileIdentities.collectAsState().value
+    val signingIn = account is AccountStatus.SigningIn
+    val connection = host.remote?.computerLiveConnection?.collectAsState()?.value
+    val paired = host.remote == null || host in settings.hosts
+    val shortcuts = remember(
+        host, prefs, serverKey, isMacHost, accountOwner, accountId, signingIn, paired,
+        host.voiceConnection, connection, session.viewerId, canControl, session.allowsShortcuts,
+    ) {
+        DesktopShortcutList(host, prefs, serverKey, isMacHost, account, scope) {
+            val status = app.account.status.value
+            app.account.profileIdentities.value === accountOwner && status.accountOrNull?.profile?.id == accountId &&
+                (status is AccountStatus.SigningIn) == signingIn && app.state.value.activeInstance.key == serverKey &&
+                (host.remote == null || (paired && app.hostById(host.id) === host && connection != null &&
+                    host.remote.computerLiveConnection.value == connection))
+        }
     }
-    var editingShortcuts by remember(shortcuts, session.viewerId, canControl, session.allowsShortcuts) { mutableStateOf(false) }
+    val editingShortcuts = shortcuts.editing
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
@@ -331,7 +343,7 @@ fun RemoteDesktopScreen(
 
     BackHandler {
         when {
-            editingShortcuts -> editingShortcuts = false
+            editingShortcuts -> shortcuts.close()
             panelOpen -> panelOpen = false
             keyboardOpen -> keyboardOpen = false
             voiceShown -> {
@@ -441,6 +453,9 @@ fun RemoteDesktopScreen(
         val insetBottom = rememberClosedBottomSafeClearanceDp().value
         val landscape = maxWidth > maxHeight
         var shortcutsShown by remember(prefs, landscape) { mutableStateOf(prefs.shortcutsShown(landscape)) }
+        if ((shortcutsShown || editingShortcuts) && canControl && session.allowsShortcuts) {
+            LaunchedEffect(shortcuts) { shortcuts.watch() }
+        }
         val stripAvailable = session.showShortcutStrip(
             localTouchLocked, keyboardOpen || imeVisible, voiceShown, panelOpen,
         )
@@ -842,30 +857,21 @@ fun RemoteDesktopScreen(
                 )
             }
             if (stripVisible && layout.shortcuts != null) {
-                val stripScope = rememberCoroutineScope()
                 RemoteDesktopShortcutStrip(
                     bounds = layout.shortcuts,
                     sideways = layout.sideways,
-                    items = shortcuts.items(hostUi),
+                    items = shortcuts.items,
                     mac = isMacHost,
                     onSend = ::sendShortcut,
-                    onEdit = {
-                        if (hostUi.hostSettingsLoaded) editingShortcuts = true
-                        else stripScope.launch {
-                            host.refreshHostSettings()
-                            if (host.state.value.hostSettingsLoaded) editingShortcuts = true
-                            else app.showToast(YuyuStrings.t("Couldn't load"))
-                        }
-                    },
+                    onEdit = shortcuts::open,
                 )
             }
-            if (editingShortcuts && canControl && hostUi.hostSettingsLoaded) {
+            if (editingShortcuts) {
                 RemoteDesktopShortcutSheet(
-                    items = shortcuts.items(hostUi),
                     mac = isMacHost,
                     shortcuts = shortcuts,
                     onSend = ::sendShortcut,
-                    onClose = { editingShortcuts = false },
+                    onClose = shortcuts::close,
                 )
             }
             if (keyboardOpen) {

@@ -306,7 +306,7 @@ class RemoteChannelReconnectTest {
         checkResumedEdits("settings.update", listOf(edit(listOf("other"))), edit(listOf("other", "codex")))
     }
 
-    private suspend fun checkResumedEdits(method: String, widening: List<JsonObject>, tightening: JsonObject) {
+    internal suspend fun checkResumedEdits(method: String, widening: List<JsonObject>, tightening: JsonObject) {
         val hostKey = NoiseKeyPair.generate()
         val device = NoiseKeyPair.generate()
         val addresses = listOf(DirectAddress("192.0.2.8", 4545))

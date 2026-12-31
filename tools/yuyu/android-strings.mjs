@@ -1159,6 +1159,8 @@ function brandTable(source) {
     // Remote Desktop's toolbar, mouse keys and Controls panel, named as on iPhone and HarmonyOS.
     ['All windows', '展开所有窗口'],
     ['Show shortcuts', '显示快捷键'],
+    ["Couldn't load shortcuts. Try again.", '读不到，再试一次'],
+    ["Couldn't save shortcuts. Try again.", '没存上，再试一次'],
     ['Shortcut, %@', '快捷键，%@'],
     ['Screenshot (remote desktop)', '截图'],
     ['Close window', '关窗口'],
