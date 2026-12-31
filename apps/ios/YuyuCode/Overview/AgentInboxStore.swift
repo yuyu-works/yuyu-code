@@ -222,11 +222,17 @@ final class AgentInboxStore {
       let generation = host.welcomeGeneration
       loadingHosts[id]?.generation = generation
       let start = state
+      let through = Date.now
       let response = try? await host.client.agentInboxListResponse(status: .all, finished: true)
       guard !Task.isCancelled, loadingHosts[id]?.request == request, owns(host), host.state.isConnected else { return }
       if host.welcomeGeneration != generation { continue }
       guard let response else { return }
+      let previous = state
       state.applyRefresh(hostId: id, response: response, since: start)
+      let read = state.confirmedNotifications(hostId: id, since: previous, through: through)
+      if !read.isEmpty {
+        Task { await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: read) }
+      }
       // Never replay a batch. Only the original unread versions confirmed by this list qualify.
       for item in state.takeDeferredReads(hostId: id) { sendRead(host: host, item: item, unread: false) }
       return
@@ -332,7 +338,7 @@ final class AgentInboxStore {
       } catch {
         guard current() else { return }
         if let err = error as? HostRequestError, err.isUnsupportedMethod || err.code == "not_found" {
-          state.finishRead(snapshot)
+          state.deferRead(snapshot, retry: false)
           return
         }
         if unread {
@@ -476,27 +482,32 @@ final class AgentInboxStore {
     defer {
       if pendingItemActions[key] == token { pendingItemActions[key] = nil }
     }
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
+    state.stageItemAction(hostId: host.id, item: optimistic)
+    @MainActor func rollback() {
+      state.rollbackItemAction(hostId: host.id, expected: optimistic, previous: previous)
+      refreshDeferredReads(on: host)
+    }
     do {
       let updated = try await action.request(client: host.client, itemId: item.id)
       guard owns(host) else { return false }
       guard updated.id == item.id, updated.sessionId == item.sessionId else {
-        _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
+        rollback()
         return false
       }
+      let through = state.notificationCutoff(hostId: host.id, item: updated)
       if !state.replaceItem(hostId: host.id, expected: optimistic, with: updated) {
         _ = state.replaceItem(hostId: host.id, expected: previous, with: updated)
       }
       if action == .archive, updated.status != .done || (updated.done != nil && !updated.isArchivedInInbox) {
         return false
       }
-      if action != .reopen {
-        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: .message(updated))
+      if action != .reopen, let read = state.notificationsForRead(hostId: host.id, item: updated, through: through) {
+        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: read)
       }
       return true
     } catch {
       guard owns(host) else { return false }
-      _ = state.replaceItem(hostId: host.id, expected: optimistic, with: previous)
+      rollback()
       errors[key] = host.words(for: error)
       if let err = error as? HostRequestError, err.answeredAlready || err.code == "not_found" {
         await refresh(hosts: [host])
@@ -590,11 +601,14 @@ final class AgentInboxStore {
     // Keep the review drawer on this question until a host event or the RPC confirms completion.
     do {
       let updated = try await host.client.agentInboxAnswer(id: item.id, answer: answer, label: label)
+      let through = state.notificationCutoff(hostId: host.id, item: updated)
       guard owns(host),
         state.settleAnswer(hostId: host.id, token: token, submitted: previous, answer: answer, result: updated)
       else { return false }
       self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
-      await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: .message(item))
+      if let read = state.notificationsForRead(hostId: host.id, item: updated, through: through) {
+        await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, matching: read)
+      }
       return true
     } catch {
       guard owns(host), state.isCurrentReply(hostId: host.id, itemId: item.id, token: token),
