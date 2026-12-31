@@ -1159,6 +1159,66 @@ describe('channel chats of a Bot', () => {
     expect((await manager.get(botId)).channelReplies).toHaveLength(0)
   })
 
+  async function waitingReply() {
+    const ctx = await joinedGroup()
+    const { botId, chat } = ctx
+    const opening = await askedByLi(ctx)
+    const sessionId = chat.sessionId!
+    turns.set(sessionId, {
+      origin: { kind: 'channel', channel: opening.channel!, text: 'look at staging', at: now },
+      reply: 'Staging is up.',
+    })
+    await turnEnds(sessionId)
+    const [entryId, card] = [...entries.entries()].at(-1)!
+    delivered = []
+    return { botId, entryId, card }
+  }
+
+  it('keeps a refused edit across restarts without letting a stale card send it', async () => {
+    const { botId, entryId, card } = await waitingReply()
+    const body = 'Staging is still down.\nPlease wait.'
+    replyAnswer = { answers: [], errors: ['Channel unavailable'] }
+    await expect(manager.answerChannelReply(botId, card.replyId, 'send', body)).rejects.toThrow(
+      'Channel unavailable',
+    )
+    const revised = entries.get(entryId)!
+    expect(revised).toMatchObject({ state: 'waiting', body })
+    expect(revised.replyId).not.toBe(card.replyId)
+    // The copy on disk must be ready even before a graceful shutdown can flush it.
+    const saved = await new BotStorage(tmpDir, () => {}).loadRuntime()
+    expect(saved.channelReplies[botId]).toMatchObject([{ id: revised.replyId, body, entryId }])
+
+    await manager.dispose()
+    manager = makeManager()
+    await manager.load()
+    replyAnswer = { answers: [], errors: [] }
+    await expect(manager.answerChannelReply(botId, card.replyId, 'send')).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    const send = () => manager.answerChannelReply(botId, revised.replyId, 'send')
+    const results = await Promise.allSettled([send(), send()])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(delivered).toMatchObject([{ payload: { body } }, { payload: { body } }])
+    expect(entries.get(entryId)).toMatchObject({ state: 'sent', body, edited: true })
+    expect((await manager.get(botId)).channelReplies).toHaveLength(0)
+  })
+
+  it('keeps the original card retryable when saving an edit fails', async () => {
+    const { botId, entryId, card } = await waitingReply()
+    const body = 'Wait for the next update.'
+    const save = vi.spyOn(BotStorage.prototype, 'saveRuntime').mockRejectedValue(new Error('full'))
+    try {
+      await expect(manager.answerChannelReply(botId, card.replyId, 'send', body)).rejects.toThrow()
+      expect(delivered).toHaveLength(0)
+    } finally {
+      save.mockRestore()
+    }
+    expect(entries.get(entryId)).toEqual(card)
+    expect((await manager.get(botId)).channelReplies).toMatchObject([{ id: card.replyId }])
+    await manager.answerChannelReply(botId, card.replyId, 'send', body)
+    expect(delivered).toMatchObject([{ payload: { body } }])
+  })
+
   it('only hands a reply over to the plugin when nobody reviewed it', async () => {
     const { botId, chat } = await joinedGroup()
     await manager.bindChannel(botId, TG_KEY, { replyMode: 'auto' })
