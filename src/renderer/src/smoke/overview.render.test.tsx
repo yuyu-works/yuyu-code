@@ -29,6 +29,7 @@ import {
 } from '@renderer/features/inbox/use-requests'
 import { useOverviewInboxModel } from '@renderer/features/overview/overview-inbox-model'
 import {
+  OverviewBadgeSource,
   overviewRowStatusLine,
   useOverviewAwayCard,
   useOverviewModel,
@@ -359,6 +360,78 @@ describe('OverviewPage render smoke', () => {
     expect(container.innerHTML).not.toBe('')
   })
 
+  it('tracks an absence even when the Overview page is not mounted', () => {
+    const now = Date.now()
+    const { unmount } = render(<OverviewBadgeSource />)
+    fireEvent.blur(window)
+    expect(useOverviewUiStore.getState().leftAt).not.toBeNull()
+    const leftAt = now - 20 * 60_000
+    act(() => useOverviewUiStore.setState({ leftAt }))
+    fireEvent.focus(window)
+    expect(useOverviewUiStore.getState().awaySince).toBe(leftAt)
+    unmount()
+    fireEvent.blur(window)
+    expect(useOverviewUiStore.getState().leftAt).toBeNull()
+  })
+
+  it('shows a new wait on a dismissed task without repeating the original wait', () => {
+    const now = Date.now()
+    const flow = makeThreeWayTask({ updatedAt: now - 60_000 })
+    useTasksStore.setState({ summaries: { [flow.id]: flow }, hosts: { [flow.id]: null } })
+    const ui = useOverviewUiStore.getState()
+    ui.noteWindowLeft(now - 20 * 60_000)
+    ui.noteWindowReturned(now)
+    const { result } = renderHook(() => useOverviewAwayCard(useOverviewModel('all')))
+    expect(result.current?.waitingPreview).toContain(flow.title)
+    act(() => {
+      ui.dismissAwayBatch(result.current!.batchIds, now)
+      ui.noteWindowLeft(now + 60_000)
+      ui.noteWindowReturned(now + 21 * 60_000)
+    })
+    expect(result.current?.waitingPreview ?? '').not.toContain(flow.title)
+    act(() => {
+      useTasksStore.setState({
+        summaries: { [flow.id]: { ...flow, updatedAt: now + 10 * 60_000 } },
+      })
+    })
+    expect(result.current?.waitingPreview).toContain(flow.title)
+  })
+
+  it('keeps the last report from the absence when a later report arrives after returning', () => {
+    const now = Date.now()
+    const report = {
+      id: 'while-away',
+      sessionId: 'finished',
+      kind: 'report',
+      renderKind: 'report',
+      taskTitle: 'Build',
+      title: 'While away',
+      createdAt: now - 60_000,
+      updatedAt: now - 60_000,
+      unread: true,
+      status: 'open',
+    } as const
+    const later = {
+      ...report,
+      id: 'after-return',
+      title: 'After return',
+      createdAt: now + 1,
+      updatedAt: now + 1,
+    }
+    useAgentInboxStore.setState({
+      byId: { [report.id]: report, [later.id]: later },
+      hosts: { [report.id]: null, [later.id]: null },
+      loaded: true,
+    })
+    const since = now - 20 * 60_000
+    useOverviewUiStore.getState().noteWindowLeft(since)
+    useOverviewUiStore.getState().noteWindowReturned(now)
+    const { result } = renderHook(() => useOverviewAwayCard(useOverviewModel('all')))
+    expect(result.current?.summaries.map((s) => s.title)).toEqual([report.title])
+    act(() => useAgentInboxStore.setState({ byId: { [later.id]: later } }))
+    expect(result.current?.summaries ?? []).toEqual([])
+  })
+
   it('shows and permanently dismisses the While you were away card', async () => {
     applyLanguage('zh-CN')
     const now = Date.now()
@@ -671,8 +744,7 @@ describe('OverviewPage render smoke', () => {
       const model = useOverviewModel('all')
       const reqs = useInboxRequests('zh-CN')
       const inbox = useOverviewInboxModel(model, reqs, null)
-      const awaySince = useOverviewUiStore((s) => s.awaySince)
-      const away = useOverviewAwayCard(model, awaySince, 0, [])
+      const away = useOverviewAwayCard(model)
       observed = {
         badge: badge.waiting,
         away: away?.waitingCount ?? -1,
