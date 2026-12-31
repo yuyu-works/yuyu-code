@@ -330,6 +330,7 @@ data class HostSettings(
     data class Updates(
         /** `download`、`restart`、`notify` 或 `off`。 */
         val automatic: String = "download",
+        val channel: String? = null,
     )
 
     @Serializable
@@ -769,6 +770,9 @@ data class HostSettingsPatch(
 
     fun usageFromComputer(on: Boolean): HostSettingsPatch =
         setting("usage", buildJsonObject { put("fromComputer", on) })
+
+    fun updateChannel(channel: String): HostSettingsPatch =
+        setting("updates", buildJsonObject { put("channel", channel) })
 
     fun automaticUpdates(mode: String): HostSettingsPatch =
         setting("updates", buildJsonObject { put("automatic", mode) })
