@@ -67,6 +67,7 @@ function Brand({ w }: { w: Wallet }) {
         size={18}
       />
       <b>{w.name}</b>
+      {w.showHost && <small className="y-wallet-host">{host(w.hostId)}</small>}
     </button>
   )
 }
@@ -304,6 +305,7 @@ function Spend({ data }: { data: Wallets }) {
 }
 
 export function WalletStrip({ data }: { data: Wallets }) {
+  const host = useHostName()
   const { t } = useTranslation('usage')
   const { t: y } = useTranslation('yuyu')
   return (
@@ -327,7 +329,10 @@ export function WalletStrip({ data }: { data: Wallets }) {
               presetId={w.provider?.presetId}
               size={20}
             />
-            <span>{w.name}</span>
+            <span className="y-wallet-label">
+              <span>{w.name}</span>
+              {w.showHost && <small className="y-wallet-host">{host(w.hostId)}</small>}
+            </span>
             {data.visible.length ? <Figure w={w} /> : <small>{y('usagePage.blind')}</small>}
           </button>
         ))}

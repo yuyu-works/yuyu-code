@@ -1,13 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { providerModelsCleared, type ModelProvider } from '@shared/providers'
-import {
-  balanceSums,
-  money,
-  moneyNeeds,
-  moneyOrder,
-  second,
-  type UsageProvider,
-} from '@shared/yuyu/usage-accounts'
+import { useShallow } from 'zustand/react/shallow'
+import { second, type UsageProvider } from '@shared/yuyu/usage-accounts'
+import { usageWallets } from '@shared/yuyu/usage-wallets'
+import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import type { AgentId } from '@shared/thread'
 import {
   hostProviderStateOf,
@@ -21,6 +17,7 @@ import type { PlanQuotaState } from './use-plan-quota'
 
 export interface Wallet extends UsageProvider {
   name: string
+  showHost?: boolean
   hostId: string | null
   provider?: ModelProvider
   card?: UsageCard
@@ -86,6 +83,13 @@ const lastTab = 'usage-last-quota-label'
 export type Wallets = ReturnType<typeof useWallets>
 export function useWallets({ cards, providerHosts, walletCards, reading }: PlanQuotaState) {
   const byHost = useAgentProvidersStore((s) => s.byHost)
+  const online = useHostsStore(
+    useShallow((s) =>
+      otherHosts(s)
+        .filter((h) => h.connection.state === 'online')
+        .map((h) => h.id),
+    ),
+  )
   const data = useMemo(() => {
     const all = (providerHosts ?? []).flatMap((hostId) => {
       const state = hostProviderStateOf(byHost, hostId)
@@ -103,14 +107,8 @@ export function useWallets({ cards, providerHosts, walletCards, reading }: PlanQ
       const name = card.walletName ?? card.harnessId
       all.push(...nativeWallets(card, counts.get(key) === 1 ? name : name + ' ' + number))
     }
-    const index = new Map(all.map((w) => [w.id, w]))
-    const ordered = moneyOrder(all)
-    const visible = ordered.cards.map((id) => index.get(id)!)
-    const blind = ordered.none.map((id) => index.get(id)!)
-    const totals = balanceSums(visible.map(money))
-    const readAt = Math.max(0, ...all.map((w) => w.balance?.fetchedAt ?? 0))
-    return { all, visible, blind, totals, readAt, needs: moneyNeeds(all) }
-  }, [byHost, providerHosts, walletCards])
+    return usageWallets(all, new Set(online))
+  }, [byHost, online, providerHosts, walletCards])
   const [last, setLast] = useState<'quota' | 'balance'>(() =>
     readJson<unknown>(lastTab, null) === 'balance' ? 'balance' : 'quota',
   )

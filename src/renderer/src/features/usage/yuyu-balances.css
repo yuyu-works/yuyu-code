@@ -29,6 +29,20 @@
 .y-blind .y-name {
   width: 100%;
 }
+.y-wallet-label {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.y-wallet-host {
+  flex: none;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-small);
+  color: var(--thread-muted);
+}
 .y-wallet .y-name b {
   font-weight: var(--weight-semibold);
 }
