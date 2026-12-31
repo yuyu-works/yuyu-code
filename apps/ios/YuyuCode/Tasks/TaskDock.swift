@@ -604,7 +604,8 @@ private struct TaskNeedDock: View {
 
   private func retry(_ stepId: String) -> some View {
     Button {
-      Task { await model.retry(stepId, note: note.noteValue) }
+      let draft = note
+      Task { await model.retry(stepId, need: need, shown: view, draft: draft) }
     } label: {
       Label {
         Text("Retry")

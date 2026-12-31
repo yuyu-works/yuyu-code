@@ -159,12 +159,12 @@ final class TaskPageModel {
 
   /// Answers the step `need` waits at; false when nothing went, with why in `actionError`.
   @discardableResult
-  private func settle(_ matches: (TaskNeed) -> Bool, _ request: @escaping (HostClient) async throws -> TaskView) async
-    -> Bool
-  {
+  private func settle(
+    _ matches: (TaskNeed) -> Bool, expected: TaskView? = nil, _ request: @escaping (HostClient) async throws -> TaskView
+  ) async -> Bool {
     // A second tap comes after the step stopped waiting, or finds its answer on the way.
     guard !removed, let shown = view, let need = TaskDock.needs(shown).first(where: matches) else { return false }
-    switch await host.send(taskId, host.stepKey(taskId, need), expected: shown, request) {
+    switch await host.send(taskId, host.stepKey(taskId, need), expected: expected ?? shown, request) {
     case .sent(let next):
       view = next
       return true
@@ -215,14 +215,15 @@ final class TaskPageModel {
   }
 
   @discardableResult
-  func retry(_ stepId: String, note: String?) async -> Bool {
+  func retry(_ stepId: String, need: TaskNeed, shown: TaskView, draft: String) async -> Bool {
     let id = taskId
-    return await settle({
-      switch $0 {
-      case .stuck(stepId, _, _, _), .blocked(stepId, _), .endMerge(stepId, _, _, _): true
-      default: false
-      }
-    }) { try await $0.retryStep(taskId: id, stepId: stepId, note: note) }
+    guard stepId == need.stepId, view?.matchesRetry(shown, need) == true,
+      (host.taskDrafts[host.stepKey(id, need)] ?? "") == draft
+    else { return false }
+    return await settle({ $0 == need }, expected: shown) { [self] client in
+      guard view?.matchesRetry(shown, need) == true else { throw CancellationError() }
+      return try await client.retryStep(taskId: id, stepId: stepId, note: draft.noteValue)
+    }
   }
 
   /// Runs `recovery` for the need it was offered on, named by its key.
