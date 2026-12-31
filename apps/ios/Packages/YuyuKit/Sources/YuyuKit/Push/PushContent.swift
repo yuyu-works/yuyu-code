@@ -173,6 +173,8 @@ public struct PushContent: Hashable, Sendable {
   /// What they are made of; nil where only the text is known.
   public var parts: AttentionParts?
   public var kind: Kind
+  /// The workflow it is about, whose step's session `kind` names; nil from an older host.
+  public var taskId: String?
   /// What a Live Activity's state says beyond its kind, from hosts that send it.
   public var facts = ActivityFacts()
 
@@ -205,6 +207,10 @@ public struct PushContent: Hashable, Sendable {
     title = json["title"]?.stringValue.map { HostMessage(json: json["titleTemplate"])?.text ?? $0 }
     body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.rawText ?? $0 }
     self.kind = kind
+    switch kind {
+    case .permission, .turnEnded: taskId = json["taskId"]?.stringValue.flatMap { isPushId($0) ? $0 : nil }
+    default: break
+    }
     facts = ActivityFacts(json: json)
     if case .subscriptionExpiry(let alert) = kind, !alert.safe(title: title, body: body, hostName: hostName) {
       title = nil

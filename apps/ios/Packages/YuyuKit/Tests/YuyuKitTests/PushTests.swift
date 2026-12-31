@@ -902,7 +902,7 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
   }
 }
 
-@Suite struct PushWhose {
+@Suite(ShownLanguageScope("en")) struct PushWhose {
   private func shown(
     _ kind: String,
     session: String,
@@ -1060,6 +1060,53 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
     let face = try JSONDecoder().decode(BotFace.self, from: Data(legacyJSON.utf8))
     #expect(face.name == "Argus")
     #expect(face.mainSessionId == nil)
+  }
+
+  /// Its step can run in the session of a Bot or a project, which the notice must not pass for.
+  @Test func aWorkflowsNoticeIsAboutTheWorkflow() throws {
+    let waits = try shown("permission", session: "job", title: "Fix login needs you", extra: ["taskId": "t-1"])
+    #expect([waits.title, waits.subtitle, waits.body] == ["Fix login needs you", "Workflow · Studio", "All green"])
+    #expect(waits.threadIdentifier.hasSuffix(":t-1") && waits.category.isEmpty)
+    #expect(waits.interruptionLevel == .timeSensitive)
+    #expect(waits.notice.taskId == "t-1" && waits.notice.sessionId == nil && waits.notice.botKey == nil)
+    #expect(PushNotice(userInfo: waits.notice.userInfo) == waits.notice)
+    #expect(NotificationSoundDedupeKey(notice: waits.notice) == nil)
+
+    let ended = try shown("turn-ended", session: "fix", title: "Fix login is done", extra: ["taskId": "t-1"])
+    #expect([ended.title, ended.subtitle, ended.body] == ["Fix login is done", "Workflow · Studio", "All green"])
+    #expect(ended.threadIdentifier == waits.threadIdentifier && ended.category.isEmpty)
+    #expect(!ended.notice.shouldRemove(host: ended.notice.host, sessionId: "fix", answeredRequestId: nil))
+
+    let older = try shown("turn-ended", session: "fix", title: "Fix login is done").notice
+    #expect(older.taskId == nil && older.sessionId == "fix")
+    let failed = try shown("error", session: "fix", title: "Fix login", extra: ["taskId": "t-1"]).notice
+    #expect(failed.taskId == nil && failed.sessionId == "fix")
+  }
+
+  @Test func aWorkflowsNoticeKeepsHiddenDetailsHidden() throws {
+    let waits = try shown("permission", session: "job", title: nil, extra: ["taskId": "t-1"])
+    #expect([waits.title, waits.subtitle, waits.body] == ["Workflow", "Studio", "A workflow is waiting for you"])
+    let ended = try shown("turn-ended", session: "job", title: nil, extra: ["taskId": "t-1"])
+    #expect([ended.title, ended.subtitle, ended.body] == ["Workflow", "Studio", "A workflow ended"])
+  }
+
+  @Test func aWorkflowsNoticeAppliesUntilItIsAnsweredOrSeen() throws {
+    func task(_ more: JSONObject) throws -> TaskSummary {
+      let json: JSONObject = [
+        "id": "t-1", "projectPath": "/code/habits", "title": "Fix login", "workflowId": "ship", "workflowName": "Ship",
+        "status": "running", "steps": [], "needsYou": false, "error": false, "running": true, "agents": [],
+        "unread": false, "createdAt": 1, "updatedAt": 1,
+      ]
+      return try JSONValue.object(json.merging(more) { $1 }).decode(as: TaskSummary.self)
+    }
+    let waits = try shown("permission", session: "job", title: "Fix login needs you", extra: ["taskId": "t-1"]).notice
+    let ended = try shown("turn-ended", session: "job", title: "Fix login is done", extra: ["taskId": "t-1"]).notice
+    let done: JSONObject = ["status": "done", "running": false]
+    #expect(waits.applies(to: try task(["needsYou": true, "unread": true])))
+    #expect(!waits.applies(to: try task(["unread": true])) && !waits.applies(to: nil))
+    #expect(ended.applies(to: try task(done.merging(["unread": true]) { $1 })))
+    #expect(!ended.applies(to: try task(done)) && !ended.applies(to: nil))
+    #expect(!ended.applies(to: try task(done.merging(["unread": true, "archivedAt": 5]) { $1 })))
   }
 
   @Test func hiddenDetailsStayHidden() throws {

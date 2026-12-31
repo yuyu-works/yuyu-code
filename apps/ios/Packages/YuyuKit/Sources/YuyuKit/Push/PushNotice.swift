@@ -48,6 +48,8 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
   public var tag: String
   public var kind: Kind
   public var sessionId: String?
+  /// The workflow it is about, in place of a session.
+  public var taskId: String?
   public var agentId: String?
   public var requestId: String?
   /// The device that joined the host.
@@ -223,8 +225,9 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
 
     let detailsVisible = content.title != nil && content.body != nil && !content.facts.redacted
     self.init(
-      host: content.host, hostName: content.hostName, tag: content.tag, kind: kind, sessionId: content.sessionId,
-      agentId: agentId, requestId: requestId, deviceId: deviceId, allow: allowId,
+      host: content.host, hostName: content.hostName, tag: content.tag, kind: kind,
+      sessionId: content.taskId == nil ? content.sessionId : nil, agentId: agentId, requestId: requestId,
+      deviceId: deviceId, allow: allowId,
       deny: denyId, quickOptionIds: quickOptionIds, allowsTextReply: allowsTextReply,
       soundScenario: content.facts.soundScenario,
       botId: content.facts.botId,
@@ -233,6 +236,13 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
       primaryDeliverable: detailsVisible ? content.facts.primaryDeliverable : nil,
       limitLevel: content.facts.limitLevel,
       requestText: requestText, inboxItemId: inboxItemId)
+    taskId = content.taskId
+  }
+
+  /// Whether a workflow's notice still says something: it waits for the user, or nobody saw its end.
+  public func applies(to task: TaskSummary?) -> Bool {
+    guard let task, task.archivedAt == nil else { return false }
+    return kind == .permission ? task.needsYou : task.unread
   }
 
   /// The caller resolves the notification signer to this app host before looking up the summary.
@@ -470,12 +480,16 @@ public struct PushPresentation: Hashable, Sendable {
     if !content.facts.redacted, case (let rawTitle?, let rawBody?) = content.shownText {
       self.title = Self.cleanTitle(rawTitle, content: content, kind: notice.kind)
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
-      let brandsBody = notice.kind == .permission && !isQuestion && content.facts.actionKind != "execute"
+      let brandsBody =
+        notice.kind == .permission && notice.taskId == nil && !isQuestion && content.facts.actionKind != "execute"
       self.body = Self.buildBody(
         rawBody: brandsBody ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
         notice: notice)
     } else {
-      let redacted = Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: notice.hostName)
+      let redacted =
+        notice.taskId == nil
+        ? Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: notice.hostName)
+        : Self.redactedWorkflowCopy(kind: notice.kind, hostName: notice.hostName)
       self.title = redacted.title
       self.subtitle = redacted.subtitle
       self.body = redacted.body
@@ -483,7 +497,8 @@ public struct PushPresentation: Hashable, Sendable {
 
     self.threadIdentifier =
       notice.kind == .subscriptionExpiry
-      ? "subscription-expiry" : "\(content.host):\(notice.sessionId ?? notice.agentId ?? notice.kind.rawValue)"
+      ? "subscription-expiry"
+      : "\(content.host):\(notice.taskId ?? notice.sessionId ?? notice.agentId ?? notice.kind.rawValue)"
     self.category = notice.category ?? ""
     var level = Self.level(for: notice.kind, limitLevel: notice.limitLevel)
     if let now,
@@ -580,6 +595,9 @@ public struct PushPresentation: Hashable, Sendable {
 
   /// 构建原生副标题：`[状态/关键指标, 电脑名, 智能体名]`，彻底避免长标题截断电脑名。
   private static func buildSubtitle(content: PushContent, notice: PushNotice, isQuestion: Bool) -> String {
+    guard notice.taskId == nil else {
+      return [ty("Workflow"), notice.hostName].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
     var parts: [String] = []
     switch notice.kind {
     case .permission:
@@ -673,6 +691,12 @@ public struct PushPresentation: Hashable, Sendable {
     case .deviceJoined:
       return (t("Device joined"), hostName, t("A device joined this computer"))
     }
+  }
+
+  private static func redactedWorkflowCopy(
+    kind: PushNotice.Kind, hostName: String
+  ) -> (title: String, subtitle: String, body: String) {
+    (ty("Workflow"), hostName, kind == .permission ? ty("A workflow is waiting for you") : ty("A workflow ended"))
   }
 
   private static func level(for kind: PushNotice.Kind, limitLevel: String?) -> PushInterruptionLevel {

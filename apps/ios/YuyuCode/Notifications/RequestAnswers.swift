@@ -527,6 +527,9 @@ extension NotificationsModel {
     if notice.kind == .subscriptionExpiry { return await openSubscription(notice) }
     let app = await attachedApp()
     guard let host = host(signedAs: notice.host) else { return }
+    if let taskId = notice.taskId {
+      return app.openExternalTask(hostId: host.id, taskId: taskId, regular: app.usesSplitSelection)
+    }
     switch notice.kind {
     case .deviceRequest:
       // Its sheet shows by itself while it still waits.

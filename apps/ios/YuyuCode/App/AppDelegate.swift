@@ -76,6 +76,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     let notifications = NotificationsModel.shared
+    if notifications.isInFront(notice) { return [] }
     let now = Date.now
     // Layer 1 foreground deduplication: skip sound if Live Activity already alerted this event.
     if notifications.hasRecentLiveActivitySound(for: notice, now: now) {
