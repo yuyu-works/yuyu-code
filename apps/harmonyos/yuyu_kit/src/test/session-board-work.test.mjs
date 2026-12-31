@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { isSessionPending } from '../../../entry/src/main/ets/state/RequestStore.ts';
+import { HostLink } from '../main/ets/protocol/HostLink.ts';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import { withSessionChanges } from '../../../entry/src/main/ets/state/SessionUpdates.ts';
 import { exitCodeFromSummary, hostFailureReason, sessionBoardWork } from '../main/ets/model/SessionMenuModel.ts';
@@ -107,6 +108,50 @@ test('visible board list retries are bounded and a new visit starts one new roun
   store.closeSession();
   await advance(60000);
   assert.equal(reads(), 6);
+});
+
+test('relay and address updates cannot restart exhausted board retries before a new welcome', async t => {
+  const { store, host, link, reads, advance } = await missingList(t);
+  for (const wait of [500, 1000, 2000]) await advance(wait);
+  assert.equal(reads(), 5);
+  const client = store.clients.get(host.id);
+  client.setConnected = client.cancelCalls = () => {};
+  for (const name of ['refreshHostAgents', 'refreshDevices', 'refreshArtifacts', 'syncRelayPrefer',
+    'readChangingLists', 'loadSession', 'refreshBots', 'refreshSshServers', 'refreshAgentInbox',
+    'refreshPendingDiscovery', 'refreshHostSettings', 'refreshHostRemoteStatus', 'refreshStarState',
+    'reconcileHostUpdateOnConnect']) store[name] = () => {};
+  Object.assign(host, { route: 'direct', addresses: [], relay: {} });
+  link.welcomeGeneration = link.connectionGeneration = 1;
+  store.hostConnectionGenByHost.set(host.id, 1);
+  store.gitWatchConnections.set(host.id, { link, generation: 1 });
+  const live = {
+    host, connection: { deviceId: 'phone' }, checkDesktopRelay() {},
+    callbacks: { onConnected: (...args) => store.connected(...args) },
+  };
+  HostLink.prototype.remember.call(live, { type: 'relay.own', own: null });
+  await advance(0);
+  HostLink.prototype.remember.call(live, { type: 'addresses', addresses: [] });
+  await advance(0);
+  for (const wait of [500, 1000, 2000]) await advance(wait);
+  assert.equal(reads(), 5);
+  link.welcomeGeneration++;
+  store.connected(host, true, 'phone');
+  await advance(0);
+  assert.equal(reads(), 7);
+  await advance(500);
+  assert.equal(reads(), 8);
+  store.closeSession();
+});
+
+test('manual refresh starts a fresh round after all three board retries', async t => {
+  const { store, reads, advance } = await missingList(t);
+  for (const wait of [500, 1000, 2000]) await advance(wait);
+  store.retryCardList('h1');
+  await advance(0);
+  assert.equal(reads(), 6);
+  for (const wait of [500, 1000, 2000, 60000]) await advance(wait);
+  assert.equal(reads(), 9);
+  store.closeSession();
 });
 
 test('two taps and a host switch cannot keep a board retry for the previous host', async t => {

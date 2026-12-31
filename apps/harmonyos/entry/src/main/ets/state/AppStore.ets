@@ -16930,16 +16930,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.boardListTimer = setTimeout((): void => {
       this.boardListTimer = -1;
       if (this.foreground && this.activeSessionId?.startsWith(id + '/') && this.clients.get(id) === client) {
-        this.retryCardList(id);
+        this.retryCardList(id, true);
       }
     }, delay);
   }
 
-  retryCardList(id: string): void {
+  retryCardList(id: string, automatic: boolean = false): void {
     const client = this.clients.get(id);
     if (client && this.failedListHosts.includes(id) && this.hostOnline(id) &&
       (this.listRequests.get(id) ?? 0) === 0) {
-      void this.loadHostList(id, client, this.activeSessionId?.startsWith(id + '/') === true);
+      const onBoard = this.activeSessionId?.startsWith(id + '/') === true;
+      if (onBoard && !automatic) this.resetBoardListRetry();
+      void this.loadHostList(id, client, onBoard);
     }
   }
 
@@ -18305,12 +18307,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const liveLink = this.connections.get(host.id);
     const nextConnGen = liveLink?.connectionGeneration ?? 0;
     this.subscriptionInbox?.welcome(host.id, nextConnGen, resumed);
-    const nextGitGen = liveLink?.welcomeGeneration ?? nextConnGen;
+    const welcomeGeneration = liveLink?.welcomeGeneration ?? nextConnGen;
     const previous = this.gitWatchConnections.get(host.id);
-    const restoreGit = !previous || previous.link !== liveLink || previous.generation !== nextGitGen;
-    if (restoreGit) {
+    const newWelcome = !previous || previous.link !== liveLink || previous.generation !== welcomeGeneration;
+    if (newWelcome) {
       this.disconnectGitWatches(host.id);
-      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: nextGitGen });
+      if (liveLink) this.gitWatchConnections.set(host.id, { link: liveLink, generation: welcomeGeneration });
     }
     if (!resumed) this.appIssues = recordDropKey(this.appIssues, host.id);
     const wasOnline = this.hostOnline(host.id);
@@ -18346,7 +18348,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.boardMissedHosts.includes(host.id)) this.boardMissedHosts = this.boardMissedHosts.filter(id => id !== host.id);
     this.showHost(host, 'connected');
     if (!wasOnline) this.refreshPendingAsks();
-    if (restoreGit) {
+    if (newWelcome) {
       const prefix = host.id + '\n';
       this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
         if (!key.startsWith(prefix)) return;
@@ -18416,7 +18418,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     const needsListLoad = !resumed || this.archivesToCheck(host.id).length > 0 || (!wasOnline && !this.listRequests.has(host.id)) ||
       (client.wire.needsSessionsSync === true && (this.listRequests.get(host.id) ?? 0) === 0);
     if (needsListLoad) {
-      void this.loadHostList(host.id, client);
+      if (newWelcome || !wasOnline || !resumed) void this.loadHostList(host.id, client);
     } else if (resumed && this.listRequests.get(host.id) === 0) {
       ahead?.synced();
     }
