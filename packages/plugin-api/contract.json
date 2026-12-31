@@ -1346,7 +1346,7 @@
       "permission": null
     },
     "ui.compose": {
-      "since": "unreleased",
+      "since": "0.2.19",
       "stability": "trial",
       "permission": null
     },
