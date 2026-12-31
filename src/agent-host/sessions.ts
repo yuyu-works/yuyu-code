@@ -10082,10 +10082,7 @@ export class SessionManager {
     live.sessionAlwaysAllow = false
   }
 
-  /**
-   * Leaves the sessions started below a run, at any depth, only the permissions of those the user
-   * starts themselves.
-   */
+  /** Limit all descendants of a run to the permissions of user-started sessions. */
   private async narrowBelow(runId: string): Promise<void> {
     const done = new Set<string>()
     for (;;) {

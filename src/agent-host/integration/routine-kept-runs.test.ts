@@ -1717,7 +1717,7 @@ it('does not give it back once a plan of Grok ends', async () => {
 })
 
 it('has the lower access on disk before the routine goes', async () => {
-  const userDataPath = await tempFolder('yuyu-kept-runs-')
+  const userDataPath = await realpath(await tempFolder('yuyu-kept-runs-'))
   const options = { ...CODEX, userDataPath }
   const first = await start(options)
   const routineId = await createRoutine(first.window, FULL_ACCESS)
