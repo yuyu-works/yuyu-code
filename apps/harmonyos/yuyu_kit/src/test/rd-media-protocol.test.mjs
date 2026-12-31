@@ -62,6 +62,20 @@ test('the first numbered input stays reliable, later copies stop repeating on di
   assert.equal(move.n, undefined);
 });
 
+for (const type of ['clipboard.target', 'clipboard.cancel']) {
+  test('a click copy waits for the reliable ' + type + ' marker', () => {
+    const { copies, sent } = fixture();
+    copies.setOpen(true);
+    assert.equal(copies.take(move).n, 1);
+    const marker = copies.take({ type, id: 9 });
+    const click = { kind: 'mouseButton', button: 'left', action: 'click', x: 0.3, y: 0.7 };
+    const numbered = copies.take({ type: 'input', event: click });
+    assert.equal(marker.n, 2);
+    assert.equal(numbered.n, 3);
+    assert.deepEqual(sent[0][1], [{ n: numbered.n, after: marker.n, event: click }]);
+  });
+}
+
 test('only hovering moves coalesce, drag samples keep ordering and the side packet stays bounded', () => {
   const { copies, sent, timers } = fixture();
   copies.setOpen(true);

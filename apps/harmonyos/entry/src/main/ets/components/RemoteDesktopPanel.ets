@@ -185,7 +185,8 @@ export struct RemoteDesktopPanel {
   private tileWidth(): number {
     let count = 1;
     if (this.canRotate) count++;
-    if (this.live) count += this.canSwitch ? 2 : 1;
+    if (this.live) count++;
+    if (this.canSwitch) count++;
     if (this.privacyVisible) count++;
     if (this.live && this.control && this.canSpeak) count++;
     if (this.live && this.canListen) count++;
@@ -314,7 +315,7 @@ export struct RemoteDesktopPanel {
             active: this.listening, onTap: (): void => this.onSound(),
           });
         }
-        if (this.live && this.canSwitch) {
+        if (this.canSwitch) {
           DesktopTile({
             palette: this.palette, wide: this.tileWidth(), icon: 'switch-display', label: this.copy().display,
             onTap: (): void => this.onSwitch(),

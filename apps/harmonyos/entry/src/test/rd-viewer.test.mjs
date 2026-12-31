@@ -643,6 +643,24 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', no
   return f;
 }
 
+test('a host without separate video keeps playing an unlisted active display until the user switches', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const f = await binary(t);
+  f.control('session.ready', { mode: 'control', activeDisplayIndex: 1, displays });
+  f.video(1, 1);
+  f.presented();
+  f.control('displays.changed', { activeDisplayIndex: 1, displays: [displays[0]] });
+  f.now += 60000;
+  t.mock.timers.tick(60000);
+  f.video(2, 1);
+  assert.equal(f.state.hasPicture, true);
+  assert.deepEqual(f.packets.map(p => p.seq), [1, 2]);
+  assert.deepEqual(f.state.screens, [0, 1]);
+  f.viewer.selectDisplay(0);
+  await setImmediate();
+  assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [0]);
+});
+
 test('the host sends the keys the phone shows, without swapping Ctrl and Command', async t => {
   const legacy = fixture(t);
   await legacy.start();

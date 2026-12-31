@@ -1373,7 +1373,7 @@ struct DesktopStage {
         writeAppearancePref(APPEARANCE_KEY_DESKTOP_LATENCY, shown);
         this.arrange();
       },
-      zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.screens.length > 1,
+      zoomed: this.zoomed, canRotate: this.phone, canSwitch: this.info.canSwitchDisplay,
       canSpeak: this.canSpeak(), onVoice: (): void => this.speak(),
       canListen: this.info.canListen, listening: this.info.listening,
       canPasteImage: this.info.canPasteImage,

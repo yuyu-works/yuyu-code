@@ -50,7 +50,7 @@ function stream(target, meta) {
   };
 }
 
-async function desktop(t, initialDisplays = [original, beside], mode = 'control') {
+async function desktop(t, initialDisplays = [original, beside], mode = 'control', active = original) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const f = { videos: [], frames: [], draws: [], inputs: [], messages: [], controls: 0, now: 1000 };
   f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
@@ -137,11 +137,11 @@ async function desktop(t, initialDisplays = [original, beside], mode = 'control'
   f.status = displays => f.viewer.event({
     type: 'remoteDesktop.status', status: { ...ready, displays, activeController: { viewerId } },
   });
-  f.report('session.ready', original, initialDisplays);
+  f.report('session.ready', active, initialDisplays);
   assert.equal(f.videos.length, 1);
   f.old = f.videos[0];
   assert.equal(f.old.meta.media, true);
-  f.old.picture(1);
+  f.old.picture(1, active.index);
   f.draws[0]();
   assert.equal(f.state.phase, 'live');
   f.viewer.input(click);
@@ -254,17 +254,49 @@ test('blocked reliable frames release the host window exactly once without start
   assert.equal(f.state.hasPicture, true);
 });
 
-test('a report listing only other displays cannot restore a missing target', async t => {
-  const f = await desktop(t);
-  f.report('displays.changed', original, [beside]);
+test('a remaining screen waits for a valid active index before reopening video', async t => {
+  const f = await desktop(t, [original, beside], 'control', beside);
+  f.report('displays.changed', beside, [original]);
   assert.equal(f.old.closed, true);
-  assert.deepEqual(f.state.screens, []);
-  f.tick(16000);
-  f.report('displays.changed', original, [beside]);
-  await f.blocked(true);
+  assert.deepEqual(f.state.screens, [0]);
+  f.tick(14000);
+  await f.blocked();
   assert.equal(f.videos.length, 1);
-  f.report('displays.changed', beside, [beside]);
-  await recover(f, beside);
+  assert.equal(f.messages.some(m => m.type === 'session.selectDisplay'), false);
+  f.report('displays.changed', original, [original]);
+  await recover(f, original);
+  f.tick(2000);
+  assert.equal(f.state.hasPicture, true);
+});
+
+test('repeated reports without the active screen cannot postpone the 15 second timeout', async t => {
+  const f = await desktop(t, [original, beside], 'control', beside);
+  f.report('displays.changed', beside, [original]);
+  f.tick(14000);
+  f.report('displays.changed', beside, [original]);
+  f.tick(999);
+  await f.blocked();
+  f.tick(1);
+  assert.equal(f.state.phase, 'stopped');
+  assert.equal(f.state.issue, 'timeout');
+});
+
+test('an empty list suspends the deadline until another screen is available to select', async t => {
+  const f = await desktop(t, [original, beside], 'control', beside);
+  f.status([original]);
+  f.tick(14000);
+  f.report('displays.changed', beside, []);
+  f.tick(16000);
+  await f.blocked(true);
+  f.status([original]);
+  assert.deepEqual(f.state.screens, [0]);
+  f.viewer.selectDisplay(0);
+  f.viewer.selectDisplay(0);
+  await setImmediate();
+  assert.deepEqual(f.messages.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [0]);
+  assert.equal(f.videos.length, 1);
+  f.report('displays.changed', original, [original]);
+  await recover(f, original);
 });
 
 for (const empty of [false, true]) {

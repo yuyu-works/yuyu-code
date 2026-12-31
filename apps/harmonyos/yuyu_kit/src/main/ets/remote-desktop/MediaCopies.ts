@@ -21,8 +21,8 @@ interface RecentInput {
 }
 
 const LIMIT = 1000;
-const BARRIERS = ['clipboard', 'input.releaseAll', 'session.setMode', 'session.takeOver',
-  'session.selectDisplay', 'video.pause'];
+const BARRIERS = ['clipboard', 'clipboard.target', 'clipboard.cancel', 'input.releaseAll',
+  'session.setMode', 'session.takeOver', 'session.selectDisplay', 'video.pause'];
 const SHAPES = ['arrow', 'ibeam', 'pointingHand', 'crosshair', 'resizeHorizontal', 'resizeVertical'];
 
 function encode(inputs: InputCopy[]): Uint8Array {

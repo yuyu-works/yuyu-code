@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import * as kit from '@yuyu/kit';
-import { load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { DesktopChoices, DesktopReconnect, DesktopViewState, RemoteDesktopViewer } from '../main/ets/state/RemoteDesktopViewer.ts';
 import * as layout from '../main/ets/state/RemoteDesktopLayout.ts';
 
@@ -54,7 +54,9 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
     return line.phone;
   });
 
+  let panel;
   const { DesktopStage } = load('pages/RemoteDesktopPage.ets', {
+    RemoteDesktopPanel: props => { panel = props; },
     ...load('state/DesktopMouseDevices.ets', { canIUse: () => false }),
     ...kit, ...layout, ...load('yuyu/RemoteDesktopStrings.ets'), DesktopChoices, DesktopViewState, RemoteDesktopViewer,
     HOST_NETWORK_COST_KEY: networkCostKey, AppStorage: { get: key => key === networkCostKey ? network.cost : undefined },
@@ -120,7 +122,10 @@ function desktop(t, cost = 'free', { beforeActivate, videoController, createMedi
     t.mock.timers.tick(1);
     t.mock.timers.tick(1);
   }
-  return { stage, lines, network, picture, visibility, sink: () => clientOpen.mock.calls.at(-1).arguments[2] };
+  return {
+    stage, lines, network, picture, visibility, sink: () => clientOpen.mock.calls.at(-1).arguments[2],
+    panel() { stage.Panel(); return panel; },
+  };
 }
 
 test('the route reports RTP only while media supplies pictures, then returns to the existing route', async t => {
@@ -200,6 +205,42 @@ for (const early of [0, 1]) {
     assert.equal(line.phone.activeCount, 2);
   });
 }
+
+test('the panel can switch to the only remaining screen while video waits for confirmation', async t => {
+  const f = desktop(t);
+  const line = await f.picture();
+  await line.control.write(kit.encodeRemoteDesktopControlMessage({
+    type: 'displays.changed', activeDisplayIndex: 0, displays: [{ index: 1 }],
+  }));
+  const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
+    ...layout, ...load('yuyu/RemoteDesktopStrings.ets'),
+  });
+  f.stage.openPanel();
+  const panel = open(RemoteDesktopPanel, f.panel());
+  assert.equal(panel.live, false);
+  const button = controls(panel).find(item => item.label.includes('Switch display'));
+  assert.ok(button, 'the remaining screen should be selectable');
+  button.press();
+  await setImmediate();
+  assert.deepEqual(line.controls.filter(m => m.type === 'session.selectDisplay').map(m => m.displayIndex), [1]);
+  assert.equal(f.panel().canSwitch, false);
+  assert.equal(line.videos.length, 1);
+  assert.equal(line.control.closed, false);
+});
+
+test('a nonempty list without an active screen before activation still has a deadline', async t => {
+  const f = desktop(t, 'free', { beforeActivate: async line => {
+    await line.control.write(kit.encodeRemoteDesktopControlMessage({
+      type: 'session.ready', viewerId: line.meta.viewerId, mode: 'control', codec: 'h264',
+      activeDisplayIndex: 1, displays: [{ index: 0 }], capabilities: ['video.rate'],
+    }));
+  } });
+  await setImmediate();
+  assert.equal(f.lines[0].video.closed, true);
+  t.mock.timers.tick(15000);
+  assert.equal(f.stage.info.issue, 'timeout');
+  assert.equal(f.stage.info.phase, 'stopped');
+});
 
 test('a loss queued before activation retires video until a valid active screen returns', async t => {
   const f = desktop(t, 'free', { beforeActivate: async line => {
