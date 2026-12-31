@@ -568,7 +568,7 @@ function Page() {
                     data-away={away || undefined}
                   >
                     <MetricPicker />
-                    <CurrencySwitch page={page} />
+                    <CurrencySwitch page={shownPage} />
                     <RangeChoice page={page} used={used} />
                     {account && account.ranges.length > 0 && <WindowPicker account={account} />}
                     <span className="k-u-bar__end">
@@ -1247,7 +1247,7 @@ function ExportMenu({
     page.filters.scope !== filters.scope ||
     page.filters.model !== filters.model ||
     page.filters.project !== filters.project
-  const disabled = stale || waiting
+  const disabled = stale || waiting || page.missing.length > 0
 
   const hostLabel = useMemo(() => {
     if (hosts.length === 0) return hostName(null)

@@ -678,6 +678,7 @@ function scheduleSelection(): void {
   cancelWarm?.()
   cancelWarm = null
   partReads.clear()
+  if (tileReads.hasOutstanding()) tileEpoch = -1
   tileReads.clear()
   const run = () => {
     if (id !== request) return
@@ -743,7 +744,7 @@ let parts: PageParts | null = null
 // A hint for All time, even when the earliest day predates the shared heatmap.
 // Hosts confirm it in their replies before the result can be published.
 let firstRecord: { key: string; scope: UsageScope; at: number | null } | null = null
-let reading: Promise<void> | null = null
+let reading: number | null = null
 let readAgain: UsageReadKind | null = null
 /** 每次收到用量变更或主机集合变化时递增，用于使短时访问缓存立即失效。 */
 let dirtyEpoch = 0
@@ -801,7 +802,7 @@ export function usagePageShown(shown: boolean): void {
     for (const hostId of targets) partReads.flush(hostId)
     tileReads.flush(null)
     warmRanges()
-  } else if (!reading) readPage()
+  } else if (reading !== request) readPage()
   // 进入用量页时按节流窗口触发后台日志扫描，短时间内反复切页不重复扫盘。
   triggerUsageFocusSync()
 }
@@ -898,13 +899,13 @@ export async function loadUsagePage(kind: UsageReadKind = 'manual'): Promise<voi
         : result
     firstRecord = { key, scope: filters.scope, at: next.summary.first }
     parts = { request: id, page: next, cacheKey }
-    keptPages.put(cacheKey, next)
+    if (startedDirty === dirtyEpoch) keptPages.put(cacheKey, next)
     // One that could not be read is asked again on the next visit.
     const whole = targets.every((hostId) => next.byHost.summaries.has(hostId))
     pageReadAt = whole && startedDirty === dirtyEpoch ? Date.now() : 0
     if (holdsTile(next)) {
       tileEpoch = startedDirty
-      const snapshot = next === page ? (keptTile(next) ?? tileOf(next)) : tileOf(next)
+      const snapshot = tileOf(next)
       keptTiles.set(key, snapshot)
       useUsageStore.setState({
         page: next,
@@ -996,13 +997,16 @@ async function fetchRange(
     })
     if (id !== request) return null
     // Only All time can change its start once the hosts report their first record.
-    if (pass === 0 && filters.range.kind === 'all') {
+    if (filters.range.kind === 'all') {
       const earliest = answers.reduce<number | null>(
         (min, { summary }) =>
           summary.first === null ? min : Math.min(min ?? summary.first, summary.first),
         null,
       )
       if (rangeOf(filters.range, today, earliest).from !== range.from) {
+        // Losing a host on a retry can change the start again, even back to a single day.
+        // Bound retries if a live import keeps moving the first record.
+        if (pass > hosts.length) throw new Error('Usage history changed while reading')
         first = earliest
         answering = answers.map((a) => a.hostId)
         continue
@@ -1204,7 +1208,7 @@ async function readHostPart(hostId: string | null, kind: UsageReadKind): Promise
   const same = unchanged(base.page, next)
   if (!same) {
     base.page = next
-    keptPages.put(base.cacheKey, next)
+    if (startedDirty === dirtyEpoch) keptPages.put(base.cacheKey, next)
   }
   if (
     pageOpen &&
@@ -1345,17 +1349,22 @@ export function usageChanged(hostId: string | null = null): void {
   // 无论当前是否停留在用量页，只要有新用量事件到达即标脏，保证下次切回立刻刷新。
   dirtyEpoch += 1
   pageReadAt = 0
+  keptPages.clear(hostId)
   if (sidebarUsageHosts().includes(hostId)) todayReads.changed(hostId)
   if (pageOpen && usageHosts().includes(hostId)) partReads.changed(hostId)
 }
 
 /** Reads the page, or once more after the read under way, so a scan's notices never pile up. */
 function readPage(kind: UsageReadKind = 'manual'): void {
-  if (reading) {
+  if (reading === request) {
     if (readAgain !== 'manual') readAgain = kind
     return
   }
-  reading = loadUsagePage(kind).finally(() => {
+  const id = request + 1
+  reading = id
+  readAgain = null
+  void loadUsagePage(kind).finally(() => {
+    if (reading !== id) return
     reading = null
     const next = readAgain
     readAgain = null

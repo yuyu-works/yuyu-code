@@ -301,6 +301,90 @@ describe('usage changes across computers', () => {
     await vi.advanceTimersByTimeAsync(0)
   })
 
+  it('prefers newer daily figures over a visited range after a host write', async () => {
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    hostAt.mockClear()
+    await firstScan()
+    setUsageFilters({ range: { kind: '7' } })
+    expect(useUsageStore.getState().page).toBeNull()
+    expect(useUsageStore.getState().preview?.summary.days[0]?.input).toBe(71)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.summary.models[0]?.input).toBe(71)
+  })
+
+  it('does not put a partial tile back over a restored full range', async () => {
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    await loadUsagePage()
+    hostAt.mockResolvedValueOnce(answer([], { dayStarts: [], from: 0, to: 1, scope: 'computer' }))
+    hostAt.mockRejectedValueOnce(new Error('remote busy'))
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().page?.missing).toEqual(['remote'])
+    setUsageFilters({ range: { kind: '7' } })
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
+  })
+
+  it('retries a cancelled tile refresh under the new range', async () => {
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    const gate = Promise.withResolvers<void>()
+    const answerNow = hostAt.getMockImplementation()!
+    let blocked = false
+    hostAt.mockImplementation((...args) => {
+      if (args[1] === 'usage.summary' && !args[2].project && !blocked) {
+        blocked = true
+        return gate.promise.then(() => answerNow(...args))
+      }
+      return answerNow(...args)
+    })
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(blocked).toBe(true)
+    setUsageFilters({ range: { kind: '30' } })
+    await vi.advanceTimersByTimeAsync(0)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
+  })
+
+  it('loads the newly selected host after a hidden read is superseded', async () => {
+    const gate = Promise.withResolvers<void>()
+    const answerNow = hostAt.getMockImplementation()!
+    hostAt.mockImplementationOnce((...args) => gate.promise.then(() => answerNow(...args)))
+    usagePageShown(false)
+    usageChanged(null)
+    usagePageShown(true)
+    usagePageShown(false)
+    useUsageStore.setState({ hostFilter: 'remote' })
+    usagePageShown(true)
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({ loading: false, page: { key: 'remote' } })
+  })
+
+  it('recomputes all time when the earliest host drops out on the second read', async () => {
+    used.set(null, [{ at: Date.now(), agentId: 'codex', tokens: 2 }])
+    used.set('remote', [{ at: Date.now() - 500 * 24 * HOUR, agentId: 'codex', tokens: 3 }])
+    const answerNow = hostAt.getMockImplementation()!
+    let calls = 0
+    hostAt.mockImplementation((...args) => {
+      if (args[0] === 'remote' && ++calls === 2) return Promise.reject(new Error('busy'))
+      return answerNow(...args)
+    })
+    setUsageFilters({ range: { kind: 'all' } })
+    expect(useUsageStore.getState().preview).toBeNull()
+    await vi.advanceTimersByTimeAsync(0)
+    const page = useUsageStore.getState().page!
+    expect(page.missing).toEqual(['remote'])
+    expect(page.range.from).toBe(dayOf(Date.now()))
+    expect(page.hours?.unit).toBe('hour')
+  })
+
   it('dispatches only the last pending click after an outstanding read', async () => {
     const gate = Promise.withResolvers<void>()
     const answerNow = hostAt.getMockImplementation()!
