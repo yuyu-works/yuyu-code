@@ -34,6 +34,11 @@ export function deviceClipboard(): RemoteDesktopOwnClipboard {
       if (signal?.aborted) return
       const desktop = own()
       if (!desktop?.image) return PAGE_CLIPBOARD.writeImage!(bytes, signal)
+      if (window.kettu.platform === 'linux' && bytes[0] === 0xff) {
+        const png = await rasterBlobToPng(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }))
+        bytes = new Uint8Array(await png.arrayBuffer())
+        if (signal?.aborted) return
+      }
       const token = crypto.randomUUID()
       const cancel = () => void desktop.image!({ cancel: token }).catch(() => {})
       signal?.addEventListener('abort', cancel, { once: true })

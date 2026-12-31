@@ -1,5 +1,6 @@
 // The clipboard's text between this computer and the device that controls it.
 
+import { convertToPng, readSystemPng } from './clipboard-png'
 import { clipboardSequence } from './clipboard-sequence'
 import { PortRequestError } from '@shared/port-rpc'
 import { createHash } from 'node:crypto'
@@ -56,6 +57,7 @@ export function pasteKey(platform: NodeJS.Platform): RemoteDesktopInputEvent {
 export function ownClipboard(
   clipboard: TextClipboard & Partial<Pick<Electron.Clipboard, 'read' | 'write'>>,
   platform: NodeJS.Platform = process.platform,
+  readPng = readSystemPng,
 ): RemoteDesktopOwnClipboard {
   const images: Partial<RemoteDesktopOwnClipboard> =
     clipboard.read && clipboard.write
@@ -66,10 +68,9 @@ export function ownClipboard(
               (await readOpenText(platform, clipboard)) !== ''
             )
               return null
-            const item = (await clipboard.read!()).find((item) => item.types.includes('image/png'))
-            if (!item) return null
-            const blob = await item.getType('image/png')
+            const blob = await readPng()
             if ((await readOpenText(platform, clipboard)) !== '') return null
+            if (blob === null || blob === 'large') return blob
             return blob.size > MAX_IMAGE_BYTES ? 'large' : imageBytes(blob)
           },
           writeImage: (bytes, signal, expected) =>
@@ -77,13 +78,9 @@ export function ownClipboard(
               if (signal?.aborted) return
               const info = imageInfo(bytes)
               if (!info || info === 'large') throw new Error('Invalid clipboard image')
-              const { ClipboardItem, nativeImage } = await import('electron')
-              const png =
-                info.mime === 'image/png'
-                  ? bytes
-                  : await (
-                      await import('../browser/png-encoder')
-                    ).encodeNativeImageToPng(nativeImage.createFromBuffer(Buffer.from(bytes)))
+              const { ClipboardItem } = await import('electron')
+              const png = info.mime === 'image/png' ? bytes : await convertToPng(bytes, signal)
+              if (signal?.aborted) return
               if (expected != null && (await clipboardSequence()) !== expected)
                 throw new Error('Clipboard changed')
               if (signal?.aborted) return

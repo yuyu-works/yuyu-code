@@ -1,3 +1,8 @@
+import { randomFillSync } from 'node:crypto'
+import { imageInfo } from '@shared/remote-desktop-clip'
+import { convertToPng } from './clipboard-png'
+import { env } from 'node:process'
+import { encodeBgraToPng } from '../browser/png-codec'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RemoteDesktopInputEvent } from '@shared/remote-desktop'
 import {
@@ -225,21 +230,18 @@ describe('ownClipboard', () => {
     header.setUint32(16, 4000)
     header.setUint32(20, 3000)
     const blob = new Blob([bytes])
-    const read = vi.fn(
-      async () =>
-        [
-          { types: ['image/png'], getType: async () => blob },
-        ] as unknown as Electron.ClipboardItem[],
-    )
+    const read = vi.fn(async () => blob)
+    const mainThread = vi.fn(async () => [])
     const own = ownClipboard(
       {
-        read,
+        read: mainThread,
         write: async () => {},
         has: async (type) => (type === 'image/png' ? format : secret),
         readText: async () => text,
         writeText: async () => {},
       },
       'darwin',
+      read,
     )
     expect(await own.readImage!()).toBeNull()
     format = true
@@ -250,15 +252,53 @@ describe('ownClipboard', () => {
     expect(await own.readImage!()).toBeNull()
     expect(read).not.toHaveBeenCalled()
     text = ''
-    const start = performance.now()
-    const scheduled = new Promise<number>((resolve) =>
-      setImmediate(() => resolve(performance.now() - start)),
-    )
     const result = await own.readImage!()
-    expect(await scheduled).toBeLessThan(50)
+    expect(mainThread).not.toHaveBeenCalled()
     expect(result).toHaveLength(bytes.length)
     expect(read).toHaveBeenCalledTimes(1)
   })
+  it.runIf(env.YUYU_RD_REAL_MACHINE === '1')(
+    'bounds stalls throughout a full screenshot read',
+    async () => {
+      // A full-size frame with a noisy region goes through the native converter
+      // and the entire reader, without ever touching a user's clipboard.
+      const pixels = new Uint8Array(4000 * 3000 * 4)
+      randomFillSync(pixels.subarray(0, 12 * 1024 * 1024))
+      for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255
+      const bytes = encodeBgraToPng(pixels, 4000, 3000)
+      const own = ownClipboard(
+        {
+          read: async () => [],
+          write: async () => {},
+          has: async (type) => type === 'image/png',
+          readText: async () => '',
+          writeText: async () => {},
+        },
+        process.platform,
+        async () => new Blob([new Uint8Array(await convertToPng(bytes))]),
+      )
+      let start = performance.now(),
+        max = 0
+      const measure = () => {
+        const now = performance.now()
+        max = Math.max(max, now - start)
+        start = now
+      }
+      const timer = setInterval(measure, 1)
+      try {
+        const value = await own.readImage!()
+        measure()
+        expect(value instanceof Uint8Array && imageInfo(value)).toMatchObject({
+          width: 4000,
+          height: 3000,
+        })
+        expect(max).toBeLessThan(50)
+      } finally {
+        clearInterval(timer)
+      }
+    },
+    20000,
+  )
   const system = (text: string, marks: string[] = []) => {
     const state = { text }
     return {

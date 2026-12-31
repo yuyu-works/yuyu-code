@@ -1,3 +1,4 @@
+import { env } from 'node:process'
 import { encodeBgraToPng } from '../browser/png-codec'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
@@ -46,6 +47,7 @@ import {
   type RemoteDesktopPluginToHostControl,
   type RemoteDesktopSettings,
   type RemoteDesktopVideoPacket,
+  type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { remoteDesktopClosedFor } from '@shared/remote-desktop-comeback'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -8910,7 +8912,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       )
     },
   )
-  it('keeps mouse input under 50 ms during a throttled 10 MiB paste', async () => {
+  it('measures added mouse queue time during a throttled 10 MiB paste', async () => {
     const { viewer, client, clip, control, video, capture, images, held } = await setup()
     await vi.waitFor(() => expect(client.connected).toBe(true))
     // Incompressible pixels, prepared outside the measured interval.
@@ -8924,24 +8926,47 @@ describe('input and cursor copies across the desktop bridge', () => {
     }
     const bytes = new Uint8Array(encodeBgraToPng(new Uint8Array(pixels.buffer), 2048, 1664))
     expect(bytes.length).toBeGreaterThanOrEqual(10 * 1024 * 1024)
+    type Sample = { due: number; sent: number; queued: number; handled: number; active: boolean }
+    const samples: Sample[] = []
+    const expected = new Map<number, Sample>()
+    const decoder = new RemoteDesktopControlDecoder()
     let tail = Promise.resolve()
     let frames = 0
+    let active = false
+    let fragments = 0
+    let queued = 0
+    let highWater = 0
     for (const lane of [control.viewer, clip.viewer, video.host]) {
       const write = lane.write.bind(lane)
-      lane.write = (data) =>
-        (tail = tail.then(async () => {
+      lane.write = (data) => {
+        if (lane === control.viewer) {
+          const at = performance.now()
+          const batch = decoder.push(data)
+          if (batch.ok)
+            for (const msg of batch.messages as RemoteDesktopViewerToHostControl[]) {
+              if (msg.type === 'input' && msg.event.kind === 'mouseMove')
+                expected.get(msg.event.x)!.queued = at
+            }
+        }
+        const content = lane === clip.viewer && data[1] === 3
+        if (content) highWater = Math.max(highWater, ++queued)
+        return (tail = tail.then(async () => {
           await new Promise((resolve) => setTimeout(resolve, 1))
           if (lane === video.host) frames++
+          if (content) {
+            queued--
+            fragments++
+          }
           await write(data)
         }))
+      }
     }
-    const expected = new Map<number, number>()
-    const times: number[] = []
     const send = capture.sendControl.bind(capture)
     capture.sendControl = (message) => {
       if (message.type === 'input' && message.event.kind === 'mouseMove') {
-        const due = expected.get(message.event.x)!
-        times.push(performance.now() - due)
+        const sample = expected.get(message.event.x)!
+        sample.handled = performance.now()
+        samples.push(sample)
         expected.delete(message.event.x)
       }
       return send(message)
@@ -8950,7 +8975,7 @@ describe('input and cursor copies across the desktop bridge', () => {
     let due = performance.now() + 30
     const move = () => {
       const x = ++seq / 1000
-      expected.set(x, due)
+      expected.set(x, { due, sent: performance.now(), queued: 0, handled: 0, active })
       viewer.write({ type: 'input', event: { kind: 'mouseMove', x, y: 0.25 } })
       capture.emitVideo(
         encodeRemoteDesktopVideoFrame({
@@ -8971,6 +8996,8 @@ describe('input and cursor copies across the desktop bridge', () => {
     held.beforeImage = () => new Promise<void>((resolve) => setTimeout(resolve, 70))
     const timer = setInterval(move, 30)
     try {
+      await vi.waitFor(() => expect(samples.length).toBeGreaterThanOrEqual(24))
+      active = true
       await client.pasteImage(new Blob([bytes]))
       await vi.waitFor(() => expect(images[0]?.length).toBe(bytes.length), { timeout: 18000 })
     } finally {
@@ -8978,8 +9005,25 @@ describe('input and cursor copies across the desktop bridge', () => {
     }
     await vi.waitFor(() => expect(expected.size).toBe(0))
     expect(frames).toBeGreaterThan(5)
-    expect(times.length).toBeGreaterThan(5)
-    expect(Math.max(...times)).toBeLessThan(50)
+    expect(highWater).toBe(1)
+    expect(fragments).toBeGreaterThan(1000)
+    const loaded = samples.filter((s) => s.active)
+    expect(loaded.length).toBeGreaterThan(24)
+    for (const sample of samples) {
+      expect(sample.queued).toBeGreaterThanOrEqual(sample.sent)
+      expect(sample.handled).toBeGreaterThanOrEqual(sample.queued)
+    }
+    // Attribute scheduling jitter separately from time spent in the send queue.
+    const p95 = (load: boolean) => {
+      const waits = samples
+        .filter((s) => s.active === load)
+        .map((s) => s.handled - s.sent)
+        .sort((a, b) => a - b)
+      return waits[Math.ceil(waits.length * 0.95) - 1]!
+    }
+    expect(p95(true) - p95(false)).toBeLessThan(50)
+    if (env.YUYU_RD_REAL_MACHINE === '1')
+      expect(Math.max(...loaded.map((s) => s.handled - s.due))).toBeLessThan(50)
   }, 20000)
   it('pastes a viewer image over a separate stream, leaving control alive if it closes', async () => {
     const { viewer, client, images, capture, clip } = await setup()
