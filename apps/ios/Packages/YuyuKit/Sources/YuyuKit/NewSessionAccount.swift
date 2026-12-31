@@ -207,7 +207,7 @@ public struct NewSessionAgentSelection: Sendable, Equatable {
       let theirs = nextAgents.menuAgents.filter { nextSettings?.disabledAgents.contains($0.id) != true }
       if theirs.contains(where: { $0.id == activeExplicit }) {
         agentId = activeExplicit
-      } else if let same = theirs.first(where: { Self.harness($0.id) == Self.harness(activeExplicit) })
+      } else if let same = theirs.first(where: { Self.harness(of: $0.id) == Self.harness(of: activeExplicit) })
         ?? theirs.first
       {
         agentId = same.id
