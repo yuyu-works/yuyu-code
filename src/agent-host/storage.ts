@@ -2702,7 +2702,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
             (pair): pair is [string, string] => isString(pair[1]) && /^[a-f0-9]{64}$/.test(pair[1]),
           ),
         )
-      : null
+      : {}
     const subscription = parseKeptSubscription(entry.subscription, limitsOwnerOf)
     if (
       account ||
@@ -2723,9 +2723,7 @@ export function parseAgentsFile(data: Record<string, unknown>): AgentsFile | str
         ...(signIn ? { signIn } : {}),
         ...(acceptedEmail ? { acceptedEmail } : {}),
         ...(limitsOwner ? { limitsOwner } : {}),
-        ...(openCodeUsageOwners && Object.keys(openCodeUsageOwners).length > 0
-          ? { openCodeUsageOwners }
-          : {}),
+        ...(Object.hasOwn(entry, 'openCodeUsageOwners') ? { openCodeUsageOwners } : {}),
         ...((limits.length > 0 || balances.length > 0) && isTime(entry.usageRefusedAt)
           ? { usageRefusedAt: entry.usageRefusedAt }
           : {}),

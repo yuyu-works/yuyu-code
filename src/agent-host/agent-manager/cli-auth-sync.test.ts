@@ -271,6 +271,33 @@ describe('Batch 3 CLI harness auth and config sync', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps the DeepSeek balance and timestamp offline after saving the same key', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({
+        is_available: true,
+        balance_infos: [{ currency: 'CNY', total_balance: '58' }],
+      }),
+    )
+    const h = await createCliHarness({ def: DEEPSEEK, version: '0.3.0', fetch })
+    track(h.agents)
+    const save = () => h.agents.setApiKey('deepseek', { key: 'sk-first' })
+    const balance = () => h.agents.status('deepseek').balance
+    await save()
+    await h.agents.refreshAccount('deepseek', { force: true })
+    const original = balance()!
+    expect(original.balances[0]?.amount).toBe(58)
+    fetch.mockRejectedValue(new Error('offline'))
+    await save()
+    expect.soft(balance()).toEqual(original)
+    await h.agents.refreshAccount('deepseek')
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(balance()).toMatchObject({
+      state: 'error',
+      balances: original.balances,
+      observedAt: original.observedAt,
+    })
+  })
+
   it.each(['offline', 'ready', 'cleared', 'external'])(
     'discards a late DeepSeek balance after key rotation (%s)',
     async (state) => {

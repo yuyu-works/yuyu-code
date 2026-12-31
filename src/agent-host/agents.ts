@@ -7543,12 +7543,13 @@ export class AgentManager {
       if (restoreLimitsOwner(slot, entry.limitsOwner)) pruned = true
       if (slot.limits.size !== kept.length) pruned = true
       if (slot.def.id === 'opencode') {
-        slot.openCodeUsageOwners = new Map(Object.entries(entry.openCodeUsageOwners ?? {}))
-        slot.pendingOpenCodeLimits = kept.filter((limit) =>
-          slot.openCodeUsageOwners.has(limit.window),
-        )
-        if (slot.pendingOpenCodeLimits.length !== kept.length) pruned = true
-        slot.limits.clear()
+        const owners = Object.hasOwn(entry, 'openCodeUsageOwners')
+          ? new Map(Object.entries(entry.openCodeUsageOwners ?? {}))
+          : null
+        slot.openCodeUsageOwners = owners
+        slot.pendingOpenCodeLimits = owners ? kept.filter((limit) => owners.has(limit.window)) : []
+        if (owners && slot.pendingOpenCodeLimits.length !== kept.length) pruned = true
+        if (owners) slot.limits.clear()
       }
       slot.remembered = rememberedJson(slot, officialDisabled)
       if (slot.def.id === 'antigravity') this.usageLimits.decideSignIn(slot)
@@ -9199,7 +9200,7 @@ export class AgentManager {
     }
     this.deps.diagnostics.event(agentId, 'api key', 'set')
     slot.apiKey = true
-    await this.credentialsChanged(slot)
+    await this.credentialsChanged(slot, true)
     if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
   }
 
@@ -9559,9 +9560,12 @@ export class AgentManager {
   }
 
   /** The account and limits belong to the old credentials; idle sessions and process go with them. */
-  private async credentialsChanged(slot: Slot): Promise<void> {
+  private async credentialsChanged(slot: Slot, savedKey = false): Promise<void> {
     slot.account = null
-    if (slot.def.id === 'deepseek') slot.invalidateBalance()
+    if (slot.def.id === 'deepseek') {
+      if (savedKey) await slot.recheckBalanceAfterSave(this.balanceEnv(slot))
+      else slot.invalidateBalance()
+    }
     this.subscriptions.credentialsChanged(slot)
     slot.claudeTokenIdentityAuthoritative = false
     slot.claudeAuthStatusOAuthToken = false

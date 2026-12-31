@@ -20,7 +20,8 @@ import type { GrokCliIdentity, GrokSignIn } from '../vendor-usage/grok'
 import type { AddedAgent } from '@shared/settings'
 import type { AgentId } from '@shared/thread'
 import type { AgentRun, ExitInfo } from '../agent-process'
-import type { Provider as DshRoute } from '../dsh/credentials'
+import { readBalanceCredentials, type Provider as DshRoute } from '../dsh/credentials'
+import type { Env } from '../find-command'
 import type { ClaudeConfigSnapshot } from '../claude/config-fingerprint'
 import type { CodexAuthSnapshot, CodexCatalogSnapshot } from '../codex/originator'
 import type { GlobalInstall, InstallPlan, ReinstallPlan } from '../binary-install'
@@ -270,7 +271,8 @@ export class Slot {
   account: AgentAccount | null = null
   /** Keep restored usage out of status until the CLI confirms the selected credentials. */
   pendingOpenCodeLimits: PlanLimit[] = []
-  openCodeUsageOwners = new Map<string, string>()
+  /** Only legacy usage has no owner map. An empty map still requires a matching fingerprint. */
+  openCodeUsageOwners: Map<string, string> | null = null
   providers: AgentProvider[] = []
   providersError: string | null = null
   providersRun: Promise<void> | null = null
@@ -599,6 +601,20 @@ export class Slot {
     this.dshCredentialHash = null
   }
 
+  /** Hide the old balance immediately, then keep it only for an unchanged sign-in. */
+  async recheckBalanceAfterSave(env: Env): Promise<void> {
+    const { balance, balanceRoute, dshCredentialHash } = this
+    this.invalidateBalance()
+    if (!balance?.balances.length || !balanceRoute || !dshCredentialHash) return
+    const epoch = this.balanceEpoch
+    const saved = await readBalanceCredentials(env).catch(() => null)
+    if (this.balanceEpoch !== epoch || this.dshCredentialHash !== null) return
+    if (saved?.route !== balanceRoute || saved.fingerprint !== dshCredentialHash) return
+    this.balance = balance
+    this.balanceRoute = balanceRoute
+    this.dshCredentialHash = dshCredentialHash
+  }
+
   get def(): AgentDefinition {
     return this.h.def
   }
@@ -659,7 +675,7 @@ export function rememberedEntry(
     ? {
         account,
         limits,
-        ...(limits.length > 0 && slot.openCodeUsageOwners.size > 0
+        ...(limits.length > 0 && slot.openCodeUsageOwners
           ? { openCodeUsageOwners: Object.fromEntries(slot.openCodeUsageOwners) }
           : {}),
         ...(balances.length > 0 ? { balances } : {}),

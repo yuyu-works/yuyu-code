@@ -4462,6 +4462,8 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
     let integrationCalls = 0
     let usageCalls = 0
     let credentialId = 'cred_oc_1'
+    let rolling = 25
+    let weekly = 40
 
     const snapshots: AgentsFile[] = []
     const deps: ConstructorParameters<typeof AgentManager>[0] = {
@@ -4548,8 +4550,8 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
               data: {
                 workspace: { id: 'ws_1' },
                 go: {
-                  rolling: { percent: 25, resetsAt: '2026-12-20T12:00:00Z' },
-                  weekly: { percent: 40, resetsAt: '2026-12-25T00:00:00Z' },
+                  rolling: { percent: rolling, resetsAt: '2026-12-20T12:00:00Z' },
+                  weekly: { percent: weekly, resetsAt: '2026-12-25T00:00:00Z' },
                 },
               },
             }),
@@ -4570,27 +4572,59 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
     } finally {
       await source.stopAll()
     }
-    const json = JSON.stringify(snapshots.at(-1))
-    expect(json).not.toContain(credentialId)
-    const saved = parseAgentsFile(JSON.parse(json))
-    if (typeof saved === 'string') throw new Error(saved)
-    const entry = saved.agents.opencode!
+    const roundTrip = (file: AgentsFile) => {
+      const json = JSON.stringify(file)
+      expect(json).not.toContain(credentialId)
+      const parsed = parseAgentsFile(JSON.parse(json))
+      if (typeof parsed === 'string') throw new Error(parsed)
+      return parsed
+    }
+    const entry = roundTrip(snapshots.at(-1)!).agents.opencode!
+    const legacy = { account: entry.account, limits: entry.limits }
+    const oldFile = roundTrip({ version: 1, agents: { opencode: legacy } })
     expect(entry.limits.map((limit) => limit.usedPercent)).toEqual([25, 40])
     usageMode = 'error'
 
-    for (const changed of [true, false]) {
+    // An offline upgrade from 0.2.19 keeps both windows until the CLI can identify the owner.
+    const upgrade = new AgentManager(deps)
+    try {
+      await upgrade.list()
+      const before = snapshots.length
+      upgrade.restore(oldFile)
+      expect.soft(snapshots).toHaveLength(before)
+      expect.soft(upgrade.status('opencode').limits).toEqual(entry.limits)
+      await upgrade.refreshLimits('opencode')
+      expect(upgrade.status('opencode').limits).toEqual(entry.limits)
+      expect(snapshots.length).toBeGreaterThan(before)
+    } finally {
+      await upgrade.stopAll()
+    }
+    const saved = roundTrip(snapshots.at(-1)!)
+    expect(saved.agents.opencode?.openCodeUsageOwners).toEqual(entry.openCodeUsageOwners)
+    const owners = saved.agents.opencode!.openCodeUsageOwners!
+    expect(Object.keys(owners)).toHaveLength(2)
+    const restarts: [string, Record<string, string>, number[]][] = [
+      ['cred_oc_1', owners, [25, 40]],
+      ['cred_oc_2', owners, []],
+      ['cred_oc_1', {}, []],
+      ['cred_oc_1', { 'opencode:rolling': owners['opencode:rolling']! }, [25]],
+    ]
+    for (const [key, fingerprints, expected] of restarts) {
       const restarted = new AgentManager(deps)
-      credentialId = changed ? 'cred_oc_2' : 'cred_oc_1'
+      credentialId = key
       try {
         await restarted.list()
-        const legacy = { account: entry.account, limits: entry.limits }
-        restarted.restore(changed ? saved : { version: 1, agents: { opencode: legacy } })
+        const opencode = { ...legacy, openCodeUsageOwners: fingerprints }
+        restarted.restore(roundTrip({ version: 1, agents: { opencode } }))
         expect(restarted.status('opencode').limits).toEqual([])
         await restarted.refreshLimits('opencode')
         const status = restarted.status('opencode')
         expect(status.providers?.[0]?.accounts[0]?.id).toBe(credentialId)
-        expect(status.providers?.[0]?.usage).toMatchObject({ state: 'error', limits: [] })
-        expect(status.limits).toEqual([])
+        expect(status.providers?.[0]?.usage?.state).toBe('error')
+        expect(status.limits.map((limit) => limit.usedPercent)).toEqual(expected)
+        expect(status.providers?.[0]?.usage?.limits.map((limit) => limit.usedPercent)).toEqual(
+          expected,
+        )
       } finally {
         await restarted.stopAll()
       }
@@ -4608,7 +4642,7 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       expect(integrationCalls).toBe(1)
       expect(usageCalls).toBe(1)
       const afterError = agents.status('opencode')
-      expect(afterError.limits).toHaveLength(2)
+      expect(afterError.limits).toEqual(entry.limits)
       expect(afterError.limits[0]).toMatchObject({
         window: 'opencode:rolling',
         label: 'OpenCode · Rolling',
@@ -4623,6 +4657,8 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       })
 
       // 2. Network recovers immediately: non-forced refresh must NOT be blocked by the 60s cooldown.
+      rolling = 30
+      weekly = 45
       usageMode = 'ready'
       await agents.refreshLimits('opencode')
       expect(integrationCalls).toBe(2)
@@ -4630,8 +4666,8 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       const afterRecovery = agents.status('opencode')
       expect(afterRecovery.providers?.[0]?.usage?.state).toBe('ready')
       expect(afterRecovery.limits.map((l) => [l.window, l.usedPercent])).toEqual([
-        ['opencode:rolling', 25],
-        ['opencode:weekly', 40],
+        ['opencode:rolling', 30],
+        ['opencode:weekly', 45],
       ])
 
       // 3. Once healthy, non-forced refreshes within the 60s cooldown are throttled.

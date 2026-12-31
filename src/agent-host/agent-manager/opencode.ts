@@ -123,7 +123,7 @@ function usageOwner(provider: AgentProvider): string | null {
 /** Bind each window to the credential used for that reading, including offline history. */
 export function setOpenCodeLimits(slot: Slot, providers: AgentProvider[]): void {
   slot.pendingOpenCodeLimits = []
-  slot.openCodeUsageOwners.clear()
+  slot.openCodeUsageOwners = new Map()
   slot.limits.clear()
   for (const provider of providers) {
     const owner = usageOwner(provider)
@@ -169,10 +169,13 @@ export function mergeOpenCodeProvider(
     if (!owner) return provider
     const prefix = `${provider.id}:`
     const labelPrefix = `${provider.name} · `
-    const restoredLimits = slot.pendingOpenCodeLimits
+    // Only pre-fingerprint caches can be adopted on the first successful credential listing.
+    const owners = slot.openCodeUsageOwners
+    const history = owners ? slot.pendingOpenCodeLimits : [...slot.limits.values()]
+    const restoredLimits = history
       .filter(
         (limit) =>
-          limit.window.startsWith(prefix) && slot.openCodeUsageOwners.get(limit.window) === owner,
+          limit.window.startsWith(prefix) && (!owners || owners.get(limit.window) === owner),
       )
       .map((limit) => ({
         ...limit,
