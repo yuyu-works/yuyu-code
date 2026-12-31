@@ -8,6 +8,8 @@ import android.content.Context
 import androidx.core.app.NotificationCompat
 import com.anzhiyu.yuyucode.android.system.InternalIntentAuth
 import com.anzhiyu.yuyucode.android.system.YuyuNotificationManager
+import com.anzhiyu.yuyucode.kit.push.NotificationChoices
+import com.anzhiyu.yuyucode.kit.push.TaskAttention
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.yuyu.BootGate
 import kotlinx.coroutines.Dispatchers
@@ -175,6 +177,43 @@ class TypedAnswerNotificationTest {
         load()
         assertEquals(other, model.pendingExternalNav.value?.stack?.last())
         assertEquals("", requireNotNull(model.hostById(host.id)).sessionModel("session").state.value.draft)
+    }
+
+    @Test
+    fun workflowNoticesRequireKnownChoicesWhenTheComputerCannotAnswer() = coldStart { model, load ->
+        load()
+        val computer = requireNotNull(model.hostById(host.id))
+        // Keep the paired computer, but make notifications.get fail before any successful read.
+        requireNotNull(computer.remote).stop()
+        val waiting = TaskAttention(TaskAttention.Kind.NEEDS_YOU, "t", "Release", "Review")
+        val ended = waiting.copy(kind = TaskAttention.Kind.ENDED)
+        model.onTaskAttention(computer, waiting)
+        load()
+        assertTrue(system.activeNotifications.isEmpty())
+        model.onTaskAttention(computer, ended)
+        load()
+        assertTrue(system.activeNotifications.isEmpty())
+
+        computer.rememberNotificationChoices(NotificationChoices(permission = false, details = false))
+        model.onTaskAttention(computer, waiting)
+        load()
+        assertTrue(system.activeNotifications.isEmpty())
+        model.onTaskAttention(computer, ended)
+        load()
+        val shown = system.activeNotifications.single().notification
+        assertEquals(computer.state.value.name, shown.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+    }
+
+    @Test
+    fun limitTapOpensTheSessionEvenWithAPendingApproval() = coldStart { model, load ->
+        model.notifications.showApprovalNotification(
+            host.id, "Studio", "session", "Session", "Approve?", null, denyRequestId = "request",
+        )
+        assertEquals("request", model.notifications.shownRequestId(host.id, "session"))
+        model.openLimitSession(host.id, "session")
+        assertTrue(model.waitingForSessionNotice)
+        load()
+        assertEquals(target, model.pendingExternalNav.value?.stack?.last())
     }
 
     @Test

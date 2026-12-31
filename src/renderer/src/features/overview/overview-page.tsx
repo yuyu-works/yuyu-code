@@ -2,7 +2,6 @@
 // - Segmented title-bar switcher between Overview (project-grouped live work) and Inbox
 // - Kind filter tabs (collapsing to dropdown on narrow windows) and multi-select batch bar
 // - Lazy right detail pane (440px for workflows, 392px for sessions/Bots/routines)
-// - Pure local visibility/focus tracker driving the "While you were away" card
 
 import '@renderer/features/inbox/inbox.css'
 import './overview.css'
@@ -79,10 +78,7 @@ export default function OverviewPage() {
   const selectedStepId = useOverviewUiStore((s) => s.selectedStepId)
   const pickMode = useOverviewUiStore((s) => s.pickMode)
   const pickedKeys = useOverviewUiStore((s) => s.pickedKeys)
-  const awaySince = useOverviewUiStore((s) => s.awaySince)
   const returnedAt = useOverviewUiStore((s) => s.returnedAt)
-  const dismissedWatermark = useOverviewUiStore((s) => s.dismissedWatermark)
-  const dismissedAwayIds = useOverviewUiStore((s) => s.dismissedAwayIds)
 
   const setTab = useOverviewUiStore((s) => s.setTab)
   const setKind = useOverviewUiStore((s) => s.setKind)
@@ -105,29 +101,11 @@ export default function OverviewPage() {
   // so marking them read clears their dot without yanking the row or closing the detail pane.
   const [visitedDoneKeys, setVisitedDoneKeys] = useState<ReadonlySet<string>>(() => new Set())
 
-  // Local visibility / focus presence tracker for "While you were away".
-  useEffect(() => {
-    const onHide = () => useOverviewUiStore.getState().noteWindowLeft()
-    const onShow = () => useOverviewUiStore.getState().noteWindowReturned()
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') onHide()
-      else onShow()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    window.addEventListener('blur', onHide)
-    window.addEventListener('focus', onShow)
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility)
-      window.removeEventListener('blur', onHide)
-      window.removeEventListener('focus', onShow)
-    }
-  }, [])
-
   const model = useOverviewModel(kind, visitedDoneKeys)
   const { badge: inboxBadge } = useInboxSenders()
   const requests = useInboxRequests(i18n.language)
   const inboxModel = useOverviewInboxModel(model, requests, inboxProjectFilter)
-  const awayCard = useOverviewAwayCard(model, awaySince, dismissedWatermark, dismissedAwayIds)
+  const awayCard = useOverviewAwayCard(model)
 
   // If the selected filter kind empties out (except `chat` when idle sessions exist), reset to `all`.
   useEffect(() => {
