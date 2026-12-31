@@ -674,6 +674,27 @@ describe('a parent replay that cannot read a known Codex subagent', () => {
     expect((await h.sessions.snapshot(child)).entries).toEqual(original.entries)
   })
 
+  it('refreshes a watched prefix from storage when the parent stops', async () => {
+    const { h, child, original, finish, opening } = await pausedChild()
+    h.apply(CHILD, adds(reply('prefix', 'New prefix')))
+    const partial = await h.sessions.snapshot(child)
+    expect(partial.entries.map((e) => e.id)).toEqual(['prefix'])
+    h.watched.length = 0
+    h.apply(CHILD, adds(reply('queued', 'Queued fragment')))
+    const stopping = h.sessions.cancel(h.root)
+    finish()
+    await stopping
+    await opening
+    const batches = h.watched.filter((b) => b.sessionId === child && b.ports.includes(PORT))
+    expect(batches.flatMap((b) => b.patches).some((p) => p.op === 'entry.add')).toBe(false)
+    // A gap makes the desktop and web replicas request a fresh snapshot.
+    expect(batches[0]!.seq).toBeGreaterThan(partial.seq + 1)
+    const restored = await h.sessions.snapshot(child)
+    expect(restored.seq).toBe(batches.at(-1)!.seq)
+    expect(restored.entries).toEqual(original.entries)
+    expect(h.stored.get(child)?.entries.map((item) => item.entry)).toEqual(original.entries)
+  })
+
   it.each([
     { resident: false, failure: new RpcReplyTooLarge(300_000_000, 'thread/turns/list') },
     { resident: false, failure: new Error('no rollout') },

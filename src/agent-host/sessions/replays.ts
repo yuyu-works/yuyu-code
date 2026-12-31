@@ -440,6 +440,17 @@ export class Replays {
       return
     }
     if (child) {
+      if (known && !known.live && child.saved && harnessOf(child.record.agentId) === 'codex') {
+        // Drop the queued fragments. A sequence gap asks viewers of the prefix for a snapshot.
+        const delivered =
+          !this.own.get(child)?.pendingReset &&
+          !child.queue.some((patch) => patch.op === 'thread.reset')
+        child.queue = []
+        if (delivered) {
+          child.seq++
+          child.queue.push({ op: 'session.update', changes: {} })
+        }
+      }
       this.own.delete(child)
       this.owed.delete(child)
       child.replaying = false
