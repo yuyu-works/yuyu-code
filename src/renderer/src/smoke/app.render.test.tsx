@@ -1,7 +1,7 @@
 import type { QuitRequest } from '@shared/ipc'
 import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import * as files from '@renderer/stores/files'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useContext } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiscoveredImportSession, SessionImportPreview } from '@shared/session-import'
@@ -16,6 +16,7 @@ import { RowEndContext } from '@renderer/features/shell/corner'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
 import { ImportSessionsDialog } from '@renderer/features/sidebar/import-sessions'
 import { OWN_SLOTS } from '@renderer/features/slots/own-slots'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { closeSessionImportDialog, openSessionImportDialog } from '@renderer/stores/session-import'
 import { useRemoteStore } from '@renderer/stores/remote'
@@ -30,10 +31,16 @@ afterEach(() => {
   cleanup()
 })
 
-it('distinguishes saving across windows from discarding and responds to an owned save', async () => {
+it.each(['quit', 'update'] as const)(
+  'distinguishes saving across windows from discarding and responds to an owned save (%s)',
+  checkWindowSave,
+)
+
+async function checkWindowSave(reason: 'quit' | 'update') {
   await applyLanguage('en')
   seedStores()
   let ask!: (request: QuitRequest) => void
+  let dismiss!: (id: number) => void
   const app = window.kettu.app
   const respondQuit = vi.fn(async () => {})
   const save = vi.spyOn(files, 'saveFile').mockResolvedValue(false)
@@ -45,14 +52,17 @@ it('distinguishes saving across windows from discarding and responds to an owned
         ask = listener
         return () => {}
       },
-      onConfirmQuitResolved: () => () => {},
+      onConfirmQuitResolved: (listener: typeof dismiss) => {
+        dismiss = listener
+        return () => {}
+      },
     },
   })
   try {
     render(<QuitConfirm />)
     const request: QuitRequest = {
       id: 1,
-      reason: 'quit',
+      reason,
       sessions: [],
       terminals: [],
       unsaved: [{ projectPath: '/b', path: 'other.ts' }],
@@ -61,18 +71,44 @@ it('distinguishes saving across windows from discarding and responds to an owned
     }
     act(() => ask(request))
     await settle()
-    fireEvent.click(screen.getByText('Save and quit'))
+    if (reason === 'update') {
+      const [dialog] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      fireEvent.click(within(dialog as HTMLElement).getByText('Save and restart'))
+    } else {
+      fireEvent.click(screen.getByText('Save and quit'))
+    }
     await settle()
     expect(respondQuit).toHaveBeenCalledWith(1, 'save')
     expect(save).not.toHaveBeenCalled()
     await act(async () => ask({ ...request, id: 2, saveOnly: true }))
     expect(save).toHaveBeenCalledWith('/b', 'other.ts')
     expect(respondQuit).toHaveBeenCalledWith(2, false)
+    if (reason === 'update') {
+      const [dialog] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      expect(dialog).toBeDefined()
+      const panel = within(dialog as HTMLElement)
+      expect(panel.getByText('Saving…')).toBeTruthy()
+      expect(dialog!.querySelector('[data-slot="spinner"]')).toBeTruthy()
+      const buttons = panel.getAllByRole('button')
+      expect(buttons).toHaveLength(3)
+      for (const button of buttons) expect(button.hasAttribute('disabled')).toBe(true)
+      act(() => dismiss(1))
+      await settle()
+      expect(queryProtectedOverlayLayers('[role="alertdialog"]')).toHaveLength(0)
+      act(() => ask({ ...request, id: 3 }))
+      await settle()
+      const [again] = queryProtectedOverlayLayers('[role="alertdialog"]')
+      expect(
+        within(again as HTMLElement)
+          .getByText('Save and restart')
+          .hasAttribute('disabled'),
+      ).toBe(false)
+    }
   } finally {
     save.mockRestore()
     Object.assign(window.kettu, { app })
   }
-})
+}
 
 const RUNS = (['en', 'zh-CN'] as const).flatMap((locale) =>
   SIDEBAR_STYLES.map((style) => [locale, style] as const),

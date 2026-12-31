@@ -346,7 +346,7 @@ describe('a local skill updated by another computer', () => {
     expect(await read(service)).toContain('From another computer.')
   })
 
-  it.each(['empty', 'malformed', 'denied'])(
+  it.for(['empty', 'malformed', 'denied'])(
     'only an explicit reload replaces a pulled skill when its source record is %s',
     async (damage, context) => {
       if (damage === 'denied' && (process.platform === 'win32' || process.getuid?.() === 0)) {

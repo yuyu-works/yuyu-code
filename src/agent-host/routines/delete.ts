@@ -89,11 +89,14 @@ export function clearRunsForDelete<T extends DeletableLiveRun>(
   queued.splice(0, queued.length, ...queued.filter((runId) => runs.has(runId)))
 }
 
+type RunSession = Pick<RoutineRun, 'sessionId'> &
+  Partial<Pick<RoutineRun, 'status' | 'endedAt' | 'seen'>>
+
 interface RunSessionSource {
   readPage: (
     before: number | null,
     limit: number,
-  ) => Promise<{ runs: RoutineRun[]; older: number | null }>
+  ) => Promise<{ runs: RunSession[]; older: number | null }>
   liveSessionIds: () => string[]
 }
 
@@ -105,9 +108,10 @@ export async function collectRunSessions({ readPage, liveSessionIds }: RunSessio
     const page = await readPage(before, RUNS_PAGE)
     for (const { sessionId, status, endedAt, seen } of page.runs) {
       if (!sessionId) continue
-      // Only completed, unseen runs are candidates for removal during sync.
-      if (status !== 'succeeded' || endedAt == null || seen) collected.set(sessionId, 'keep')
-      else if (!collected.has(sessionId)) collected.set(sessionId, 'inspect')
+      // A session ID alone still needs inspection. An explicit null means the run hasn't ended.
+      if (seen || endedAt === null || (status !== undefined && status !== 'succeeded')) {
+        collected.set(sessionId, 'keep')
+      } else if (!collected.has(sessionId)) collected.set(sessionId, 'inspect')
     }
     if (page.older === null) break
     before = page.older
