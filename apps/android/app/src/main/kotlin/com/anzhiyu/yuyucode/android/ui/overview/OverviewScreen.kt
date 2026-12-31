@@ -13,6 +13,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,14 +43,26 @@ internal fun OverviewScreen(
     onBack: (() -> Unit)? = null,
 ) {
     var side by rememberSaveable { mutableStateOf(OverviewSide.OVERVIEW) }
-    var batch by remember(app) { mutableStateOf<OverviewAnswerBatch?>(null) }
+    val ui by app.state.collectAsState()
+    val locked by app.lock.locked.collectAsState()
+    var batch by remember(app, ui.hostFilter) { mutableStateOf<OverviewAnswerBatch?>(null) }
     val colors = Palette.colors
     Column(
         Modifier.fillMaxSize().background(colors.app)
             .then(if (onBack != null) Modifier.topSafeInsetPadding() else Modifier),
     ) {
         batch?.let { page ->
-            OverviewAnswerPage(app, page) { batch = null }
+            DisposableEffect(page) { onDispose { page.invalidate() } }
+            if (!locked) {
+                OverviewAnswerPage(page, submit = {
+                    app.launchPersistentAction {
+                        page.confirm { app.lock.mayAllow() }
+                        page.rows.filter { it.id in page.finished || it.id in page.problems }.forEach { entry ->
+                            entry.sessionId?.let { app.requests.rereadSession(entry.host, it) }
+                        }
+                    }
+                }) { batch = null }
+            }
             return@Column
         }
         Row(

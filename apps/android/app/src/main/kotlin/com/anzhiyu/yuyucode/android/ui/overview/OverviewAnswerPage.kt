@@ -29,13 +29,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.BatchPermissionTarget
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
-import com.anzhiyu.yuyucode.android.app.batchPermissionAnswerSpec
+import com.anzhiyu.yuyucode.android.app.batchPermissionOptionId
 import com.anzhiyu.yuyucode.android.app.executeBatchPermissionAnswers
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -43,7 +43,71 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
-import com.anzhiyu.yuyucode.kit.model.ToolContent
+import com.anzhiyu.yuyucode.kit.model.PermissionRisk
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
+
+internal data class OverviewAnswerChoices(
+    val request: ThreadRequest.Permission,
+    val allow: String,
+    val deny: String,
+)
+
+private fun fitsOverviewLine(text: String): Boolean {
+    if (text.isBlank() || text.contains(" ".repeat(16))) return false
+    var width = 0
+    var index = 0
+    while (index < text.length) {
+        val cp = text.codePointAt(index)
+        index += Character.charCount(cp)
+        if (Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt()) return false
+        width += when (cp) {
+            in 0x1100..0x115f, in 0x2e80..0xa4cf, in 0xa960..0xa97f, in 0xac00..0xd7a3,
+            in 0xf900..0xfaff, in 0xfe10..0xfe19, in 0xfe30..0xfe6f, in 0xff01..0xff60,
+            in 0xffe0..0xffe6, in 0x16fe0..0x18dff, in 0x1aff0..0x1b2ff, in 0x1f000..0x3fffd -> 2
+            else -> 1
+        }
+        if (width > 60) return false
+    }
+    return true
+}
+
+/** Only the Overview menu and its confirmation use these stricter limits. */
+internal fun overviewAnswerChoices(entry: WaitingRequestEntry, filter: String?): OverviewAnswerChoices? {
+    if (entry.sessionId.isNullOrBlank() || (filter != null && entry.host.id != filter) ||
+        entry.hostState.linkVisual != HostLinkVisual.Online
+    ) return null
+    when (val kind = entry.needItem.kind) {
+        is NeedItem.Kind.Session -> if (kind.summary.isBotWork || kind.summary.isBotMain || kind.summary.bot != null) return null
+        is NeedItem.Kind.Run -> if (!kind.routine.botId.isNullOrEmpty()) return null
+        else -> return null
+    }
+    val request = entry.request as? ThreadRequest.Permission ?: return null
+    val tool = request.tool
+    val permission = request.permission
+    if (tool.permission != permission || permission.requestId.isBlank() || tool.id.isBlank() ||
+        tool.permissionResult != null || tool.question != null || permission.questions != null ||
+        permission.plan != null || tool.planVersion != null || permission.elicitation != null || tool.elicitation != null ||
+        tool.content.isNotEmpty() || tool.commandInput != null || permission.commandPreview != null ||
+        !tool.description.isNullOrEmpty() || !tool.label.isNullOrEmpty() || !permission.reason.isNullOrEmpty() ||
+        permission.risky == true || permission.mustAsk == true || !permission.clippedDetails.isNullOrEmpty() ||
+        (permission.risk != null && permission.risk != PermissionRisk.SAFE) || tool.asksForAccess ||
+        permission.options.distinctBy { it.id }.size != permission.options.size
+    ) return null
+    val card = buildPermissionRequestPresentation(request)
+    val line = card.targetText ?: card.toolLineForLayout ?: card.line
+    if (!card.fitsOneLine || card.omittedInput != null || !fitsOverviewLine(line)) return null
+    if (permission.risk == null) {
+        if (tool.toolKind == ToolEntry.Kind.DELETE) return null
+        if (tool.toolKind == ToolEntry.Kind.EXECUTE && listOf(
+                "rm -rf", "rm -r ", "git push --force", "git push -f", "git reset --hard", "sudo ", "mkfs", "dd if=",
+            ).any { line.contains(it, ignoreCase = true) }
+        ) return null
+    }
+    val allow = batchPermissionOptionId(permission, true) ?: return null
+    val deny = batchPermissionOptionId(permission, false) ?: return null
+    return OverviewAnswerChoices(request, allow, deny)
+}
 
 internal class OverviewAnswerBatch private constructor(
     val rows: List<WaitingRequestEntry>,
@@ -52,22 +116,25 @@ internal class OverviewAnswerBatch private constructor(
     companion object {
         fun open(
             entries: List<WaitingRequestEntry>,
+            filter: String?,
+            current: (WaitingRequestEntry) -> WaitingRequestEntry?,
             connection: (HostModel) -> Any?,
             answerer: (HostModel) -> RequestAnswerer = { it.answers },
         ): OverviewAnswerBatch? {
             val targets = linkedMapOf<String, BatchPermissionTarget>()
-            val rows = entries.filter { entry ->
+            val rows = scopeWaitingEntries(entries, filter).filter { entry ->
                 val session = entry.sessionId ?: return@filter false
-                val request = entry.request as? ThreadRequest.Permission ?: return@filter false
-                if (entry.hostState.linkVisual != HostLinkVisual.Online || !isInboxEntryBatchEligible(entry) ||
-                    request.tool.permissionResult != null || request.tool.content.any { it is ToolContent.Diff } ||
-                    batchPermissionAnswerSpec(request.permission, true) == null
-                ) return@filter false
+                val choices = overviewAnswerChoices(entry, filter) ?: return@filter false
                 val link = connection(entry.host) ?: return@filter false
                 if (entry.id in targets) return@filter false
                 targets[entry.id] = BatchPermissionTarget(
-                    entry.id, session, request, answerer(entry.host),
+                    entry.id, session, choices.request, answerer(entry.host),
                     connected = { connection(entry.host) === link },
+                    stillEligible = { live ->
+                        val now = current(entry)
+                        now != null && now.host === entry.host && now.sessionId == session && now.request == live &&
+                            overviewAnswerChoices(now, filter) == choices
+                    },
                 )
                 true
             }
@@ -86,14 +153,27 @@ internal class OverviewAnswerBatch private constructor(
     var result by mutableStateOf<Summary?>(null)
         private set
 
+    var problems by mutableStateOf(emptyMap<String, String>())
+        private set
+    var finished by mutableStateOf(emptySet<String>())
+        private set
+
+    @Volatile private var closed = false
+
+    fun invalidate() {
+        closed = true
+        selected = emptySet()
+        pending = null
+    }
+
     fun toggle(id: String) {
-        if (!busy && pending == null && result == null && id in targets) {
+        if (!closed && !busy && pending == null && id !in finished && id in targets) {
             selected = if (id in selected) selected - id else selected + id
         }
     }
 
     fun ask(allow: Boolean) {
-        if (!busy && pending == null && result == null && selected.isNotEmpty()) pending = allow
+        if (!closed && !busy && pending == null && selected.isNotEmpty()) pending = allow
     }
 
     fun cancel() { pending = null }
@@ -103,12 +183,32 @@ internal class OverviewAnswerBatch private constructor(
         pending = null
         busy = true
         try {
-            val picked = selected.map { targets.getValue(it) }
+            val picked = selected.map {
+                val target = targets.getValue(it)
+                target.copy(connected = { !closed && target.connected?.invoke() == true })
+            }
             val dispatch = executeBatchPermissionAnswers(picked, allow, verify)
-            if (!dispatch.verified) return
+            if (closed || !dispatch.verified) return
             val sent = dispatch.dispatchedIds.count { it !in dispatch.failedIds }
             val failed = dispatch.failedIds.size
             val gone = dispatch.goneIds.size
+            val issues = problems.toMutableMap()
+            val retry = mutableSetOf<String>()
+            for (target in picked) {
+                val id = target.entryId
+                issues.remove(id)
+                val failure = dispatch.failedIds[id]
+                if (failure != null) {
+                    issues[id] = failure.ifBlank { YuyuStrings.t("Couldn't send your answer") }
+                    retry.add(id)
+                } else if (id !in dispatch.dispatchedIds && id !in dispatch.goneIds) {
+                    issues[id] = YuyuStrings.t(if (target.connected?.invoke() == false) "Computer is offline"
+                        else "This request changed. Review it and confirm again.")
+                }
+            }
+            problems = issues
+            finished = finished + (selected - retry)
+            selected = retry
             result = Summary(allow, sent, gone, picked.size - sent - failed - gone, failed)
         } finally {
             busy = false
@@ -117,7 +217,7 @@ internal class OverviewAnswerBatch private constructor(
 }
 
 @Composable
-internal fun OverviewAnswerPage(app: AppModel, page: OverviewAnswerBatch, close: () -> Unit) {
+internal fun OverviewAnswerPage(page: OverviewAnswerBatch, submit: () -> Unit, close: () -> Unit) {
     val colors = Palette.colors
     BackHandler { if (!page.busy) close() }
     Column(Modifier.fillMaxSize()) {
@@ -125,11 +225,20 @@ internal fun OverviewAnswerPage(app: AppModel, page: OverviewAnswerBatch, close:
             Text(YuyuStrings.t("Answer together…"), Modifier.weight(1f), style = YuyuType.rowTitle, color = colors.ink)
             TextButton(onClick = close, enabled = !page.busy) { Text(YuyuStrings.t("Done")) }
         }
+        page.result?.let { result ->
+            val text = buildList {
+                add(YuyuStrings.tf(if (result.allow) "Allowed %lld" else "Denied %lld", result.sent))
+                if (result.gone > 0) add(YuyuStrings.tf("%lld already handled", result.gone))
+                if (result.skipped > 0) add(YuyuStrings.tf("%lld skipped", result.skipped))
+                if (result.failed > 0) add(YuyuStrings.tf("%lld failed", result.failed))
+            }.joinToString(" · ")
+            Text(text, Modifier.padding(14.dp), style = YuyuType.facts, color = colors.ink)
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(page.rows, key = { it.id }) { entry ->
+            items(page.rows.filter { it.id !in page.finished || it.id in page.problems }, key = { it.id }) { entry ->
                 val checked = entry.id in page.selected
                 val shape = RoundedCornerShape(15.dp)
                 var expanded by remember { mutableStateOf(false) }
@@ -141,19 +250,22 @@ internal fun OverviewAnswerPage(app: AppModel, page: OverviewAnswerBatch, close:
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
-                        Modifier.weight(1f).toggleable(checked, enabled = !page.busy, role = Role.Checkbox) {
+                        Modifier.weight(1f).toggleable(checked, enabled = !page.busy && entry.id !in page.finished, role = Role.Checkbox) {
                             page.toggle(entry.id)
                         },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Checkbox(checked = checked, enabled = !page.busy, onCheckedChange = null)
+                        Checkbox(checked = checked, enabled = !page.busy && entry.id !in page.finished, onCheckedChange = null)
                         Column {
                             Text(entry.needItem.title, style = YuyuType.rowTitle, color = colors.ink,
                                 maxLines = lines, overflow = TextOverflow.Ellipsis)
                             Text(entry.hostState.name, style = YuyuType.facts, color = colors.ink2)
                             Text(card.headline, style = YuyuType.facts, color = colors.ink,
                                 maxLines = lines, overflow = TextOverflow.Ellipsis)
+                            page.problems[entry.id]?.let { reason ->
+                                Text(reason, style = YuyuType.facts, color = colors.danger)
+                            }
                             if (expanded) for (words in card.agentWords) {
                                 Text(words, style = YuyuType.facts, color = colors.ink2)
                             }
@@ -190,29 +302,8 @@ internal fun OverviewAnswerPage(app: AppModel, page: OverviewAnswerBatch, close:
             )) },
             dismissButton = { TextButton(onClick = page::cancel) { Text(YuyuStrings.t("Cancel")) } },
             confirmButton = {
-                TextButton(onClick = {
-                    app.launchPersistentAction {
-                        page.confirm { app.lock.mayAllow() }
-                        if (page.result != null) {
-                            page.rows.filter { it.id in page.selected }.forEach { entry ->
-                                entry.sessionId?.let { app.requests.rereadSession(entry.host, it) }
-                            }
-                        }
-                    }
-                }) { Text(YuyuStrings.t(if (allow) "Allow once" else "Deny")) }
+                TextButton(onClick = submit) { Text(YuyuStrings.t(if (allow) "Allow once" else "Deny")) }
             },
-        )
-    }
-    page.result?.let { result ->
-        val text = buildList {
-            add(YuyuStrings.tf(if (result.allow) "Allowed %lld" else "Denied %lld", result.sent))
-            if (result.gone > 0) add(YuyuStrings.tf("%lld already handled", result.gone))
-            if (result.skipped > 0) add(YuyuStrings.tf("%lld skipped", result.skipped))
-            if (result.failed > 0) add(YuyuStrings.tf("%lld failed", result.failed))
-        }.joinToString(" · ")
-        AlertDialog(
-            onDismissRequest = close, title = { Text(text) },
-            confirmButton = { TextButton(onClick = close) { Text(YuyuStrings.t("OK")) } },
         )
     }
 }

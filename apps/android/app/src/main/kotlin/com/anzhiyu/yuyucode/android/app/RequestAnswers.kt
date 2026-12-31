@@ -699,8 +699,10 @@ class RequestAnswerer(
         if (of(session).hides(request)) return BatchCheck.GONE
         val live = try {
             val open = client.requests(session)
-            waitingRequests(open.entries.map { ThreadEntry.fromJson(it) })
-                .firstOrNull { it.answerKey == request.answerKey } ?: return BatchCheck.GONE
+            val matching = waitingRequests(open.entries.map { ThreadEntry.fromJson(it) })
+                .filter { it.answerKey == request.answerKey }
+            if (matching.isEmpty()) return BatchCheck.GONE
+            matching.singleOrNull() as? ThreadRequest.Permission ?: return BatchCheck.SKIP
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -708,7 +710,8 @@ class RequestAnswerer(
         }
         if (!connected()) return BatchCheck.SKIP
         val local = currentRequest(session, request.answerKey) ?: return BatchCheck.GONE
-        return if (live == request && local == request) BatchCheck.CURRENT else BatchCheck.SKIP
+        if (live != request || local != request || target.stillEligible?.invoke(live) == false) return BatchCheck.SKIP
+        return BatchCheck.CURRENT
     }
 
     private fun edit(sessionId: String, change: (SessionAnswers) -> SessionAnswers) {
@@ -1317,10 +1320,23 @@ internal fun batchPermissionAnswerSpec(
     allow: Boolean,
 ): Pair<String, Map<String, Any?>>? {
     val kind = if (allow) PermissionKind.ALLOW_ONCE else PermissionKind.REJECT_ONCE
-    val opt = permission.options.firstOrNull {
-        it.kind == kind && !grantsSessionAccess(it.id) && it.id != KETTU_ALLOW_BOT_MCP_OPTION_ID
+    val id = batchPermissionOptionId(permission, allow) ?: return null
+    return kind.rawValue to mapOf("optionId" to id)
+}
+
+internal fun batchPermissionOptionId(permission: PendingPermission, allow: Boolean): String? {
+    val kind = if (allow) PermissionKind.ALLOW_ONCE else PermissionKind.REJECT_ONCE
+    val options = permission.options.filter { it.kind == kind }
+    val opt = if (allow) {
+        options.singleOrNull()?.takeUnless { it.note == true }
+    } else {
+        val denials = options.filter { it.note != true }
+        denials.singleOrNull { it.id == "decline" } ?: denials.singleOrNull { it.id != "cancel" } ?: denials.singleOrNull()
     } ?: return null
-    return kind.rawValue to mapOf("optionId" to opt.id)
+    if (opt.id.isBlank() || grantsSessionAccess(opt.id) || opt.id == KETTU_ALLOW_BOT_MCP_OPTION_ID ||
+        permission.options.count { it.id == opt.id } != 1
+    ) return null
+    return opt.id
 }
 
 internal enum class BatchCheck { CURRENT, GONE, SKIP, FAILED }
@@ -1333,6 +1349,7 @@ internal data class BatchPermissionTarget(
     val answerer: RequestAnswerer,
     val onAnswered: () -> Unit = {},
     val connected: (() -> Boolean)? = null,
+    val stillEligible: ((ThreadRequest.Permission) -> Boolean)? = null,
 )
 
 /** Outcome of dispatching a batch Allow once / Deny across selected permissions. */
@@ -1384,7 +1401,7 @@ internal suspend fun executeBatchPermissionAnswers(
                     }
                     BatchCheck.SKIP -> false
                     BatchCheck.FAILED -> {
-                        failed[target.entryId] = YuyuStrings.t("Couldn't send your answer")
+                        failed[target.entryId] = YuyuStrings.t("Couldn't read the requests")
                         false
                     }
                 }

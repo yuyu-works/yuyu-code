@@ -54,7 +54,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
@@ -174,19 +177,27 @@ internal fun OverviewView(
                             onDone = ::exitEdit,
                         )
                     } else {
-                        val batch = remember(entries, states, app) {
-                            OverviewAnswerBatch.open(entries, connection = { host ->
-                                if (app.hostById(host.id) !== host || app.lock.locked.value) null
-                                else host.voiceConnection
-                            })
-                        }
                         OverviewKindFilterBar(
                             kind, projection.counts, onKind = { kind = it; closeDetail() },
-                            onBatch = batch?.let { page -> { onBatch(page) } },
                             onRefresh = { refresh++ },
-                            onEdit = { editing = true; closeDetail() },
-                            canEdit = visible.any { it.canStop || it.canArchive },
-                        )
+                        ) {
+                            OverviewSelectionMenu(
+                                entries, filter, canEdit = visible.any { it.canStop || it.canArchive },
+                                onEdit = { editing = true; closeDetail() }, onBatch = onBatch,
+                                current = { original ->
+                                    val hostsNow = app.state.value.hosts
+                                    app.requests.collectEntries(
+                                        hostsNow, hostsNow.associate { it.id to it.state.value },
+                                        hostsNow.associate { it.id to it.answers.state.value },
+                                    ).singleOrNull { it.id == original.id }
+                                },
+                                connection = { host ->
+                                    if (app.state.value.hostFilter != filter || app.hostById(host.id) !== host ||
+                                        app.lock.locked.value
+                                    ) null else host.voiceConnection
+                                },
+                            )
+                        }
                     }
                     if (hosts.size > online.size) {
                         // A late disconnect must stay visible even when the list anchors
@@ -389,9 +400,7 @@ private fun OverviewKindFilterBar(
     counts: Map<OverviewKind, Int>,
     onKind: (OverviewKind) -> Unit,
     onRefresh: () -> Unit,
-    onEdit: () -> Unit,
-    canEdit: Boolean,
-    onBatch: (() -> Unit)?,
+    selection: @Composable () -> Unit,
 ) {
     val colors = Palette.colors
     Row(
@@ -424,21 +433,39 @@ private fun OverviewKindFilterBar(
             }
         }
         YuyuGlassIconButton(icon = YuyuIcon.Refresh, contentDescription = YuyuStrings.t("Refresh overview"), onClick = onRefresh)
-        if (onBatch != null) {
-            var menu by remember { mutableStateOf(false) }
-            Box {
-                TextButton(onClick = { menu = true }) {
-                    Text(YuyuStrings.t("Select"), style = YuyuType.buttonSmall, color = colors.primaryInk)
-                    YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = colors.primaryInk)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    if (canEdit) ListMenuItem(YuyuStrings.t("Select")) { menu = false; onEdit() }
-                    ListMenuItem(YuyuStrings.t("Answer together…")) { menu = false; onBatch() }
-                }
+        selection()
+    }
+}
+
+@Composable
+internal fun OverviewSelectionMenu(
+    entries: List<WaitingRequestEntry>,
+    filter: String?,
+    canEdit: Boolean,
+    onEdit: () -> Unit,
+    onBatch: (OverviewAnswerBatch) -> Unit,
+    current: (WaitingRequestEntry) -> WaitingRequestEntry?,
+    connection: (HostModel) -> Any?,
+    answerer: (HostModel) -> RequestAnswerer = { it.answers },
+) {
+    val colors = Palette.colors
+    val batch = remember(entries, filter, current, connection, answerer) {
+        OverviewAnswerBatch.open(entries, filter, current, connection, answerer)
+    }
+    if (batch != null) {
+        var menu by remember(filter) { mutableStateOf(false) }
+        Box {
+            TextButton(onClick = { menu = true }) {
+                Text(YuyuStrings.t("Select"), style = YuyuType.buttonSmall, color = colors.primaryInk)
+                YuyuIconView(YuyuIcon.ChevronDown, size = 14.dp, tint = colors.primaryInk)
             }
-        } else if (canEdit) TextButton(onClick = onEdit) {
-            Text(YuyuStrings.t("Select"), style = YuyuType.buttonSmall, color = colors.primaryInk)
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (canEdit) ListMenuItem(YuyuStrings.t("Select")) { menu = false; onEdit() }
+                ListMenuItem(YuyuStrings.t("Answer together…")) { menu = false; onBatch(batch) }
+            }
         }
+    } else if (canEdit) TextButton(onClick = onEdit) {
+        Text(YuyuStrings.t("Select"), style = YuyuType.buttonSmall, color = colors.primaryInk)
     }
 }
 
