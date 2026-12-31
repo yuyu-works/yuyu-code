@@ -11751,30 +11751,30 @@ export class AgentHost {
         log,
       )
       this.sessions.endStarts()
+      // A late close keeps running after the save stage. Wait for the same work at the end.
+      const threadsClosed = (async () => {
+        // Bot storage still uses the thread worker after a slow bot.json write.
+        // Leave at least a quarter of this stage for the database close.
+        await Promise.all([
+          runQuitStage(
+            [['saving the last Bot changes', () => botsSaved]],
+            (QUIT_LIMITS.saveMs * 3) / 4,
+            log,
+          ),
+          // Again, for an edit that came in while the artifact service stopped.
+          runQuitStage(
+            [['saving the last artifact edits', () => this.artifacts.flush()]],
+            LAST_EDITS_MS,
+            log,
+          ),
+        ])
+        this.artifacts.canvases.dropAll()
+        await this.threads?.close()
+      })()
+      const closeThreads: QuitStep = ['closing the thread database', () => threadsClosed]
       await runQuitStage(
         [
-          [
-            'closing the thread database',
-            async () => {
-              // Bot storage still uses the thread worker after a slow bot.json write.
-              // Leave at least a quarter of this stage for the database close.
-              await Promise.all([
-                runQuitStage(
-                  [['saving the last Bot changes', () => botsSaved]],
-                  (QUIT_LIMITS.saveMs * 3) / 4,
-                  log,
-                ),
-                // Again, for an edit that came in while the artifact service stopped.
-                runQuitStage(
-                  [['saving the last artifact edits', () => this.artifacts.flush()]],
-                  LAST_EDITS_MS,
-                  log,
-                ),
-              ])
-              this.artifacts.canvases.dropAll()
-              await this.threads?.close()
-            },
-          ],
+          closeThreads,
           ['closing the usage database', () => this.usage.close()],
           ...this.stateFiles(),
         ],
@@ -11804,6 +11804,7 @@ export class AgentHost {
         [
           ...this.stateFiles(),
           ['finishing Bot writes', () => botsSaved],
+          closeThreads,
           ['closing the process record', () => this.trees.close()],
         ],
         QUIT_LIMITS.finishMs,

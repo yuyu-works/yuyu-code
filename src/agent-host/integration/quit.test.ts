@@ -200,11 +200,8 @@ it.each(['quit', 'update restart'] as const)(
   },
 )
 
-it('finishes a slow Bot settings write before closing the thread database', async () => {
-  const dir = await tempFolder('kettu-quit-')
-  const host = await startTestHost({ userDataPath: dir })
-  hosts.push(host)
-  const { bots, projects, threads } = host.host
+async function holdBotWrite(host: TestHost) {
+  const { bots } = host.host
   const { id } = await host.connect().request('bots.create', {
     name: 'Writer',
     handle: 'writer',
@@ -212,7 +209,6 @@ it('finishes a slow Bot settings write before closing the thread database', asyn
     grants: [],
   })
 
-  // Hold the file past the first quit stage, until the state files start to flush.
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const files = bots['storage'].settingsFiles
@@ -224,25 +220,75 @@ it('finishes a slow Bot settings write before closing the thread database', asyn
     await write(...args)
     written()
   })
+  const change = bots.dismissIdle([id])
+  await entered.promise
+  return { id, written, release: release.resolve, change }
+}
+
+it('finishes a slow Bot settings write before closing the thread database', async () => {
+  const dir = await tempFolder('kettu-quit-')
+  const host = await startTestHost({ userDataPath: dir })
+  hosts.push(host)
+  const { bots, projects, threads } = host.host
+  // Hold the file past the first quit stage, until the state files start to flush.
+  const { id, written, release, change } = await holdBotWrite(host)
   const flush = projects.flush.bind(projects)
   vi.spyOn(projects, 'flush').mockImplementationOnce(async () => {
     await flush()
-    release.resolve()
+    release()
   })
   const close = vi.spyOn(threads!, 'close')
-  const change = bots.dismissIdle([id])
   try {
-    await entered.promise
     await host.stop()
     expect(close).toHaveBeenCalledOnce()
     expect(written).toHaveBeenCalledBefore(close)
   } finally {
-    release.resolve()
+    release()
     await change
     await bots.dispose()
   }
   const file = path.join(dir, 'bots', id, 'bot.json')
   expect(JSON.parse(await readFile(file, 'utf8')).idleDismissedAt).toBeGreaterThan(0)
+})
+
+it('waits for the thread writer when a slow Bot write leaves little time to close', async () => {
+  const dir = await tempFolder('kettu-quit-')
+  const closedBeforeStop = Promise.withResolvers<boolean>()
+  const host: TestHost = await startTestHost({
+    userDataPath: dir,
+    threadWorker: (data) => {
+      const worker = inThreadWorker(data)
+      if (data.reader) return worker
+      return {
+        ...worker,
+        postMessage: (request) => {
+          if (request.op === 'close') setTimeout(() => worker.postMessage(request), 480)
+          else worker.postMessage(request)
+        },
+        terminate: async () => {
+          await worker.terminate()
+          closedBeforeStop.resolve(!host.sent.some((message) => message.type === 'host:stopped'))
+        },
+      }
+    },
+  })
+  hosts.push(host)
+  await runTurn(host)
+  const { release, change } = await holdBotWrite(host)
+  // Each step can finish, but together they outlast the settle and save stages.
+  const timer = setTimeout(release, 1_140)
+  try {
+    await host.stop()
+    const walAtStop = walSize(threadsFile(dir))
+    expect(host.sent.at(-1)).toEqual({ type: 'host:stopped' })
+    expect(await closedBeforeStop.promise).toBe(true)
+    expect(walAtStop).toBe(0)
+  } finally {
+    clearTimeout(timer)
+    release()
+    await change
+    await host.host.bots.dispose()
+  }
 })
 
 it('has limits that add up to less than the host is given', () => {
