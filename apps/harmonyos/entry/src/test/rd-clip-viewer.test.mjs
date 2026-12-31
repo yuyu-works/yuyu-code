@@ -1162,8 +1162,8 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin') {
           button.onClick[0]();
           if (lock) button.onClick[0]();
         },
-        ready() {
-          if (entry === 'canvas') {
+        ready(destination = entry) {
+          if (destination === 'canvas') {
             keys.onClose();
             canvas.imeOpen = stage.ime;
             all(canvas, 'Stack');
@@ -1174,14 +1174,17 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin') {
         a() { key(2017, true, []); key(2017, false, []); },
       };
     },
+    finger(down) {
+      const point = { x: 80, y: 100 };
+      stage.gestures.touch(down ? [point] : [], down, point);
+    },
     click(kind) {
       if (kind === 'button') {
         toolbar.onPress('left', true);
         toolbar.onPress('left', false);
       } else {
-        const point = { x: 80, y: 100 };
-        stage.gestures.touch([point], true);
-        stage.gestures.touch([], false, point);
+        this.finger(true);
+        this.finger(false);
       }
     },
     ctrlV() {
@@ -1477,6 +1480,77 @@ test('without images a tap still consumes its one-shot before a bare V', async t
     f.viewer.close('paused');
   }
 });
+
+for (const counts of [false, true]) {
+  for (const action of ['Ctrl+V', 'V', 'Shift']) {
+    test(`pointer tap stays down across ${action} and starts a new click row (counts=${counts})`, async t => {
+      clock(t);
+      const capabilities = counts ? ['clipboard.image', 'input.clicks'] : ['clipboard.image'];
+      const f = await desktop(t, { change: 7, capabilities });
+      const gate = Promise.withResolvers();
+      const ui = focusActions(f, () => gate.promise, true);
+      const keys = action === 'Shift' ? ui.external('row') : undefined;
+      ui.click('pointer');
+      await tick(t, 60);
+      ui.finger(true);
+      await tick(t, 30);
+      if (keys) keys.mod('shift');
+      else if (action === 'V') ui.shortcut();
+      else ui.ctrlV();
+      await tick(t, 40);
+      ui.finger(false);
+      gate.resolve(copyData(''));
+      await tick(t, 350);
+      const buttons = f.messages('input').map(m => m.event).filter(e => e.kind === 'mouseButton');
+      assert.deepEqual(buttons.map(e => e.action), ['click', 'click']);
+      assert.deepEqual(buttons.map(e => e.clicks), counts ? [1, 1] : [undefined, undefined]);
+      assert.deepEqual(buttons.map(e => e.modifiers ?? []), [[], keys ? ['shift'] : []]);
+      assert.deepEqual(f.frames(OFFER).map(m => m.paste), keys ? [] : [false]);
+      if (keys) assert.equal(keys.sticky.modeOf('shift'), 'off');
+    });
+  }
+}
+
+for (const from of ['canvas', 'row']) {
+  for (const held of ['one-shot', 'physical', 'plain']) {
+    test(`held V from the ${from} crosses keyboard focus without another read (${held})`, async t => {
+      clock(t);
+      for (const platform of ['darwin', 'win32']) {
+        const f = await desktop(t, { change: 7 });
+        let reads = 0;
+        const gate = Promise.withResolvers();
+        const ui = focusActions(f, async () => ++reads === 1 ? gate.promise : copyData('new'), false, platform);
+        const keys = ui.external(from);
+        if (held === 'one-shot') keys.mod('shift');
+        keys.ready();
+        const primary = platform === 'darwin' ? 'Meta' : 'Ctrl';
+        const flags = held === 'physical' ? [primary, 'Shift'] : [primary];
+        if (held !== 'plain') ui.tap();
+        keys.v(true, ...flags);
+        assert.equal(reads, 1);
+        if (from === 'canvas') ui.keyboard('after');
+        else keys.ready('canvas');
+        await tick(t, 410);
+        const taken = keys.v(true, ...flags);
+        const up = keys.v(false);
+        gate.resolve(copyData('prior'));
+        await setImmediate();
+        assert.equal(reads, 1);
+        if (from === 'canvas') assert.deepEqual([taken, up], [true, true]);
+        assert.ok(!f.messages('clipboard').some(m => m.text === 'new'));
+        assert.ok(!f.messages('input').some(m => m.event.code === 'KeyV' && m.event.action === 'press' &&
+          m.event.modifiers?.length === 1));
+        f.change++;
+        keys.v(true, primary);
+        keys.v(false);
+        await setImmediate();
+        assert.equal(reads, 2);
+        assert.equal(f.messages('clipboard').at(-1).text, 'new');
+        f.viewer.close('paused');
+      }
+    });
+  }
+}
 
 test('a modifier lit after a tap belongs to V and never to that tap', async t => {
   clock(t);

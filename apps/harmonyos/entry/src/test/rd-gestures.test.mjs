@@ -189,6 +189,85 @@ for (const counts of [true, false]) {
   }
 }
 
+function secondPointerTouch(t, counts) {
+  const h = setup(t, true, counts);
+  h.tap(center);
+  h.wait(60);
+  h.g.touch([center], true);
+  return h;
+}
+
+for (const counts of [false, true]) {
+  const prefix = 'pointer input during a second touch, counts=' + counts + ': ';
+  const click = counts ? 'click1' : 'click';
+
+  test(prefix + 'Ctrl settles the first tap and preserves all nine steps of the slide', t => {
+    const { g, events, wait, holds } = secondPointerTouch(t, counts);
+    wait(30);
+    g.key(2072, true, true, false, false, false);
+    assert.deepEqual(heard(events), [click, 'key']);
+    assert.equal(events[1].code, 'ControlLeft');
+    wait(50);
+    for (let i = 1; i <= 9; i++) {
+      g.touch([point(200 + 10 * i, 200)], false);
+      wait(20);
+    }
+    g.touch([], false);
+    g.key(2072, false, false, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events), [click, 'key', 'mouseMove', 'key']);
+    const moves = events.filter(e => e.kind === 'mouseMove');
+    assert.equal(moves.length, 9);
+    assert.equal(moves.at(-1).x, g.viewport.cursorX);
+    assert.equal(g.viewport.cursorX.toFixed(4), '0.8113');
+    assert.equal(holds.count, 0);
+  });
+
+  test(prefix + 'Ctrl with V lets a short second touch start a new click sequence', t => {
+    const { g, events, wait } = secondPointerTouch(t, counts);
+    wait(30);
+    g.key(2038, true, true, false, false, false);
+    assert.deepEqual(heard(events.slice(0, 1)), [click]);
+    assert.ok(events.some(e => e.code === 'KeyV' && e.action === 'down'));
+    wait(40);
+    g.touch([], false);
+    g.key(2038, false, true, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events.filter(e => e.kind !== 'key')), [click, click]);
+  });
+
+  test(prefix + 'Ctrl preserves a move waiting for a possible second finger', t => {
+    const { g, events, wait } = secondPointerTouch(t, counts);
+    wait(20);
+    g.touch([point(220, 200)], false);
+    assert.ok(!events.some(e => e.kind === 'mouseMove'));
+    wait(10);
+    g.key(2072, true, true, false, false, false);
+    assert.equal(events[0].action, 'click');
+    wait(80);
+    g.touch([], false);
+    g.key(2072, false, false, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events.filter(e => e.kind !== 'key')), [click, 'mouseMove']);
+    assert.ok(g.viewport.cursorX > 0.5);
+  });
+
+  test(prefix + 'a real mouse takes over after Ctrl and cancels the unfinished touch', t => {
+    const { g, events, wait, holds } = secondPointerTouch(t, counts);
+    wait(30);
+    g.key(2072, true, true, false, false, false);
+    wait(50);
+    g.mouse(point(300, 200));
+    g.touch([point(210, 200)], false);
+    g.touch([], false);
+    g.key(2072, false, false, false, false, false);
+    wait(500);
+    assert.deepEqual(heard(events), [click, 'key', 'mouseMove', 'key']);
+    assert.deepEqual(events.filter(e => e.kind === 'mouseMove'), [{ kind: 'mouseMove', x: 0.75, y: 0.5 }]);
+    assert.equal(holds.count, 0);
+  });
+}
+
 for (const pad of [true, false]) {
   const mode = pad ? 'pointer mode' : 'direct touch';
   test('a computer that counts clicks gets each one as the finger lifts, in ' + mode, t => {

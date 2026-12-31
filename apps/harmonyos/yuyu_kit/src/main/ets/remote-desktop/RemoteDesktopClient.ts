@@ -265,7 +265,7 @@ export class RemoteDesktopBinarySession {
   private offersAudio = false;
   private paired = false;
   private offersImages = false;
-  private imageId = 0;
+  private imageId = -1;
   private images?: RemoteDesktopClipLane;
   private gate = new RemoteDesktopFrameGate();
   private readonly acks = new RemoteDesktopReceiveAckScheduler();
@@ -299,7 +299,7 @@ export class RemoteDesktopBinarySession {
     } else if (this.paired && !this.ended && !this.images && this.sink.images) {
       this.images = new RemoteDesktopClipLane(this.lane, this.viewerId, this.sink.images,
         () => this.sink.nowUs() / 1000, id => this.send({ type: 'clipboard.target', id }),
-        () => { this.imageId = (this.imageId + 1) >>> 0; return this.imageId; });
+        () => { this.imageId = (this.imageId + 2) >>> 0; return this.imageId; });
       void this.images.connect();
     }
   }

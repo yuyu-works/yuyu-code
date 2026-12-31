@@ -485,6 +485,16 @@ export class RemoteDesktopGestures {
     this.ignoreEcho = false;
   }
 
+  displayLost(): void {
+    this.mouseGone();
+    this.cancelTouch();
+    this.second = this.buttonAgain = false;
+    this.clicks = 0;
+    this.first = undefined;
+    this.firstSticky = undefined;
+    for (const button of Array.from(this.buttons.keys())) this.button(button, 'cancel');
+  }
+
   mouseCancelled(device: number): void {
     // A late window exit must not cancel the finger that took over.
     if ((device === this.mouseDevice || device < 0) && this.lastMouse && !this.ignoreEcho) this.takeTouch();
@@ -701,8 +711,12 @@ export class RemoteDesktopGestures {
       this.buttonAgain = false;
       this.click('click');
     }
-    if (this.trackpad.deadline !== undefined || (this.second && this.fingers === 1) ||
-        this.early.some(action => action.kind === 'click')) this.finishPreviousTap();
+    if (this.tracks) {
+      // The previous click may be queued with motion from a finger still down.
+      const click = this.early.findIndex(action => action.kind === 'click');
+      if (click >= 0) this.perform(this.early.splice(click, 1));
+      this.perform(this.trackpad.settle());
+    } else if (this.second && this.fingers === 1) this.finishPreviousTap();
   }
 
   key(code: number, down: boolean, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean): boolean {

@@ -47,7 +47,7 @@ export class ClipTransfer {
   private readonly decoder = new ClipDecoder();
   private incoming?: Incoming;
   private outgoing?: Outgoing;
-  private next = 0;
+  private next = -1;
   private closed = false;
 
   constructor(options: ClipOptions) {
@@ -70,7 +70,7 @@ export class ClipTransfer {
       return undefined;
     }
     this.cancel();
-    this.next = this.options.nextId?.() ?? ((this.next + 1) >>> 0);
+    this.next = this.options.nextId?.() ?? ((this.next + 2) >>> 0);
     const item: Outgoing = { id: this.next, bytes, announced: false, armed: false, requested: false };
     this.outgoing = item;
     this.options.progress?.(0);
