@@ -1433,6 +1433,27 @@ describe('desktop sound on a rate-limited link', () => {
     return { trace, peak: () => peak }
   }
 
+  async function download(sender: MuxStream, bytes: Uint8Array, parts: number[], readMs: number) {
+    let offset = 0
+    while (offset < bytes.length) {
+      for (const size of parts) {
+        await sender.write(bytes.subarray(offset, offset + size))
+        offset += size
+      }
+      await new Promise((resolve) => setTimeout(resolve, readMs))
+    }
+    await sender.end()
+  }
+
+  function soundPacket(seq: number) {
+    return encodeRemoteDesktopAudioPacket({
+      flags: 0,
+      seq,
+      timestampUs: BigInt(performance.now() * 1000),
+      payload: new Uint8Array(240),
+    })
+  }
+
   it.each([false, true])(
     'keeps pictures moving during a 10 Mbps download (listening: %s)',
     async (listening) => {
@@ -1466,15 +1487,7 @@ describe('desktop sound on a rate-limited link', () => {
 
         const size = 65_480
         const bytes = fillPattern(112 * size, 17)
-        const download = async () => {
-          const sender = responder.getStream(file.id)!
-          for (let i = 0; i < bytes.length; i += size) {
-            await sender.write(bytes.subarray(i, i + size))
-            await new Promise((resolve) => setTimeout(resolve, 1))
-          }
-          await sender.end()
-        }
-        writes.push(download())
+        writes.push(download(responder.getStream(file.id)!, bytes, [size], 1))
         await vi.advanceTimersByTimeAsync(320)
         for (let second = 0; second < 4; second++) {
           const before = pieces.length
@@ -1482,12 +1495,7 @@ describe('desktop sound on a rate-limited link', () => {
           writes.push(responder.getStream(video.id)!.write(new Uint8Array(100_000)))
           for (let tick = 0; tick < 50; tick++) {
             if (audio) {
-              const packet = encodeRemoteDesktopAudioPacket({
-                flags: 0,
-                seq: second * 50 + tick,
-                timestampUs: BigInt(performance.now() * 1000),
-                payload: new Uint8Array(240),
-              })
+              const packet = soundPacket(second * 50 + tick)
               writes.push(responder.getStream(audio.id)!.write(packet))
             }
             await vi.advanceTimersByTimeAsync(20)
@@ -1519,6 +1527,96 @@ describe('desktop sound on a rate-limited link', () => {
       }
     },
   )
+
+  for (const mbps of [10, 2]) {
+    it.each([false, true])(
+      `delivers a fresh picture during a ${mbps} Mbps directory download (listening: %s)`,
+      async (listening) => {
+        vi.useFakeTimers()
+        const { initiator, responder } = createLinkedMuxes({
+          responderOnIncoming: (request) => void request.accept(),
+        })
+        const writes: Promise<void>[] = []
+        try {
+          const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+          const open = (channel: string) =>
+            initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+          const control = await open('rd/control')
+          const video = await open('rd/video')
+          const audio = listening ? await open('rd/audio') : null
+          const sender = responder.getStream(video.id)!
+          const peer = responder.getStream(control.id)!
+          limit(initiator, responder, mbps * 125)
+          const pieces: Uint8Array[] = []
+          file.onData((part) => {
+            pieces.push(part)
+            file.consume(part.length)
+          })
+          const inputs: number[] = []
+          const replies: number[] = []
+          peer.onData((data) => inputs.push(data[0]!))
+          control.onData((data) => replies.push(data[0]!))
+          let heard = 0
+          audio?.onData((data) => {
+            heard++
+            audio.consume(data.length)
+          })
+          const frames: Uint8Array[] = []
+          video.onData((data) => {
+            frames.push(data)
+            video.consume(data.length)
+          })
+          await sender.write(Uint8Array.of(1))
+          await vi.advanceTimersByTimeAsync(10)
+          expect(frames.pop()).toEqual(Uint8Array.of(1))
+
+          // An archive writes a header, file contents and a descriptor separately for each item.
+          const parts = [64, 8192, 16]
+          const size = parts.reduce((sum, n) => sum + n, 0)
+          const bytes = fillPattern(1000 * size, 17)
+          const view = new DataView(bytes.buffer)
+          for (let i = 0; i < 1000; i++) view.setUint32(i * size, i)
+          writes.push(download(responder.getStream(file.id)!, bytes, parts, 1))
+          await vi.advanceTimersByTimeAsync(320)
+          const picture = fillPattern(100_000, 31)
+          // PictureWrites drops a picture that cannot start within 1500 ms.
+          const deadline = performance.now() + 1500
+          const start = () => performance.now() < deadline
+          const perSecond: number[] = []
+          for (let tick = 0; tick < 200; tick++) {
+            if (audio) writes.push(responder.getStream(audio.id)!.write(soundPacket(tick)))
+            if (tick === 0) writes.push(sender.write(picture, { start }))
+            if (tick % 5 === 0) {
+              const message = Uint8Array.of(tick / 5)
+              writes.push(control.write(message), peer.write(message))
+            }
+            await vi.advanceTimersByTimeAsync(20)
+            if (tick % 50 === 49) {
+              perSecond.push(heard)
+              heard = 0
+            }
+          }
+          expect(file.remoteEnded).toBe(false)
+          expect(pieces.length).toBeGreaterThan(0)
+          if (audio) expect.soft(Math.min(...perSecond), perSecond.join(', ')).toBeGreaterThan(0)
+          expect(Buffer.from(concatBytes(frames)).equals(picture)).toBe(true)
+          expect(inputs.length).toBeGreaterThan(0)
+          expect(replies.length).toBeGreaterThan(0)
+          await vi.advanceTimersByTimeAsync(75_000)
+          expect(file.remoteEnded).toBe(true)
+          await Promise.all(writes)
+          expect(Buffer.from(concatBytes(pieces)).equals(bytes)).toBe(true)
+          expect(inputs).toEqual(Array.from({ length: 40 }, (_, i) => i))
+          expect(replies).toEqual(inputs)
+        } finally {
+          void Promise.allSettled(writes)
+          responder.close()
+          initiator.close()
+          vi.useRealTimers()
+        }
+      },
+    )
+  }
 
   it('finishes the current video write at full size when listening starts mid-frame', async () => {
     const { initiator, responder, wire } = createLinkedMuxes({
@@ -1556,7 +1654,7 @@ describe('desktop sound on a rate-limited link', () => {
     }
   })
 
-  it('uses a 500 ms window after non-desktop fragments of at least 16 KiB', async () => {
+  it('uses a 500 ms window after 16 KiB of non-desktop writes', async () => {
     vi.useFakeTimers()
     const { initiator, responder, wire } = createLinkedMuxes({
       responderOnIncoming: (request) => void request.accept(),
@@ -1565,7 +1663,8 @@ describe('desktop sound on a rate-limited link', () => {
       const open = (channel: string) =>
         initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
       const video = await open('rd/video')
-      await open('rd/audio')
+      const audio = await open('rd/audio')
+      const control = await open('rd/control')
       const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
       const write = async (id: number, bytes: number) =>
         responder.getStream(id)!.write(new Uint8Array(bytes))
@@ -1575,12 +1674,67 @@ describe('desktop sound on a rate-limited link', () => {
         return wire.filter((m) => m.kind === 'bytes').map((m) => m.length)
       }
       await write(file.id, 16 * 1024 - 1)
+      await write(control.id, 1)
+      await responder.getStream(audio.id)!.write(soundPacket(0))
       expect(await picture()).toEqual([8185, 8185, 3630])
+      await vi.advanceTimersByTimeAsync(500)
+      await write(file.id, 1)
+      expect(await picture()).toEqual([8185, 8185, 3630])
+      await vi.advanceTimersByTimeAsync(500)
       await write(file.id, 16 * 1024)
       await vi.advanceTimersByTimeAsync(499)
       expect(await picture()).toEqual([20_000])
       await vi.advanceTimersByTimeAsync(1)
       expect(await picture()).toEqual([8185, 8185, 3630])
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('counts only ordinary writes in the last 500 ms, even across a window boundary', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const file = await initiator.openStream({ kind: 'core', service: 'file-transfer' })
+      const inbox = await initiator.openStream({ kind: 'core', service: 'inbox' })
+      const sender = responder.getStream(file.id)!
+      await sender.write(Uint8Array.of(1))
+      await vi.advanceTimersByTimeAsync(250)
+      await sender.write(new Uint8Array(8192))
+      await vi.advanceTimersByTimeAsync(250)
+      await sender.write(new Uint8Array(8191))
+      expect(responder.recentBulk).toBe(false)
+      await vi.advanceTimersByTimeAsync(249)
+      await responder.getStream(inbox.id)!.write(Uint8Array.of(1))
+      expect(responder.recentBulk).toBe(true)
+      await vi.advanceTimersByTimeAsync(499)
+      expect(responder.recentBulk).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(responder.recentBulk).toBe(false)
+    } finally {
+      initiator.close()
+      responder.close()
+      vi.useRealTimers()
+    }
+  })
+
+  it('never treats ten seconds of small chat messages as a bulk transfer', async () => {
+    vi.useFakeTimers()
+    const { initiator, responder } = createLinkedMuxes({
+      responderOnIncoming: (request) => void request.accept(),
+    })
+    try {
+      const stream = await initiator.openStream({ kind: 'core', service: 'inbox' })
+      const sender = responder.getStream(stream.id)!
+      for (let i = 0; i < 200; i++) {
+        await sender.write(new Uint8Array(200))
+        expect(responder.recentBulk).toBe(false)
+        await vi.advanceTimersByTimeAsync(50)
+      }
     } finally {
       initiator.close()
       responder.close()

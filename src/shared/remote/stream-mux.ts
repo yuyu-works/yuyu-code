@@ -37,6 +37,8 @@ const TRANSPORT_HIGH_WATER = BYTES_PER_FRAME * 4
 // Keep video fragments short while a listener shares an otherwise quiet connection.
 const VIDEO_WATER = 8192
 const VIDEO_FRAGMENT = streamBytesWithin(VIDEO_WATER)
+const BULK_BYTES = 16 * 1024
+const BULK_WINDOW_MS = 500
 
 /** 底层通道适配接口，可对接 `Channel`、`DeviceChannel` 或内存测试管道。 */
 export interface StreamMuxTransport {
@@ -487,7 +489,7 @@ class MuxStreamImpl implements MuxStream {
         offset += sendLen
         await this.mux.transport.sendBytes(this.id, slice)
         if (splitVideo) this.mux.videoSent()
-        if (desktop === undefined && sendLen >= 16 * 1024) this.mux.bulkSent()
+        if (desktop === undefined) this.mux.ordinarySent(sendLen)
       }
     }
 
@@ -842,14 +844,28 @@ export class StreamMux {
   // Large transfers refill the socket at 64 KiB. During a transfer, let video
   // wait on that same drain and accept audio despite the shared backlog.
   private lastBulkAt = -Infinity
+  private readonly ordinaryWrites: { at: number; bytes: number }[] = []
+  private ordinaryBytes = 0
   private audioAllowance = 0
 
-  bulkSent(): void {
-    this.lastBulkAt = performance.now()
+  ordinarySent(bytes: number): void {
+    const now = performance.now()
+    const writes = this.ordinaryWrites
+    this.ordinaryBytes += bytes
+    // Keep only the newest writes needed to reach the threshold. Any older
+    // ones expire first, so they cannot affect a future window.
+    while (writes.length) {
+      const oldest = writes[0]!
+      if (now - oldest.at < BULK_WINDOW_MS && this.ordinaryBytes - oldest.bytes < BULK_BYTES) break
+      this.ordinaryBytes -= oldest.bytes
+      writes.shift()
+    }
+    writes.push({ at: now, bytes })
+    if (this.ordinaryBytes >= BULK_BYTES) this.lastBulkAt = now
   }
 
   get recentBulk(): boolean {
-    return performance.now() - this.lastBulkAt < 500
+    return performance.now() - this.lastBulkAt < BULK_WINDOW_MS
   }
 
   hasDesktopAudio(): boolean {
