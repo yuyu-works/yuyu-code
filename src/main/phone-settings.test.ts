@@ -31,7 +31,11 @@ const inBrowser: ProxySettings = {
   noProxy: 'localhost',
   applyToBrowser: true,
 }
-const { applyToBrowser: _, ...outside } = inBrowser
+const outside: ProxySettings = {
+  mode: 'custom',
+  url: 'http://127.0.0.1:7890',
+  noProxy: 'localhost',
+}
 const edited = { mode: 'custom', url: 'http://127.0.0.1:8080', noProxy: '' }
 
 describe('a device changes the proxy', () => {
