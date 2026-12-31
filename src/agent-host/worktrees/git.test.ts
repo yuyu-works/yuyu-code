@@ -1343,9 +1343,10 @@ describe('createWorktreeGit', () => {
       const { path: folder } = record.repositories?.[0] ?? record
       const expected = await worktrees.inspect(project, record)
       const leaveSome = async () => {
+        // Drop just this registration while keeping the original folder and pointer.
+        await rename(folder, folder + '-parked')
         git(repo, 'worktree', 'remove', folder)
-        await mkdir(folder)
-        await writeFile(path.join(folder, '.git'), 'gitdir: gone\n')
+        await rename(folder + '-parked', folder)
       }
       if (finishLeftover) await leaveSome()
       const busy = createWorktreeGit({
@@ -2526,7 +2527,8 @@ describe('createWorktreeGit', () => {
             args.includes('remove')
           ) {
             injectedPartial = true
-            git(monoReal, 'worktree', 'remove', '--force', ebusyRecord.path)
+            await rm(path.join(ebusyRecord.path, '.git'))
+            git(monoReal, 'worktree', 'prune', '--expire', 'now')
             await mkdir(path.join(ebusyRecord.path, 'node_modules'), { recursive: true })
             await writeFile(path.join(ebusyRecord.path, 'node_modules', 'locked.txt'), 'busy')
             return {

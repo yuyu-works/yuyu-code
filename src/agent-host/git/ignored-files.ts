@@ -72,10 +72,18 @@ const GENERATED = new Set([
 
 /** Git collapses a rule matching a directory into one trailing slash. Nested repositories
  * have their own status and object checks, so never copy their metadata as local files. */
-export async function* ignoredPaths(tree: string, names: string[]): AsyncGenerator<string> {
+export async function* ignoredPaths(
+  tree: string,
+  names: string[],
+  configs?: ReadonlySet<string>,
+): AsyncGenerator<string> {
   async function* walk(name: string): AsyncGenerator<string> {
     const folder = path.join(tree, name)
-    if (GENERATED.has(path.basename(folder))) return
+    if (GENERATED.has(path.basename(folder))) {
+      // The nested repository walk already visited these directories.
+      if (configs) for (const file of configs) if (file.startsWith(name + '/')) yield file
+      return
+    }
     if (!(await lstat(folder)).isDirectory()) throw new Error('Expected an ignored directory')
     const has = async (file: string) =>
       lstat(path.join(folder, file)).catch((error: NodeJS.ErrnoException) => {

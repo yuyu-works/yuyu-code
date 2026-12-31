@@ -299,8 +299,8 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
       homeDir: path.join(dir, 'home'),
       exec: async (cmd, args, options) => {
         if (args.includes('worktree') && args.includes('remove')) {
-          git(repo, 'worktree', 'remove', record.path)
-          await mkdir(record.path)
+          await rm(path.join(record.path, '.git'))
+          git(repo, 'worktree', 'prune', '--expire', 'now')
           await writeFile(draft, 'late')
           return {
             stdout: '',

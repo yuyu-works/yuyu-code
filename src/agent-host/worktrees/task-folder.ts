@@ -31,6 +31,7 @@ import {
   isAsCopied,
   type AgentDirCopy,
 } from './agent-copies'
+import { watchDirectory } from './task-removal'
 import { fingerprint } from './local-store'
 import { folderNameFor, insideRoot } from './names'
 
@@ -1245,6 +1246,7 @@ const RETRYABLE_RM_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES'])
 const DEFAULT_RM_RETRY_DELAYS_MS = [100, 200, 400, 800] as const
 
 export interface RemoveContainerOptions {
+  beforeWalk?: () => Promise<void>
   recheck?: () => Promise<void>
   /** 遇到 EBUSY/EPERM/ENOTEMPTY 等短暂句柄占用时的退避间隔列表（毫秒）。 */
   retryDelaysMs?: readonly number[]
@@ -1277,32 +1279,28 @@ export async function removeContainerSafely(
   const removeDir =
     options.removeDir ?? ((target: string) => rm(target, { recursive: true, force: true }))
 
-  async function stripLinks(dir: string): Promise<void> {
-    let entries
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
+  async function collectLinks(dir: string, links: string[]): Promise<void> {
+    const entries = await readdir(dir, { withFileTypes: true })
     for (const entry of entries) {
       const target = p.join(dir, entry.name)
-      let info
-      try {
-        info = await lstat(target)
-      } catch {
-        continue
-      }
+      const info = await lstat(target)
       if (info.isSymbolicLink()) {
-        await unlink(target).catch(() => {})
+        links.push(target)
       } else if (info.isDirectory()) {
-        await stripLinks(target)
+        await collectLinks(target, links)
       }
     }
   }
 
   for (let attempt = 0; ; attempt++) {
+    await options.beforeWalk?.()
+    const links: string[] = []
+    await collectLinks(containerRoot, links).catch((error: NodeJS.ErrnoException) => {
+      if (!options.beforeWalk && error.code === 'ENOENT') return
+      throw new HostError('conflict', t('worktree.filesUnknown', { path: containerRoot }))
+    })
     await options.recheck?.()
-    await stripLinks(containerRoot)
+    for (const link of links) await unlink(link).catch(() => {})
     try {
       await removeDir(containerRoot)
       return
@@ -1386,12 +1384,17 @@ async function isUnmodifiedSharedCopy(
 // rmdir also protects files created after the last directory read.
 export class ContainerCleanup {
   private readonly known = new Map<string, string>()
+  private checkRoot?: () => Promise<void>
   private readonly extras = createHash('sha256')
 
   constructor(
     private readonly root: string,
     private readonly repositories: readonly { path: string; repo: string }[],
   ) {}
+
+  async watch(folder: string): Promise<void> {
+    this.checkRoot = await watchDirectory(folder)
+  }
 
   private async hash(file: string): Promise<string> {
     try {
@@ -1460,6 +1463,7 @@ export class ContainerCleanup {
     }
     for (let attempt = 0; ; attempt++) {
       try {
+        await this.checkRoot?.()
         if ((await realpath(folder)) !== this.root) throw new Error()
         await collect(this.root)
         return

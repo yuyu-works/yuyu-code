@@ -1190,7 +1190,7 @@
     "namesTaken": "从 {{first}} 到 {{last}} 的名称都已被占用",
     "hiddenCommits": "{{path}} 里有尚未推送的提交",
     "hiddenChanges": "{{path}} 有尚未提交的改动",
-    "draftNeedsDesktop": "这个版本无法确认要丢弃的改动，请升级手机端或到电脑上处理。",
+    "draftNeedsDesktop": "这个版本无法确认要丢弃的改动，请升级当前客户端，或在运行最新版的电脑上处理。",
     "desktopReview": {
       "changes": "{{changes}} 有尚未提交的改动，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
       "commits": "{{commits}} 里有尚未推送的提交，删除后可能丢失。请在装了最新版 Kettu 的电脑上删除这个工作树。",
