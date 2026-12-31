@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.client.SubscriptionChange
 import com.anzhiyu.yuyucode.kit.model.AgentStatus.Subscription
 import com.anzhiyu.yuyucode.kit.model.PlanAttention
+import com.anzhiyu.yuyucode.kit.model.PlanReadError
 import com.anzhiyu.yuyucode.kit.model.calendarDay
 import java.time.LocalDate
 
@@ -269,15 +270,18 @@ private fun SubscriptionImpact(
 }
 
 @Composable
-internal fun SubscriptionFeedback(card: PlanCardItem, actions: SubscriptionActions) {
+internal fun SubscriptionFeedback(card: PlanCardItem, actions: SubscriptionActions, showsFailure: Boolean = false) {
+    val multiple = card.hosts.map { it.hostId }.distinct().size > 1
     for ((ref, reason) in card.status.errors) {
-        val name = card.hosts.firstOrNull { it.hostId == ref.first }?.hostName.orEmpty()
-        Text("$name · ${reason.description()}", style = YuyuType.facts, color = Palette.colors.warning)
+        if (showsFailure && !multiple && reason == PlanReadError.OTHER) continue
+        val name = if (multiple) card.hosts.firstOrNull { it.hostId == ref.first }?.hostName else null
+        Text(listOfNotNull(name, reason.description()).joinToString(" · "),
+            style = YuyuType.facts, color = Palette.colors.warning)
     }
     if (actions.error != null) PlanActionError(card, actions)
     else if (card.status.errors.isNotEmpty()) {
         PlanButton(t("Plan: Try again"), enabled = !actions.press.waits && card.hosts.any { it.isOnline },
-            loading = actions.press.shows) { actions.run(card) }
+            loading = actions.press.shows, pill = showsFailure) { actions.run(card) }
     }
 }
 

@@ -37,15 +37,16 @@ private fun DirectoryEntry(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.weight(1f)) {
                 AccountName(row, Modifier.fillMaxWidth())
-                val note = listOfNotNull(card.planTier, row.date, card.listAccountLabel).joinToString(" · ")
+                val note = listOfNotNull(card.planTier, row.date.takeUnless { row.unavailable }, card.listAccountLabel)
+                    .distinct().joinToString(" · ")
                 if (note.isNotBlank()) UsageCaption(note, Modifier.padding(start = 24.dp), 12,
                     if (a.attention == "soon") usageColors.warn else Palette.colors.ink3)
             }
             val window = a.fullest
             val color = usageColors.status(row, Palette.colors.ink)
             Column(Modifier.weight(.84f), horizontalAlignment = Alignment.End) {
-                val percent = window?.let { "${if (left) 100 - it.percent else it.percent}%" }
-                if (row.failed || a.attention in listOf("login", "stopped")) {
+                val percent = window?.quotaText(left)
+                if (row.failed || row.unavailable) {
                     UsageCaption(row.message, color = color)
                     Recovery(app, row) { state.searching = false; navigate(it) }
                 } else if (percent != null && window != null) {
@@ -123,7 +124,7 @@ internal fun LazyListScope.quotaDirectory(
             UsageCaption(accountSearchHint(rows.size), size = 15)
         }
     }
-    item("quota-map") { QuotaMap(original, current, state::open) }
+    item("quota-map") { QuotaMap(original, current, left, state::open) }
     stickyHeader("quota-kinds") {
         val scope = rememberCoroutineScope()
         val labels = kinds.map { kind -> listOfNotNull(kindLabel(kind), counts[kind]).joinToString(" ") }
@@ -153,8 +154,11 @@ internal fun LazyListScope.quotaDirectory(
         }
         if (kind == "ok" && current == "all") {
             val agents = pageAgents(group.map { it.account }, Int.MAX_VALUE)
-            items(agents, key = { "agent-${it.agent}" }) { agent ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).background(usageColors.card)
+            itemsIndexed(agents, key = { _, agent -> "agent-${agent.agent}" }) { i, agent ->
+                val top = if (i == 0) 21.dp else 0.dp
+                val bottom = if (i == agents.lastIndex) 21.dp else 0.dp
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(top, top, bottom, bottom)).background(usageColors.card)
                     .clickable { choose("ok"); state.group = agent.agent }.padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     val name = agent.agent.orEmpty()
@@ -165,7 +169,7 @@ internal fun LazyListScope.quotaDirectory(
                             words(" · Avg $it% used", " 个 · 平均用了 $it%")
                         }.orEmpty())
                     }
-                    UsageCaption("›")
+                    YuyuIconView(YuyuIcon.ChevronRight, size = 16.dp, tint = Palette.colors.ink3)
                 }
             }
         } else {
@@ -177,10 +181,13 @@ internal fun LazyListScope.quotaDirectory(
             }
             entries(app, visible, state, left, navigate, list)
             if (visible.size < group.size) item("more-$kind") {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 6.dp)
                     .background(usageColors.card, RoundedCornerShape(14.dp))
                     .clickable { choose(kind) }.padding(12.dp), contentAlignment = Alignment.Center) {
-                    UsageCaption(words("See all ${group.size} ›", "看全部 ${group.size} 个 ›"))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        UsageCaption(words("See all ${group.size}", "看全部 ${group.size} 个"))
+                        YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = Palette.colors.ink3)
+                    }
                 }
             }
         }

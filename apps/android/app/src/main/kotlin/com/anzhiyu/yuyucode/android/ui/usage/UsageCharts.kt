@@ -177,10 +177,10 @@ private fun DrawScope.rateLine(values: List<Double?>, low: Double, color: Color,
 }
 
 @Composable
-private fun MiniTrend(values: List<Double?>, cache: Boolean, picked: Boolean, mark: Int?) {
+internal fun MiniTrend(values: List<Double?>, cache: Boolean, picked: Boolean, mark: Int?, width: Int = 76) {
     val colors = usageColors
     val ink = if (picked) colors.blue.copy(.46f) else colors.gray
-    Canvas(Modifier.padding(start = 4.dp).widthIn(max = 76.dp).fillMaxSize()) {
+    Canvas(Modifier.padding(start = 4.dp).widthIn(max = width.dp).fillMaxSize()) {
         if (values.isEmpty()) return@Canvas
         if (cache) {
             rateLine(values, minOf(80.0, values.filterNotNull().minOrNull() ?: 80.0), ink, colors.blue, mark, true)
@@ -268,8 +268,10 @@ internal fun UsageTrend(
                     Modifier.width((32 * data.currencies.size).dp), compact = true) { chooseCurrency(data.currencies[it]) }
             }
             if (average != null) {
-                UsageCaption(if (cache || data.unit != TrendUnit.DAY) words("Avg", "平均") else words("Daily avg", "日均"))
-                UsageValue(metric.render(average, currency), 14)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    UsageCaption(if (cache || data.unit != TrendUnit.DAY) words("Avg", "平均") else words("Daily avg", "日均"))
+                    UsageValue(metric.render(average, currency), 14)
+                }
             }
         }
         Spacer(Modifier.height(18.dp))
@@ -328,21 +330,35 @@ internal fun UsageTrend(
         BoxWithConstraints {
             val count = when {
                 largeUsageText -> 1
-                maxWidth < 324.dp || rows.size > 3 -> 2
+                maxWidth < 324.dp -> 2
                 else -> maxOf(1, rows.size)
             }
+            val compact = count > 3 && maxWidth < (count * 108).dp
             Column {
                 rows.chunked(count).forEach { line ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         for (row in line) {
                             val part = if (heldBucket == null) data.legend[row.key] else heldBucket.byAgent[row.key]
-                            Row(Modifier.weight(1f).heightIn(min = 26.dp)
+                            val amount = metric.render(part?.measure(metric, data.scope, currency), currency)
+                            val entry = Modifier.weight(1f).heightIn(min = 26.dp)
                                 .alpha(if (focus == null || row.key == focus) 1f else .38f)
-                                .clickable { solo(row) }, verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                .clickable { solo(row) }
+                            val label: @Composable RowScope.() -> Unit = {
                                 if (row.color > 0) AgentMark(row.agents.first(), size = 14.dp)
-                                UsageCaption(seriesName(row), Modifier.weight(1f, fill = false), 12)
-                                UsageValue(metric.render(part?.measure(metric, data.scope, currency), currency), 13)
+                                BasicText(seriesName(row), Modifier.weight(1f, fill = false), maxLines = 1,
+                                    style = TextStyle(color = Palette.colors.ink2),
+                                    autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 12.sp))
+                            }
+                            if (compact) {
+                                Column(entry, horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically, content = label)
+                                    UsageValue(amount, 13)
+                                }
+                            } else Row(entry, verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                label()
+                                UsageValue(amount, 13)
                             }
                         }
                         if (line.size < count) Spacer(Modifier.weight((count - line.size).toFloat()))

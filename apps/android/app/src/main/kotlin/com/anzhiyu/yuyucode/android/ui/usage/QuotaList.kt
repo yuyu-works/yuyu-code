@@ -72,12 +72,12 @@ internal fun LazyListScope.quotaTiles(
     rows.chunked(columns).forEachIndexed { i, line ->
         item("quota-row-$i") {
             val narrow = LocalConfiguration.current.screenWidthDp < 436 || columns > 2
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp).height(IntrinsicSize.Min),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 line.forEachIndexed { j, row ->
                     key(row.id) {
                         VisiblePlan(row, state.visible)
-                        val modifier = Modifier.weight(1f)
+                        val modifier = Modifier.weight(1f).fillMaxHeight()
                         val tile = if (state.sort == QuotaSort.CUSTOM)
                             modifier.reorderAccount(i * columns + j, columns, rows.size, list, "quota-row-$i", 10.dp) { from, to ->
                                 state.move(rows, from, to)

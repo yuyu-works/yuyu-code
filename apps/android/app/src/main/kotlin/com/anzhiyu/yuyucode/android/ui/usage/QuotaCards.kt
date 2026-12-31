@@ -168,13 +168,13 @@ internal fun Recovery(app: AppModel, row: AccountRow, navigate: (AppRoute) -> Un
     val login = row.account.attention == "login"
     val ref = card.hosts.firstOrNull { it.loginRequired } ?: card.hosts.firstOrNull()
     when {
-        row.account.attention == "stopped" -> PlanWebsiteButton(card)
-        login && ref != null -> PlanButton(words("Sign in again", "重新登录")) {
+        row.account.attention == "stopped" -> PlanWebsiteButton(card, pill = true)
+        login && ref != null -> PlanButton(words("Sign in again", "重新登录"), pill = true) {
             navigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
         }
         row.failed -> {
             row.age?.let { UsageCaption(it, size = 12) }
-            SubscriptionFeedback(card, rememberSubscriptionActions(app))
+            SubscriptionFeedback(card, rememberSubscriptionActions(app), showsFailure = true)
             if (PlanReadError.OFFLINE in card.status.errors.values && ref != null) {
                 PlanButton(words("Check connection and proxy", "检查网络或代理")) {
                     navigate(AppRoute.HostSettings(ref.hostId))
@@ -257,7 +257,7 @@ internal fun QuotaTile(
         card.listAccountLabel?.let { UsageCaption(it, size = 12) }
         Spacer(Modifier.height(12.dp))
         val diameter = if (big) 104 else if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 392) 54 else 62
-        UsageRow(Modifier.fillMaxWidth().alpha(if (row.failed && !stopped) .45f else 1f),
+        UsageRow(Modifier.fillMaxWidth().alpha(if (row.failed && !stopped && row.rings.show.isNotEmpty()) .45f else 1f),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (big) 22.dp else 9.dp)) {
             QuotaRings(row, left, diameter)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (big) 8.dp else 2.dp)) {
@@ -266,9 +266,14 @@ internal fun QuotaTile(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(ring.label, Modifier.weight(1f), fontSize = (if (big) 15 else 12).sp,
                                 color = Palette.colors.ink2, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
-                            UsageValue("${if (left) 100 - ring.percent else ring.percent}%", if (big) 19 else 14,
-                                color = if (ring.source?.analysis?.tone == QuotaTone.WARN) colors.warn
-                                    else colors.tone(ring.source?.analysis?.tone))
+                            val tone = ring.source?.analysis?.tone
+                            val percent = ring.source?.displayPercent(left)
+                            if (percent == null) {
+                                UsageCaption(words("Used up", "已用完"), size = if (big) 15 else 12, color = colors.tone(tone))
+                            } else {
+                                UsageValue("$percent%", if (big) 19 else 14,
+                                    color = if (tone == QuotaTone.WARN) colors.warn else Palette.colors.ink)
+                            }
                         }
                         if (big) ring.source?.resetText(now)?.let { UsageCaption(it, size = 12) }
                     }
@@ -282,14 +287,23 @@ internal fun QuotaTile(
                 }
             }
         }
+        Spacer(Modifier.weight(1f))
         Spacer(Modifier.height(10.dp))
         if (!stopped && (row.rings.show.isNotEmpty() || row.account.state == "reading") &&
             row.message.isNotBlank() && (!big || row.account.line.kind != "reset" || row.failed))
             UsageCaption(row.message, color = colors.status(row, Palette.colors.ink2))
         if (!stopped) {
             val note = listOfNotNull(card.planTier.takeIf { tierBelow }, row.date).joinToString(" · ")
-            if (note.isNotBlank()) UsageCaption(note, size = 12,
-                color = if (row.account.attention == "soon") colors.warn else Palette.colors.ink3)
+            if (note.isNotBlank()) {
+                if (big) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Palette.colors.lineSubtle)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    UsageCaption(note, Modifier.weight(1f), 12,
+                        if (row.account.attention == "soon") colors.warn else Palette.colors.ink3)
+                    if (big && row.account.attention == null) row.account.days?.takeIf { it > 0 }?.let {
+                        UsageCaption(YuyuStrings.tf("Plan: %lld days left", it), size = 12)
+                    }
+                }
+            }
             for (balance in card.balances) {
                 UsageCaption(listOfNotNull(balance.localizedLabel(locale), balance.formattedAmount(locale),
                     balance.expiryNote(now, locale)).joinToString(" · "), size = 12)

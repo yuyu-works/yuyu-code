@@ -495,17 +495,25 @@ fun UsageTabScreen(
         if (balanceOnly) words("Balance", "余额") else words("Plan quota", "套餐额度"))
     val tabIndex = if (quota) 1 else 0
     val lastRead = if (quota && balanceOnly) providers.lastRead else if (quota) planCards.mapNotNull { it.readAt }.maxOrNull()
-        else pageState.cachedAt.values.maxOrNull() ?: statuses.mapNotNull { it.syncedAt }.maxOrNull()
+        else targetHosts.mapNotNull { drillCache.lastReadAtMs(it.id) ?: pageState.cachedAt[it.id] }.maxOrNull()
+            ?: statuses.mapNotNull { it.syncedAt }.maxOrNull()
     val subtitle = listOfNotNull(
         if (!quota && usageRange !in UsageRange.segments) formatDayRangeLabel(activeDayRange, isZh) else null,
         lastRead?.let {
-            if (anyOnline && nowMs - it < 60_000) words("Just now", "刚刚") else readClock.lastRead(it, !anyOnline)
+            when {
+                !anyOnline -> readClock.lastRead(it, true)
+                nowMs - it < 60_000 -> words("Just now", "刚刚")
+                else -> readClock.stamp(it)
+            }
         },
-    ).joinToString("") { " · $it" }
+    ).joinToString(" · ")
     val title: @Composable () -> Unit = {
         UsageTitle(app, onNavigate, if (pastTabs) tabs[tabIndex] else YuyuStrings.t("Usage"),
-            targetHosts.singleOrNull()?.state?.value?.name?.takeIf { effectiveHostId != null }
-                ?: words("All computers", "所有电脑"), hostIdFilter != null, subtitle) {
+            when {
+                pinnedAgent != null -> agentNameMap[pinnedAgent] ?: usageHarness(pinnedAgent)
+                knownHosts.size <= 1 -> words("All computers", "所有电脑")
+                else -> targetHosts.singleOrNull()?.state?.value?.name ?: words("All computers", "所有电脑")
+            }, hostIdFilter != null, subtitle) {
             scope.launch { listState.animateScrollToItem(0) }
         }
     }
@@ -624,8 +632,9 @@ fun UsageTabScreen(
                 if (!quota) stickyHeader(key = "usage_range") {
                     UsageRangeBar(usageRange, { window = null; usageRange = it }, { showCustomRangeSheet = true })
                 }
-                item(key = "usage_host_status") {
-                    UsageHostStatus(targetHosts, pageState, readClock, hidden)
+                if (targetHosts.any { !it.isOnline || it.id in pageState.hostErrors } ||
+                    (!quota && targetHosts.size > 1 && pageState.readingHosts.isNotEmpty() && !behind)) {
+                    item(key = "usage_host_status") { UsageHostStatus(targetHosts, pageState, readClock, hidden) }
                 }
                 if (quota) {
                 if (rows.isNotEmpty()) {
@@ -671,7 +680,7 @@ fun UsageTabScreen(
                 } else {
                 if (filters.isNotEmpty()) item("filters") { UsageFilterChips(filters) }
                 val scanning = statuses.firstOrNull { it.scanning != null }?.scanning
-                if (scanning != null || behind || loading) item(key = "usage_loading") {
+                if (scanning != null || (loading && data == null && targetHosts.size <= 1)) item(key = "usage_loading") {
                     Text(if (scanning != null) YuyuStrings.tf("Scanning %lld/%lld…", scanning.doneFiles, scanning.files)
                         else YuyuStrings.t("Loading…"), Modifier.padding(horizontal = 20.dp),
                         style = YuyuType.facts, color = colors.ink3)
@@ -897,13 +906,11 @@ private fun UsageHostStatus(hosts: List<HostModel>, pageState: UsagePageUiState,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                HostSystemIcon(system = hState.platform, size = 13.dp, tint = colors.ink3)
-                Text(
-                    text = hState.name,
-                    style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink2,
-                    maxLines = usageLineLimit,
-                )
+                if (hosts.size > 1) {
+                    HostSystemIcon(system = hState.platform, size = 13.dp, tint = colors.ink3)
+                    Text(hState.name, style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink2, maxLines = usageLineLimit)
+                }
                 Text(
                     text = note,
                     style = YuyuType.facts.tabular,

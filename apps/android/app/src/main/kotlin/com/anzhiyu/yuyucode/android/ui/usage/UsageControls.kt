@@ -211,16 +211,20 @@ internal fun UsageTitle(
         Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Palette.colors.ink,
             modifier = Modifier.clickable(onClick = scrollTop), maxLines = 1)
         val label: @Composable () -> Unit = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val ink = Palette.colors.ink3
-                Row(Modifier.weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
+            val ink = Palette.colors.ink3
+            val separate = largeUsageText || subtitle.length > 12
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(computer, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
                         color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (!locked) YuyuIconView(YuyuIcon.ChevronDown, size = 12.dp, tint = ink)
+                    if (!separate && subtitle.isNotEmpty()) {
+                        Text(" · $subtitle", fontSize = 12.sp, lineHeight = 16.sp, color = ink)
+                    }
                 }
-                if (subtitle.isNotEmpty()) {
-                    Text(subtitle, Modifier.weight(1f, fill = false), fontSize = 12.sp, lineHeight = 16.sp,
-                        color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (separate && subtitle.isNotEmpty()) {
+                    Text(subtitle, fontSize = 12.sp, lineHeight = 16.sp, color = ink,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }
         }

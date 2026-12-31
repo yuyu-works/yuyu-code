@@ -37,21 +37,21 @@ private data class Band(val agent: PageAgent, val y: Int, val height: Int, val c
 // Reading the held key here keeps pointer motion out of the grid's composition.
 @Composable
 private fun MapHeading(
-    hold: State<String?>, byId: Map<String, AccountRow>, available: Int, summary: String,
+    hold: State<String?>, byId: Map<String, AccountRow>, available: Int, summary: String, left: Boolean,
 ) {
     Box(Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
         val held = hold.value?.let(byId::get)
         if (held == null) UsageHeadline(words("$available ready", "$available 个能用"), summary)
         else Column {
             AccountName(held, Modifier.fillMaxWidth(), 18)
-            UsageCaption(listOfNotNull(held.account.fullest?.let { "${it.name} ${it.percent}%" },
+            UsageCaption(listOfNotNull(held.account.fullest?.let { "${it.name} ${it.quotaText(left)}" },
                 held.message).joinToString(" · "), color = usageColors.status(held, Palette.colors.ink2))
         }
     }
 }
 
 @Composable
-internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow) -> Unit) {
+internal fun QuotaMap(rows: List<AccountRow>, filter: String, left: Boolean, open: (AccountRow) -> Unit) {
     val accounts = remember(rows) { rows.map { it.account } }
     val groups = remember(accounts) { pageAgents(accounts) }
     val counts = remember(accounts) { pageCounts(accounts) }
@@ -66,7 +66,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow)
         counts[kind]?.takeIf { it > 0 }?.let { words("$it ${kindLabel(kind)}", "$it 个${kindLabel(kind)}") }
     }.joinToString(words(", ", "，"))
     UsageSurface(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-        MapHeading(hold, byId, available, summary)
+        MapHeading(hold, byId, available, summary, left)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth.value.toInt()
             val heading = (30 * LocalDensity.current.fontScale).roundToInt().coerceAtLeast(30)
@@ -85,10 +85,12 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow)
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     agent.agent?.let { AgentMark(it, size = 15.dp) }
                     val name = agent.agent?.let(::usageHarness) ?: words("Other (${agent.kinds})", "其他 ${agent.kinds} 种")
-                    Text(name, Modifier.weight(1f, fill = false), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    UsageValue(agent.count.toString(), 14, color = Palette.colors.ink3)
-                    Spacer(Modifier.weight(.01f))
+                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, Modifier.weight(1f, fill = false), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        UsageValue(agent.count.toString(), 14, color = Palette.colors.ink3)
+                    }
                     agent.average?.let { UsageCaption(words("Avg $it% used", "平均用了 $it%"), size = 12) }
                 }
             }
@@ -185,8 +187,12 @@ internal fun SixPeriods(values: List<Int>, due: Boolean) {
     else listOf(words("1 hr", "1小时内"), words("3 hrs", "3小时内"), YuyuStrings.t("Today"),
         words("Tomorrow", "明天"), words("In 2 days", "后天"), words("Later", "更晚"))
     val peak = maxOf(1, values.maxOrNull() ?: 0)
-    UsageSurface(Modifier.padding(horizontal = 16.dp)) {
-        UsageHeading(if (due) words("Subscription dates", "订阅日期") else words("When quota resets", "什么时候恢复"))
+    UsageSurface(Modifier.padding(horizontal = 16.dp).padding(vertical = if (due) 10.dp else 5.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            UsageHeading(if (due) words("Subscription dates", "订阅日期") else words("When quota resets", "什么时候恢复"),
+                Modifier.weight(1f))
+            if (due) UsageCaption(words("Renewals and expiries", "续费和到期"), size = 12)
+        }
         Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
             values.forEachIndexed { i, count ->
                 val color = when {
@@ -195,7 +201,7 @@ internal fun SixPeriods(values: List<Int>, due: Boolean) {
                     else -> usageColors.ring.copy(.65f)
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    UsageValue(count.toString(), 15)
+                    UsageValue(count.toString(), 15, color = if (due && i == 0) color else Palette.colors.ink)
                     Box(Modifier.height(46.dp), contentAlignment = Alignment.BottomCenter) {
                         Box(Modifier.width(24.dp).height(if (count == 0) 0.dp else maxOf(3.dp, (40f * count / peak).dp))
                             .background(color, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)))

@@ -29,6 +29,7 @@ internal fun usageHarness(id: String) = when (id.substringBefore('~')) {
     "gemini" -> "Gemini CLI"
     "antigravity" -> "Antigravity"
     "opencode" -> "OpenCode"
+    "kimi" -> "Kimi"
     "pi" -> "Pi"
     else -> words("Agent", "智能体")
 }

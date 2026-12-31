@@ -26,9 +26,13 @@ internal class UsageReadClock(nowMs: Double, private val zone: ZoneId, use24: Bo
     private val time = DateTimeFormatter.ofPattern(if (use24) "HH:mm" else if (zh) "ah:mm" else "h:mm a", locale)
     private val date = DateTimeFormatter.ofPattern(if (zh) "MM-dd " else "MMM d, ", locale)
 
-    fun lastRead(atMs: Double, offline: Boolean): String {
+    fun stamp(atMs: Double): String {
         val at = Instant.ofEpochMilli(atMs.toLong()).atZone(zone)
-        val stamp = if (at.toLocalDate() == today) at.format(time) else at.format(date) + at.format(time)
+        return if (at.toLocalDate() == today) at.format(time) else at.format(date) + at.format(time)
+    }
+
+    fun lastRead(atMs: Double, offline: Boolean): String {
+        val stamp = stamp(atMs)
         return if (offline) YuyuStrings.tf("Offline · Last read %@", stamp) else YuyuStrings.tf("Last read %@", stamp)
     }
 }

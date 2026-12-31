@@ -250,10 +250,10 @@ private fun WindowLine(group: CardGroup, mode: PlanLimitDisplayMode, now: Double
 }
 
 @Composable
-internal fun PlanWebsiteButton(card: PlanCardItem) {
+internal fun PlanWebsiteButton(card: PlanCardItem, pill: Boolean = false) {
     val url = card.billingUrl ?: return
     val context = LocalContext.current
-    PlanButton(t("Plan: Open website"), external = true) { openExternalUrl(context, url) }
+    PlanButton(t("Plan: Open website"), external = true, pill = pill) { openExternalUrl(context, url) }
 }
 
 @Composable
@@ -262,12 +262,15 @@ internal fun PlanButton(
     enabled: Boolean = true,
     external: Boolean = false,
     loading: Boolean = false,
+    pill: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Palette.colors
-    val shape = RoundedCornerShape(8.dp)
-    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).background(colors.card)
-        .border(1.dp, colors.lineStrong, shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    val shape = if (pill) RoundedCornerShape(50) else RoundedCornerShape(8.dp)
+    val surface = if (pill) Modifier.background(usageColors.track)
+        else Modifier.background(colors.card).border(1.dp, colors.lineStrong, shape)
+    Row(Modifier.alpha(if (enabled || loading) 1f else 0.5f).clip(shape).then(surface)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .heightIn(min = 32.dp).padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         if (loading) DotMatrix(size = 14.dp, color = colors.ink3, animated = true)

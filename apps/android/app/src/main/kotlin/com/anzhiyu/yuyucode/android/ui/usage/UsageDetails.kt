@@ -45,8 +45,10 @@ internal fun TokenComposition(parts: TokenParts) {
             horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             UsageHeading(words("Token mix", "Token 构成"), Modifier.weight(1f))
             if (saved.isNotBlank()) {
-                UsageCaption(words("Cache saved", "缓存省了"))
-                UsageValue(saved, 14, color = Palette.colors.success)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    UsageCaption(words("Cache saved", "缓存省了"))
+                    UsageValue(saved, 14, color = Palette.colors.success)
+                }
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -87,7 +89,7 @@ internal fun UsageDetails(
 ) {
     val groups = UsageDetail.entries.filter { !data.details[it].isNullOrEmpty() }
     if (groups.isEmpty()) return
-    var choice by remember { mutableStateOf(groups.first()) }
+    var choice by remember { mutableStateOf(UsageDetail.MODEL) }
     val type = choice.takeIf { it in groups } ?: groups.first()
     var expanded by remember(type, data) { mutableStateOf(false) }
     val rows = remember(data, type, metric, currency) {
@@ -103,7 +105,8 @@ internal fun UsageDetails(
     UsageSurface {
         UsageRow(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             UsageHeading(words("Details", "明细"), Modifier.weight(1f))
-            UsageSegments(labels, groups.indexOf(type), Modifier.width((groups.size * 58).dp), compact = true) {
+            val selector = if (largeUsageText) Modifier.fillMaxWidth() else Modifier.width((groups.size * 58).dp)
+            UsageSegments(labels, groups.indexOf(type), selector, compact = true) {
                 choice = groups[it]
             }
         }
@@ -118,14 +121,19 @@ internal fun UsageDetails(
                     Text(rankName(type, row.key, names), Modifier.weight(1f), fontSize = 14.sp,
                         maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis, color = colors.ink)
                     val other = row.parts.figure(secondary, data.scope, currency)
-                    if (other != "—") UsageValue(other, 13, color = colors.ink3)
-                    if (value == null && metric == UsageMeasure.COST) UsageCaption(words("Unpriced", "无价格"))
-                    else UsageValue(row.parts.figure(metric, data.scope, currency), 15)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (other != "—") UsageValue(other, 13, color = colors.ink3)
+                        if (value == null && metric == UsageMeasure.COST) UsageCaption(words("Unpriced", "无价格"))
+                        else UsageValue(row.parts.figure(metric, data.scope, currency), 15)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(usageColors.track)) {
+                    val palette = usageColors
+                    val bar = row.seriesColor?.let { palette.chart.getOrNull(it - 1) ?: palette.gray }
+                        ?: Color(0xffff5b12).copy(alpha = (.28f + sqrt(share)).coerceAtMost(1f))
                     if (share > 0f) Box(Modifier.fillMaxWidth(share.coerceIn(0f, 1f)).fillMaxHeight()
-                        .background(Color(0xffff5b12).copy(alpha = (.28f + sqrt(share)).coerceAtMost(1f)), RoundedCornerShape(3.dp)))
+                        .background(bar, RoundedCornerShape(3.dp)))
                 }
             }
             if (i < shown.lastIndex) HorizontalDivider(thickness = .5.dp, color = colors.lineSubtle)

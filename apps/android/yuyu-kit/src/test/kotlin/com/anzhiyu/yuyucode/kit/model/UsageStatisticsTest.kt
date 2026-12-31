@@ -37,6 +37,12 @@ class UsageStatisticsTest {
         assertEquals(listOf(first, second), report.buckets.map { it.parts })
         assertEquals(other, report.legend["google"])
         assertEquals(listOf(UsageRank("one", first + second)), report.details[UsageDetail.MODEL])
+        val all = usageStatistics(page, UsageScope.KETTU, null,
+            mapOf("a" to "codex", "b" to "codex", "c" to "gemini"),
+            listOf("codex", "gemini"), null, ZoneOffset.UTC)
+        val colors = all.details.getValue(UsageDetail.AGENT).associate { it.key to it.seriesColor }
+        assertEquals(mapOf("a" to 1, "b" to 1, "c" to 3), colors)
+        assertEquals(listOf(1, 1), report.details.getValue(UsageDetail.AGENT).map { it.seriesColor })
         assertEquals(3.0, checkNotNull(report.totals.measure(UsageMeasure.REQUESTS, report.scope, "USD")), 0.0)
         assertEquals(8.0 / 30, checkNotNull(report.totals.cacheRatio()), 1e-10)
     }

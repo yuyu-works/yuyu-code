@@ -4,6 +4,7 @@ import java.time.ZoneOffset
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
 class UsagePageRulesTest {
@@ -30,6 +31,18 @@ class UsagePageRulesTest {
             assertEquals(want.read<PageRings>("rings"), rings.copy(show = rings.show.map { it.copy(source = null) }), label)
             assertEquals(want.read<PageLine>("line"), a.line, label)
             assertEquals(want.read<Double?>("back"), a.backAt.takeIf { a.kind == "used" }, label)
+        }
+    }
+
+    @Test
+    fun exhaustedWindowsUseStatusInsteadOfPercentInEitherMode() {
+        val window = PageWindow("week", 10080, 73, false, false, false, null, null)
+        assertEquals(73, window.displayPercent(false))
+        assertEquals(27, window.displayPercent(true))
+        assertEquals(100, window.copy(percent = 0).displayPercent(true))
+        for (left in listOf(false, true)) {
+            assertNull(window.copy(reached = true, covered = true).displayPercent(left))
+            assertNull(window.copy(percent = 100).displayPercent(left))
         }
     }
 

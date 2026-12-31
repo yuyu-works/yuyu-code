@@ -18,6 +18,7 @@ internal data class AccountRow(
 ) {
     val id get() = card.cardKey
     val failed get() = account.state == "failed"
+    val unavailable get() = account.attention == "login" || account.attention == "stopped"
 }
 
 internal fun remaining(at: Double, now: Double): String {
@@ -38,6 +39,9 @@ internal fun PageWindow.resetText(now: Double): String? {
     return words("Resets in $time", "${time}后重置")
 }
 
+internal fun PageWindow.quotaText(left: Boolean): String =
+    displayPercent(left)?.let { "$it%" } ?: words("Used up", "已用完")
+
 private fun PageAccount.message(now: Double): String {
     val time = line.at?.let { remaining(it, now) }
     return when {
@@ -52,7 +56,7 @@ private fun PageAccount.message(now: Double): String {
             QuotaCover.CREDITS -> words("Using credits", "正在用积分")
             else -> words("Using extra usage", "正在用额外用量")
         }
-        line.kind == "early" && time != null -> words("Runs out early in $time", "会提前用完，约${time}后")
+        line.kind == "early" && time != null -> words("Runs out in $time", "预计${time}后用完")
         state == "notYet" -> words("Use it once to see quota", "用过一次以后才有额度")
         else -> fullest?.resetText(now).orEmpty()
     }
@@ -104,12 +108,15 @@ internal fun accountRows(cards: List<PlanCardItem>, now: Double, reading: Boolea
     val language = LocalLanguageVersion.current
     val previous = remember(now, language, reading) { mutableMapOf<String, AccountRow>() }
     return remember(cards, previous) {
-        val names = cards.groupingBy { it.title }.eachCount()
+        val computers = cards.groupBy { it.title }.mapValues { (_, sameName) ->
+            sameName.map { it.primaryHostId }.distinct().size
+        }
         val today = LocalDate.now()
         val current = cards.map { card ->
-            val name = if (names.getValue(card.title) > 1 || (card.subtitle == null && card.listAccountLabel == null &&
-                    card.status.subscription == null && !card.isProvider))
-                listOfNotNull(card.title, card.hosts.firstOrNull()?.hostName).joinToString(" · ") else card.title
+            val name = if (computers.getValue(card.title) > 1) {
+                listOfNotNull(card.title, card.hosts.firstOrNull { it.hostId == card.primaryHostId }?.hostName)
+                    .joinToString(" · ")
+            } else card.title
             previous[card.cardKey]?.takeIf { it.card == card && it.name == name }
                 ?: accountRow(card, name, now, today, reading)
         }

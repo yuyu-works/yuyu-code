@@ -16,6 +16,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,19 +65,19 @@ internal class UsageProviders(hosts: List<HostModel>, states: Map<String, HostUi
 private fun money(value: Double?, currency: String?) = if (value == null) "—" else
     usageCurrency(currency ?: "USD") + "%,.2f".format(Locale.US, value)
 
-private fun UsagePageSnapshot.costs(n: Int): List<UsageCurrencyParts> {
+private fun UsagePageSnapshot.recentDays(n: Int): List<DayTotal> {
     val start = calendar.addDays(1 - n, todayMs)
-    val days = dayTotals(null).filter { it.day in start..todayMs }
-    if (days.size < n) return emptyList()
-    return days.fold(TokenParts()) { sum, day -> sum + day.parts }.pricedCurrencies
+    return dayTotals(null).filter { it.day in start..todayMs }.takeIf { it.size == n }.orEmpty()
 }
+
+private fun List<DayTotal>.costs() = fold(TokenParts()) { sum, day -> sum + day.parts }.pricedCurrencies
 
 @Composable
 private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showUsage: () -> Unit) {
     val title = data.page.title
     val totals = title.sums.joinToString(" + ") { money(it.amount, it.currency) }
     val cost = remember(page, title.sums) {
-        page?.costs(7)?.filter { part -> title.sums.any { it.currency == part.currency } }
+        page?.recentDays(7)?.costs()?.filter { part -> title.sums.any { it.currency == part.currency } }
             ?.mapNotNull { part -> part.parts.cost?.let { money(it / 7, part.currency) } }?.joinToString(" + ").orEmpty()
     }
     val caption = when (title.kind) {
@@ -88,6 +90,7 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
     }
     val count = data.contributingAccounts
     val subtitle = listOfNotNull(
+        if (title.kind == "metered") words("No plan limit", "用多少扣多少，没有套餐额度") else null,
         if (title.out > 0) words("${title.out} used up", "${title.out} 家用完了") else null,
         if (title.key > 0) words(CountForms.english("%lld invalid {key|keys}", title.key), "${title.key} 家密钥失效") else null,
         if (title.failed > 0) words("${title.failed} unavailable", "${title.failed} 家没读到") else null,
@@ -100,13 +103,28 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
             UsageCaption(subtitle)
         } else UsageHeadline(caption, subtitle)
         if (title.kind == "metered") {
-            val spend = remember(page) { page?.costs(30)?.joinToString(" + ") { money(it.parts.cost, it.currency) } }
-            if (!spend.isNullOrBlank()) {
+            val days = remember(page) { page?.recentDays(30).orEmpty() }
+            val amounts = remember(days) { days.costs() }
+            if (amounts.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
                 UsageSurface(Modifier.clickable(onClick = showUsage)) {
-                    UsageCaption(words("Estimated spend over 30 days", "最近 30 天约花了"))
-                    UsageValue(spend, 27)
-                    UsageCaption(words("View usage ›", "去看用量统计 ›"), color = usageColors.blue)
+                    UsageRow(verticalAlignment = Alignment.Bottom) {
+                        Column(Modifier.weight(1f)) {
+                            UsageCaption(words("Estimated spend over 30 days", "最近 30 天约花了"))
+                            UsageValue(amounts.joinToString(" + ") { money(it.parts.cost, it.currency) }, 27)
+                        }
+                        amounts.singleOrNull()?.let { amount ->
+                            val values = days.map { it.parts.measure(UsageMeasure.COST, UsageScope.COMPUTER, amount.currency) }
+                            Box(Modifier.weight(1f).height(38.dp)) {
+                                MiniTrend(values, false, false, values.lastIndex, 220)
+                            }
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.colors.lineSubtle)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        UsageCaption(words("View usage", "看用量统计"), Modifier.weight(1f), color = usageColors.blue)
+                        YuyuIconView(YuyuIcon.ChevronRight, size = 14.dp, tint = usageColors.blue)
+                    }
                 }
             }
         }
@@ -117,7 +135,10 @@ private fun ProviderHeader(data: UsageProviders, page: UsagePageSnapshot?, showU
 private fun ProviderName(row: ProviderRow, modifier: Modifier = Modifier) {
     val provider = row.provider
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AgentMark(provider.icon.ifBlank { provider.presetId ?: provider.name }, size = 18.dp)
+        // Initials are fallback artwork within the same fixed bounds as a provider logo.
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
+            AgentMark(provider.icon.ifBlank { provider.presetId ?: provider.name }, size = 18.dp)
+        }
         Column(Modifier.weight(1f)) {
             Text(provider.name, color = Palette.colors.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
@@ -143,8 +164,9 @@ private fun KeyRing(r: UsageMoney) {
             drawArc(color, -90f, 3.6f * percent, false, Offset(pad, pad), Size(side, side), style = stroke)
         }
         Column(Modifier.weight(1f)) {
-            UsageCaption(words("Used", "已用"))
-            UsageValue("$percent%", 23, color = color)
+            if (!r.out) UsageCaption(words("Used", "已用"))
+            if (r.out) UsageCaption(words("Used up", "已用完"), color = color)
+            else UsageValue("$percent%", 23, color = color)
         }
     }
     UsageCaption(words("Limit", "上限") + " " + money(r.limit, r.currency))
@@ -164,21 +186,31 @@ private fun BalanceCard(
         when (r.kind) {
             "quota" -> KeyRing(r)
             "key" -> {
-                UsageCaption(words("Invalid key", "密钥失效了"), color = colors.red)
-                PlanButton(words("Replace key", "更换密钥"), row.online, onClick = edit)
+                UsageCaption(words("Invalid key", "密钥失效了"), color = colors.warn)
+                Spacer(Modifier.height(8.dp))
+                PlanButton(words("Replace key", "更换密钥"), row.online, pill = true, onClick = edit)
             }
-            "unlimited" -> UsageHeading(words("Unlimited", "不限额"))
+            "unlimited" -> {
+                UsageHeading(words("Unlimited", "不限额"))
+                UsageCaption(words("This key has no spending limit", "这把密钥没设上限"))
+            }
             "failed", "unread" -> {
                 if (r.old != null) UsageValue(money(r.old, r.currency), 27, Modifier.alpha(.45f))
-                if (r.kind == "failed") UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
+                if (r.kind == "failed") {
+                    UsageCaption(words("Couldn’t read", "没读到"), color = colors.red)
+                    if (r.old != null) r.at?.takeIf { it > 0 }?.let { at ->
+                        val age = remaining(System.currentTimeMillis().toDouble(), at)
+                        UsageCaption(words("$age ago", "${age}前的数"), size = 12)
+                    }
+                }
                 PlanButton(if (r.kind == "failed") YuyuStrings.t("Try again") else words("Read balance", "查询余额"),
-                    row.online, onClick = retry)
+                    row.online, pill = true, onClick = retry)
             }
             else -> {
                 UsageValue(money(r.amount, r.currency), 27, color = if (r.out) colors.red else Palette.colors.ink)
                 val parts = row.provider.balance?.parts.orEmpty().filter { it.kind == "topped_up" || it.kind == "granted" }
                 if (parts.isEmpty() && !r.out) UsageCaption(words("Left in account", "账户里还剩"))
-                for (part in parts) {
+                if (!r.out) for (part in parts) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         UsageCaption(if (part.kind == "granted") words("Gift", "赠送") else words("Top-up", "充值"),
                             Modifier.weight(1f))
@@ -189,9 +221,11 @@ private fun BalanceCard(
         }
         if (r.out) {
             UsageCaption(words("Messages will fail", "发消息会失败"), color = colors.red)
-            PlanButton(words("Top up", "去充值"), onClick = website)
+            Spacer(Modifier.height(8.dp))
+            PlanButton(words("Top up", "去充值"), pill = true, onClick = website)
         }
         if (row.users.isNotEmpty()) {
+            Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 UsageCaption(words(CountForms.english("%lld {agent|agents}", row.users.size), "${row.users.size} 个智能体在用"), Modifier.weight(1f), 12)
@@ -225,11 +259,11 @@ internal fun LazyListScope.balances(
     items(data.page.order.cards.chunked(columns), key = { "balance-${it.first()}" }) { keys ->
         val scope = rememberCoroutineScope()
         val context = LocalContext.current
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp).height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (key in keys) {
                 val row = data.rows.getValue(key)
-                BalanceCard(row, Modifier.weight(1f), { edit(row) }, { scope.launch { website(row, context) } },
+                BalanceCard(row, Modifier.weight(1f).fillMaxHeight(), { edit(row) }, { scope.launch { website(row, context) } },
                     { scope.launch { data.refresh(app, row) } })
             }
             if (keys.size < columns) Spacer(Modifier.weight((columns - keys.size).toFloat()))
@@ -237,7 +271,13 @@ internal fun LazyListScope.balances(
     }
     if (data.page.order.none.isNotEmpty()) {
         item("no-balance") {
-            UsageHeading(words("Balance unavailable", "查不到余额"), Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+            val metered = data.page.title.kind == "metered"
+            UsageRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                UsageHeading(if (metered) words("Check on the website", "余额到官网看")
+                    else words("Balance unavailable", "查不到余额"), Modifier.weight(1f))
+                if (metered) UsageCaption(words("No balance API", "这几家没有查询接口"), size = 12)
+            }
         }
         items(data.page.order.none, key = { "unavailable-$it" }) { key ->
             val row = data.rows.getValue(key)
@@ -252,5 +292,13 @@ internal fun LazyListScope.balances(
                 }
             }
         }
+    }
+    if (only) item("balance-note") {
+        UsageCaption(if (data.page.title.kind == "metered")
+            words("There’s no reset time. Check your provider’s website for the remaining balance.",
+                "没有重置时间。要看还剩多少，到服务商的官网查。")
+        else words("No plan or reset time. Tap refresh to read the balances from your providers.",
+            "按用量付费，没有套餐，也没有重置时间。余额由服务商给出，点右上角重新读。"),
+            Modifier.padding(20.dp), 12)
     }
 }

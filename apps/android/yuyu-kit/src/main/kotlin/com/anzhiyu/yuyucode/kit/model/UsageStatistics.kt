@@ -52,7 +52,7 @@ data class UsageBucket(
     val period: TrendBar, val parts: TokenParts, val byAgent: Map<String, TokenParts>,
 )
 
-data class UsageRank(val key: String, val parts: TokenParts)
+data class UsageRank(val key: String, val parts: TokenParts, val seriesColor: Int? = null)
 
 data class UsageStatistics(
     val totals: TokenParts, val previous: TokenParts?, val days: List<DayTotal>,
@@ -154,7 +154,14 @@ fun usageStatistics(
     }
     val heat = calendar.heatmapRange(page.todayMs)
     val activity = filtered.filter { it.day >= heat.from && it.day < heat.to }
+    val colors = series.associate { it.key to it.color }
+    val details = ranks.mapValues { (type, entries) ->
+        entries.map { (id, parts) ->
+            val color = if (type == UsageDetail.AGENT) colors[group(id)] else null
+            UsageRank(id, parts, color)
+        }
+    }
     return UsageStatistics(totals, previous, days, series.filter { it.key in legend }, periods.unit,
-        buckets, legend, ranks.mapValues { entry -> entry.value.map { UsageRank(it.key, it.value) } },
+        buckets, legend, details,
         activity, calendar.streaks(activity, heat, page.todayMs), hours.toList(), scope, page.todayMs)
 }

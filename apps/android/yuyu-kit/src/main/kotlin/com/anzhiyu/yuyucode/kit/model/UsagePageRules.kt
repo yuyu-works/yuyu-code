@@ -11,7 +11,14 @@ data class PageWindow(
     val name: String, val minutes: Int?, val percent: Int, val reached: Boolean, val covered: Boolean,
     val money: Boolean, val resetsAt: Double?, val runsOutAt: Double?,
     @Transient val analysis: QuotaWindow? = null,
-)
+) {
+    // Reaching the limit takes precedence over both display modes, including a covered window.
+    fun displayPercent(left: Boolean): Int? = when {
+        reached || percent >= 100 -> null
+        left -> 100 - percent
+        else -> percent
+    }
+}
 
 @Serializable
 data class PageGroup(val kind: String, val name: String?, val windows: List<PageWindow>)
