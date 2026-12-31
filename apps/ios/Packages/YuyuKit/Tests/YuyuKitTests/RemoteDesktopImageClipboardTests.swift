@@ -55,6 +55,7 @@ private let png = Data(
 }
 
 @MainActor private final class ClipDesktop {
+  let device: MemoryTransport
   let lane: ClientDataLane
   let session: RemoteDesktopBinarySession
   let board: Board
@@ -71,6 +72,7 @@ private let png = Data(
   var pending: MuxIncomingRequest?
   var window = 32 * 1024
   var holdCredit = false
+  var receiptOnLastByte = false
   var withheld = 0
   var messages: [JSONValue] = []
   var frames: [RDClipFrame] = []
@@ -88,6 +90,7 @@ private let png = Data(
     self.board = board
     phone = other ?? RemoteDesktopViewerClipboard(board: board)
     let (device, computer) = MemoryTransport.pair()
+    self.device = device
     let ciphers = try connectedCiphers()
     lane = ClientDataLane(
       transport: device, channel: NoiseChannel(ciphers: ciphers.device), routeKind: route,
@@ -162,7 +165,16 @@ private let png = Data(
       for await event in stream.events {
         guard let self, case .data(let data) = event else { return }
         if holdCredit { withheld += data.count } else { stream.consume(data.count) }
-        do { frames += try decoder.push(data) } catch { Issue.record(error); return }
+        do {
+          for frame in try decoder.push(data) {
+            frames.append(frame)
+            if receiptOnLastByte, frame.kind == .content, let offer = offers.last,
+              frame.id == offer.id, frame.value + frame.data.count == offer.value
+            {
+              try await say(["type": "clipboard.image", "status": "stored", "id": .int(frame.id)])
+            }
+          }
+        } catch { Issue.record(error); return }
       }
     }
   }
@@ -458,6 +470,53 @@ private let png = Data(
     ]
     #expect(host.keyEvents == expected.map { $0.json })
     #expect(host.board.imageReads == 0 && host.offers.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func cancelDuringTransportDrainKeepsStreamUsable(earlyReceipt: Bool) async throws {
+    let host = try ClipDesktop()
+    defer { host.device.resume(); host.close() }
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    host.device.pause()
+    try await host.send(.init(.want, id))
+    try await eventually { host.device.waitingForDrain }
+    if earlyReceipt {
+      try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(id)])
+      #expect(!host.notices.contains(.stored))
+      #expect(host.phone.paste())
+    }
+    host.phone.cancel()
+    host.device.resume()
+    try await eventually { host.cancels.contains(id) || host.frames.contains { $0.kind == .content } }
+    #expect(host.cancels == [id])
+    #expect(!host.frames.contains { $0.kind == .content && $0.id == id })
+    #expect(host.phone.connected && host.phone.paste())
+    try await eventually { host.offers.count == 2 }
+    let retry = host.offers[1].id
+    try await host.send(.init(.want, retry))
+    try await eventually { host.frames.contains { $0.kind == .content && $0.id == retry && $0.data == png } }
+    try await host.say(["type": "clipboard.image", "status": "pasted", "id": .int(retry)])
+    #expect(!host.phone.paste())
+    #expect(host.channels.filter { $0 == "rd/clip" }.count == 1)
+  }
+
+  @Test func receiptAtTheLastByteCompletesExactlyOnce() async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    host.receiptOnLastByte = true
+    try await host.open()
+    #expect(host.phone.paste())
+    try await eventually { host.offers.count == 1 }
+    let id = host.offers[0].id
+    try await host.send(.init(.want, id))
+    try await eventually { host.notices.contains(.stored) }
+    try await host.send(.init(.cancel, id))
+    try await host.say(["type": "clipboard.image", "status": "stored", "id": .int(id)])
+    #expect(!host.phone.paste())
+    #expect(host.notices.filter { $0 == .stored }.count == 1)
   }
 
   @Test func recognizesImageReceipts() throws {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A part of a text that goes from one clipboard to the other, over `rd/control`.
 public struct RemoteDesktopClipboardPart: Hashable, Sendable {
@@ -191,7 +192,7 @@ extension RemoteDesktopClipboardShare {
     var offset = 0
     var announced = false
     var started = false
-    var sentLast = false
+    nonisolated let sentLast = Mutex(false)
     var focus = 0
 
     init(_ id: Int, change: Int? = nil, expectedChange: Int? = nil) {
@@ -264,7 +265,7 @@ extension RemoteDesktopClipboardShare {
       guard canTransfer else { return }
       if status == .large && id == nil { onNotice?(.large); return }
       guard let item = transfer, item.announced, let change = item.change, item.id == id,
-        status == .large || item.sentLast
+        status == .large || item.sentLast.withLock({ $0 })
       else { return }
       if status != .large { share.took(change: change) }
       clear()
@@ -439,17 +440,22 @@ extension RemoteDesktopClipboardShare {
     guard let stream else { return }
     // Only hand the mux a frame that fits the available credit. Otherwise cancellation
     // could leave the last frame waiting for credit and finish the paste after cancellation.
-    Task { [weak self] in
+    work = Task { [weak self] in
       while let self, self.transfer === item, self.canTransfer, item.offset < item.total {
-        try? await Task.sleep(for: .milliseconds(2))
+        do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
         guard self.transfer === item, self.canTransfer else { return }
         let count = min(item.total - item.offset, 8064, stream.sendCredit - 16)
         guard count > 0, self.pace.allow(count + 16) else { continue }
         let end = item.offset + count
-        item.sentLast = end == item.total
+        let last = end == item.total
         let frame = RDClipFrame(.content, item.id, value: item.offset, data: item.bytes.subdata(in: item.offset..<end))
-        do { try await stream.write(frame.encoded) } catch {
-          if self.stream === stream { self.disconnect() }
+        do {
+          try await stream.write(frame.encoded) {
+            if last { item.sentLast.withLock { $0 = true } }
+          }
+        } catch {
+          // Cancelling a blocked writer leaves the stream available for CANCEL and the next image.
+          if !Task.isCancelled, self.stream === stream { self.disconnect() }
           return
         }
         guard self.transfer === item else { return }
@@ -477,8 +483,9 @@ extension RemoteDesktopClipboardShare {
   }
 
   public func cancel() {
-    if let item = transfer, item.announced { send(.init(.cancel, item.id)) }
+    let item = transfer
     clear()
+    if let item, item.announced { send(.init(.cancel, item.id)) }
   }
 
   private func clear() {
