@@ -153,6 +153,7 @@ class Stream {
     for (const chunk of this.early.splice(0)) listener(chunk)
   }
 
+  onEnd(): void {}
   onClose(listener: (error?: PortError) => void): void {
     this.closing.push(listener)
   }
@@ -206,6 +207,8 @@ class Host {
   samples: number[] = []
   rate = false
   privacy = false
+  sound = false
+  listeners: { id: string; stream: Stream }[] = []
   /** Newer hosts give a viewer the control of the one it names, by the owner's leave. */
   handsOver = false
   /** What it answers every viewer with. */
@@ -217,6 +220,12 @@ class Host {
     meta: { viewerId: string; mode: RemoteDesktopMode; replaces?: string; displayIndex?: number },
   ): void {
     const id = meta.viewerId
+    if (channel === 'rd/audio') {
+      expect(this.viewers.get(id)?.video).toBeTruthy()
+      expect(meta).toMatchObject({ viewerId: id, v: 1 })
+      this.listeners.push({ id, stream })
+      return
+    }
     if (channel !== REMOTE_DESKTOP_CONTROL_CHANNEL) {
       const viewer = this.viewers.get(id)!
       viewer.video = stream
@@ -251,6 +260,7 @@ class Host {
   /** Said at the start, and again whenever the picture is made another way. */
   ready(viewer: Viewer, codec: RemoteDesktopCodec = 'h264'): void {
     const capabilities: string[] = []
+    if (this.sound) capabilities.push('audio.listen')
     if (this.rate) capabilities.push('video.rate')
     if (this.privacy) capabilities.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
     this.say(viewer, {
@@ -838,6 +848,25 @@ describe('moving a picture from a relay to a better way', () => {
     await until(() => t.lives().length === 1)
     return t
   }
+
+  it('only listens with the advertised capability and follows a completed route change', async () => {
+    const t = await privacyRelay()
+    const first = t.viewers()[0]!
+    t.session.listen(true)
+    await passed(200)
+    expect(t.host.listeners).toHaveLength(0)
+    t.host.sound = true
+    t.host.ready(first)
+    await passed(300)
+    expect(t.host.listeners.map((l) => l.id)).toEqual([first.id])
+    await passed(5000)
+    expect(t.host.listeners.map((l) => l.id)).toEqual(t.viewers().map((v) => v.id))
+    expect(t.host.listeners[0]!.stream.closed).toBe(true)
+    expect(t.host.listeners[1]!.stream.closed).toBe(false)
+    t.session.listen(false)
+    expect(t.host.listeners[1]!.stream.closed).toBe(true)
+    expect(t.viewers()[1]!.closed).toBe(false)
+  })
 
   it('moves privacy reports to the new picture without replaying a request', async () => {
     const t = await privacyRelay()

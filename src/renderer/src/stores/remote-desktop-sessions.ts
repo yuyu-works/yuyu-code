@@ -9,6 +9,8 @@ import {
   remoteDesktopRouteCopyKey,
   remoteDesktopSessionKey,
   type RemoteDesktopAttachOptions,
+  type RemoteDesktopCanvasSink,
+  type DeferredVideoAck,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
   type RemoteDesktopRouteCopyKey,
@@ -75,6 +77,7 @@ export {
   remoteDesktopSessionKey,
   type RemoteDesktopActivityEntry,
   type RemoteDesktopAttachOptions,
+  type RemoteDesktopCanvasSink,
   type RemoteDesktopCursorState,
   type RemoteDesktopLastConnection,
   type RemoteDesktopRouteCopyKey,
@@ -85,20 +88,6 @@ export type RemoteDesktopSessionPhase = ViewerPhase | 'reconnecting-p2p'
 export interface RemoteDesktopSessionSnapshot extends Omit<ViewerSnapshot, 'phase'> {
   phase: RemoteDesktopSessionPhase
   lastConnection?: RemoteDesktopLastConnection | null
-}
-
-export interface RemoteDesktopCanvasSink {
-  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
-  interactive?: boolean
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
-  captureThumbnail?(): string | null
-  resizeCanvas(width: number, height: number): void
-}
-
-interface DeferredVideoAck {
-  seq: number
-  recvAtUs: number
-  bytes: number
 }
 
 interface ManagedSession {
@@ -857,6 +846,7 @@ function teardownTransport(entry: ManagedSession, notifyRemoteClose: boolean): v
   entry.rpcUnsub = null
   entry.binaryUnsub?.()
   entry.binaryUnsub = null
+  entry.sink?.audio?.attach(null)
   const activeBinary = entry.binary
   entry.binary = null
   activeBinary?.close()
@@ -1054,6 +1044,7 @@ function startConnection(
 
   const startLegacyRpc = (fallbackRoute?: RemoteDesktopRouteKind): void => {
     if (entry.connectEpoch !== epoch) return
+    entry.sink?.audio?.attach(null)
     entry.binary = null
     commitSnapshot(entry, {
       ownLane: false,
@@ -1276,6 +1267,7 @@ function startConnection(
 
   if (binary) {
     entry.binary = binary
+    entry.sink?.audio?.attach(binary)
     entry.clipboard.reset()
     commitSnapshot(entry, { ownLane: true })
     entry.binaryUnsub = binary.onMessage((inbound) => {
@@ -1326,6 +1318,10 @@ function startConnection(
           break
         case 'control':
           applyBinaryControl(inbound.message)
+          break
+        case 'audio':
+        case 'audio-error':
+          entry.sink?.audio?.receive(inbound)
           break
         case 'video':
           processVideoPacket(entry, inbound.packet)
@@ -1441,7 +1437,9 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
+  if (entry.sink !== sink) entry.sink?.audio?.attach(null)
   entry.sink = sink
+  sink.audio?.attach(entry.binary)
   entry.pendingIntent = false
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
@@ -1520,6 +1518,7 @@ export function detachRemoteDesktopViewer(
   if (expectedSink && entry.sink !== expectedSink) return
   const lastFrameDataUrl = thumbnail(entry, thumbnailDataUrl)
   entry.pendingIntent = false
+  entry.sink?.audio?.attach(null)
   entry.sink = null
   const phase = entry.snapshot.phase
 

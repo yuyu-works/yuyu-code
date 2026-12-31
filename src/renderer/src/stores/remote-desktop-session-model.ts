@@ -84,9 +84,18 @@ export interface RemoteDesktopSessionSnapshot {
 }
 
 export interface RemoteDesktopCanvasSink {
-  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): void
-  resizeCanvas(width: number, height: number): void
+  audio?: Pick<import('../features/remote-desktop/viewer-sound').ViewerSound, 'attach' | 'receive'>
+  canvas?: { style: Pick<CSSStyleDeclaration, 'cursor'> } | null
+  interactive?: boolean
+  drawFrame(source: VideoFrame | ImageBitmap, width: number, height: number): boolean | void
   captureThumbnail?(): string | null
+  resizeCanvas(width: number, height: number): void
+}
+
+export interface DeferredVideoAck {
+  seq: number
+  recvAtUs: number
+  bytes: number
 }
 
 export interface RemoteDesktopTransportAdapter {

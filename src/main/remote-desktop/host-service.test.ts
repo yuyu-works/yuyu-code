@@ -552,7 +552,7 @@ describe('what the owner did to a viewer whose line broke', () => {
     const { service, bridge, lane } = setupOwner()
     onTestFinished(() => service.dispose())
     const cancel = vi.fn(async () => {})
-    let emit = (_chunk: Uint8Array) => {}
+    let emit: (chunk: Uint8Array) => void = () => {}
     bridge.openAudio = vi.fn(async () => ({
       cancel,
       consume: vi.fn(),

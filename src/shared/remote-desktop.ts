@@ -799,7 +799,13 @@ export interface RemoteDesktopBinaryViewerOpenParams extends RemoteDesktopOpenPa
 }
 
 /** Messages flowing from the binary viewer bridge (`remote-host` or `WebDataLane`) to the viewer UI. */
+export type ViewerAudioPacket = Omit<
+  import('./remote-desktop-audio').RemoteDesktopAudioPacket,
+  'timestampUs'
+> & { timestampUs: number }
 export type RemoteDesktopViewerInbound =
+  | { type: 'audio'; packet: ViewerAudioPacket }
+  | { type: 'audio-error'; code: import('./remote-desktop-audio').AudioFailure }
   | { type: 'rd-consent'; nodeName: string }
   | {
       type: 'phase'
@@ -823,12 +829,14 @@ export type RemoteDesktopViewerInbound =
 
 /** Messages flowing from the viewer UI to the binary viewer bridge. */
 export type RemoteDesktopViewerOutbound =
+  | { type: 'listen'; on: boolean }
   | { type: 'rd-consent'; allow: boolean }
   | { type: 'control'; message: RemoteDesktopViewerToHostControl }
   | { type: 'close' }
 
 /** Live binary viewer session handle (raw `Uint8Array` frames, zero base64, fire-and-forget input). */
 export interface RemoteDesktopBinaryViewerHandle {
+  listen?(on: boolean): void
   answerConsent?(allow: boolean): void
   send(message: RemoteDesktopViewerToHostControl): void
   onMessage(listener: (message: RemoteDesktopViewerInbound) => void): () => void

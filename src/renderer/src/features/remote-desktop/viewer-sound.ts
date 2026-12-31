@@ -1,0 +1,175 @@
+import type {
+  RemoteDesktopBinaryViewerHandle,
+  RemoteDesktopViewerInbound,
+  ViewerAudioPacket,
+} from '@shared/remote-desktop'
+import type { AudioFailure } from '@shared/remote-desktop-audio'
+import workletUrl from './audio-worklet.ts?worker&url'
+import decoderUrl from './audio-decoder.ts?worker&url'
+
+interface Player {
+  push(packet: ViewerAudioPacket): void
+  close(): void
+}
+
+function createPlayer(fail: (code: AudioFailure) => void): Player {
+  const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
+  let node: AudioWorkletNode | undefined
+  let worker: Worker | undefined
+  let closed = false
+  const pending: ViewerAudioPacket[] = []
+  // Request playback synchronously in the click handler, before loading the processor.
+  void Promise.all([context.resume(), context.audioWorklet.addModule(workletUrl)])
+    .then(() => {
+      if (closed) return
+      node = new AudioWorkletNode(context, 'remote-output', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      })
+      node.onprocessorerror = () => fail('audio_failed')
+      node.connect(context.destination)
+      worker = new Worker(decoderUrl, { type: 'module' })
+      worker.onerror = () => fail('audio_failed')
+      worker.onmessage = () => fail('audio_failed')
+      worker.postMessage(node.port, [node.port])
+      for (const packet of pending.splice(0)) worker.postMessage(packet)
+    })
+    .catch(() => {
+      if (!closed) fail('audio_failed')
+    })
+  return {
+    push(packet) {
+      if (closed) return
+      if (worker) worker.postMessage(packet)
+      else {
+        if (pending.length === 10) pending.shift()
+        pending.push(packet)
+      }
+    },
+    close() {
+      closed = true
+      worker?.terminate()
+      node?.disconnect()
+      void context.close().catch(() => {})
+    },
+  }
+}
+
+interface Status {
+  on: boolean
+  error?: AudioFailure
+}
+
+export class ViewerSound {
+  private status: Status = { on: false }
+  private listeners = new Set<() => void>()
+  private handle: RemoteDesktopBinaryViewerHandle | null = null
+  private player: Player | null = null
+  private retry?: ReturnType<typeof setTimeout> | undefined
+  private supported = false
+  private wanted = false
+  private retried = false
+  private readonly key: string
+
+  constructor(
+    id: string,
+    private readonly play = createPlayer,
+    private readonly web = false,
+  ) {
+    this.key = 'rd.sound.' + id
+    try {
+      this.wanted = !!id && localStorage.getItem(this.key) === '1'
+    } catch {
+      /* storage is optional */
+    }
+  }
+  snapshot = () => this.status
+  subscribe = (callback: () => void) => {
+    this.listeners.add(callback)
+    return () => {
+      this.listeners.delete(callback)
+    }
+  }
+  private update(status: Status) {
+    this.status = status
+    for (const fn of this.listeners) fn()
+  }
+
+  attach = (handle: RemoteDesktopBinaryViewerHandle | null) => {
+    if (this.handle === handle) return
+    this.stop()
+    this.handle = handle
+    this.retried = false
+    this.start()
+  }
+  available(supported: boolean) {
+    if (this.supported === supported) return
+    this.supported = supported
+    if (!supported) this.stop()
+    else this.start()
+  }
+  toggle = () => {
+    this.wanted = !this.status.on
+    this.retried = false
+    try {
+      localStorage.setItem(this.key, this.wanted ? '1' : '0')
+    } catch {
+      /* storage is optional */
+    }
+    if (this.wanted) this.start()
+    else this.stop()
+  }
+
+  private start() {
+    const handle = this.handle
+    if (!this.wanted || !this.supported || !handle?.listen || this.player) return
+    // Browsers may suspend autoplay until a real gesture. Leave the speaker available for that click.
+    if (
+      this.web &&
+      typeof navigator !== 'undefined' &&
+      navigator.userActivation?.hasBeenActive === false &&
+      !this.retried
+    )
+      return
+    this.update({ on: true })
+    try {
+      const player: Player = this.play((code) => {
+        if (this.player === player) this.failed(code)
+      })
+      this.player = player
+      handle.listen(true)
+    } catch {
+      this.failed('audio_unsupported')
+    }
+  }
+
+  receive(message: Extract<RemoteDesktopViewerInbound, { type: 'audio' | 'audio-error' }>) {
+    if (!this.player) return
+    if (message.type === 'audio') this.player.push(message.packet)
+    else this.failed(message.code)
+  }
+
+  private failed(error: AudioFailure) {
+    this.release()
+    if (error === 'audio_failed' && !this.retried) {
+      this.retried = true
+      this.retry = setTimeout(() => this.start(), 1000)
+      return
+    }
+    this.wanted = false
+    this.update({ on: false, error })
+  }
+  private release() {
+    clearTimeout(this.retry)
+    if (this.player) {
+      this.handle?.listen?.(false)
+      this.player.close()
+      this.player = null
+    }
+  }
+  private stop() {
+    this.release()
+    this.update({ on: false })
+  }
+}

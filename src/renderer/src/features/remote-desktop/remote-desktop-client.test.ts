@@ -1,3 +1,5 @@
+import { PlaybackQueue } from './audio-buffer'
+import { ViewerSound } from './viewer-sound'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import type { StateCreator } from 'zustand/vanilla'
@@ -961,6 +963,33 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     resetRemoteDesktopSessionsForTest()
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('keeps sound out of preconnected and thumbnail viewers, including a replaced sink', () => {
+    const fake = createFakeBinaryHandle()
+    resetRemoteDesktopSessionsForTest({
+      openBinaryViewer: () => fake.handle,
+      request: vi.fn().mockResolvedValue(makeStatus()),
+      subscribe: () => () => {},
+      supportsWebCodecs: () => true,
+      now: () => fakeNow,
+      monotonicMs: () => fakeNow,
+    })
+    const audio = { attach: vi.fn(), receive: vi.fn() }
+    const full = { ...noopCanvasSink, audio }
+    const failure = { type: 'audio-error', code: 'audio_denied' } as const
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    fake.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct' })
+    fake.emit(failure)
+    expect(audio.receive).not.toHaveBeenCalled()
+    attachRemoteDesktopViewer('host-a', 'Studio PC', full)
+    expect(audio.attach).toHaveBeenLastCalledWith(fake.handle)
+    fake.emit(failure)
+    expect(audio.receive).toHaveBeenCalledWith(failure)
+    attachRemoteDesktopViewer('host-a', 'Studio PC', noopCanvasSink)
+    expect(audio.attach).toHaveBeenLastCalledWith(null)
+    fake.emit(failure)
+    expect(audio.receive).toHaveBeenCalledTimes(1)
   })
 
   it('suspends with video.pause on detach, keeps thumbnail, and resumes without reconnecting', async () => {
@@ -5947,4 +5976,132 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       }
     },
   )
+})
+
+function block(level: number) {
+  return [new Float32Array(960).fill(level), new Float32Array(960).fill(-level)] as const
+}
+function pull(q: PlaybackQueue, frames = 960) {
+  const out = [new Float32Array(frames), new Float32Array(frames)]
+  q.render(out)
+  return out[0]![0]
+}
+
+describe('remote audio playout', () => {
+  it('starts at 60 ms, re-buffers after underrun and restarts after silence', () => {
+    const q = new PlaybackQueue()
+    q.push(block(1))
+    q.push(block(2))
+    expect(pull(q)).toBe(0)
+    q.push(block(3))
+    expect(pull(q)).toBe(1)
+    expect(pull(q)).toBe(2)
+    expect(pull(q)).toBe(3)
+    expect(pull(q)).toBe(0)
+    for (let i = 0; i < 3; i++) q.push(block(4))
+    expect(pull(q)).toBe(0)
+    q.push(block(5))
+    expect(pull(q)).toBe(4)
+    q.push(block(6), true)
+    expect(pull(q)).toBe(0)
+    q.push(block(7))
+    q.push(block(8))
+    expect(pull(q)).toBe(6)
+  })
+  it('trims the quietest frame at 200 ms and preserves sample order across worklet quanta', () => {
+    const q = new PlaybackQueue()
+    for (let i = 1; i <= 11; i++) q.push(block(i === 5 ? 0 : i))
+    expect(q.frames).toBeLessThanOrEqual(9600)
+    expect(pull(q, 128)).toBe(1)
+    expect(pull(q, 832)).toBe(1)
+    expect(pull(q)).toBe(2)
+    expect(pull(q)).toBe(3)
+    expect(pull(q)).toBe(4)
+    expect(pull(q)).toBe(6)
+  })
+})
+
+function session() {
+  const listen = vi.fn()
+  const handle: RemoteDesktopBinaryViewerHandle = {
+    listen,
+    send: vi.fn(),
+    close: vi.fn(),
+    onMessage: vi.fn(),
+  }
+  return { handle, listen }
+}
+
+describe('full viewer sound', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+  function setup() {
+    vi.useFakeTimers()
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key),
+      setItem: (key: string, value: string) => storage.set(key, value),
+    })
+    const player = { close: vi.fn(), push: vi.fn() }
+    const make = (id: string) => new ViewerSound(id, () => player)
+    const viewer = make('one')
+    const line = session()
+    viewer.attach(line.handle)
+    viewer.available(true)
+    return { line, player, viewer, make }
+  }
+  it('is opt-in per computer and releases the output when the full viewer goes away', () => {
+    const { line, player, viewer, make } = setup()
+    expect(line.listen).not.toHaveBeenCalled()
+    viewer.toggle()
+    expect(line.listen).toHaveBeenLastCalledWith(true)
+    viewer.attach(null)
+    expect(line.listen).toHaveBeenLastCalledWith(false)
+    expect(player.close).toHaveBeenCalled()
+    const next = session()
+    const other = make('two')
+    other.attach(next.handle)
+    other.available(true)
+    expect(next.listen).not.toHaveBeenCalled()
+    const same = make('one')
+    same.attach(next.handle)
+    same.available(true)
+    expect(next.listen).toHaveBeenCalledWith(true)
+    same.toggle()
+    expect(next.listen).toHaveBeenLastCalledWith(false)
+  })
+  it.each(['audio_failed', 'audio_denied', 'audio_unsupported'] as const)(
+    'handles %s without closing the viewer',
+    (code) => {
+      const { viewer, line } = setup()
+      viewer.toggle()
+      viewer.receive({ type: 'audio-error', code })
+      vi.advanceTimersByTime(999)
+      expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
+      vi.advanceTimersByTime(1)
+      if (code === 'audio_failed') {
+        expect(line.listen).toHaveBeenLastCalledWith(true)
+        viewer.receive({ type: 'audio-error', code })
+      }
+      vi.advanceTimersByTime(2000)
+      expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(
+        code === 'audio_failed' ? 2 : 1,
+      )
+      expect(viewer.snapshot()).toMatchObject({ on: false, error: code })
+      expect(line.handle.close).not.toHaveBeenCalled()
+    },
+  )
+  it('cancels the pending retry and resumes on a new connection', () => {
+    const { viewer, line } = setup()
+    viewer.toggle()
+    viewer.receive({ type: 'audio-error', code: 'audio_failed' })
+    viewer.attach(null)
+    const newer = session()
+    viewer.attach(newer.handle)
+    vi.advanceTimersByTime(2000)
+    expect(line.listen.mock.calls.filter(([on]) => on)).toHaveLength(1)
+    expect(newer.listen.mock.calls).toEqual([[true]])
+  })
 })
