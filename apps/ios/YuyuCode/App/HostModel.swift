@@ -2737,6 +2737,7 @@ final class HostModel: Identifiable {
       connectionRecovery.resetSidebarPins()
       self.features = features
       if state.isConnected {
+        remoteDesktopFeeds.values.forEach { $0.yield(.features(features)) }
         refreshSidebarPins()
         if !connectionRecovery.needsReload {
           readResumedSettings()
