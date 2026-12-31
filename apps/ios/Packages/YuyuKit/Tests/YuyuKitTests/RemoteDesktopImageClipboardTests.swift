@@ -548,4 +548,31 @@ private let png = Data(
     #expect(host.offers.isEmpty)
     #expect(!host.phone.paste())
   }
+
+  @Test(arguments: [RemoteDesktopModifier.ctrl, .meta])
+  func physicalPasteConsumesRepeatsAndItsRelease(_ key: RemoteDesktopModifier) async throws {
+    let host = try ClipDesktop()
+    defer { host.close() }
+    try await host.open()
+    var keys = RemoteDesktopHardwareKeys()
+    var pastes = 0
+    func handle(
+      _ action: RemoteDesktopInputEvent.KeyAction, _ modifiers: [RemoteDesktopModifier], composing: Bool = false
+    ) -> Bool {
+      keys.handlesPaste(
+        usage: 25, action: action, letterOrDigit: "KeyV", modifiers: modifiers, composing: composing,
+        canControl: true
+      ) {
+        pastes += 1
+        host.phone.paste()
+      }
+    }
+    #expect(!handle(.down, [key], composing: true))
+    #expect(!handle(.down, [key, .shift]))
+    #expect(handle(.down, [key]))
+    #expect(handle(.down, [key]))
+    #expect(handle(.up, []))
+    try await eventually { host.offers.count == 1 }
+    #expect(pastes == 1 && keys.releaseAll().isEmpty)
+  }
 }

@@ -158,7 +158,9 @@ final class RemoteDesktopStream {
   var stickyModifiers = RemoteDesktopStickyModifiers()
   @ObservationIgnored private var hardwareKeys = RemoteDesktopHardwareKeys()
   /// View only, chosen on this phone (separate from another device holding control).
-  private(set) var touchLocked = false
+  private(set) var touchLocked = false {
+    didSet { clipboard.setActive(sceneActive && !touchLocked) }
+  }
 
   @ObservationIgnored private let client: RemoteDesktopClient
   @ObservationIgnored private var binarySession: RemoteDesktopBinarySession?
@@ -183,8 +185,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var acks = RemoteDesktopAcks()
   @ObservationIgnored private var ackScheduler = RemoteDesktopReceiveAckScheduler()
   @ObservationIgnored private var inputs = RemoteDesktopInputQueue()
-  @ObservationIgnored private var clipboard = RemoteDesktopClipboardShare()
-  @ObservationIgnored private var sharesClipboard = false
+  private let clipboard: RemoteDesktopViewerClipboard
+  private(set) var imageProgress: Int?
   @ObservationIgnored private var started = false
   @ObservationIgnored private var sceneActive = true
   private var foreground = false
@@ -228,6 +230,9 @@ final class RemoteDesktopStream {
     self.host = host
     self.connectionState = host.state
     self.client = RemoteDesktopClient(channel: host.client.channel)
+    clipboard = RemoteDesktopViewerClipboard(board: DesktopPasteboard())
+    clipboard.onNotice = { [weak self] in self?.clipboardNotice($0) }
+    clipboard.typeWhileLocked = { [weak self] in self?.enqueueInput(.text($0)) }
   }
 
   isolated deinit {
@@ -528,6 +533,7 @@ final class RemoteDesktopStream {
     sound?.setActive(foreground)
     guard sceneActive != active else { return }
     sceneActive = active
+    clipboard.setActive(active && !touchLocked)
     guard started else { return }
 
     if !active {
@@ -691,7 +697,8 @@ final class RemoteDesktopStream {
       guard let self else { return }
       do {
         let result = try await self.client.selectDisplay(viewerId: currentViewerId, displayIndex: index)
-        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
+        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId
+        else {
           return
         }
         let update = self.displaySwitch.selected(result, foreground: self.sceneActive && !self.pausedByScene)
@@ -747,7 +754,8 @@ final class RemoteDesktopStream {
       listener.setActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
-          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
+          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true)
+        )
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener
@@ -783,23 +791,31 @@ final class RemoteDesktopStream {
       isOwn: true)
   }
 
-  /// Pastes what was copied on this device since the last time. False when there is no such text, and
-  /// the computer is to paste what its own clipboard holds.
-  private func pasteFromHere() -> Bool {
-    guard sharesClipboard, let session = binarySession else { return false }
-    let pasteboard = UIPasteboard.general
-    switch clipboard.paste(change: pasteboard.hasStrings ? pasteboard.changeCount : nil, read: { pasteboard.string }) {
-    case .shortcut: return false
-    case .tooLong: sayTextIsTooLong()
-    case .type(let pieces):
-      settleTap()
-      settleLeftKey()
-      for piece in pieces { enqueueInput(.text(piece)) }
-    case .carry(let parts):
-      flushPendingBinaryInputs()
-      for part in parts { session.send(.clipboard(part)) }
+  private func clipboardNotice(_ update: RemoteDesktopViewerClipboard.Notice?) {
+    switch update {
+    case .progress(let percent): imageProgress = percent
+    case .long: sayTextIsTooLong()
+    case .stored:
+      showBriefly(
+        Notice(
+          code: .unknown, rawCode: "clipboard_stored",
+          message: RemoteDesktopText.string("The image is on the other computer’s clipboard."), isOwn: true))
+    case .large:
+      showBriefly(
+        Notice(
+          code: .unknown, rawCode: "clipboard_large",
+          message: RemoteDesktopText.string("This image is too large to transfer."), isOwn: true))
+    case nil: imageProgress = nil
     }
-    return true
+  }
+
+  func cancelImageTransfer() { clipboard.cancel() }
+
+  private func pasteFromHere() -> Bool {
+    settleTap()
+    settleLeftKey()
+    flushPendingBinaryInputs()
+    return clipboard.paste()
   }
 
   /// Takes away what a picture ends, should the computer never say that it is over.
@@ -988,6 +1004,12 @@ final class RemoteDesktopStream {
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String?, letterOrDigit: String?,
     modifiers: [RemoteDesktopModifier], composing: Bool
   ) -> Bool {
+    if hardwareKeys.handlesPaste(
+      usage: usage, action: action, letterOrDigit: letterOrDigit, modifiers: modifiers,
+      composing: composing, canControl: canControl, paste: { self.sendMacro(.paste) })
+    {
+      return true
+    }
     let event = hardwareKeys.event(
       usage: usage, action: action, special: special, letterOrDigit: letterOrDigit,
       modifiers: RemoteDesktopModifier.fromKeyboard(modifiers, hostIsMacOS: hostIsMacOS),
@@ -1339,8 +1361,7 @@ final class RemoteDesktopStream {
         via: remote, params: params, after: route, approveNode: isNodeDeclined ? nil : approveNode,
         isNodeApproved: { [weak self] in await self?.isNodeApproved($0) ?? false })
       binarySession = session
-      clipboard = RemoteDesktopClipboardShare()
-      sharesClipboard = false
+      clipboard.bind(session)
 
       binaryTask = Task { [weak self] in
         for await inbound in session.events {
@@ -1369,6 +1390,7 @@ final class RemoteDesktopStream {
 
   private func handleBinaryInbound(_ inbound: RemoteDesktopBinaryInbound, generation gen: Int) {
     guard self.generation == gen else { return }
+    if let binarySession { clipboard.receive(inbound, from: binarySession) }
     switch inbound {
     case .phase(let nextPhase, let route):
       if nextPhase == .live { sound?.update(session: binarySession) }
@@ -1429,10 +1451,9 @@ final class RemoteDesktopStream {
       let readyHeight,
       let controller,
       let operatorInfo,
-      let readyClipboard,
+      _,
       let capabilities
     ):
-      sharesClipboard = readyClipboard
       let update = displaySwitch.receive(
         control, foreground: sceneActive && !pausedByScene, earlyIndices: gate.earlyIndices)
       if mode == .control && readyMode == .view && !update.releaseInput { releaseInput() }
@@ -1487,7 +1508,6 @@ final class RemoteDesktopStream {
     case .notice(let code, let rawCode, let message):
       let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene)
       applyDisplayNotice(update)
-      clipboard.notice(code)
       switch code.effect(on: notice?.code, message: message) {
       case .clear:
         take(code, rawCode, message)
@@ -1510,10 +1530,8 @@ final class RemoteDesktopStream {
     case .sessionPong(let id, _, _):
       latency.answered(id, atMs: Self.monotonicMillis())
 
-    case .clipboard(let part):
-      guard let text = clipboard.receive(part) else { return }
-      UIPasteboard.general.string = text
-      clipboard.took(change: UIPasteboard.general.changeCount)
+    case .clipboard, .clipboardImage:
+      break  // Handled together by the viewer clipboard before dispatch.
 
     case .clipboardLong:
       sayTextIsTooLong()
@@ -2108,6 +2126,7 @@ final class RemoteDesktopStream {
   }
 
   private func closeBinarySession() {
+    clipboard.bind(nil)
     sound?.update(session: nil)
     claim.left(binarySession?.viewerToReplace)
     binarySession?.close()
@@ -2225,6 +2244,7 @@ final class RemoteDesktopStream {
   }
 
   private func resetDisplayInput() {
+    clipboard.cancel()
     releaseInput()
     binaryInputFlushTask?.cancel()
     binaryInputFlushTask = nil

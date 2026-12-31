@@ -46,8 +46,26 @@ public final class RemoteDesktopTyping {
 /// A physical key belongs to the computer only if its down went there. The field gets the rest.
 public struct RemoteDesktopHardwareKeys: Sendable {
   private var held: [Int: String] = [:]
+  private var pasteUsage: Int?
 
   public init() {}
+
+  /// A local paste takes the whole press, including repeats and an up after the modifier went up.
+  public mutating func handlesPaste(
+    usage: Int, action: RemoteDesktopInputEvent.KeyAction, letterOrDigit: String?,
+    modifiers: [RemoteDesktopModifier], composing: Bool, canControl: Bool, paste: () -> Void
+  ) -> Bool {
+    if pasteUsage == usage {
+      if action == .up { pasteUsage = nil }
+      return true
+    }
+    guard action == .down, canControl, !composing, held[usage] == nil, letterOrDigit == "KeyV",
+      modifiers == [.meta] || modifiers == [.ctrl]
+    else { return false }
+    pasteUsage = usage
+    paste()
+    return true
+  }
 
   public mutating func event(
     usage: Int, action: RemoteDesktopInputEvent.KeyAction, special: String? = nil, letterOrDigit: String? = nil,
@@ -66,6 +84,7 @@ public struct RemoteDesktopHardwareKeys: Sendable {
   }
 
   public mutating func releaseAll() -> [RemoteDesktopInputEvent] {
+    pasteUsage = nil
     defer { held.removeAll() }
     return held.values.map { .key(code: $0, action: .up) }
   }
