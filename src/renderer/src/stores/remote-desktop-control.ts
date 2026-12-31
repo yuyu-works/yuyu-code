@@ -200,7 +200,6 @@ export class ViewerAccess {
       if (this.intent !== 'pane-watch') {
         if (this.action?.state === 'sent') this.action.state = 'granted'
         this.intent = 'desktop'
-        if (snapshot.watchOnly === 'owner') Object.assign(patch, choice())
       }
     } else {
       if (snapshot.mode === 'control' && this.intent !== 'pane-watch') {
@@ -253,12 +252,17 @@ export function createViewerControl(
 
   function applyHandoff(entry: ManagedSession) {
     const { connectEpoch, sink, snapshot } = entry
-    if (!snapshot.attached || !snapshot.viewerId || snapshot.phase !== 'live') return
-    if (entry.access.intent === 'pane-watch' && snapshot.mode === 'control') {
+    if (!snapshot.viewerId) return
+    const live = snapshot.attached && snapshot.phase === 'live'
+    // The owner's choice also covers a late grant before the first frame or while paused.
+    if (
+      snapshot.mode === 'control' &&
+      (snapshot.watchOnly === 'owner' || (live && entry.access.intent === 'pane-watch'))
+    ) {
       void changeMode(entry, 'view').catch(() => {})
       return
     }
-    if (entry.access.intent !== 'open') return
+    if (!live || entry.access.intent !== 'open') return
     // A failed, interrupted or superseded check leaves a new canvas free to try again.
     if (snapshot.mode === 'control') {
       entry.access.intent = 'desktop'
@@ -547,6 +551,7 @@ export function createViewerControl(
     if (!entry || entry.snapshot.phase !== 'live') return
     entry.access.cancelRequest()
     if (targetMode === 'view') entry.access.finishAction()
+    else if (entry.snapshot.watchOnly === 'owner') commitSnapshot(entry, choice())
     if (targetMode === 'control' || entry.access.intent !== 'demoted')
       entry.access.intent = targetMode === 'view' ? 'pane-watch' : 'pane-control'
     if (entry.snapshot.mode !== targetMode) {
@@ -579,7 +584,7 @@ export function createViewerControl(
     if (mode === 'view') {
       releaseEntryInputs(entry)
       // A handover or reconnect can start before the mode acknowledgement.
-      if (entry.binary) commitSnapshot(entry, { mode })
+      if (entry.binary || entry.snapshot.watchOnly === 'owner') commitSnapshot(entry, { mode })
     } else if (activeController && activeController.viewerId !== viewerId) {
       if (pane) await takeOver(entry)
       return
@@ -707,6 +712,7 @@ export function createViewerControl(
         entry.access.finishAction()
       }
       commitSnapshot(entry, merged)
+      if (merged.watchOnly === 'owner') applyHandoff(entry)
     },
     paneMode,
     canControlPane,

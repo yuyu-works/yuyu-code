@@ -1816,6 +1816,7 @@ function controlled(
   if (
     phase !== 'live' ||
     mode !== 'control' ||
+    entry.snapshot.watchOnly === 'owner' ||
     !attached ||
     notice?.code === 'permission_lost' ||
     notice?.code === 'no_active_display'

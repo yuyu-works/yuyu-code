@@ -125,27 +125,30 @@ function viewerLane(viewerId = 'v', activeDisplayIndex = 0) {
         message: { type: 'mode.changed', viewerId, mode, activeController },
       }),
     )
+  const frame = () =>
+    emit({
+      type: 'video',
+      packet: {
+        kind: 'jpeg',
+        displayIndex: activeDisplayIndex,
+        cursorIncluded: false,
+        hardwareEncoded: false,
+        seq: 1,
+        timestampUs: 1,
+        width: 300,
+        height: 150,
+        payload: new Uint8Array([255, 216, 255, 217]),
+      },
+    })
   const live = (line?: string) =>
     act(async () => {
       emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct', viewerId: line })
-      emit({
-        type: 'video',
-        packet: {
-          kind: 'jpeg',
-          displayIndex: activeDisplayIndex,
-          cursorIncluded: false,
-          hardwareEncoded: false,
-          seq: 1,
-          timestampUs: 1,
-          width: 300,
-          height: 150,
-          payload: new Uint8Array([255, 216, 255, 217]),
-        },
-      })
+      frame()
     })
   return {
     open,
     ready,
+    frame,
     change,
     modes: () =>
       send.mock.calls
@@ -298,6 +301,37 @@ it('moves the Computer pointer and thumbnail to the new canvas after retry', asy
   view.unmount()
   expect(drawImage.mock.calls.at(-1)?.[0]).toBe(current)
 })
+
+it.each(['owner', 'user'])(
+  'only clears an owner choice on explicit pane takeover: %s',
+  async (choice) => {
+    const t = mountPane('agent', undefined, page)
+    t.ready('control', myself)
+    await t.live()
+    if (choice === 'user') {
+      await act(async () => {
+        fireEvent.click(t.view.container.querySelector('.k-rd-bar-readonly')!)
+      })
+    }
+    t.change('view')
+    const selection = () => useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly
+    expect(selection()).toBe(choice)
+    t.view.rerender(pane)
+    await t.live()
+    t.send.mockClear()
+    await act(async () => {
+      fireEvent.click(t.view.getAllByRole('button', { name: 'Take over' })[0]!)
+    })
+    t.setControl('you')
+    const kept = choice === 'user' ? 'user' : undefined
+    expect(selection()).toBe(kept)
+    expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+    t.change('control', myself)
+    expect(selection()).toBe(kept)
+    expect(t.modes()).toHaveLength(1)
+    t.input()
+  },
+)
 
 it('keeps a grant behind the first frame on the new page canvas', async () => {
   const t = mountPane('agent')
@@ -1584,6 +1618,11 @@ const sharedControl = ['session.controlFrom']
 const displayChanges = [
   'resume owner',
   'reconnect owner',
+  'reconnect before owner',
+  'handoff after owner',
+  'handoff before owner',
+  'handoff across owner',
+  'handoff paused after owner',
   'return A first',
   'return B first',
   'hidden',
@@ -1625,8 +1664,9 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
     })
     let focus = 'main'
     const quick = kind.startsWith('return ') || kind === 'hidden'
+    const handoff = kind.startsWith('handoff ')
     const otherWindow =
-      quick || kind === 'clicks'
+      quick || handoff || kind === 'clicks'
         ? (new TestWindow() as unknown as Window & typeof globalThis)
         : null
     vi.spyOn(document, 'hasFocus').mockImplementation(() => focus === 'main')
@@ -1808,29 +1848,119 @@ it.each(['clicks', 'old host', 'declined', 'small', 'paused', ...displayChanges]
       }
       noWarning()
       expect(modes()).toEqual([request('v')])
-      if (kind === 'resume owner' || kind === 'reconnect owner') {
-        const dropped = kind === 'reconnect owner'
-        if (dropped) {
+      const retry = kind.startsWith('reconnect ')
+      if (kind === 'resume owner' || retry || handoff) {
+        const session = () => useRemoteDesktopSessionsStore.getState().byKey.host!
+        const inputs = () =>
+          t.send.mock.calls.flatMap(([m]) => (m.type === 'input' ? [m.event.kind] : []))
+        const attempt = () => {
+          const stage = t.view.container.querySelector('.k-rd-stage')!
+          const canvas = t.canvas()
+          canvas.setPointerCapture = vi.fn()
+          canvas.releasePointerCapture = vi.fn()
+          const point = { button: 0, pointerId: 1, clientX: 25, clientY: 10 }
+          fireEvent.pointerDown(canvas, point)
+          fireEvent.mouseDown(canvas, { ...point, detail: 1 })
+          fireEvent.pointerUp(canvas, point)
+          fireEvent.keyDown(stage, { key: 'ArrowRight', code: 'ArrowRight' })
+        }
+        const returned = { type: 'session.setMode', mode: 'view' }
+        const watching = () => {
+          expect(session().watchOnly).toBe('owner')
+          if (session().attached) {
+            focus = 'main'
+            fireEvent(window, new Event('focus'))
+            attempt()
+          }
+          expect(inputs()).toEqual([])
+          for (const message of t.modes()) expect(message).toEqual(returned)
+          if (session().viewerId) expect(session().mode).toBe('view')
+        }
+        const firstFrame = async () => {
+          await act(async () => t.frame())
+          expect(session().hasFirstFrame).toBe(true)
+          watching()
+        }
+        const remount = async () => {
+          t.view.rerender(<></>)
+          expect(session().phase).toBe('paused')
+          await act(async () => t.view.rerender(page))
+          watching()
+          await firstFrame()
+        }
+        if (retry) {
           vi.useFakeTimers()
           act(() => t.emit({ type: 'closed', transportDropped: true }))
         } else t.change('view', peer)
         changed('control', peer)
-        changed('view')
-        if (dropped) {
-          await act(async () => vi.advanceTimersByTimeAsync(1))
-          vi.useRealTimers()
-          expect(t.opens).toEqual(['control', 'view'])
-          t.ready('view', null, undefined, true, sharedControl, twoDisplays)
-          await t.live('again')
-        } else {
-          t.change('view')
-          await act(async () => t.view.rerender(page))
-          await t.live('v')
+        if (handoff) {
+          // B learns about both switches while A's replies are still in flight.
+          focus = 'main'
+          click(first)
+          expect(t.modes()).toEqual([request('new-line')])
+          focus = 'window'
+          click(second)
+          changed('view', myself)
+          expect(modes()).toEqual([request('v'), request('v')])
+          changed('control', peer)
+          t.send.mockClear()
+          if (kind === 'handoff before owner' || kind === 'handoff across owner')
+            t.change('control', myself)
+          if (kind === 'handoff before owner') t.change('view', peer)
+          if (kind === 'handoff paused after owner') t.view.rerender(<></>)
         }
-        expect(t.modes()).toEqual([])
-        expect(useRemoteDesktopSessionsStore.getState().byKey.host?.watchOnly).toBe('owner')
+        const retryFirst = kind === 'reconnect before owner'
+        if (retryFirst) {
+          await act(async () => vi.advanceTimersByTimeAsync(1))
+          expect(t.opens).toEqual(['control', 'control'])
+        }
+        changed('view')
+        watching()
+        if (retry) {
+          if (!retryFirst) await act(async () => vi.advanceTimersByTimeAsync(1))
+          vi.useRealTimers()
+          expect(t.opens).toEqual(['control', retryFirst ? 'control' : 'view'])
+          watching()
+          t.ready(
+            retryFirst ? 'control' : 'view',
+            retryFirst ? myself : null,
+            undefined,
+            true,
+            sharedControl,
+            twoDisplays,
+          )
+          watching()
+          act(() =>
+            t.emit({ type: 'phase', phase: 'live', routeKind: 'lan-direct', viewerId: 'again' }),
+          )
+          watching()
+          await firstFrame()
+        } else if (handoff && kind !== 'handoff before owner') {
+          if (kind !== 'handoff across owner') {
+            t.change('control', myself)
+            watching()
+            if (kind === 'handoff paused after owner') await remount()
+          }
+          t.change('view', peer)
+          watching()
+        }
+        t.change('view')
+        watching()
+        await remount()
+        const giveBack = retryFirst || (handoff && kind !== 'handoff before owner')
+        expect(t.modes()).toEqual(giveBack ? [returned] : [])
         await toggle(t.view.container.querySelector('.k-rd-stage')!)
-        expect(t.modes()).toEqual([{ type: 'session.setMode', mode: 'control' }])
+        const requests = [
+          ...(giveBack ? [returned] : []),
+          { type: 'session.setMode', mode: 'control' },
+        ]
+        expect(t.modes()).toEqual(requests)
+        attempt()
+        expect(inputs()).toEqual([])
+        t.change('control', myself)
+        attempt()
+        expect(inputs()).toEqual(['mouseButton', 'mouseButton', 'key'])
+        expect(t.modes()).toEqual(requests)
         return
       }
       if (quick) {

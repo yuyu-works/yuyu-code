@@ -3401,7 +3401,23 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     expect(pane.style.cursor).toBe('text')
     mode('view')
     expect(pane.style.cursor).toBe('')
+    // A synchronous listener can see the old grant before the handoff finishes.
+    const stop = useRemoteDesktopSessionsStore.subscribe(() => {
+      if (t.snapshot().mode === 'control')
+        sendRemoteDesktopInput('pointer', { kind: 'mouseButton', button: 'left', action: 'down' })
+    })
+    try {
+      mode('control')
+    } finally {
+      stop()
+    }
+    expect(t.inputs()).toEqual([])
+    expect(t.snapshot()).toMatchObject({ mode: 'view', watchOnly: 'owner' })
+    expect(pane.style.cursor).toBe('')
+    mode('view')
+    await setRemoteDesktopMode('pointer', 'control')
     mode('control')
+    expect(pane.style.cursor).toBe('text')
     const full = { style: { cursor: '' } }
     attachRemoteDesktopViewer('pointer', 'Mac', { ...noopCanvasSink, canvas: full })
     expect(pane.style.cursor).toBe('')
