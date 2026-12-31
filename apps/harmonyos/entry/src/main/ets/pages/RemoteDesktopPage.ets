@@ -76,6 +76,15 @@ function desktopNetwork(): ViewerNetwork {
   return 'unknown';
 }
 
+// Network notifications can lag behind the opening of a replacement video stream.
+function desktopMetered(): boolean {
+  try {
+    return connection.isDefaultNetMeteredSync();
+  } catch {
+    return AppStorage.get<string>(HOST_NETWORK_COST_KEY) === 'metered';
+  }
+}
+
 function showStatusBar(shown: boolean): void {
   AppStorage.setOrCreate<boolean>(STATUS_BAR_HIDDEN_KEY, !shown);
   const win = AppStorage.get<window.Window>(MAIN_WINDOW_KEY);
@@ -383,7 +392,7 @@ struct DesktopStage {
       media: {
         create: (receive: (event: DesktopMediaEvent) => void): DesktopMediaPeer =>
           createMediaPeer(relayRegions.stunServers(), receive),
-        metered: (): boolean => AppStorage.get<string>(HOST_NETWORK_COST_KEY) === 'metered',
+        metered: desktopMetered,
       },
       audio: new DesktopSound((code: DesktopAudioError): void => {
         if (!this.visible || this.desktopOutput !== output) return;
