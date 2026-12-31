@@ -387,11 +387,15 @@ public struct RemoteDesktopHardwarePointer: Sendable {
     }
     var next = context
     let dx = step(point.x - region.x, region.width)
-    var dy = step(point.y - region.y, region.height)
+    var edge = region.y + region.height
+    if let bar = context.controls?.floatingToolbar, point.x >= bar.minX, point.x < bar.maxX, point.y < bar.minY {
+      edge = min(edge, bar.minY)
+    }
+    var dy = step(point.y - region.y, edge - region.y)
     if context.keyboardTop != nil {
       let picture = context.displayedPicture
       let bottom = picture.y + picture.height
-      dy = min(region.y - picture.y, max(region.y + region.height - bottom, dy))
+      dy = min(region.y - picture.y, max(edge - bottom, dy))
     }
     next.viewport.pan(dx: dx, dy: dy, videoSize: context.video, containerSize: context.container)
     if context.keyboardTop != nil {

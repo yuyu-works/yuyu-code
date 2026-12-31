@@ -176,6 +176,35 @@ import Testing
     #expect(screen.send(.hover, at: middle).isEmpty)
   }
 
+  @Test func edgePanFollowsTheToolbarTopOnlyDirectlyAboveIt() throws {
+    var screen = Screen()
+    screen.zoomTablet()
+    let safe = RemoteDesktopViewport.Covers(top: 24, bottom: 20)
+    let layout = screen.context.viewport.covers
+    let bar = CGRect(x: 272, y: 684, width: 480, height: 64)
+    screen.context.controls = .init(layout: layout, safe: safe, toolbar: bar, floating: true)
+    let above = Point(x: 500, y: 680)
+    func step() -> Pointer.Context? { screen.pointer.pan(in: screen.context, seconds: 1.0 / 60) }
+    _ = screen.send(.buttons([.left], taps: 1), at: .init(x: 500, y: 400))
+    _ = screen.send(.buttons([.left]), at: above)
+    let first = try #require(step())
+    #expect(abs(first.viewport.panY + 25.0 / 3) < 0.0001)
+    screen.context = first
+    #expect(screen.send(.scroll(dx: 0, dy: 8, discrete: true, began: true), at: above).count == 1)
+    let second = try #require(step())
+    #expect(second.viewport.panY < first.viewport.panY)
+    _ = screen.send(.buttons([.left]), at: .init(x: 900, y: 680))
+    #expect(step() == nil)
+    _ = screen.send(.buttons([.left]), at: above)
+    #expect(step() != nil)
+    screen.context.controls = .init(layout: layout, safe: safe, toolbar: nil, floating: true)
+    #expect(step() == nil)
+    screen.context.keyboardTop = 684
+    #expect(step() != nil)
+    screen.context.keyboardTop = 400
+    #expect(step() == nil)
+  }
+
   @Test func chordsAndCountedClicksHaveMatchingReleases() {
     var screen = Screen()
     func button(_ key: Event.MouseButton, _ action: Event.MouseAction, _ count: Int? = nil) -> Event {
