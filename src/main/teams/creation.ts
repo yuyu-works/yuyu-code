@@ -1,11 +1,8 @@
-import { createHash } from 'node:crypto'
 import { deviceID, digest, generateDevice, type Keys } from '@shared/team-crypto/suite'
 import {
   buildTeamGenesisCommit,
   bytesToUuid,
   generateUuidV4,
-  type CreateProjectInput,
-  type CreateProjectResult,
   type CreateTeamInput,
   fromBase64,
   toBase64,
@@ -35,33 +32,6 @@ export interface Creation {
 
 function account({ instanceUuid, origin, accountId }: TeamTransportContext) {
   return JSON.stringify([instanceUuid, origin, accountId])
-}
-
-// An edited form and a newly generated code must still reconcile the previous POST first.
-// The vault already scopes this record to one server, account and team.
-export function projectAttempt(input: CreateProjectInput, secrets: StoredTeamSecrets) {
-  const projectId = secrets.pendingProject?.projectId ?? generateUuidV4()
-  const publications = secrets.pendingProject?.publications ?? []
-  const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
-  const metadata = createHash('sha256')
-    .update(JSON.stringify([input.name.trim(), input.description?.trim() || '']))
-    .digest('hex')
-  return {
-    projectId,
-    publications,
-    record(target: StoredTeamSecrets, hash: string) {
-      publications.push({ hash, metadata, token })
-      target.pendingProject = { projectId, publications }
-    },
-    result(published: { metadata: string; token?: string }): CreateProjectResult {
-      const previous = published.metadata !== metadata || published.token !== token
-      return {
-        projectId,
-        ...(previous && { previous: true }),
-        ...(token && published.token !== token && { unusedCode: true }),
-      }
-    },
-  }
 }
 
 export function storedCommit({

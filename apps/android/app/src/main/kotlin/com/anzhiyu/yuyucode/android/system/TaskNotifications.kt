@@ -5,7 +5,6 @@ import android.os.Bundle
 import androidx.core.app.NotificationManagerCompat
 import com.anzhiyu.yuyucode.android.app.MainActivity
 import com.anzhiyu.yuyucode.android.app.TaskRef
-import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.model.TaskSummary
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.NotificationChoices
@@ -16,7 +15,6 @@ private val TaskRef.tag get() = "task:$hostId:$taskId"
 
 internal fun taskNoticeStep(kind: TaskAttention.Kind, applied: Boolean, task: TaskSummary): NoticeStep {
     if (task.archivedAt != null) return NoticeStep.WITHDRAW
-    if (task.status == TaskStatus.CANCELLED && !task.unread) return NoticeStep.WITHDRAW
     val applies = when (kind) {
         TaskAttention.Kind.NEEDS_YOU -> task.needsYou
         TaskAttention.Kind.ENDED -> task.unread
@@ -30,22 +28,14 @@ internal fun taskNoticeStep(kind: TaskAttention.Kind, applied: Boolean, task: Ta
 
 /** A task can change both before its notice and while reading this device's preferences. */
 internal class TaskNotifications(context: Context, private val notifications: YuyuNotificationManager) {
-    private class Notice(
-        val kind: TaskAttention.Kind,
-        var applied: Boolean = false,
-        private var previousCancellation: TaskSummary? = null,
-    ) {
-        fun keep(task: TaskSummary): Boolean {
-            if (previousCancellation == task) return true
-            previousCancellation = null
-            return when (taskNoticeStep(kind, applied, task)) {
-                NoticeStep.WAIT -> true
-                NoticeStep.KEEP -> {
-                    applied = true
-                    true
-                }
-                NoticeStep.WITHDRAW -> false
+    private class Notice(val kind: TaskAttention.Kind, var applied: Boolean = false) {
+        fun keep(task: TaskSummary): Boolean = when (taskNoticeStep(kind, applied, task)) {
+            NoticeStep.WAIT -> true
+            NoticeStep.KEEP -> {
+                applied = true
+                true
             }
+            NoticeStep.WITHDRAW -> false
         }
     }
 
@@ -77,18 +67,10 @@ internal class TaskNotifications(context: Context, private val notifications: Yu
     ) {
         if (!notifications.enabled || !notifications.hasPermission()) return
         val ref = TaskRef(hostId, attention.taskId)
-        // A retrigger can ask or finish before the host sends the new task summary.
-        // Ignore only the cached cancellation, never a later cancellation of the new run.
-        val current = currentTask()
-        val previousCancellation = current?.takeIf {
-            it.status == TaskStatus.CANCELLED && it.archivedAt == null &&
-                (attention.kind == TaskAttention.Kind.NEEDS_YOU ||
-                    attention.endStatus == TaskStatus.DONE || attention.endStatus == TaskStatus.DROPPED)
-        }
-        val notice = Notice(attention.kind, previousCancellation = previousCancellation)
+        val notice = Notice(attention.kind)
         pending[ref] = notice
         try {
-            current?.let { onTaskChanged(hostId, it) }
+            currentTask()?.let { onTaskChanged(hostId, it) }
             val choices = readChoices() ?: return
             if (pending[ref] !== notice || (inForeground() && viewing(ref))) return
             val needsYou = attention.kind == TaskAttention.Kind.NEEDS_YOU

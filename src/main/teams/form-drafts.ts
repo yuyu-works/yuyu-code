@@ -18,7 +18,7 @@ export async function teamFormDraft(
 ): Promise<TeamFormFields | null> {
   if (!account || account.accountId !== input.myAccountId) return null
   if (account.access !== 'open' && account.access !== 'away') return null
-  const { teamId, projectId } = input
+  const { teamId, projectId, values } = input
   if (teamId) {
     // The user may have left the project or switched accounts while this edit was waiting.
     if (!detail) return null
@@ -36,18 +36,6 @@ export async function teamFormDraft(
         return null
     } else if (member.myRole !== 'owner' && member.myRole !== 'admin') return null
   }
-  const file = (values?: TeamFormFields) =>
-    formDraftFile(userDataPath, account.storageKey, account.accountId, cipher, { ...input, values })
-  // Windows have separate editors, but the manager serializes this read and write together.
-  let values = input.values
-  if (values && input.changed && !input.discard && input.form !== 'team') {
-    const saved = await file()
-    if (saved !== null) {
-      const latest = parseTeamFormFields(input.form, JSON.parse(saved))
-      for (const key of input.changed) Object.assign(latest, { [key]: values[key] })
-      values = latest
-    }
-  }
   // Dedicated secret fields never enter this call. Also keep recognizable pasted codes and
   // credentials out of the vault, without changing what the user is currently editing.
   if (
@@ -58,6 +46,12 @@ export async function teamFormDraft(
     )
   )
     return null
-  const saved = await file(values)
+  const saved = await formDraftFile(
+    userDataPath,
+    account.storageKey,
+    account.accountId,
+    cipher,
+    input,
+  )
   return saved === null ? null : parseTeamFormFields(input.form, JSON.parse(saved))
 }

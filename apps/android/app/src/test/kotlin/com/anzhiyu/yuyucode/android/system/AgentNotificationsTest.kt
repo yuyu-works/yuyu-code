@@ -70,26 +70,6 @@ class AgentNotificationsTest {
     }
 
     @Test
-    fun mutedSessionsDoNotAnnounceTheirLimitResetButAccountAlertsStillWork() {
-        val choices = limitsOnly.copy(muted = listOf("s"))
-        notices.showAgentNotification("h", "Studio", limit.copy(sessionId = "s", level = "reset"), choices)
-        assertTrue(manager.activeNotifications.isEmpty())
-        notices.showAgentNotification("h", "Studio", limit, choices)
-        assertTrue(tap("limit:h:a:5h").getBooleanExtra(MainActivity.EXTRA_USAGE_QUOTA, false))
-    }
-
-    @Test
-    fun removingAComputerWithdrawsOnlyItsAgentNotices() {
-        val choices = limitsOnly.copy(routines = true)
-        for (host in listOf("h", "h2")) {
-            notices.showAgentNotification(host, "Studio", limit, choices)
-            notices.showAgentNotification(host, "Studio", paused, choices)
-        }
-        YuyuNotificationManager(app).removeHost("h")
-        assertEquals(setOf("limit:h2:a:5h", "routine-paused:h2:a"), manager.activeNotifications.map { it.tag }.toSet())
-    }
-
-    @Test
     fun theLatestLimitInEachWindowOpensItsOwnSessionOrUsage() {
         notices.showAgentNotification("h", "Studio", limit, limitsOnly)
         val original = tap("limit:h:a:5h")

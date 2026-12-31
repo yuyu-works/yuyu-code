@@ -1,7 +1,6 @@
 package com.anzhiyu.yuyucode.kit.push
 
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
-import com.anzhiyu.yuyucode.kit.model.TaskStatus
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -28,21 +27,10 @@ class TaskAttentionTest {
                 "titleTemplate":{"key":"tasks.done","params":{"title":"Release"}},
                 "bodyTemplate":{"key":"tasks.endedBody","params":{"workflow":"Build","steps":2}}}""",
             )
-            assertEquals(TaskAttention(TaskAttention.Kind.ENDED, "t2", "Release 做完了", "Build · 2 步", TaskStatus.DONE), notice)
+            assertEquals(TaskAttention(TaskAttention.Kind.ENDED, "t2", "Release 做完了", "Build · 2 步"), notice)
         } finally {
             HostMessage.showsChinese = previous
         }
-    }
-
-    @Test
-    fun `only known end templates identify the outcome`() {
-        fun outcome(template: String = "") = requireNotNull(parse(
-            """{"kind":"task-ended","taskId":"t","title":"Done","body":"Build"$template}""",
-        )).endStatus
-        assertEquals(TaskStatus.DROPPED, outcome(""","titleTemplate":{"key":"tasks.dropped"}"""))
-        assertEquals(TaskStatus.CANCELLED, outcome(""","titleTemplate":{"key":"tasks.cancelled"}"""))
-        assertNull(outcome(""","titleTemplate":{"key":"future"}"""))
-        assertNull(outcome())
     }
 
     @Test

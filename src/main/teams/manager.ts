@@ -88,7 +88,6 @@ import {
   type ActivationTableEntry,
   type CreateInviteInput,
   type CreateProjectInput,
-  type CreateProjectResult,
   type CreateTeamInput,
   type CreateTeamResult,
   type DecryptedResourceVersion,
@@ -168,13 +167,7 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
-import {
-  prepareCreation,
-  projectAttempt,
-  storedCommit,
-  TeamCreation,
-  type Creation,
-} from './creation'
+import { prepareCreation, storedCommit, TeamCreation, type Creation } from './creation'
 import { BackfillWatch } from './backfill-watch'
 import { finishHandoffs, noteKeyFailure, type KeyWork } from './finish-handoffs'
 import { KeyChanges } from './key-changes'
@@ -902,6 +895,8 @@ export class TeamManager {
   private teamInstances = new Map<string, string>()
   /** Ephemeral in-memory cache of one-time web invite links returned by `POST T/invites`. */
   private recentInviteLinks = new Map<string, string>()
+  /** Each attempt uses the same ID but may sign different metadata. */
+  private pendingProjects = new Map<string, { projectId: string; publications: string[] }>()
   /** Ephemeral recovery code seeds kept strictly in memory until confirmed or cancelled. */
   private recoveryDrafts = new Map<string, RecoveryDraft>()
   private queues = new Map<string, Promise<unknown>>()
@@ -6475,50 +6470,52 @@ export class TeamManager {
   }
 
   /** Creates a new project atomically (seq 0 genesis + seq 1 type 1 metadata + optional YPRK). */
-  async createProject(input: CreateProjectInput): Promise<TeamActionResult<CreateProjectResult>> {
+  async createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>> {
     const name = input.name.trim()
     if (!name || name.length > 128) return { ok: false, code: 'validation' }
     let team = await this.openToSign(input.teamId)
     if (!team.ok) return team
     const { ctx } = team
     const token = input.enableProjectRecovery ? input.recoveryDraftToken : undefined
-    const attempt = projectAttempt(input, team.secrets)
-    const { projectId, publications } = attempt
-    const form = JSON.stringify(['project', ctx.storageKey, ctx.accountId, input.teamId, projectId])
-    const finishCodes = (used?: string) => {
-      for (const { token } of publications) {
-        if (!token) continue
-        const draft = this.recoveryDrafts.get(token)
-        if (token === used) this.cancelRecoveryDraft(token)
-        else if (draft?.pending === form) draft.pending = undefined
-      }
+    // Reuse the ID only for a retry of the same form on this account and server.
+    const form = JSON.stringify([
+      'project',
+      ctx.storageKey,
+      ctx.accountId,
+      input.teamId,
+      token ?? [name, input.description],
+    ])
+    const previous = this.pendingProjects.get(form)
+    const projectId = previous?.projectId ?? generateUuidV4()
+    const publications = previous?.publications ?? []
+    const done = () => {
+      this.pendingProjects.delete(form)
+      if (token) this.cancelRecoveryDraft(token)
+      return { ok: true as const, data: { projectId } }
     }
-    const refresh = async (): Promise<TeamActionResult<CreateProjectResult> | null> => {
+    const refresh = async (): Promise<TeamActionResult<{ projectId: string }> | null> => {
       const synced = await this.syncTeam(ctx.instanceId, input.teamId)
       if (!synced.ok) return synced
       if (synced.data.summary.myAccountId !== ctx.accountId)
         return { ok: false, code: 'unauthorized' }
       const fresh = await this.openToSign(input.teamId, projectId)
       if (!fresh.ok) return fresh
-      if (!sameAccount(fresh.ctx, ctx)) return { ok: false, code: 'unauthorized' }
+      if (fresh.ctx.storageKey !== ctx.storageKey || fresh.ctx.accountId !== ctx.accountId)
+        return { ok: false, code: 'unauthorized' }
       if (synced.data.projects.some((p) => p.projectId === projectId)) {
         // The list can include an unread project. Its verified second commit binds both
         // the original metadata and the genesis that carries the recovery choice.
         const publish = fresh.localState.projectChains[projectId]?.[1]
         if (!publish) return { ok: false, code: 'network' }
-        const match = publications.find(({ hash }) => sameBase64(publish.hashB64, hash))
-        if (!match) return { ok: false, code: 'service' }
-        delete fresh.secrets.pendingProject
-        await this.saveSecrets(ctx, input.teamId, fresh.secrets)
-        finishCodes(match.token)
-        return { ok: true, data: attempt.result(match) }
+        if (publications.some((hash) => sameBase64(publish.hashB64, hash))) return done()
+        return { ok: false, code: 'service' }
       }
       if (synced.data.summary.connection !== 'online') return { ok: false, code: 'network' }
       team = fresh
       return null
     }
-    if (team.secrets.pendingProject) {
-      const result = await refresh().catch(mapProtocolError)
+    if (previous) {
+      const result = await refresh()
       if (result) return result
     }
     const { http, secrets, localState } = team
@@ -6550,9 +6547,9 @@ export class TeamManager {
         metadataPayload: encodeProjectMetadata({ name, description: input.description }),
         projectRecoverySeed,
       })
-      attempt.record(secrets, toBase64(built.metadataState.head![1]))
-      await this.saveSecrets(ctx, input.teamId, secrets)
       if (projectDraft) projectDraft.pending = form
+      publications.push(toBase64(built.metadataState.head![1]))
+      this.pendingProjects.set(form, { projectId, publications })
       const res = await http.createProject(input.teamId, {
         id: projectId,
         header: toBase64(built.metadataObject.header),
@@ -6568,20 +6565,22 @@ export class TeamManager {
           const result = await refresh()
           if (result) return result
         } else {
-          publications.pop()
-          if (!publications.length) delete secrets.pendingProject
-          await this.saveSecrets(ctx, input.teamId, secrets)
-          if (projectDraft && !publications.some((p) => p.token === token))
-            projectDraft.pending = undefined
+          this.pendingProjects.delete(form)
+          if (projectDraft) projectDraft.pending = undefined
         }
         return mapQuotaError(res, 'project_limit')
       }
       secrets.projectKeys[projectId] = { '1': toBase64(built.epochKey) }
-      delete secrets.pendingProject
-      await this.saveSecrets(ctx, input.teamId, secrets)
-      finishCodes(token)
+      await writeTeamSecrets(
+        this.options.userDataPath,
+        ctx.storageKey,
+        ctx.accountId,
+        input.teamId,
+        this.options.cipher,
+        secrets,
+      )
       await this.syncTeam(ctx.instanceId, input.teamId)
-      return { ok: true, data: { projectId } }
+      return done()
     } catch (err) {
       return mapProtocolError(err)
     } finally {
@@ -7590,6 +7589,7 @@ export class TeamManager {
       draft.seed.fill(0)
     }
     this.restoreRetryAt.clear()
+    this.pendingProjects.clear()
     this.recoveryDrafts.clear()
     this.passed.clear()
   }

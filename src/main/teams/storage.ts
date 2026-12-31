@@ -171,11 +171,6 @@ export interface StoredTeamSecrets {
   approverChallenges: Record<string, StoredApproverChallenge>
   inviteSecrets: Record<string, StoredInviteSecret>
   pendingTransferAccept: StoredPendingTransferAccept | null
-  /** Only publication fingerprints and opaque draft IDs, never a recovery code or its seed. */
-  pendingProject?: {
-    projectId: string
-    publications: { hash: string; metadata: string; token?: string }[]
-  }
   /** Keep the current device intact until a receipt or the verified chain confirms the replacement. */
   pendingRecovery?: StoredPendingRecovery
   /** Saved with the recovered device. Even an empty reply needs a fresh task check. */

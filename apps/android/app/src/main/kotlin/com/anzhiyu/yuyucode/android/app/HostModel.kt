@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.android.app
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
-import java.lang.ref.WeakReference
 import java.util.EnumMap
 import java.util.EnumSet
 import java.util.concurrent.atomic.AtomicLong
@@ -117,10 +116,8 @@ import com.anzhiyu.yuyucode.kit.client.downloadUpdateOnly
 import com.anzhiyu.yuyucode.kit.client.exportBot
 import com.anzhiyu.yuyucode.kit.client.genUiSaveState
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
-import com.anzhiyu.yuyucode.kit.model.GenUiEntry
 import com.anzhiyu.yuyucode.kit.model.GenUiSaveResult
 import com.anzhiyu.yuyucode.kit.model.GenUiStateDraftStore
-import com.anzhiyu.yuyucode.kit.model.GenUiStatus
 import com.anzhiyu.yuyucode.kit.model.classifyGenUiSaveFailure
 import com.anzhiyu.yuyucode.kit.client.gitUnwatch as rpcGitUnwatch
 import com.anzhiyu.yuyucode.kit.client.CommentDeliveryStore
@@ -1286,25 +1283,6 @@ class HostModel(
     internal val genUiDrafts: GenUiStateDraftStore
         get() = app?.genUiDrafts ?: standaloneGenUiDrafts
 
-    private fun flushGenUiDrafts() {
-        // A failed read can be retried after this model has left the active account.
-        val source = WeakReference(this)
-        val link = uninterruptedLink
-        genUiDrafts.flushOwedForHost(id) { key ->
-            val host = source.get() ?: return@flushOwedForHost null
-            fun current() = host.uninterruptedLink === link && host.isOnline &&
-                (host.app == null || host.app?.hostById(key.hostId) === host)
-            if (!current()) return@flushOwedForHost null
-            val raw = host.client.entry(key.sessionId, key.entryId)
-            if (!current() || raw.str("kind") != "genui" || raw.str("id") != key.entryId) return@flushOwedForHost null
-            // The display decoder tolerates missing fields. Never write those defaults back.
-            val state = raw.obj("state") ?: return@flushOwedForHost null
-            GenUiEntry.fromJson(raw).takeIf {
-                it.status != GenUiStatus.ERROR && it.status.rawValue == raw.str("status") && it.state.size == state.size
-            }
-        }
-    }
-
     /** Every change to a model provider goes through here, from whichever page. */
     val providerSaves = ProviderSaves(client)
     val terminals = TerminalClient(channel)
@@ -1882,7 +1860,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
             app?.onHostConnectedForPendingShares(this)
-            flushGenUiDrafts()
+            genUiDrafts.flushOwedForHost(id)
         }
     }
 
@@ -2268,7 +2246,7 @@ class HostModel(
             app?.onHostConnectedForPairing(this)
             app?.onHostConnectedForThemes(this)
             app?.onHostConnectedForPendingShares(this)
-            flushGenUiDrafts()
+            genUiDrafts.flushOwedForHost(id)
         } else {
             cancelConflictRetryJob()
             resumedCatchUpJob?.cancel()
