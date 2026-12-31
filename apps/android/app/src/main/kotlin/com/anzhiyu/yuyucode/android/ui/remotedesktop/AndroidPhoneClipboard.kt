@@ -32,10 +32,8 @@ internal class AndroidPhoneClipboard(
             }
         }.getOrNull()
 
-    override fun pasteStamp(images: Boolean): Long? = runCatching {
-        manager?.primaryClipDescription?.takeIf {
-            it.hasMimeType("text/*") || images && it.hasMimeType("image/*") && !it.sensitive
-        }?.timestamp
+    override fun pasteStamp(images: Boolean, physical: Boolean): Long? = runCatching {
+        manager?.primaryClipDescription?.takeIf { it.allowsPaste(images, physical) }?.timestamp
     }.getOrNull()
 
     override fun read(): RemoteDesktopPhoneClipboard.Held? {
@@ -74,7 +72,12 @@ internal class AndroidPhoneClipboard(
             true
         }
     }
+}
 
-    private val ClipDescription.sensitive: Boolean
-        get() = extras?.getBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE) == true
+private val ClipDescription.sensitive: Boolean
+    get() = extras?.getBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE) == true
+
+internal fun ClipDescription.allowsPaste(images: Boolean, physical: Boolean): Boolean {
+    if (physical && sensitive) return false
+    return hasMimeType("text/*") || images && hasMimeType("image/*") && !sensitive
 }

@@ -86,7 +86,7 @@ interface RemoteDesktopPhoneClipboard {
     val revision: Revision? get() = null
 
     /** A text-only host should not cause a system clipboard read for an image. */
-    fun pasteStamp(images: Boolean): Long? = stamp
+    fun pasteStamp(images: Boolean, physical: Boolean = false): Long? = stamp
 
     fun read(): Held?
 
@@ -189,12 +189,13 @@ class RemoteDesktopClipboardShare(
     }
 
     /** The user pasted. Gives false when the computer is to paste what it has itself. */
-    fun paste(onUnavailable: () -> Unit = {}): Boolean {
+    fun paste(physical: Boolean = false, onUnavailable: () -> Unit = {}): Boolean {
         if (!active()) return false
-        val stamp = phone.pasteStamp(imagesNegotiated && !screenLocked)
+        val stamp = phone.pasteStamp(imagesNegotiated && !screenLocked, physical)
         if (stamp == null || stamp == both) return false
         if (images?.pending(stamp) == true) return true
         val held = phone.read() ?: return false
+        if (physical && held.sensitive) return false
         if (held.text.isEmpty()) {
             if (held.sensitive || screenLocked) return false
             val load = held.image ?: return false

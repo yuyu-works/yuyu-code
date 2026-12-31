@@ -19,7 +19,7 @@ internal fun RemoteDesktopSessionController.externalKeyEvent(
     val key = externalKey(event, mac) ?: return false
     if (event.action == KeyEvent.ACTION_DOWN) {
         if (imagesNegotiated && key == shortcutKey(RemoteDesktopShortcut.PASTE, mac)) {
-            if (event.repeatCount > 0 || pasteShortcut(key, mac)) return true
+            if (event.repeatCount > 0 || pasteShortcut(key, mac, physical = true)) return true
         }
         sendKey(key)
     }

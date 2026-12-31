@@ -3,8 +3,11 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
 import android.app.Application
+import android.content.ClipDescription
+import android.os.PersistableBundle
 import android.view.InputDevice
 import android.view.KeyEvent
+import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryCodec
@@ -44,19 +47,27 @@ class RemoteDesktopClipEntryTest {
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
     )
     private var text = ""
+    private var image = true
+    private var privateCopy = false
+    private var privateOnRead = false
     private var inspections = 0
     private var reads = 0
     private var opens = 0
     private val phone = object : RemoteDesktopPhoneClipboard {
         override var stamp = 1L
         override val revision get() = RemoteDesktopPhoneClipboard.Revision(stamp)
-        override fun pasteStamp(images: Boolean): Long? {
+        override fun pasteStamp(images: Boolean, physical: Boolean): Long? {
             inspections++
-            return stamp.takeIf { images || text.isNotEmpty() }
+            val types = listOfNotNull("image/png".takeIf { image }, "text/plain".takeIf { text.isNotEmpty() })
+            val metadata = ClipDescription("sample", types.toTypedArray()).apply {
+                extras = PersistableBundle().apply { putBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE, privateCopy) }
+            }
+            return stamp.takeIf { metadata.allowsPaste(images, physical) }
         }
         override fun read(): RemoteDesktopPhoneClipboard.Held {
             reads++
-            return RemoteDesktopPhoneClipboard.Held(text, false) { opens++; png }
+            val load: (suspend () -> ByteArray?)? = if (image) ({ opens++; png }) else null
+            return RemoteDesktopPhoneClipboard.Held(text, privateCopy || privateOnRead, load)
         }
         override fun write(text: String) = true
     }
@@ -173,6 +184,43 @@ class RemoteDesktopClipEntryTest {
         assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Key("KeyA")).toJson(), nextControl())
         assertEquals(1, reads)
         assertEquals(1, opens)
+    }
+
+    @Test
+    fun physicalPasteChecksPrivateCopiesBeforeAndAfterReading() = desktop { request ->
+        val clip = requireNotNull(request).accept()
+        val key = shortcutKey(RemoteDesktopShortcut.PASTE, false)
+        val hostPaste = RemoteDesktopViewerToHostControl.Input(
+            RemoteDesktopInputEvent.Key(key.code, modifiers = key.modifiers),
+        ).toJson()
+        for ((words, picture) in listOf("private" to false, "private" to true, "" to true)) {
+            text = words
+            image = picture
+            phone.stamp++
+            privateCopy = true
+            val before = reads
+            physical()
+            assertEquals(hostPaste, nextControl())
+            assertEquals(before, reads)
+            privateCopy = false
+            privateOnRead = true
+            physical()
+            assertEquals(hostPaste, nextControl())
+            assertEquals(before + 1, reads)
+            privateOnRead = false
+        }
+        assertEquals(0, opens)
+        assertTrue(clip.events.tryReceive().isFailure)
+        text = "explicit"
+        privateCopy = true
+        panel()
+        assertEquals(RemoteDesktopViewerToHostControl.Input(RemoteDesktopInputEvent.Text(text)).toJson(), nextControl())
+        phone.stamp++
+        privateCopy = false
+        text = "public"
+        physical()
+        assertEquals(text, nextControl().str("text"))
+        assertEquals(0, opens)
     }
 
     private fun brokenPath(reject: Boolean) = desktop { request ->

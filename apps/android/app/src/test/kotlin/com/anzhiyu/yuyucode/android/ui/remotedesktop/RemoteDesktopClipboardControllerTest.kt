@@ -24,7 +24,7 @@ class RemoteDesktopClipboardControllerTest {
         var writes = 0
         var imageOnly = false
         override var stamp = 1L
-        override fun pasteStamp(images: Boolean): Long? = stamp.takeIf { images || !imageOnly }
+        override fun pasteStamp(images: Boolean, physical: Boolean): Long? = stamp.takeIf { images || !imageOnly }
         override fun read() = RemoteDesktopPhoneClipboard.Held("words", false).also { reads++ }
         override fun write(text: String): Boolean {
             writes++
