@@ -414,7 +414,7 @@ export function InboxSenderTopBar({
       )}
       {!embedded && timeMeta && <time className="k-ib-top__time">{timeMeta}</time>}
       <span className="flex-1" />
-      <BarGroup>
+      <BarGroup className={embedded ? 'shrink-0' : undefined}>
         {extraEnd}
         {pager && pager.total > 1 && (
           <span className="k-oi-turn" data-kettu-region="inbox-waiting-pager">
