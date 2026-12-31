@@ -13,7 +13,13 @@ import type {
 import { createRef } from 'react'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSwarmDrawer } from '@renderer/features/bots/bot-swarm-drawer'
-import { inboxHostOpened, resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
+import {
+  inboxHostOpened,
+  markRequestAnsweredOptimistic,
+  observeInboxSessionSummary,
+  resetInboxRequestsStore,
+  useInboxRequestsStore,
+} from '@renderer/features/inbox/use-requests'
 import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
 import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
@@ -31,6 +37,7 @@ import {
   rewatchAll,
   useThreadsStore,
 } from '@renderer/stores/threads'
+import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
@@ -784,6 +791,90 @@ describe('Swarm approvals reconcile host requests with local replicas in both ar
       after: null,
     }
   }
+
+  it.each(['success', 'failure', 'zero', 'archived'])(
+    'ignores a late swarm reply after %s',
+    async (scenario) => {
+      const old = makeTool({ id: 'old' })
+      seedSwarm({ [WORKER_ID]: [old] })
+      const summary = useSessionsStore.getState().byId[WORKER_ID]!
+      observeInboxSessionSummary(summary)
+      // Other fixtures leave their version-zero host calls pending.
+      useInboxRequestsStore.getState().invalidateSession(WORKER_ID)
+      const reply = Promise.withResolvers<unknown>()
+      const request = vi.fn((method: string) =>
+        method === 'sessions.requests' ? reply.promise : new Promise(() => {}),
+      )
+      Object.defineProperty(window, 'kettu', {
+        configurable: true,
+        value: new Proxy(kettu, {
+          get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+        }),
+      })
+      const receive = vi.spyOn(useSuggestionsStore.getState(), 'receive')
+      const page = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+      await settle()
+      page.unmount()
+      expect(request.mock.calls.some(([method]) => method === 'sessions.requests')).toBe(true)
+      const store = useInboxRequestsStore.getState
+      const version = store().versions[WORKER_ID] ?? 0
+      const gone = scenario === 'zero' || scenario === 'archived'
+      observeInboxSessionSummary({
+        ...summary,
+        permissionCount: scenario === 'zero' ? 0 : 2,
+        archivedAt: scenario === 'archived' ? Date.now() : null,
+      })
+      const fresh = {
+        signature: 'overview',
+        version: store().versions[WORKER_ID] ?? 0,
+        entries: [old, makeTool({ id: 'new' })],
+        askedAt: {},
+        suggestions: [],
+        loaded: true,
+        error: null,
+      }
+      if (!gone) store().setBucket(WORKER_ID, fresh)
+      if (scenario === 'failure') reply.reject(new Error('old error'))
+      else
+        reply.resolve({ entries: [old], suggestions: [{ id: 'old', answer: { kind: 'waiting' } }] })
+      await settle()
+      expect(receive).not.toHaveBeenCalled()
+      expect(store().bySession[WORKER_ID]?.signature).toBe(gone ? undefined : 'overview')
+      expect(store().versions[WORKER_ID]).toBe(version + 1)
+    },
+  )
+
+  it('keeps the latest 1-2-1 snapshot and outstanding optimistic answers', () => {
+    const old = makeTool({ id: 'old' })
+    seedSwarm({ [WORKER_ID]: [old] })
+    const summary = useSessionsStore.getState().byId[WORKER_ID]!
+    const store = useInboxRequestsStore.getState
+    const snapshot = (permissionCount: number) => {
+      observeInboxSessionSummary({ ...summary, permissionCount })
+      const version = store().versions[WORKER_ID] ?? 0
+      return {
+        signature: String(version),
+        version,
+        entries: [old],
+        askedAt: {},
+        suggestions: [],
+        loaded: true,
+        error: null,
+      }
+    }
+    const first = snapshot(1)
+    const key = WORKER_ID + ':old'
+    markRequestAnsweredOptimistic(WORKER_ID, key, 'old')
+    const second = snapshot(2)
+    const last = snapshot(1)
+    expect(last.version).toBe(first.version + 2)
+    expect(store().answeredOptimistic[key]).toBeDefined()
+    store().setBucket(WORKER_ID, last)
+    store().setBucket(WORKER_ID, { ...second, entries: [] })
+    store().setBucket(WORKER_ID, { ...first, error: 'stale' })
+    expect(store().bySession[WORKER_ID]).toMatchObject(last)
+    expect(store().answeredOptimistic[key]).toBeDefined()
+  })
 
   function mockWorkerRequests(entries: ThreadEntry[]) {
     const request = (method: string, params: Record<string, unknown>) => {

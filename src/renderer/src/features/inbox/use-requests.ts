@@ -131,6 +131,7 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   answeredOptimistic: {},
   setBucket: (sessionId, bucket) =>
     set((s) => {
+      if (bucket.version !== undefined && bucket.version !== (s.versions[sessionId] ?? 0)) return s
       const nextBySession = {
         ...s.bySession,
         [sessionId]: { dismissed: s.bySession[sessionId]?.dismissed, ...bucket },
@@ -279,6 +280,10 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
 }))
 
+export function inboxReadCurrent(sessionId: string, version: number): boolean {
+  return (useInboxRequestsStore.getState().versions[sessionId] ?? 0) === version
+}
+
 function fetchSessionRequests(
   sessionId: string,
   signature: string,
@@ -288,13 +293,14 @@ function fetchSessionRequests(
   // Different mounts can share a read, but a late reply to an invalidated read never wins.
   if (inFlight.get(sessionId)?.revision === revision) return
   const read = { revision }
+  const current = () => inFlight.get(sessionId) === read && inboxReadCurrent(sessionId, version)
   inFlight.set(sessionId, read)
   void requestQueue.enqueue(
     async () => {
       try {
-        if (inFlight.get(sessionId) !== read) return
+        if (!current()) return
         const result = await host('sessions.requests', { sessionId })
-        if (inFlight.get(sessionId) !== read) return
+        if (!current()) return
         clearSessionRetry(sessionId)
         const suggestions = result.suggestions ?? []
         const receive = useSuggestionsStore.getState().receive
@@ -309,7 +315,7 @@ function fetchSessionRequests(
           error: null,
         })
       } catch (caught: unknown) {
-        if (inFlight.get(sessionId) !== read) return
+        if (!current()) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
           version,
@@ -319,7 +325,7 @@ function fetchSessionRequests(
           loaded: false,
           error: errorMessage(caught) || i18n.t('overview:inbox.requests.loadFailed'),
         })
-        scheduleSessionRetry(sessionId, signature)
+        if (current()) scheduleSessionRetry(sessionId, signature)
       } finally {
         if (inFlight.get(sessionId) === read) inFlight.delete(sessionId)
       }
@@ -333,14 +339,23 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   const archived = summary.archivedAt !== null
   const turnStartedAt = summary.turnStartedAt ?? null
   const permissionCount = userWaitingCount(summary)
-  const prev = lastObserved.get(summary.id)
+  // The initial session list may precede the first live summary, including a swarm-only read.
+  const initial = useSessionsStore.getState().byId[summary.id]
+  const prev =
+    lastObserved.get(summary.id) ??
+    (initial && {
+      permissionCount: userWaitingCount(initial),
+      turnStartedAt: initial.turnStartedAt ?? null,
+      archived: initial.archivedAt !== null,
+    })
   lastObserved.set(summary.id, { permissionCount, turnStartedAt, archived })
 
   const store = useInboxRequestsStore.getState()
   if (archived || permissionCount <= 0) {
     clearOptimisticRequestsForSession(summary.id)
-    if (summary.id in store.bySession || inFlight.has(summary.id)) {
-      store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
+    const wasWaiting = prev && !prev.archived && prev.permissionCount > 0
+    if (wasWaiting || summary.id in store.bySession || inFlight.has(summary.id)) {
+      store.invalidateSession(summary.id, { clearBucket: true })
     }
     return
   }
@@ -358,7 +373,7 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (newTurn || becameWaiting) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: true })
   } else if (prev.permissionCount !== permissionCount) {
-    inFlight.delete(summary.id)
+    store.invalidateSession(summary.id)
   }
 }
 
