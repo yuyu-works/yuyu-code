@@ -403,6 +403,61 @@ describe('rd/clip', () => {
       expect(writes).toEqual(reason === 'normal' ? ['text', 'image'] : ['text'])
     },
   )
+  it.each([50, 100, 101, 200])(
+    'checks the age of a blur sample returned after %i ms',
+    async (delay) => {
+      vi.useFakeTimers()
+      let stamp = 1
+      let local = 'A'
+      const sample = Promise.withResolvers<number>()
+      const notices: (ClipboardNotice | null)[] = []
+      const writeImage = vi.fn(async () => {
+        local = 'image'
+      })
+      const viewer = new ViewerClipboard({
+        own: {
+          sequence: vi.fn(async () => stamp).mockReturnValueOnce(sample.promise),
+          read: async () => ({ kind: 'text', text: local }),
+          write: async () => {},
+          writeImage,
+        },
+        say: (n) => notices.push(n),
+        type() {},
+        send() {},
+      })
+      const lane = { type: 'clip', viewerId: 'v' } as const
+      const write = async () => {}
+      try {
+        viewer.lane({ ...lane, open: true }, write)
+        viewer.windowFocus(false)
+        if (delay === 200) {
+          await vi.advanceTimersByTimeAsync(100)
+          local = 'B'
+          stamp++
+        }
+        await vi.advanceTimersByTimeAsync(delay === 200 ? 100 : delay)
+        sample.resolve(stamp)
+        await vi.advanceTimersByTimeAsync(350 - delay)
+        viewer.lane({ ...lane, data: offer(1) }, write)
+        await vi.advanceTimersByTimeAsync(6)
+        viewer.lane({ ...lane, data: clipFrame(3, 1, 0, png) }, write)
+        await vi.advanceTimersByTimeAsync(0)
+        const prompts = notices.filter((n) => n?.kind === 'imageBlocked')
+        if (delay > 100) {
+          expect(local).toBe(delay === 200 ? 'B' : 'A')
+          expect(writeImage).not.toHaveBeenCalled()
+          expect(prompts).toHaveLength(1)
+          await prompts[0]!.retry()
+        } else expect(prompts).toHaveLength(0)
+        expect(writeImage).toHaveBeenCalledOnce()
+        expect(local).toBe('image')
+      } finally {
+        viewer.reset()
+        vi.useRealTimers()
+      }
+    },
+  )
+
   it.each(['before', 'after', 'changed', 'pending', 'screen'])(
     'keeps receiving across a viewer focus change %s',
     async (when) => {

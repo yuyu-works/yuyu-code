@@ -1783,9 +1783,10 @@ export function sendRemoteDesktopInput(
   event: RemoteDesktopInputEvent,
 ): void {
   const entry = controlled(hostId, event)
-  if (!entry) return
-  if (!supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
+  if (!entry || !supportsRemoteDesktopInput(entry.snapshot.capabilities, event)) return
   if (event.kind === 'mouseButton' || event.kind === 'text') entry.wheel?.finish()
+  if (event.kind === 'mouseButton' && event.action === 'down')
+    for (const key of entry.clipboard.finishV(entry.keyTracker)) sendInputToEntry(entry, key)
   entry.keyTracker.recordEvent(event)
   sendInputToEntry(entry, event)
 }
@@ -1860,9 +1861,8 @@ export function reconcileRemoteDesktopModifiers(
 ): void {
   const entry = controlled(hostId)
   if (!entry) return
-  for (const event of entry.keyTracker.reconcileModifiers(flags)) {
-    sendInputToEntry(entry, event)
-  }
+  for (const key of entry.clipboard.finishV(entry.keyTracker, flags)) sendInputToEntry(entry, key)
+  for (const key of entry.keyTracker.reconcileModifiers(flags)) sendInputToEntry(entry, key)
 }
 
 /**

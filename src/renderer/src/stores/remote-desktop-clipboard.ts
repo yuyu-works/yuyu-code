@@ -1,6 +1,7 @@
 import type {
   RemoteDesktopKeyboardInputLike,
   RemoteDesktopKeyTracker,
+  RemoteDesktopModifierFlagsLike,
 } from '@shared/remote-desktop'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
@@ -68,14 +69,23 @@ export class DesktopClipboard extends ViewerClipboard {
           : 'ctrl'
         : undefined
     const pending =
-      this.captured && (action === 'down' || key.code === 'KeyV')
+      this.captured &&
+      (action === 'down' || key.code === 'KeyV'
         ? this.fromEvent(tracker, false, '')
-        : undefined
+        : this.finishV(tracker, key))
     const plan = tracker.plan(action, key, { mode: 'control', captureShortcuts, pasteModifier })
     if (pending) plan.events.unshift(...pending)
     if (action === 'down' && pasteModifier && captureShortcuts && !plan.intercept)
       this.captured = key
     return plan
+  }
+  // A browser can omit V-up while the shortcut modifier is held.
+  finishV(tracker: RemoteDesktopKeyTracker, flags?: RemoteDesktopModifierFlagsLike) {
+    const v = this.captured
+    if (!v || (v.metaKey ? flags?.metaKey : flags?.ctrlKey)) return []
+    const down = this.fromEvent(tracker, false, '')
+    const up = tracker.plan('up', v, { mode: 'control', captureShortcuts: true })
+    return [...down, ...up.events]
   }
   override cancelInput(all = false): void {
     this.captured = undefined

@@ -50,8 +50,11 @@ export class ViewerClipboard {
     else if (!this.away) {
       this.away = { stamp: null }
       const away = this.away
+      const start = performance.now()
       void this.deps.own.sequence?.().then(
-        (n) => (away.stamp = n),
+        (n) => {
+          if (performance.now() - start <= 100) away.stamp = n
+        },
         () => {},
       )
     }

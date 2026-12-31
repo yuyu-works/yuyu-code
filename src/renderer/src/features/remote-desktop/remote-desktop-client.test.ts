@@ -2220,6 +2220,57 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
     clipboard: true,
     capabilities: ['clipboard.image'],
   }
+  for (const modifier of ['MetaLeft', 'ControlLeft'])
+    it.each(['missing', 'late', 'click first', 'missed modifier'])(
+      `finishes captured V before a click with ${modifier} (%s)`,
+      async (order) => {
+        const mac = modifier === 'MetaLeft'
+        vi.stubGlobal('window', {
+          kettu: { client: 'desktop', platform: mac ? 'darwin' : 'win32' },
+        })
+        const t = await paintedSession()
+        t.control(imageSharing)
+        const flags = (held: boolean) => ({
+          ctrlKey: held && !mac,
+          metaKey: held && mac,
+          altKey: false,
+          shiftKey: false,
+        })
+        const key = (action: 'down' | 'up', code: string, held = false) =>
+          sendRemoteDesktopKeyEvent(
+            'pointer',
+            action,
+            { code, ...flags(held) },
+            { captureShortcuts: true },
+          )
+        key('down', modifier, true)
+        key('down', 'KeyV', true)
+        if (order === 'missing' || order === 'late') key('up', modifier)
+        reconcileRemoteDesktopModifiers('pointer', flags(order === 'click first'))
+        sendRemoteDesktopInput('pointer', click)
+        sendRemoteDesktopInput('pointer', { ...click, action: 'up' })
+        if (order === 'click first') key('up', modifier)
+        key('down', 'KeyA')
+        if (order !== 'missing') key('up', 'KeyV')
+        key('up', 'KeyA')
+        const released = expect.objectContaining({ code: modifier, action: 'up' })
+        expect(t.inputs()).toEqual([
+          expect.objectContaining({ code: modifier, action: 'down' }),
+          ...['down', 'up'].map((action) => ({
+            kind: 'key',
+            code: 'KeyV',
+            action,
+            modifiers: [mac ? 'meta' : 'ctrl'],
+          })),
+          ...(order === 'click first' ? [] : [released]),
+          click,
+          { ...click, action: 'up' },
+          ...(order === 'click first' ? [released] : []),
+          expect.objectContaining({ code: 'KeyA', action: 'down' }),
+          expect.objectContaining({ code: 'KeyA', action: 'up' }),
+        ])
+      },
+    )
   it.each(['MetaLeft', 'ControlLeft'])(
     'forwards captured V before another key goes down with %s',
     async (modifier) => {
