@@ -110,7 +110,7 @@ struct RemoteDesktopDiagnostics: View {
         ],
         spacing: 8
       ) {
-        cell("Transport", Self.route(stream.routeKind))
+        cell("Transport", Self.route(stream.videoRoute))
         cell("E2E RTT", Self.milliseconds(stream.displayRttMs))
         cell("Encode", encode)
         cell("Decode", Self.milliseconds(stream.displayDecodeMs))
@@ -159,7 +159,7 @@ struct RemoteDesktopDiagnostics: View {
     var parts: [String] = []
     if let node = stream.rdNodeName {
       parts.append(RemoteDesktopText.string("Video via \(node)"))
-    } else if let route = shortRoute(stream.routeKind) {
+    } else if let route = shortRoute(stream.videoRoute) {
       parts.append(route)
     }
     if let metrics = RemoteDesktopMetricsLine.text(ended: false, rttMs: stream.displayRttMs, fps: stream.displayFps) {

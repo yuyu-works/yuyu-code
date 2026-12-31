@@ -100,6 +100,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
   private(set) var messages = [JSONValue]()
   private(set) var signals = [JSONValue]()
   private(set) var pictures = [RemoteDesktopVideoPacket]()
+  private(set) var routes = [RemoteDesktopRouteKind?]()
   private(set) var controls = [RemoteDesktopHostToViewerControl]()
   var reject = false
   var hold = false
@@ -124,6 +125,7 @@ func rdMediaFrame(_ seq: UInt32, kind: RemoteDesktopFrame.Kind = .key, display: 
     Task { [weak self, session] in
       for await event in session.events {
         switch event {
+        case .mediaRoute(let route): self?.routes.append(route)
         case .video(let packet): self?.pictures.append(packet)
         case .control(let control): self?.controls.append(control)
         case .closed, .error, .fallbackRpc: Issue.record("Media failure ended the desktop")

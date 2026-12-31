@@ -690,6 +690,8 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
   /// This device can take part in sharing the clipboard.
   public var clipboard: Bool
   public var bypassP2pBackoff: Bool
+  public var isExpensive: Bool
+  public var isConstrained: Bool
 
   public init(
     mode: RemoteDesktopMode = .control,
@@ -701,7 +703,9 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     mapPrimaryModifier: Bool = false,
     localCursor: Bool? = true,
     clipboard: Bool = false,
-    bypassP2pBackoff: Bool = false
+    bypassP2pBackoff: Bool = false,
+    isExpensive: Bool = false,
+    isConstrained: Bool = false
   ) {
     self.mode = mode
     self.takeOver = takeOver
@@ -713,6 +717,8 @@ public struct RemoteDesktopBinaryOpenParams: Hashable, Sendable {
     self.localCursor = localCursor
     self.clipboard = clipboard
     self.bypassP2pBackoff = bypassP2pBackoff
+    self.isExpensive = isExpensive
+    self.isConstrained = isConstrained
   }
 }
 
@@ -727,6 +733,8 @@ public enum RemoteDesktopBinaryInbound: Sendable {
   case phase(Phase, routeKind: RemoteDesktopRouteKind?)
   case control(RemoteDesktopHostToViewerControl)
   case video(RemoteDesktopVideoPacket)
+  /// A nil override restores the route of the reliable video stream.
+  case mediaRoute(RemoteDesktopRouteKind?)
   /// Stop optional sound even if control is still open and has not said why the picture ended.
   case videoEnded
   /// Older host without `"data-lane"` on a non-official-relay route; caller may fall back to legacy RPC.
@@ -1194,7 +1202,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       },
       route: { [weak self] route in
         self?.state.withLock { state in
-          if state.viewer?.path.viewerId == path.viewerId { state.viewer?.mediaRoute = route }
+          guard state.viewer?.path.viewerId == path.viewerId else { return }
+          state.viewer?.mediaRoute = route
+          self?.eventContinuation.yield(.mediaRoute(route))
         }
       })
     var params = params
@@ -1224,6 +1234,9 @@ public final class RemoteDesktopBinarySession: Sendable {
       if media != nil {
         controlMeta["media"] = true
         videoMeta["media"] = true
+        if params.quality == .auto && (params.isExpensive || params.isConstrained) {
+          videoMeta["maxBitrateBps"] = 4_000_000
+        }
       }
       // 1. Open `rd/control` FIRST (`initWindow: 262_144`).
       let control = try await lane.openStream(
@@ -1525,7 +1538,7 @@ extension RemoteDesktopBinaryInbound {
     case .closed: "ended_there"
     case .error(let error): error.trace
     case .fallbackRpc: "left to the session's connection"
-    case .phase, .control, .video, .videoEnded, .asking: "closed"
+    case .phase, .control, .video, .mediaRoute, .videoEnded, .asking: "closed"
     }
   }
 }

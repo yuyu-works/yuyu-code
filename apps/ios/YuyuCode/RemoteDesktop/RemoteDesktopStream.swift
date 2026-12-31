@@ -92,7 +92,9 @@ final class RemoteDesktopStream {
   private(set) var phase: Phase = .connecting
   private(set) var routeKind: RemoteDesktopRouteKind?
   private(set) var currentNode: RDNode?
-  var rdNodeName: String? { currentNode?.name }
+  private var mediaRoute: RemoteDesktopRouteKind?
+  var videoRoute: RemoteDesktopRouteKind? { mediaRoute ?? routeKind }
+  var rdNodeName: String? { videoRoute == .rdRelay ? currentNode?.name : nil }
 
   private struct NodeChange {
     let target: RDNode
@@ -691,7 +693,8 @@ final class RemoteDesktopStream {
       guard let self else { return }
       do {
         let result = try await self.client.selectDisplay(viewerId: currentViewerId, displayIndex: index)
-        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
+        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId
+        else {
           return
         }
         let update = self.displaySwitch.selected(result, foreground: self.sceneActive && !self.pausedByScene)
@@ -749,7 +752,8 @@ final class RemoteDesktopStream {
       listener.setWindowActive(foreground)
       listener.onFailure = { [weak self] error in
         self?.showBriefly(
-          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true))
+          Notice(code: .unknown, rawCode: error.rawValue, message: RemoteDesktopText.string(error.message), isOwn: true)
+        )
       }
       MediaAudioSessionCoordinator.shared.registerDesktop(listener, owner: soundOwner)
       sound = listener
@@ -1321,6 +1325,7 @@ final class RemoteDesktopStream {
     // Prefer the binary Data Lane (`rd/control` + `rd/video`) with strict `.noCommunity` QoS policy.
     if let remote = host.remote {
       usingLegacyRpc = false
+      let cost = host.app?.networkCost
       let params = RemoteDesktopBinaryOpenParams(
         mode: desiredMode,
         takeOver: false,
@@ -1331,7 +1336,9 @@ final class RemoteDesktopStream {
         mapPrimaryModifier: false,
         localCursor: localCursorEnabled,
         clipboard: true,
-        bypassP2pBackoff: bypassBackoff
+        bypassP2pBackoff: bypassBackoff,
+        isExpensive: cost?.isExpensive == true,
+        isConstrained: cost?.isConstrained == true
       )
       let approveNode: @concurrent @Sendable (RDNode) async -> Bool = { [weak self] node in
         await self?.approveNode(node, generation: gen) ?? false
@@ -1382,6 +1389,10 @@ final class RemoteDesktopStream {
 
     case .control(let control):
       applyBinaryControl(control, generation: gen)
+
+    case .mediaRoute(let route):
+      mediaRoute = route
+      ackScheduler.reset()
 
     case .video(let packet):
       receiveBinaryVideo(packet, generation: gen)
@@ -1487,7 +1498,8 @@ final class RemoteDesktopStream {
       privacy.changed(state, removable: removable)
 
     case .notice(let code, let rawCode, let message):
-      let update = displaySwitch.receive(control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
+      let update = displaySwitch.receive(
+        control, foreground: sceneActive && !pausedByScene, atUs: Self.monotonicMicros())
       applyDisplayNotice(update)
       clipboard.notice(code)
       switch code.effect(on: notice?.code, message: message) {
@@ -1533,15 +1545,10 @@ final class RemoteDesktopStream {
     // Record local rolling FPS, bitrate, and IDR/min telemetry.
     recordPacketMetrics(kind: packet.kind, wireBytes: wireBytes, at: now)
 
-    // Immediate monotonic receive-ack; defer ONLY when decoder queue backlog > 2 frames.
-    let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
-    let immediateAcks = ackScheduler.onPacketReceived(
-      seq: Int(packet.seq),
-      recvAtUs: recvAtUs,
-      bytes: wireBytes,
-      decoderQueueDepth: queueDepth
-    )
-    if let session = binarySession {
+    if mediaRoute == nil, let session = binarySession {
+      let queueDepth = decoder.pendingDecodeCount + pendingJpegDecodes
+      let immediateAcks = ackScheduler.onPacketReceived(
+        seq: Int(packet.seq), recvAtUs: recvAtUs, bytes: wireBytes, decoderQueueDepth: queueDepth)
       for ack in immediateAcks {
         session.send(.videoAck(seq: ack.seq, recvAtUs: ack.recvAtUs, bytes: ack.bytes))
       }
@@ -2079,6 +2086,7 @@ final class RemoteDesktopStream {
     releaseInput()
     resolveNodeApproval(false)
     routeKind = nil
+    mediaRoute = nil
     currentNode = nil
     openTask?.cancel()
     openTask = nil
