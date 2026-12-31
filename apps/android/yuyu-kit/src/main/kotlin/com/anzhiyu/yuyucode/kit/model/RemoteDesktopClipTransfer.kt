@@ -38,7 +38,6 @@ internal class RemoteDesktopClipTransfer(
     }
 
     private var path: RemoteDesktopClipPath? = null
-    val available get() = path != null
     private var reader: Job? = null
     private var item: Item? = null
     private var next = 0L
@@ -61,6 +60,7 @@ internal class RemoteDesktopClipTransfer(
             } finally {
                 if (path === link) {
                     path = null
+                    if (item?.stamp != null && active()) say(Notice.IMAGE_FAILED)
                     clear()
                 }
             }
@@ -101,7 +101,7 @@ internal class RemoteDesktopClipTransfer(
     fun pending(stamp: Long) = item?.stamp == stamp
 
     fun paste(stamp: Long, load: suspend () -> ByteArray?, onUnavailable: () -> Unit): Boolean {
-        val link = path ?: return false
+        val link = path?.takeUnless { it.isClosed } ?: return false
         if (!active()) return false
         cancel()
         val before = focus
@@ -133,7 +133,10 @@ internal class RemoteDesktopClipTransfer(
             } catch (_: ClipImageTooLarge) {
                 if (current(link, turn)) say(Notice.IMAGE_LARGE)
             } finally {
-                if (item === turn && !turn.offered) clear()
+                if (item === turn && !turn.offered) {
+                    if (!link.connected && active()) say(Notice.IMAGE_FAILED)
+                    clear()
+                }
             }
         }
         return true

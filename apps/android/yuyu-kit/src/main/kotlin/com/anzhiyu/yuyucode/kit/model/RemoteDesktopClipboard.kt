@@ -107,7 +107,7 @@ class RemoteDesktopClipboardShare(
     private val active: () -> Boolean = { true },
     progress: (Int?) -> Unit = {},
 ) {
-    enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED }
+    enum class Notice { TOO_LONG, NOT_TAKEN, IMAGE_LARGE, IMAGE_STORED, IMAGE_FAILED }
 
     private val images = scope?.let {
         RemoteDesktopClipTransfer(it, phone, { !screenLocked && active() }, say, progress) { stamp ->
@@ -116,7 +116,14 @@ class RemoteDesktopClipboardShare(
         }
     }
 
-    fun attach(path: RemoteDesktopClipPath?) { images?.attach(path) }
+    // A failed stream does not undo this viewer's negotiation.
+    var imagesNegotiated = false
+        private set
+
+    fun attach(path: RemoteDesktopClipPath?) {
+        imagesNegotiated = path != null
+        images?.attach(path)
+    }
     fun imageStatus(message: RemoteDesktopHostToViewerControl.ClipboardImage) { images?.status(message) }
     fun noteInput(event: RemoteDesktopInputEvent) { images?.noteInput(event) }
     fun cancelImage() { images?.cancel() }
@@ -173,13 +180,16 @@ class RemoteDesktopClipboardShare(
     /** The user pasted. Gives false when the computer is to paste what it has itself. */
     fun paste(onUnavailable: () -> Unit = {}): Boolean {
         if (!active()) return false
-        val stamp = phone.pasteStamp(images?.available == true && !screenLocked)
+        val stamp = phone.pasteStamp(imagesNegotiated && !screenLocked)
         if (stamp == null || stamp == both) return false
         if (images?.pending(stamp) == true) return true
         val held = phone.read() ?: return false
         if (held.text.isEmpty()) {
             if (held.sensitive || screenLocked) return false
-            return images?.paste(stamp, held.image ?: return false, onUnavailable) == true
+            val load = held.image ?: return false
+            if (!imagesNegotiated) return false
+            if (images?.paste(stamp, load, onUnavailable) != true) say(Notice.IMAGE_FAILED)
+            return true
         }
         cancelImage()
         if (held.text.length > REMOTE_DESKTOP_CLIPBOARD_CHARS) {

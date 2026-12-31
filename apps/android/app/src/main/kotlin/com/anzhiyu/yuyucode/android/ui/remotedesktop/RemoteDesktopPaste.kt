@@ -1,0 +1,25 @@
+package com.anzhiyu.yuyucode.android.ui.remotedesktop
+
+import android.view.KeyEvent
+
+internal fun RemoteDesktopSessionController.panelShortcut(
+    shortcut: RemoteDesktopShortcut,
+    mac: Boolean,
+    sendKey: (RemoteKey) -> Unit,
+) {
+    val key = shortcutKey(shortcut, mac)
+    if (!pasteShortcut(key, mac)) sendKey(key)
+}
+
+internal fun RemoteDesktopSessionController.externalKeyEvent(
+    event: KeyEvent,
+    mac: Boolean,
+    sendKey: (RemoteKey) -> Unit,
+): Boolean {
+    val key = externalKey(event, mac) ?: return false
+    if (event.action == KeyEvent.ACTION_DOWN) {
+        if (key == shortcutKey(RemoteDesktopShortcut.PASTE, mac) && event.repeatCount > 0) return true
+        if (!pasteShortcut(key, mac)) sendKey(key)
+    }
+    return true
+}

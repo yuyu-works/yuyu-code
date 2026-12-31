@@ -29,6 +29,7 @@ class RemoteDesktopClipPath internal constructor(
     internal val ready = CompletableDeferred<Boolean>()
     @Volatile private var stream: MuxStream? = null
     @Volatile private var retired = false
+    val isClosed: Boolean get() = retired
     internal val connected: Boolean
         get() = !retired && !lane.isClosed && !control.isClosed && !control.isRemoteEnded && !video.isClosed &&
             stream?.let { !it.isClosed && !it.isRemoteEnded } == true

@@ -94,7 +94,7 @@ internal interface RemoteDesktopBinarySessionHandle {
     fun close()
 }
 
-private class RealRemoteDesktopBinarySessionHandle(
+internal class RealRemoteDesktopBinarySessionHandle(
     private val delegate: RemoteDesktopBinarySession,
 ) : RemoteDesktopBinarySessionHandle {
     override val viewerToReplace get() = delegate.viewerToReplace
@@ -235,6 +235,8 @@ internal class RemoteDesktopSessionController(
                         RemoteDesktopClipboardShare.Notice.TOO_LONG -> longClipboardText()
                         RemoteDesktopClipboardShare.Notice.IMAGE_STORED ->
                             YuyuStrings.t("The image is on the other computer’s clipboard.")
+                        RemoteDesktopClipboardShare.Notice.IMAGE_FAILED ->
+                            YuyuStrings.t("Couldn’t paste the image.")
                         RemoteDesktopClipboardShare.Notice.IMAGE_LARGE ->
                             YuyuStrings.t("This image is too large to transfer.")
                         RemoteDesktopClipboardShare.Notice.NOT_TAKEN ->

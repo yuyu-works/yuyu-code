@@ -81,9 +81,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -386,13 +384,7 @@ fun RemoteDesktopScreen(
             .onPreviewKeyEvent { event ->
                 // Text dictated for the computer is still being edited here.
                 if (!canControl || voiceShown) return@onPreviewKeyEvent false
-                val key = externalKey(event.nativeKeyEvent, isMacHost) ?: return@onPreviewKeyEvent false
-                if (event.type == KeyEventType.KeyDown) {
-                    val paste = key == shortcutKey(RemoteDesktopShortcut.PASTE, isMacHost)
-                    if (paste && event.nativeKeyEvent.repeatCount > 0) return@onPreviewKeyEvent true
-                    if (!controller.pasteShortcut(key, isMacHost)) sendKey(key)
-                }
-                true
+                controller.externalKeyEvent(event.nativeKeyEvent, isMacHost) { sendKey(it) }
             }
             .focusRequester(screenFocus)
             .focusable()
@@ -777,8 +769,7 @@ fun RemoteDesktopScreen(
                         prefs.showsLatency = shown
                     },
                     onShortcut = { shortcut ->
-                        val key = shortcutKey(shortcut, isMacHost)
-                        if (!controller.pasteShortcut(key, isMacHost)) sendKey(key)
+                        controller.panelShortcut(shortcut, isMacHost) { sendKey(it) }
                     },
                     onQuality = { controller.setQuality(it) },
                     onLocalCursor = { enabled ->
