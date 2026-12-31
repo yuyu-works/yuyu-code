@@ -12,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -279,6 +281,9 @@ import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.model.HostLoad
 import com.anzhiyu.yuyucode.kit.model.HostLoadProtocol
 import com.anzhiyu.yuyucode.kit.model.HostSettings
+import com.anzhiyu.yuyucode.kit.model.AgentLimitPolicy
+import com.anzhiyu.yuyucode.kit.model.limitPolicy
+import com.anzhiyu.yuyucode.kit.model.limitPatch
 import com.anzhiyu.yuyucode.kit.model.HostUpdateStatus
 import com.anzhiyu.yuyucode.kit.model.HostUpdateTracker
 import com.anzhiyu.yuyucode.kit.model.YuyuCommand
@@ -453,6 +458,7 @@ data class HostUiState(
     val reportsDisabledAgents: Boolean = false,
     val changingAccount: Boolean = false,
     val settingsRevision: Long = 0L,
+    val limitPolicy: AgentLimitPolicy? = null,
     /** Latest host diagnostics & debug status from `diagnostics.status` / `diagnostics.changed`. */
     val diagnosticsStatus: HostDiagnosticsStatus? = null,
     /** 远程更新全生命周期客户端状态机（含瞬时操作态、跨断连重启会话与升级完成提示）。 */
@@ -2169,6 +2175,7 @@ class HostModel(
                         connectionEpoch = it.connectionEpoch + 1L,
                         hasSyncedBots = false,
                         hostSettingsLoaded = false,
+                        limitPolicy = null,
                         settingsReadFinished = false,
                         settingsReadFailed = false,
                         reportsDefaultAgent = false,
@@ -5304,6 +5311,7 @@ class HostModel(
                 disabledAgentIds = normalizedDisabled,
                 agentOrder = settings.agentOrder,
                 hostSettingsLoaded = true,
+                limitPolicy = settings.limitPolicy,
                 settingsReadFinished = true,
                 settingsReadFailed = false,
                 reportsDefaultAgent = settings.reportsDefaultAgent,
@@ -5311,6 +5319,34 @@ class HostModel(
                 settingsRevision = cur.settingsRevision + 1,
             )
         }
+    }
+
+    /** Reject a stale edit without reloading unrelated fields or the agent's drafts. */
+    internal suspend fun saveLimitPolicy(
+        shown: AgentLimitPolicy,
+        agent: String?,
+        wait: Boolean?,
+        current: () -> Boolean,
+    ): Boolean {
+        val before = state.value
+        val epoch = before.onlineEpoch ?: return false
+        val revision = before.settingsRevision
+        fun live(): Boolean = state.value.let {
+            it.onlineEpoch == epoch && !it.changingAccount && it.settingsRevision == revision && current()
+        }
+        if (!live() || before.limitPolicy?.matches(shown, agent) != true) return false
+        val fresh = client.hostSettings()
+        if (!live()) return false
+        val patch = fresh.limitPatch(agent, wait)
+        if (patch == null || !fresh.limitPolicy.matches(shown, agent)) {
+            applyHostSettings(fresh, revision)
+            return false
+        }
+        currentCoroutineContext().ensureActive()
+        if (!live()) return false
+        val receipt = client.updateHostSettings(patch)
+        if (live()) applyHostSettings(receipt, revision)
+        return true
     }
 
     internal suspend fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?): HostSettings {

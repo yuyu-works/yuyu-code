@@ -109,6 +109,38 @@ class HostModelDefaultAgentSettingsTest {
         }
     }
 
+    @Test
+    fun `a changed reset policy wins over pending reads and stale selections`() = runBlocking {
+        val initial = """{"atLimit":{},"general":{"continueAfterLimit":true}}"""
+        val updated = """{"atLimit":{"a":{"mode":"stop"}},"general":{"continueAfterLimit":true}}"""
+        val channel = SettingsHostChannel(initial)
+        val host = HostModel(
+            knownHost = testKnownHost("Desk", 0x12),
+            channel = channel,
+            deviceCache = null,
+            dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val shown = requireNotNull(host.state.value.limitPolicy)
+            channel.pending = CompletableDeferred()
+            val write = async(Dispatchers.Unconfined) { host.saveLimitPolicy(shown, "a", true) { true } }
+            channel.emitSettingsChanged(updated)
+            channel.pending?.complete(Unit)
+            assertFalse(write.await())
+            val current = requireNotNull(host.state.value.limitPolicy)
+            assertFalse(current.continuesAfterReset("a"))
+            assertTrue(channel.writes.isEmpty())
+            // A fresh read also detects changes when no event has arrived.
+            assertFalse(host.saveLimitPolicy(current, "a", null) { true })
+            assertEquals(shown, host.state.value.limitPolicy)
+            assertTrue(channel.writes.isEmpty())
+            assertTrue(host.saveLimitPolicy(shown, "a", true) { true })
+            assertEquals(1, channel.writes.size)
+        } finally {
+            host.stop()
+        }
+    }
+
     private fun testKnownHost(name: String, keyByte: Byte) = KnownHost(
         name = name,
         publicKey = ByteArray(32) { keyByte },
