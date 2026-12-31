@@ -9,6 +9,7 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { isLocalBundleId } from '@shared/market-server-id'
 import { stamped } from '@shared/file-stamp'
 import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
@@ -1508,17 +1509,14 @@ export class MarketKeys {
   ): Promise<void> {
     await this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
-      const keys: Keys = new Map(Array.from(this.contents.keys, ([k, v]) => [k, new Map(v)]))
+      const copy = (all: Keys): Keys => new Map(Array.from(all, ([k, v]) => [k, new Map(v)]))
+      const keys = copy(this.contents.keys)
       const oauth = new Map(this.contents.oauth)
-      const agentEnv: Keys = new Map(
-        Array.from(this.contents.agentEnv, ([k, v]) => [k, new Map(v)]),
-      )
+      const agentEnv = copy(this.contents.agentEnv)
       // applyNested replaces whole entries. Keep other plugins' versions stable.
       const pluginSecrets: Keys = new Map(this.contents.pluginSecrets)
       const botWebhookSecrets = new Map(this.contents.botWebhookSecrets)
-      const botChannelSecrets: Keys = new Map(
-        Array.from(this.contents.botChannelSecrets, ([k, v]) => [k, new Map(v)]),
-      )
+      const botChannelSecrets = copy(this.contents.botChannelSecrets)
       const providerKeys = new Map(this.contents.providerKeys)
 
       const applyFlat = (
@@ -1610,7 +1608,8 @@ export class MarketKeys {
 
       const providerKeyAddresses = new Map(this.contents.providerKeyAddresses)
 
-      const isServerId = (id: string): boolean => id.length > 0 && id.length <= MAX_SERVER_ID
+      const validId = (id: string): boolean => id.length > 0 && id.length <= MAX_SERVER_ID
+      const isServerId = (id: string): boolean => validId(id) && !isLocalBundleId(id)
       applyFlat(
         'providerKeys',
         providerKeys,
@@ -1639,6 +1638,7 @@ export class MarketKeys {
       const targets: Targets = new Map(this.contents.targets)
       const moved: string[] = []
       for (const id of Object.keys(patch.mcpValues ?? {})) {
+        if (!isServerId(id)) continue
         const before = { keys: this.contents.keys.get(id), targets: targets.get(id) }
         const synced = patch.mcpTargets?.[id]
         const server = this.options.servers()?.find((each) => each.id === id)
@@ -1662,7 +1662,7 @@ export class MarketKeys {
         MAX_MARKET_SERVERS,
         false,
       )
-      applyNested('agentEnv', agentEnv, patch.agentEnv, isServerId, MAX_MARKET_SERVERS, MAX_INPUTS)
+      applyNested('agentEnv', agentEnv, patch.agentEnv, validId, MAX_MARKET_SERVERS, MAX_INPUTS)
       const incomingPlugins = Object.fromEntries(
         Object.entries(patch.pluginSecrets ?? {}).map(([id, values]) => [
           id,

@@ -734,9 +734,9 @@
     },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/MarketplaceTypes.swift": {
       "reads": {
-        "builtIn.name": 1
+        "builtIn.name": 2
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Server name uniqueness and workflow reference lookup only. Workflow labels use YuyuBrand.workflowServerUse."
     },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/Push/PushNotice.swift": {
       "reads": {

@@ -20,6 +20,7 @@ import { decryptSyncJson } from './crypto'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
+import { exportPortableWorkspace } from './provider'
 import { manager, removeDevices } from './test-devices'
 import { host, type TestHost } from './test-hosts'
 
@@ -136,6 +137,61 @@ const asEarlierVersion = (on: TestHost): void => {
 }
 
 describe('the key of a server that got another address on another computer', () => {
+  it('keeps local bundle inputs on their own computer across sync and snapshot restore', async () => {
+    const { a, b, gateway, round } = await computers()
+    const id = 'local-mcpb:notes-1234abcd'
+    put(a, command(['first']), { id })
+    await a.keys.set({ serverId: id, values: { NOTES_KEY: KEY } })
+    const before = a.keys.contentsForHost()
+    const exported = await a.adapter.readLocalInput()
+    expect(exported.secretsVault?.mcpValues?.[id]).toBeUndefined()
+    expect(exported.secretsVault?.mcpTargets?.[id]).toBeUndefined()
+    await round()
+    expect(gateway.writes('acc', 'secrets')).toEqual([])
+    const incoming = [
+      {
+        domain: 'secrets' as const,
+        itemId: 'mcp-values:' + id,
+        value: {
+          kind: 'mcp_values',
+          serverId: id,
+          values: before.values[id],
+          targets: before.keyTargets?.[id],
+        },
+      },
+      {
+        domain: 'secrets' as const,
+        itemId: 'mcp-oauth:' + id,
+        value: { kind: 'mcp_oauth', serverId: id, state: JSON.stringify({ fixture: true }) },
+      },
+    ]
+    for (const installed of [false, true]) {
+      if (installed) {
+        put(b, command(['second']), { id })
+        await b.keys.set({ serverId: id, values: { NOTES_KEY: OTHER_KEY } })
+      }
+      const own = b.keys.contentsForHost()
+      await b.adapter.restoreBackupState(
+        {
+          ...exportPortableWorkspace({}),
+          secrets: {
+            ['mcp-values:' + id]: { kind: 'mcp_values', serverId: id, values: before.values[id]! },
+          },
+        },
+        { domains: ['secrets'] },
+      )
+      expect(b.keys.contentsForHost()).toEqual(own)
+      await b.adapter.applyRemoteChanges({ settings: {}, upserts: incoming, deletes: [] })
+      expect(b.keys.contentsForHost()).toEqual(own)
+      await b.adapter.applyRemoteChanges({ settings: {}, upserts: [], deletes: incoming })
+      expect(b.keys.contentsForHost()).toEqual(own)
+    }
+    await a.keys.set({ serverId: id, values: { NOTES_KEY: null } })
+    await round()
+    expect(b.keys.contentsForHost().values[id]).toEqual({ NOTES_KEY: OTHER_KEY })
+    expect(gateway.writes('acc', 'secrets')).toEqual([])
+  })
+
   it.each([
     ['only the servers sync', ['mcp']],
     ['the keys sync too', ALL],

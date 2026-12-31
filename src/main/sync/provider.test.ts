@@ -321,7 +321,25 @@ describe('sync provider whitelist & sanitization', () => {
       on: true,
     }
     const listed: MarketServer = { ...local, id: 'kettu:abcdefghij', source: 'kettu' }
-    const exported = exportPortableWorkspace({ mcp: { servers: [local, listed] } })
+    const exported = exportPortableWorkspace({
+      mcp: { servers: [local, listed] },
+      secretsVault: {
+        mcpValues: {
+          [local.id]: { TOKEN: 'local' },
+          [listed.id]: { TOKEN: 'listed' },
+        },
+        mcpOauth: { [local.id]: 'local-state', [listed.id]: 'listed-state' },
+      },
+    })
+    for (const prefix of ['mcp-values:', 'mcp-oauth:']) {
+      expect(exported.secrets[prefix + local.id]).toBeUndefined()
+      expect(exported.secrets[prefix + listed.id]).toBeDefined()
+      expect(exported.unavailableItems).toContainEqual({
+        domain: 'secrets',
+        itemId: prefix + local.id,
+        reason: 'not_portable',
+      })
+    }
     expect(exported.mcp['server:' + local.id]).toBeUndefined()
     expect(exported.unavailableItems).toContainEqual({
       domain: 'mcp',

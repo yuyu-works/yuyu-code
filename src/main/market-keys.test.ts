@@ -577,6 +577,9 @@ describe('OAuth sign-ins in the key store', () => {
     expect(store.get().marketplace.mcp).toMatchObject([{ id, source: 'manual' }])
     await keys.set({ serverId: id, values: { NOTES_TOKEN: TOKEN } })
     await Promise.all([keys.flush(), store.flush()])
+    const own = keys.contentsForHost()
+    await keys.applySyncSecrets({ mcpValues: { [id]: null }, mcpOauth: { [id]: SIGN_IN } })
+    expect(keys.contentsForHost()).toEqual(own)
     expect((await load()).values()[id]).toEqual({ NOTES_TOKEN: TOKEN })
   })
 
