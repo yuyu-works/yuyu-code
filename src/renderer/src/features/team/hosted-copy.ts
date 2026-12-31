@@ -1,3 +1,4 @@
+import { TEAM_TASKS } from '@shared/yuyu/features'
 import type { TeamTextKey, TeamWorkspaceKey } from './team-i18n'
 
 type Key = TeamTextKey | TeamWorkspaceKey
@@ -61,6 +62,16 @@ const companyKeys: Partial<Record<Key, Key>> = {
   'teamWorkspace.models.intro': 'teamWorkspace.models.introCompany',
 }
 
+const withoutTasks: Partial<Record<Key, Key>> = {
+  'teamInstances.invite.retentionValue': 'teamInstances.invite.retentionAudit',
+  'teamInstances.invite.promiseComputerNote': 'teamInstances.invite.promiseComputerNoteHosted',
+  'teamInstances.invite.promiseKeyTitle': 'teamInstances.invite.sharedTitle',
+  'teamInstances.invite.joinedBody': 'teamInstances.invite.sharedBody',
+  'teamWorkspace.resources.markedBannerBody': 'teamWorkspace.resources.markedBeforeUse',
+  'teamWorkspace.errors.list_original_needed': 'teamWorkspace.errors.listOriginalForSharing',
+}
+
 export function teamCopyKey(key: Key, hosted: boolean): Key {
+  if (!TEAM_TASKS && withoutTasks[key]) return withoutTasks[key]
   return (hosted ? hostedKeys : companyKeys)[key] ?? key
 }

@@ -13613,6 +13613,17 @@
         }
       }
     },
+    "You’ll see shared skills and prompts once %@ checks your device": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@核对你的设备以后，才看得到共享的技能和提示词"
+          }
+        }
+      }
+    },
     "Task details unlock once %@ checks your device": {
       "extractionState": "manual",
       "localizations": {
@@ -19193,13 +19204,13 @@
         }
       }
     },
-    "Your running tasks here will stop. Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
+    "Code on your computers, including undelivered changes, will stay there. Cancel to review or deliver your work on a computer first.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
+            "value": "电脑上的代码和未交付的改动都会保留。要先检查或交付，请取消退出，去电脑上处理。"
           }
         }
       }
