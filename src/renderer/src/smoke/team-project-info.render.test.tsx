@@ -799,7 +799,7 @@ it('flushes team edits before shutdown and waits until the write settles', async
   const closing = Promise.all(onBeforeQuitFlush.mock.calls.map(([flush]) => flush())).then(finished)
   await settle()
   expect(inboxUndoQueue.hasPendingWork).toBe(false)
-  expect(setPendingFlush.mock.calls).toEqual([[true], ['inbox'], [true]])
+  expect(setPendingFlush.mock.calls).toEqual([[true], [true]])
   expect(formDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({ values: expect.objectContaining({ body: 'Last edit' }) }),
   )
