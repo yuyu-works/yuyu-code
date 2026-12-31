@@ -557,7 +557,7 @@ test('a lock received before the resumed session is ready still shows Reconnecti
   assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
 });
 
-async function reconnectingDesktop(t, mode, latency, empty = true) {
+async function reconnectingDesktop(t, mode, latency, empty = true, waitingFirst = false) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
   const f = await connected(t, true, undefined, true);
   f.stage.showsLatency = latency;
@@ -566,10 +566,45 @@ async function reconnectingDesktop(t, mode, latency, empty = true) {
   f.displays = displays => f.control('displays.changed', { activeDisplayIndex: 0, displays });
   assert.match(textOn(f.stage), /Reconnecting/);
   assert.equal(f.button('Wake'), undefined);
+  if (waitingFirst) {
+    await f.control('notice', { code: 'display_waiting' });
+    assert.match(textOn(f.stage), /Reconnecting/);
+    assert.doesNotMatch(textOn(f.stage), /Waiting for a picture/);
+  }
   await f.ready(mode);
   if (empty) await f.displays([]);
-  assert.match(textOn(f.stage), /Reconnecting/);
+  if (!waitingFirst) assert.match(textOn(f.stage), /Reconnecting/);
   return f;
+}
+
+for (const mode of ['control', 'view']) {
+  for (const latency of [true, false]) {
+    for (const first of [true, false]) {
+      const order = first ? 'before' : 'after';
+      test('resumed display_waiting ' + order + ' ready, ' + mode + ', latency=' + latency, async t => {
+        const f = await reconnectingDesktop(t, mode, latency, false, first);
+        if (!first) await f.control('notice', { code: 'display_waiting' });
+        f.tick(8000);
+        assert.equal(f.stage.info.lockCover, false);
+        assert.deepEqual(f.stage.info.screens, [0]);
+        assert.doesNotMatch(textOn(f.stage), /Reconnecting/);
+        assert.match(textOn(f.stage), /Waiting for a picture from this display…/);
+        f.stage.language = 'zh-CN';
+        assert.match(textOn(f.stage), /正在等待这块显示器的画面…/);
+        assert.equal(f.button('重试'), undefined);
+        await f.control('notice', { code: 'capture_failed' });
+        assert.doesNotMatch(textOn(f.stage), /正在重新连接|正在等待这块显示器/);
+        assert.match(textOn(f.stage), /那台电脑暂时抓不到画面/);
+        assert.ok(f.button('重试'));
+        await f.frame(9000);
+        assert.ok(f.button('重试'));
+        f.present();
+        assert.equal(f.stage.info.hasPicture, true);
+        assert.doesNotMatch(textOn(f.stage), /正在重新连接|正在等待这块显示器|暂时抓不到画面/);
+        assert.equal(f.button('重试'), undefined);
+      });
+    }
+  }
 }
 
 for (const [mode, lock] of [['control', 'none'], ['control', 'legacy'], ['control', 'numbered'], ['view', 'legacy']]) {

@@ -396,6 +396,59 @@ for (const report of ['status', 'displays.changed']) {
   }
 }
 
+for (const lane of [true, false]) {
+  for (const lockFirst of [true, false]) {
+    const route = lane ? 'rd/control' : 'RPC';
+    test('static legacy lock on ' + route + (lockFirst ? ' before sleep' : ' after sleep'), async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const f = lane ? await binary(t) : fixture(t);
+      if (lane) f.ready();
+      else await f.start();
+      const step = ms => { f.now += ms; t.mock.timers.tick(ms); };
+      const list = rows => lane ? f.control('displays.changed', { activeDisplayIndex: 0, displays: rows }) :
+        f.emit('status', { status: { ...ready, displays: rows } });
+      const notice = code => lane ? f.control('notice', { code }) : f.emit('notice', { code });
+      const requests = () => lane ? f.messages.filter(m => m.type === 'video.requestKeyframe').length :
+        f.sent('requestKeyframe').length;
+      const picture = lane ? f.video : f.frame;
+      picture(1);
+      f.presented();
+      step(1600);
+      list([]);
+      notice(lockFirst ? 'screen_locked' : 'display_asleep');
+      notice(lockFirst ? 'display_asleep' : 'screen_locked');
+      const stale = f.presented;
+      const wake = keyEvent('ShiftLeft', 'press');
+      f.viewer.input(wake);
+      step(1600);
+      picture(8001);
+      assert.deepEqual(f.packets.map(p => p.seq), [1]);
+      assert.equal(requests(), 0);
+      step(1600);
+      list(displays);
+      list(displays);
+      assert.equal(requests(), 1);
+      assert.equal(f.state.notice, 'display_asleep');
+      assert.equal(f.state.lockCover, true);
+      step(21000);
+      assert.equal(requests(), 1);
+      picture(30000);
+      stale();
+      f.viewer.input(enterKey);
+      assert.equal(f.state.lockCover, true);
+      assert.equal(f.state.hasPicture, false);
+      const inputs = lane ? f.messages.filter(m => m.type === 'input') : f.sent('input');
+      assert.deepEqual(inputs.map(m => m.event), [wake]);
+      f.presented();
+      assert.equal(f.state.hasPicture, true);
+      assert.equal(f.state.lockCover, false);
+      assert.equal(f.state.screenLocked, true);
+      assert.equal(f.state.notice, '');
+      assert.equal(requests(), 1);
+    });
+  }
+}
+
 for (const source of ['status', 'displays.changed', 'session.ready']) {
   test('empty display list from ' + source + ' retires held and queued input without inventing a notice', async t => {
     const f = await binary(t);

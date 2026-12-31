@@ -1714,7 +1714,7 @@ export class RemoteDesktopViewer {
     if (this.waitingForWake()) {
       this.allowWake();
       // A static desktop may have sent its only picture before the display list caught up.
-      if (restored && !this.binary?.separateVideo && !this.state.screenLocked) this.recoverPicture('refresh');
+      if (restored && !this.binary?.separateVideo && !this.state.numberedLock) this.recoverPicture('refresh');
     } else if (this.timeout.requestAfterUnlock) this.timeout.requestAfterUnlock();
     else this.recoverPicture('display');
   }

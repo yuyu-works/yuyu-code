@@ -1007,7 +1007,8 @@ struct DesktopStage {
     if (!this.reconnecting) return false;
     if (!this.info.sessionReady || this.info.hasPicture) return true;
     const notice = this.info.notice;
-    return !this.info.lockCover && notice !== 'display_asleep' && notice !== 'no_active_display' && notice !== 'capture_failed';
+    return !this.info.lockCover && notice !== 'display_waiting' && notice !== 'display_asleep' &&
+      notice !== 'no_active_display' && notice !== 'capture_failed';
   }
 
   private waiting(): string {
@@ -1167,7 +1168,7 @@ struct DesktopStage {
     }
     if (this.info.lockCover) return this.info.screenLocked ? desktopControlsStrings(this.language).locked : copy.displayWaiting;
     if (this.info.notice === 'display_waiting') {
-      return this.reconnecting || this.info.askingHost ? '' : copy.displayWaiting;
+      return this.showsReconnect() ? '' : copy.displayWaiting;
     }
     if (this.info.notice === 'encoder_fallback') return copy.compatibility;
     if (this.info.notice === 'uipi_blocked') return copy.limited;
