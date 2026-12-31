@@ -6,6 +6,7 @@ import type {
   RemoteDesktopPrivacyNoticeCode,
   RemoteDesktopSetPrivacy,
 } from './remote-desktop-privacy'
+import type { RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { RemoteDesktopNoticeCode } from './remote-desktop-notices'
 import type { CursorImage, CursorState } from './remote-desktop-cursor'
 import { compareNativePluginVersions } from './native-plugins'
@@ -187,6 +188,8 @@ export interface RemoteDesktopSettings {
   smartModifierMap: boolean
   /** Whether text copied on either side can be pasted on the other. */
   shareClipboard: boolean
+  /** Older hosts omit this. A supporting host starts with an empty object. */
+  shortcuts?: RemoteDesktopShortcuts
 }
 
 export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
@@ -197,6 +200,7 @@ export const DEFAULT_REMOTE_DESKTOP_SETTINGS: RemoteDesktopSettings = {
   autoLockOnDisconnect: false,
   smartModifierMap: true,
   shareClipboard: true,
+  shortcuts: {},
 }
 
 /** An unset switch cannot be turned on until the local settings have been read and migrated. */

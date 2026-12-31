@@ -1,6 +1,23 @@
 {
   "title": "Remote Desktop",
   "turnedOff": "Remote Desktop was turned off. Turn it back on to use it.",
+  "shortcuts": {
+    "copy": "Copy",
+    "paste": "Paste",
+    "undo": "Undo",
+    "switchApp": "Switch app",
+    "screenshot": "Screenshot",
+    "selectAll": "Select all",
+    "save": "Save",
+    "closeWindow": "Close window",
+    "newTab": "New tab",
+    "search": "Search",
+    "inputSource": "Input source",
+    "forceQuit": "Force quit",
+    "searchWindows": "Search",
+    "taskManager": "Task Manager",
+    "space": "Space"
+  },
   "entry": {
     "open": "Open Remote Desktop",
     "close": "Close remote desktop",
