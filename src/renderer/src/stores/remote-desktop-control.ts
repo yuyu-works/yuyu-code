@@ -257,7 +257,13 @@ export function createViewerControl(
     input?: RemoteDesktopInputEvent | 'down' | 'up' | 'bind',
   ): ManagedSession | null {
     const entry = managed.get(remoteDesktopSessionKey(hostId))
-    if (!entry || entry.documentHidden || entry.target.selecting || entry.snapshot.locked === 'dark') return null
+    if (
+      !entry ||
+      entry.documentHidden ||
+      entry.target.selecting ||
+      entry.snapshot.locked === 'dark'
+    )
+      return null
     const { phase, mode, hasFirstFrame, notice, attached } = entry.snapshot
     if (phase !== 'live' || mode !== 'control' || !attached) return null
     if (notice?.code === 'permission_lost' || notice?.code === 'no_active_display') return null
