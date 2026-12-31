@@ -428,6 +428,16 @@ data class TeamView(
     val canSign: Boolean
         get() = standing == TeamStanding.APPROVED && ending == null && stop == null && !isRestoring
 
+    /** Sync omits withdrawn versions. A team resource opened through a project also needs that active project. */
+    fun canCopy(resource: TeamResourceView, fromProject: String? = null): Boolean {
+        if (standing != TeamStanding.APPROVED || ending != null || stop != null) return false
+        if (resource.project != null && projects.none { it.id == resource.project && it.stop == null }) return false
+        if (fromProject != null) {
+            return projects.any { it.id == fromProject && it.stop == null && resource in it.resources }
+        }
+        return resource in resources || projects.any { it.stop == null && resource in it.resources }
+    }
+
     /** The devices that this phone can let in at [nowMs]. */
     fun devicesToApprove(nowMs: Long): List<WaitingDevice> =
         if (canSign) waiting.filter { it.expiresAtMs > nowMs } else emptyList()

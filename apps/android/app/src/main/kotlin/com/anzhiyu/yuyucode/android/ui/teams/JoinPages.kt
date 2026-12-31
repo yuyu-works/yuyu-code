@@ -725,7 +725,7 @@ private fun PreviewFacts(server: ServerInstance, preview: InvitePreview) {
             FactDetailRow(label = YuyuTeamStrings.projectToJoin, value = project)
             SettingsRowDivider(startIndent = 14.dp)
         }
-        FactDetailRow(
+        if (!server.isOfficial) FactDetailRow(
             label = t("Who can decrypt"),
             note = t(
                 if (preview.facts.isRecoverable) {
@@ -831,7 +831,7 @@ private fun JoinTrouble(
             place,
             YuyuIcon.Alert,
             "This invite doesn’t match the team on the server",
-            "We stopped, and you haven’t joined. Don’t use this link again. Tell whoever invited you and your company’s IT.",
+            if (server.isOfficial) YuyuTeamStrings.hostedBadLink else "We stopped, and you haven’t joined. Don’t use this link again. Tell whoever invited you and your company’s IT.",
             TeamPageButton(YuyuTeamStrings.t("Got it"), onClick = place.onLeave),
             isAlarming = true,
         )
@@ -856,7 +856,7 @@ private fun JoinTrouble(
             again,
         )
         TeamTrouble.RESTORING, TeamTrouble.STOPPED, TeamTrouble.TOO_OFTEN, TeamTrouble.STORAGE -> {
-            val (heading, text) = trouble.said
+            val (heading, text) = trouble.said(server.isOfficial)
             val isWorthTrying = trouble == TeamTrouble.TOO_OFTEN || trouble == TeamTrouble.STORAGE
             JoinNotice(place, YuyuIcon.Alert, heading, text, if (isWorthTrying) again else closeButton(place))
         }
@@ -864,7 +864,7 @@ private fun JoinTrouble(
             place,
             YuyuIcon.ServerStack,
             "Something went wrong on the server",
-            "Try again in a bit, and ask IT if it keeps happening.",
+            if (server.isOfficial) YuyuTeamStrings.hostedRetry else "Try again in a bit, and ask IT if it keeps happening.",
             again,
         )
     }
@@ -876,7 +876,7 @@ private fun closeButton(place: JoinPlace) = TeamPageButton(YuyuStrings.t("Close"
 @Composable
 private fun UnsupportedInvite(place: JoinPlace) {
     JoinNotice(
-        place, YuyuIcon.Link, "Company server invites aren’t supported in this version.",
+        place, YuyuIcon.Link, YuyuTeamStrings.hostedUnsupported,
         "Nothing changed on this phone.", closeButton(place),
     )
 }
