@@ -89,7 +89,7 @@ import {
   waitingOpenRequests,
   withBotUnread,
 } from '../main/ets/index.ts';
-import { parseBotDelivery } from '../../../entry/src/main/ets/state/BotProtocol.ts';
+import { parseBotDelivery, parseBotView, encodeBotChannelBindingPatch } from '../../../entry/src/main/ets/state/BotProtocol.ts';
 import {
   botDeliveryWaits as waitsOnComputer,
   isBotDeliveryPendingDecision as decidesOnComputer,
@@ -221,6 +221,31 @@ test('unified BotGrant merging, display names, ceilings, and legacy derivation',
   assert.equal(derived[1].level, 'write');
   assert.equal(derived[2].kind, 'computer');
   assert.equal(derived[2].hostId, 'h-2');
+});
+
+test('refreshes group ceiling from channel and owner access', () => {
+  const samples = JSON.parse(readFileSync(new URL(
+    '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-chat-ceilings.json', import.meta.url,
+  ), 'utf8'));
+  assert.equal(samples.length, 6);
+  const key = 'plugin:tg:bot';
+  const group = { id: 'g', kind: 'channel', level: 'full', channel: { channelKey: key, chatId: 'g' } };
+  const choices = ['default', 'bypassPermissions'].map(value => ({ value, name: value }));
+  for (const { name, bot: wire, readOnly } of samples) {
+    const bot = withBotUnread(parseBotView(wire, 'h1'), true);
+    const ceiling = botChatCeiling(bot, group);
+    assert.equal(ceiling, readOnly ? 'read' : 'full', name);
+    assert.equal(effectiveBotChatLevel(bot, group), ceiling, name);
+    assert.equal(botChatCeiling(bot, { ...group, channel: { ...group.channel, direct: true } }), 'full', name);
+    assert.equal(botChatCeiling(bot, { id: 'u', kind: 'user' }), 'full', name);
+    assert.equal(BotPermissionMode.isAllowed(bot.agentId, 'bypassPermissions', ceiling), !readOnly, name);
+    const shown = resolveBotEmptyPermissionMode(
+      bot.agentId, bot, group, choices, 'bypassPermissions', undefined, 'bypassPermissions',
+    );
+    assert.equal(shown, readOnly ? 'default' : 'bypassPermissions', name);
+    assert.equal(bot.channels[key].maxLevel, 'full', name);
+    assert.deepEqual(encodeBotChannelBindingPatch({ enabled: false }), { enabled: false });
+  }
 });
 
 test('computes chat levels, ceilings, and 30-day idle eligibility', () => {

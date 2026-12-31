@@ -1188,6 +1188,7 @@ data class BotView(
     val grantAsks: List<BotGrantAsk>? = null,
     val pausedCalls: List<BotPausedCall>? = null,
     val showWorkInProjects: Boolean? = null,
+    private val grantHolds: JsonElement? = null,
 ) {
     /** Effective aggregate status, ensuring paused flag is reflected when idle. */
     val effectiveStatus: BotStatus
@@ -1371,11 +1372,15 @@ data class BotView(
         return allChats.firstOrNull { it.sessionId == sessionId }
     }
 
-    /** 返回对话允许的最高权限级别（外部渠道按入口 `maxLevel` 配置，缺省 `read`，可放开至 `full`）。 */
+    /** The owner's current group limit, including temporary channel holds. */
     fun chatCeiling(chat: BotChat?): BotGrantLevel {
         if (chat == null || !chat.isOutsideGroup) return BotGrantLevel.FULL
         val key = chat.channel?.channelKey ?: return BotGrantLevel.FULL
-        return channels?.get(key)?.maxLevel ?: BotGrantLevel.READ
+        val held = (grantHolds as? JsonArray)?.any { it.str("kind") == "channel" && it.str("channelKey") == key }
+        val binding = channels?.get(key)
+        val owner = binding?.access.str("owner")
+        if (held == true || owner == "ask" || owner == "ignore") return BotGrantLevel.READ
+        return binding?.maxLevel ?: BotGrantLevel.READ
     }
 
     /** Effective grant level for [chat], never exceeding [chatCeiling]. */

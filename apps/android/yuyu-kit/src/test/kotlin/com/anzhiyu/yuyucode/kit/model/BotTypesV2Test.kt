@@ -129,6 +129,32 @@ class BotTypesV2Test {
     }
 
     @Test
+    fun `refreshes group ceiling from channel and owner access`() {
+        val key = "plugin:tg:bot"
+        val channel = BotChatChannel(channelKey = key, chatId = "g")
+        val group = BotChat(id = "g", kind = BotChatKind.CHANNEL, level = BotGrantLevel.FULL, channel = channel)
+        val choices = listOf("default", "bypassPermissions").map { ConfigOption.Choice(it, it) }
+        val samples = YuyuJson.parseToJsonElement(loadTestResourceText("bot-chat-ceilings.json")).jsonArray
+        assertEquals(6, samples.size)
+        for (sample in samples) {
+            val name = sample.str("name")
+            val readOnly = sample.bool("readOnly")!!
+            val bot = YuyuJson.decodeFromJsonElement(BotView.serializer(), sample.obj("bot")!!)
+            val ceiling = bot.chatCeiling(group)
+            assertEquals(if (readOnly) BotGrantLevel.READ else BotGrantLevel.FULL, ceiling, name)
+            assertEquals(ceiling, bot.effectiveChatLevel(group), name)
+            assertEquals(BotGrantLevel.FULL, bot.chatCeiling(group.copy(channel = channel.copy(direct = true))), name)
+            assertEquals(BotGrantLevel.FULL, bot.chatCeiling(BotChat(id = "u")), name)
+            assertEquals(!readOnly, BotPermissionMode.isAllowed(bot.agentId, "bypassPermissions", ceiling), name)
+            val shown = BotPermissionMode.resolveEmptyMode(
+                bot.agentId, bot, group, choices, "bypassPermissions", null, "bypassPermissions",
+            )
+            assertEquals(if (readOnly) "default" else "bypassPermissions", shown, name)
+            assertEquals(BotGrantLevel.FULL, bot.binding(key)?.maxLevel, name)
+        }
+    }
+
+    @Test
     fun `computes chat levels, outside group ceilings, and idle eligibility`() {
         val bot = BotView(
             id = "b1",

@@ -28,6 +28,7 @@ tasks.processTestResources {
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/rd-token-fields.json"))
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/session-contract.json"))
     from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-delivery-waits.json"))
+    from(rootProject.file("../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-chat-ceilings.json"))
     from(rootProject.file("../../src/shared/yuyu/tool-name-samples.json"))
     from(rootProject.file("../../src/shared/yuyu/bot-empty-modes.json"))
     from(rootProject.file("../../src/shared/yuyu/workflow-pending-samples.json"))
