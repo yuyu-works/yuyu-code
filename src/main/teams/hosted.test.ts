@@ -5,8 +5,8 @@ import type { TeamManager } from './manager'
 
 function setup() {
   let status: AccountStatus = { state: 'signed-out', reason: null, failure: null }
-  const send = vi.fn(
-    async (_url: string, _init?: RequestInit) => new Response(null, { status: 404 }),
+  const send = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
+    async () => new Response(null, { status: 404 }),
   )
   const manager = { stop: vi.fn(), accountsChanged: vi.fn() }
   const create = vi.fn(() => manager as unknown as TeamManager)

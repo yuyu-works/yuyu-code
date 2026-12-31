@@ -11,7 +11,7 @@ it('ships hosted teams without company servers or tasks', () => {
 function harness() {
   let now = 0
   const cache = new Map<string, boolean>()
-  const request = vi.fn(async (_id: string) => new Response(null, { status: 404 }))
+  const request = vi.fn(async () => new Response(null, { status: 404 }))
   const changed = vi.fn()
   const gate = new HostedTeamGate({
     request,

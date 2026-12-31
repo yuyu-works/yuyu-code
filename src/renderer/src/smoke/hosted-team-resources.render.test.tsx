@@ -16,7 +16,7 @@ import { seedStores, settle } from './fixtures'
 const original = useTeamsStore.getState()
 const { kettu } = window
 const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-const copy = vi.fn(async (_text: string) => {})
+const copy = vi.fn<(text: string) => Promise<void>>(async () => {})
 const text = '  Example\n\nKeep spacing.  \n'
 beforeEach(async () => {
   await applyLanguage('en')
