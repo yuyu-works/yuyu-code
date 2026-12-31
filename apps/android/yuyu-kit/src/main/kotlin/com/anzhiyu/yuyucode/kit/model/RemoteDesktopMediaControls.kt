@@ -12,7 +12,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private val barriers = setOf("clipboard","input.releaseAll","session.setMode","session.takeOver","session.selectDisplay","video.pause")
+private val barriers = setOf(
+    "clipboard", "clipboard.target", "clipboard.cancel", "input.releaseAll",
+    "session.setMode", "session.takeOver", "session.selectDisplay", "video.pause",
+)
 private val retryAt = longArrayOf(20, 50, 100)
 
 // Keep the sequence on the reliable stream across media retries. The first

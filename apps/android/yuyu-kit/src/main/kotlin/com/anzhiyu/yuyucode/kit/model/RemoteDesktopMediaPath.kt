@@ -41,6 +41,7 @@ internal class RemoteDesktopMediaPath(
     private val viewerId: String,
     private val params: RemoteDesktopBinaryOpenParams,
     private val write: (Control) -> Unit,
+    private val received: (Int) -> Unit,
     private val emit: (RemoteDesktopBinaryInbound) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -298,9 +299,12 @@ internal class RemoteDesktopMediaPath(
                                     display.restart()
                                     emit(RemoteDesktopBinaryInbound.ResetDecoder)
                                     write(Control.VideoRequestKeyframe)
-                                } else if (switched == null) {
-                                    switched = clock()
-                                    params.mediaChanged(true)
+                                } else {
+                                    received(accepted.frame.wireByteCount)
+                                    if (switched == null) {
+                                        switched = clock()
+                                        params.mediaChanged(true)
+                                    }
                                 }
                             }
                         }

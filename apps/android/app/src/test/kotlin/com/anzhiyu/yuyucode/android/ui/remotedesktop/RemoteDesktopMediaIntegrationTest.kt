@@ -444,6 +444,28 @@ class RemoteDesktopMediaIntegrationTest {
         assertEquals(3L, rendered.get())
     }
 
+    @Test fun reliableDeltasAfterSleepReachTheDecoderAndRequestOneKeyframe() = live(ms = 24) {
+        ui.advanceTimeBy(500)
+        control.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj(
+            "type" to "notice", "code" to "display_asleep",
+        )))
+        pump { state.hostWait.display == "display_asleep" }
+        val before = received.size
+        decoder.blocked = true
+        repeat(3) { video.write(wire(RemoteDesktopFrameKind.DELTA)) }
+        pump { controller.decoder.pendingDecodeCount == 3 }
+        decoder.blocked = false
+        ui.runCurrent()
+        session.send(RemoteDesktopViewerToHostControl.SessionPing(99999, 0))
+        while (read(control).int("id") != 99999) Unit
+        assertEquals(1, received.drop(before).count { it.str("type") == "video.requestKeyframe" })
+        assertFalse(state.canControl)
+        assertEquals(1L, rendered.get())
+        reliable()
+        pump { state.canControl }
+        assertEquals(2L, rendered.get())
+    }
+
     @Test fun activeMediaKeepsDecodeOnlyAcksForSkippedReliableFrames() = live {
         holdKey()
         val old = sequence + 1

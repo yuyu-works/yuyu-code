@@ -144,6 +144,24 @@ class RemoteDesktopMediaVectorsTest {
         }
     }
 
+    @Test fun clickCopiesWaitForClipboardMarkers() {
+        val move = RemoteDesktopInputEvent.MouseMove(0.5, 0.25)
+        val click = RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK)
+        for (marker in listOf("clipboard.target", "clipboard.cancel")) {
+            val copies = mutableListOf<JsonObject>()
+            val writer = MediaInputs { copies.add(Json.parseToJsonElement(it.decodeToString()).jsonArray.single().jsonObject) }
+            writer.open(true)
+            fun send(message: JsonObject) = writer.prepare(message).also { writer.written(it, 0L) }
+            send(RemoteDesktopViewerToHostControl.Input(move).toJson())
+            val barrier = send(jsonObj("type" to marker, "id" to 7))
+            send(RemoteDesktopViewerToHostControl.Input(click).toJson())
+            assertEquals(2L, barrier.long("n"), marker)
+            val copy = copies.single()
+            assertEquals(click.toJson(), copy["event"], marker)
+            assertEquals(barrier.long("n"), copy.long("after"), marker)
+        }
+    }
+
     @Test fun inputAndCursorOrdering() {
         val inputs = vectors.getValue("inputs")
         var now = 0L

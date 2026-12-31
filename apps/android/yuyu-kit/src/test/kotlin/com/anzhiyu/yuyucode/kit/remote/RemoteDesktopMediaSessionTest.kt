@@ -119,6 +119,11 @@ class RemoteDesktopMediaSessionTest {
     private suspend fun switch(): MuxStream {
         val stream = offer()
         reliable(1)
+        answer(stream)
+        return stream
+    }
+
+    private suspend fun answer(stream: MuxStream) {
         stream.write(RemoteDesktopBinaryCodec.encodeControlMessage(jsonObj("type" to "media.answer","sdp" to sdp)))
         val feedback = sent.receive()
         assertEquals(128, feedback[0].toInt() and 255)
@@ -131,7 +136,6 @@ class RemoteDesktopMediaSessionTest {
         for (seq in listOf(1u, 2u))
             assertEquals(seq, (session.events.receive() as RemoteDesktopBinaryInbound.Video).packet?.seq)
         assertTrue(active.receive())
-        return stream
     }
 
     @Test fun oldHostAndUnsupportedEncodersStayReliable() {
@@ -323,6 +327,20 @@ class RemoteDesktopMediaSessionTest {
         video = next.accept()
         reliable(4)
         assertFalse(control.isClosed)
+    }
+
+    @Test fun mediaPicturePacesClipboardAfterReliableVideoGoesIdle() = exercise(images = true) {
+        val request = incoming.receive()
+        assertEquals("rd/clip", (request.target as LaneTarget.Plugin).channel)
+        request.accept()
+        val clip = requireNotNull(session.clipPath)
+        assertTrue(clip.awaitReady())
+        val stream = offer()
+        reliable(1)
+        delay(350)
+        assertTrue(clip.pace.allow(32 * 1024))
+        answer(stream)
+        assertFalse(clip.pace.allow(32 * 1024))
     }
 
     @Test fun clipboardStaysWithTheViewerWhenTheVideoStreamChanges() = exercise(images = true) {

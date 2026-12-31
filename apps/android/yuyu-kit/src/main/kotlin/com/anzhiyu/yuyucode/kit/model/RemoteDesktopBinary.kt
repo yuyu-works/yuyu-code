@@ -1428,7 +1428,10 @@ class RemoteDesktopBinarySession internal constructor(
                 controlStream = first
                 outbound = messages
                 media = if (offerMedia) RemoteDesktopMediaPath(
-                    lock, path, first, viewerId, opening, { messages.trySend(it) }, ::emit,
+                    lock, path, first, viewerId, opening,
+                    write = { messages.trySend(it) },
+                    received = { clip?.pace?.picture(it) },
+                    emit = ::emit,
                 ) else null
                 pendingMode?.takeIf { it != opening.mode }?.let {
                     messages.trySend(RemoteDesktopViewerToHostControl.SessionSetMode(it))
