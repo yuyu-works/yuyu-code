@@ -75,6 +75,7 @@ class RemoteDesktopMouseSurfaceTest {
     private val wakes = mutableListOf<MouseMove>()
     private val area = mutableStateOf(DesktopMouseArea(0f, 0f, 400f, 400f, 0f, 0f, 400f, 400f))
     private val display = mutableStateOf(0)
+    private lateinit var screenInput: RemoteDesktopInput
     private lateinit var surface: DesktopMouseSurface
     private lateinit var activity: FragmentActivity
     private fun idle(ms: Long = 64) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
@@ -91,6 +92,7 @@ class RemoteDesktopMouseSurfaceTest {
                         if (it is MouseButton && it.action == RemoteDesktopMouseAction.CLICK) onClick()
                     }
                 }
+                screenInput = input
                 val scroll = remember { RemoteDesktopScroll(FloatExponentialDecaySpec()) }
                 surface = rememberDesktopMouse(
                     input, scroll, area.value, allowed.value, "viewer", display.value,
@@ -273,6 +275,23 @@ class RemoteDesktopMouseSurfaceTest {
         assertEquals(0.5, requireNotNull(tap.y), 0.0001)
         assertTrue(sent.indexOf(tap) < sent.indexOf(MouseMove(0.75, 0.5)))
         assertEquals(0.75f, view.cursorX, 0.0001f)
+    }
+
+    @Test
+    fun openingTheKeyboardWithoutAMouseFinishesTheLiftedTapOnce() = scene {
+        takesClicks = false
+        dispatch(MotionEvent.ACTION_DOWN, 120f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        dispatch(MotionEvent.ACTION_UP, 120f, tool = MotionEvent.TOOL_TYPE_FINGER)
+        assertTrue(sent.isEmpty())
+        var released = false
+        screenInput.openKeyboard({
+            val tap = sent.filterIsInstance<MouseButton>().single()
+            assertEquals(RemoteDesktopMouseAction.CLICK, tap.action)
+            assertEquals(0.3, requireNotNull(tap.x), 0.0001)
+            released = true
+        }) { assertTrue(released) }
+        idle(400)
+        assertEquals(1, sent.filterIsInstance<MouseButton>().size)
     }
 
     @Test

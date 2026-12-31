@@ -5,10 +5,13 @@ import com.anzhiyu.yuyucode.kit.model.DesktopMouseWheel
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.Key
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent.MouseMove
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse.Kind
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.CLICK
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.DOWN
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction.UP
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton.LEFT
@@ -33,6 +36,38 @@ class RemoteDesktopMouseInputTest {
 
     private fun RemoteDesktopInput.mouseAt(x: Float, mask: Int, kind: Kind = Kind.BUTTON) =
         mouse.handle(kind, mask, x, 200f, 10, view, area, true, takesClicks())
+
+    @Test
+    fun keyboardFinishesTheReleasedClickBeforeReleasingKeysInReverseOrder() = runTest {
+        val h = createHarness()
+        try {
+            val controller = h.controller
+            controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            renderVideo(session)
+            val input = RemoteDesktopInput(this, { false }, controller::sendScreenInput)
+            val ctrl = Key("ControlLeft", RemoteDesktopKeyAction.DOWN)
+            val shift = Key("ShiftLeft", RemoteDesktopKeyAction.DOWN)
+            input.send(ctrl)
+            input.send(shift)
+            input.keyDown(LEFT, emptyList(), 0)
+            input.keyUp(LEFT, 10)
+            val expected = listOf(
+                ctrl, shift, MouseButton(LEFT, CLICK),
+                shift.copy(action = RemoteDesktopKeyAction.UP), ctrl.copy(action = RemoteDesktopKeyAction.UP),
+            )
+            repeat(2) {
+                input.openKeyboard(controller::releasePhysicalKeys) {
+                    val inputs = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
+                    assertEquals(expected, inputs.map { it.event })
+                }
+            }
+        } finally {
+            h.tearDown()
+        }
+    }
 
     @Test
     fun fingerDownMouseMovesFingerUpOnlyReleasesItsButton() = runTest {

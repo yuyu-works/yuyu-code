@@ -375,7 +375,7 @@ fun RemoteDesktopScreen(
             else -> {
                 voice.cancel()
                 voicePreview = null
-                keyboardOpen = true
+                input.openKeyboard(controller::releasePhysicalKeys) { keyboardOpen = true }
             }
         }
     }

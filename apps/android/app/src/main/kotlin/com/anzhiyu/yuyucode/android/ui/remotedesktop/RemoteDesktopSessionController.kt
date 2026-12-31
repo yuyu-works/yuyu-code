@@ -1664,13 +1664,17 @@ internal class RemoteDesktopSessionController(
 
     private fun releaseHeldInputs() {
         val buttons = heldButtons.toList()
-        val keys = heldKeys.toList()
         inputFlushJob?.cancel()
         inputFlushJob = null
         inputCoalescer.reset()
         heldButtons.clear()
-        heldKeys.clear()
         for (button in buttons) dispatchSingleInput(RemoteDesktopInputEvent.MouseButton(button, RemoteDesktopMouseAction.UP))
+        releasePhysicalKeys()
+    }
+
+    fun releasePhysicalKeys() {
+        val keys = heldKeys.toList()
+        heldKeys.clear()
         for (code in keys.asReversed()) dispatchSingleInput(RemoteDesktopInputEvent.Key(code, RemoteDesktopKeyAction.UP))
     }
 

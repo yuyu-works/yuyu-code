@@ -208,13 +208,26 @@ internal class RemoteDesktopInput(
         }
     }
 
-    /** Sends what the left key has kept to itself so far. */
-    private fun settle() {
-        wait?.cancel()
+    fun openKeyboard(releaseKeys: () -> Unit, show: () -> Unit) {
+        finishPictureTap?.invoke()
+        // Only settle a lifted on-screen mouse key. A key still held is not a click.
+        if (pressing == null) wait?.cancel()
+        finishKeyClick()
+        releaseKeys()
+        show()
+    }
+
+    private fun finishKeyClick() {
         clicked?.let {
             clicked = null
             sink(click(RemoteDesktopMouseAction.CLICK, it))
         }
+    }
+
+    /** Sends what the left key has kept to itself so far. */
+    private fun settle() {
+        wait?.cancel()
+        finishKeyClick()
         pressing?.let {
             pressing = null
             press(RemoteDesktopMouseButton.LEFT, Source.KEY, it)
