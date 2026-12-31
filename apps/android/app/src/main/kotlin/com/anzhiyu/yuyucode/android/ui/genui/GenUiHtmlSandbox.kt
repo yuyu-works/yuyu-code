@@ -412,23 +412,12 @@ private class GenUiSandboxedWebView(
     }
 }
 
-/** A queued WebView callback can reach the UI after the draft has merged a newer host state. */
-data class GenUiHtmlEdit(val displayed: GenUiState, val edited: GenUiState) {
-    fun applyTo(draft: GenUiState): GenUiState = LinkedHashMap(draft).apply {
-        for (key in displayed.keys) if (key !in edited) remove(key)
-        for ((key, value) in edited) if (displayed[key] != value) put(key, value)
-    }
-}
-
-private fun parseHtmlState(json: String): GenUiState? =
-    runCatching { YuyuJson.parseToJsonElement(json) as? JsonObject }.getOrNull()?.let(::decodeGenUiState)
-
 /** Parsed submission event posted by a Tier-2 HTML micro-app through `window.kettuGenUi.submit`. */
 data class GenUiHtmlSubmitEvent(
     val action: String,
     val label: String? = null,
     val summary: String? = null,
-    val edit: GenUiHtmlEdit,
+    val state: GenUiState,
     val payload: GenUiState? = null,
 )
 
@@ -449,8 +438,7 @@ fun GenUiHtmlSandbox(
     initialHeightPx: Int?,
     state: GenUiState,
     readOnly: Boolean,
-    actionPending: Boolean,
-    onSaveState: (GenUiHtmlEdit) -> Unit,
+    onSaveState: (GenUiState) -> Unit,
     onSubmit: (GenUiHtmlSubmitEvent) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -464,7 +452,6 @@ fun GenUiHtmlSandbox(
 
     val currentState by rememberUpdatedState(state)
     val currentReadOnly by rememberUpdatedState(readOnly)
-    val currentActionPending by rememberUpdatedState(actionPending)
     val currentOnSaveState by rememberUpdatedState(onSaveState)
     val currentOnSubmit by rememberUpdatedState(onSubmit)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
@@ -521,37 +508,33 @@ fun GenUiHtmlSandbox(
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
-                        fun saveState(stateJson: String, displayedJson: String): Boolean {
-                            if (currentReadOnly) return false
-                            val displayed = parseHtmlState(displayedJson) ?: return false
-                            val edited = parseHtmlState(stateJson) ?: return false
-                            // Accept the delta into the main queue even during a submit. The draft
-                            // keeps it until that specific operation succeeds or fails.
-                            val edit = GenUiHtmlEdit(displayed, edited)
-                            val accept = currentOnSaveState
-                            return mainHandler.post { accept(edit) }
+                        fun saveState(stateJson: String) {
+                            if (currentReadOnly) return
+                            val obj = runCatching { YuyuJson.parseToJsonElement(stateJson) as? JsonObject }.getOrNull()
+                                ?: return
+                            val decoded = decodeGenUiState(obj)
+                            mainHandler.post { currentOnSaveState(decoded) }
                         }
 
                         @JavascriptInterface
-                        fun submit(payloadJson: String, displayedJson: String): Boolean {
-                            if (currentReadOnly || currentActionPending || !gestureGate.consumeIfActive()) return false
+                        fun submit(payloadJson: String) {
+                            if (currentReadOnly) return
+                            if (!gestureGate.consumeIfActive()) return
                             val obj = runCatching { YuyuJson.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
-                                ?: return false
-                            val displayed = parseHtmlState(displayedJson) ?: return false
+                                ?: return
                             val action = obj.str("action")?.takeIf { it.isNotBlank() } ?: "submit"
                             val label = obj.str("label")?.takeIf { it.isNotBlank() }
                             val summary = obj.str("summary")?.takeIf { it.isNotBlank() }
-                            val nextState = obj.obj("state")?.let(::decodeGenUiState) ?: displayed
+                            val nextState = obj.obj("state")?.let(::decodeGenUiState) ?: currentState
                             val payload = obj.obj("payload")?.let(::decodeGenUiState)
                             val event = GenUiHtmlSubmitEvent(
                                 action = action,
                                 label = label,
                                 summary = summary,
-                                edit = GenUiHtmlEdit(displayed, nextState),
+                                state = nextState,
                                 payload = payload,
                             )
-                            val accept = currentOnSubmit
-                            return mainHandler.post { accept(event) }
+                            mainHandler.post { currentOnSubmit(event) }
                         }
 
                         @JavascriptInterface
@@ -698,10 +681,7 @@ internal fun buildSandboxedGenUiDocument(
                 }
                 try {
                   if (window.KettuGenUiBridge && window.KettuGenUiBridge.saveState) {
-                    var json = JSON.stringify(bridge.state || {});
-                    if (window.KettuGenUiBridge.saveState(json, displayedJson)) {
-                      displayedJson = json;
-                    }
+                    window.KettuGenUiBridge.saveState(JSON.stringify(bridge.state || {}));
                   }
                 } catch (_) {}
               },
@@ -731,9 +711,7 @@ internal fun buildSandboxedGenUiDocument(
                 }
                 try {
                   if (window.KettuGenUiBridge && window.KettuGenUiBridge.submit) {
-                    if (window.KettuGenUiBridge.submit(JSON.stringify(req), displayedJson)) {
-                      displayedJson = JSON.stringify(req.state);
-                    }
+                    window.KettuGenUiBridge.submit(JSON.stringify(req));
                   }
                 } catch (_) {}
               },
@@ -755,14 +733,11 @@ internal fun buildSandboxedGenUiDocument(
                 } catch (_) {}
               }
             };
-            // Keep a snapshot even when the page mutates getState() in place.
-            var displayedJson = JSON.stringify(bridge.state || {});
             window.kettuGenUi = bridge;
             document.documentElement.setAttribute("data-theme", "$themeName");
             window.__kettuGenUiSync = function (nextState, nextReadOnly) {
               if (nextState && typeof nextState === "object") {
                 bridge.state = nextState;
-                displayedJson = JSON.stringify(nextState);
               }
               bridge.readOnly = Boolean(nextReadOnly);
               for (var i = 0; i < listeners.length; i++) {

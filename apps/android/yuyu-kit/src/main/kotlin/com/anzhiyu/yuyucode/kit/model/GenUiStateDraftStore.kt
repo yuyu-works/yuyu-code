@@ -2,7 +2,6 @@ package com.anzhiyu.yuyucode.kit.model
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -28,8 +27,6 @@ enum class GenUiSaveResult {
     RETRYABLE_FAILURE,
     TERMINAL_REJECTED,
 }
-
-enum class GenUiSyncIssue { READ_FAILED, CONFLICT }
 
 /** Snapshot pushed to UI listeners attached to a [GenUiStateDraftSession]. */
 data class GenUiDraftSnapshot(
@@ -141,22 +138,6 @@ class GenUiStateDraftStore(
     private val maxTrackedCards: Int = GENUI_MAX_TRACKED_CARDS,
     private val delayMs: suspend (Long) -> Unit = { delay(it) },
 ) {
-    // HostModel registers a loader bound to the uninterrupted link on every online transition.
-    internal class Connection(val load: suspend (GenUiCardKey) -> GenUiEntry?)
-
-    internal class ReconnectRead(val connection: Connection) {
-        val editedKeys = mutableSetOf<String>()
-        val merged = CompletableDeferred<Boolean>()
-        val failed: Boolean get() = merged.isCompleted // Only failed reads stay on the record.
-        var started = false
-        var live: Pair<GenUiState, GenUiStatus>? = null
-    }
-
-    class TerminalAction internal constructor(
-        internal val connection: Connection?,
-        internal val submitted: GenUiState?,
-    )
-
     internal class CardRecord(
         val key: GenUiCardKey,
         var draftState: GenUiState,
@@ -183,15 +164,8 @@ class GenUiStateDraftStore(
         var inFlightJob: Job? = null
         var inFlight: Boolean = false
         var owedSave: Boolean = false
-        var verified: Connection? = null
-        var conflict = false
-        var reconnectRead: ReconnectRead? = null
-        var preReconnectJson: String? = null
-        var awaitingTimeline: Set<String>? = null
 
-        var terminalAction: TerminalAction? = null
-        val terminalActionInFlight get() = terminalAction != null
-        var keyedAction: TerminalAction? = null
+        var terminalActionInFlight: Boolean = false
         var interruptedUnsavedByTerminal: Boolean = false
 
         var attachedCount: Int = 0
@@ -199,7 +173,6 @@ class GenUiStateDraftStore(
     }
 
     private val lock = Any()
-    private val connections = mutableMapOf<String, Connection>()
     private val cards = LinkedHashMap<GenUiCardKey, CardRecord>()
 
     /** Opens or reattaches to the shared in-memory draft for [key]. */
@@ -210,12 +183,11 @@ class GenUiStateDraftStore(
     ): GenUiStateDraftSession {
         val cleanInitial = sanitizeGenUiState(initialState)
         val initialJson = canonicalGenUiStateJson(cleanInitial)
-        var reconcile = false
+        var existed = false
         val record = synchronized(lock) {
             val existing = cards[key]
             if (existing != null) {
-                // The single-entry read can arrive before the remounted timeline catches up.
-                reconcile = status.isSettled || initialJson != existing.preReconnectJson
+                existed = true
                 touchRecordLocked(existing)
                 existing
             } else {
@@ -233,7 +205,7 @@ class GenUiStateDraftStore(
                 created
             }
         }
-        if (reconcile) {
+        if (existed) {
             syncRemote(record, cleanInitial, status)
         }
         return GenUiStateDraftSession(store = this, record = record)
@@ -252,98 +224,19 @@ class GenUiStateDraftStore(
         toDrain.forEach { launchDrainIfReady(it) }
     }
 
-    /** Invalidate every card, including clean cards that will only be read on first use. */
-    fun flushOwedForHost(hostId: String, readEntry: (suspend (GenUiCardKey) -> GenUiEntry?)? = null) {
-        val work = synchronized(lock) {
-            val connection = readEntry?.let { Connection(it) }
-            if (connection != null) connections[hostId] = connection
-            val active = cards.values.filter { it.key.hostId == hostId && !it.terminalSettled }
-            if (connection != null) {
-                for (record in active) {
-                    val old = record.reconnectRead
-                    record.verified = null
-                    record.awaitingTimeline = null
-                    if (record.pendingSave != null || record.inFlight || record.interruptedUnsavedByTerminal) {
-                        deferSaveLocked(record)
-                    }
-                    // Track edits now, even when an old operation still owns the write slot.
-                    record.reconnectRead = if (record.owedSave || record.terminalActionInFlight) {
-                        ReconnectRead(connection)
-                    } else {
-                        null
-                    }
-                    old?.merged?.complete(false)
+    /** Sends the latest draft once for every card on [hostId] that owes a save after reconnect. */
+    fun flushOwedForHost(hostId: String) {
+        if (!isHostOnline(hostId)) return
+        val toDrain = mutableListOf<CardRecord>()
+        synchronized(lock) {
+            for (record in cards.values) {
+                if (record.key.hostId != hostId) continue
+                if (prepareOwedDrainLocked(record)) {
+                    toDrain.add(record)
                 }
             }
-            active.filter { it.owedSave }
         }
-        work.forEach(::flushIfOwed)
-    }
-
-    private fun deferSaveLocked(record: CardRecord) {
-        record.debounceJob?.cancel()
-        record.debounceJob = null
-        record.debounceSeq++
-        record.pendingSave = null
-        record.pendingReadyToSend = false
-        record.owedSave = true
-    }
-
-    private fun verifiedLocked(record: CardRecord) =
-        record.verified === connections[record.key.hostId] && isHostOnline(record.key.hostId)
-
-    /** All paths that send a whole card share this read, including a detached timer. */
-    private fun readBeforeWrite(record: CardRecord): ReconnectRead? {
-        val read = synchronized(lock) {
-            val connection = connections[record.key.hostId] ?: return null
-            if (record.verified === connection || !canActLocked(record)) return null
-            val pending = record.reconnectRead?.takeUnless { it.failed }
-                ?: ReconnectRead(connection).also { record.reconnectRead = it }
-            if (pending.started || record.inFlight) return pending
-            if (record.pendingSave != null) deferSaveLocked(record)
-            pending.started = true
-            pending
-        }
-        scope.launch {
-            if (synchronized(lock) { cards[record.key] !== record || record.reconnectRead !== read }) return@launch
-            val entry = try {
-                read.connection.load(record.key)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-            if (entry == null || entry.id != record.key.entryId || entry.status == GenUiStatus.ERROR) return@launch
-            syncRemote(record, entry.state, entry.status, read)
-        }.invokeOnCompletion {
-            // Wake waiters on failure, including cancellation before the coroutine starts.
-            val listeners = synchronized(lock) {
-                if (record.reconnectRead !== read) return@invokeOnCompletion
-                read.merged.complete(false)
-                record.listeners.toList()
-            }
-            val snapshot = GenUiDraftSnapshot(currentDraft(record), settled = false)
-            listeners.forEach { it(snapshot) }
-        }
-        return read
-    }
-
-    internal fun syncIssue(record: CardRecord): GenUiSyncIssue? = synchronized(lock) {
-        when {
-            record.reconnectRead?.failed == true -> GenUiSyncIssue.READ_FAILED
-            record.conflict -> GenUiSyncIssue.CONFLICT
-            else -> null
-        }
-    }
-
-    internal fun confirmDraft(record: CardRecord, displayed: GenUiState) {
-        val listeners = synchronized(lock) {
-            if (cards[record.key] !== record || !record.conflict || record.draftState != displayed) return
-            record.conflict = false
-            record.listeners.toList()
-        }
-        listeners.forEach { it(GenUiDraftSnapshot(displayed, settled = false)) }
-        flushIfOwed(record)
+        toDrain.forEach { launchDrainIfReady(it) }
     }
 
     /** Discards all in-memory drafts belonging to a deleted session. */
@@ -363,7 +256,6 @@ class GenUiStateDraftStore(
     /** Discards all in-memory drafts belonging to a removed or forgotten host. */
     fun removeHost(hostId: String) {
         synchronized(lock) {
-            connections.remove(hostId)
             val iter = cards.entries.iterator()
             while (iter.hasNext()) {
                 val (key, record) = iter.next()
@@ -378,7 +270,6 @@ class GenUiStateDraftStore(
     /** Discards all in-memory drafts when switching server instances. */
     fun clearAll() {
         synchronized(lock) {
-            connections.clear()
             for (record in cards.values) {
                 cancelJobsLocked(record)
             }
@@ -390,19 +281,14 @@ class GenUiStateDraftStore(
     fun beginTerminalAction(key: GenUiCardKey) {
         synchronized(lock) {
             val record = cards[key] ?: return
-            if (!record.terminalActionInFlight) record.keyedAction = beginTerminalActionLocked(record, null)
+            beginTerminalActionLocked(record)
         }
     }
 
     /** Finishes a submit or dismiss RPC for [key], clearing and locking the draft on success. */
     fun endTerminalAction(key: GenUiCardKey, succeeded: Boolean) {
-        val (record, action) = synchronized(lock) {
-            val record = cards[key] ?: return
-            val action = record.keyedAction ?: return
-            record.keyedAction = null
-            record to action
-        }
-        endTerminalAction(record, action, succeeded)
+        val record = synchronized(lock) { cards[key] ?: return }
+        endTerminalAction(record, succeeded)
     }
 
     fun currentDraft(key: GenUiCardKey): GenUiState? = synchronized(lock) {
@@ -488,7 +374,7 @@ class GenUiStateDraftStore(
         val result = synchronized(lock) {
             if (
                 cards[record.key] !== record ||
-                (record.terminalActionInFlight && (changedKeys != null || forceSave)) ||
+                record.terminalActionInFlight ||
                 record.terminalSettled ||
                 record.status.isSettled
             ) {
@@ -510,7 +396,6 @@ class GenUiStateDraftStore(
                 return@synchronized null
             }
 
-            record.reconnectRead?.let { diffDirtyKeys(record.draftState, cleanNext, it.editedKeys) }
             if (changedKeys != null) {
                 for (key in changedKeys) {
                     if (key !in GENUI_FORBIDDEN_KEYS) record.dirtyKeys.add(key)
@@ -525,11 +410,7 @@ class GenUiStateDraftStore(
             record.draftJson = nextJson
             touchRecordLocked(record)
 
-            if (record.terminalActionInFlight || record.conflict) {
-                // HTML can keep typing while submit is in flight. Only failure drains these edits.
-                deferSaveLocked(record)
-            } else if (
-                record.reconnectRead == null &&
+            if (
                 record.unackedSaves.isEmpty() &&
                 !record.inFlight &&
                 !record.owedSave &&
@@ -541,14 +422,18 @@ class GenUiStateDraftStore(
                 record.pendingSave = null
                 record.pendingReadyToSend = false
                 record.dirtyKeys.clear()
-            } else if (record.reconnectRead == null && isHostOnline(record.key.hostId)) {
+            } else if (isHostOnline(record.key.hostId)) {
                 record.pendingSave = cleanNext
                 record.pendingGeneration = record.localGeneration
                 record.pendingReadyToSend = false
                 needArmDebounce = true
             } else {
-                deferSaveLocked(record)
-                needArmDebounce = record.reconnectRead?.failed == true && isHostOnline(record.key.hostId)
+                record.debounceJob?.cancel()
+                record.debounceJob = null
+                record.debounceSeq++
+                record.pendingSave = null
+                record.pendingReadyToSend = false
+                record.owedSave = true
             }
 
             if (draftChanged) {
@@ -572,48 +457,15 @@ class GenUiStateDraftStore(
         record: CardRecord,
         remoteState: GenUiState,
         status: GenUiStatus,
-        read: ReconnectRead? = null,
     ): GenUiState? {
-        val incoming = sanitizeGenUiState(remoteState)
+        val cleanRemote = sanitizeGenUiState(remoteState)
+        val remoteJson = canonicalGenUiStateJson(cleanRemote)
         var needArmDebounce = false
         var notifySnapshot: GenUiDraftSnapshot? = null
         var listeners: List<(GenUiDraftSnapshot) -> Unit> = emptyList()
 
         val result = synchronized(lock) {
             if (cards[record.key] !== record) return@synchronized null
-            val pending = record.reconnectRead
-            if (read != null) {
-                if (pending !== read || connections[record.key.hostId] !== read.connection ||
-                    !isHostOnline(record.key.hostId)
-                ) return@synchronized null
-                record.reconnectRead = null
-                record.verified = read.connection
-                // Also clear a previous failure indication when the draft itself did not change.
-                notifySnapshot = GenUiDraftSnapshot(record.draftState, settled = false)
-                listeners = record.listeners.toList()
-            } else if (pending != null && !status.isSettled && !pending.failed) {
-                // A timeline patch cannot authorize a write before the entry read succeeds.
-                // Track edits until both sources can be reconciled against the same baseline.
-                if (pending.live != null || incoming != record.lastRemoteState || status != record.status) {
-                    pending.live = incoming to status
-                }
-                return@synchronized null
-            }
-            // The first timeline update can trail the entry read and disagree on an edited field.
-            val edits = read?.editedKeys ?: record.awaitingTimeline
-            record.awaitingTimeline = if (read != null && read.live == null && record.dirtyKeys.isNotEmpty()) {
-                read.editedKeys
-            } else {
-                null
-            }
-            val live = read?.live?.takeUnless { status.isSettled }
-            val cleanRemote = live?.first ?: incoming
-            val remoteJson = canonicalGenUiStateJson(cleanRemote)
-            if (read == null) {
-                record.preReconnectJson = null
-            } else if (remoteJson != record.lastRemoteJson) {
-                record.preReconnectJson = record.lastRemoteJson
-            }
             touchRecordLocked(record)
 
             if (status.isSettled) {
@@ -642,7 +494,7 @@ class GenUiStateDraftStore(
                 return@synchronized null
             }
 
-            record.status = live?.second ?: status
+            record.status = status
             if (remoteJson == record.lastRemoteJson) {
                 return@synchronized null
             }
@@ -673,8 +525,7 @@ class GenUiStateDraftStore(
                 record.pendingSave != null ||
                     record.inFlight ||
                     record.owedSave ||
-                    (record.dirtyKeys.isNotEmpty() &&
-                        (record.terminalActionInFlight || record.unackedSaves.isNotEmpty()))
+                    (record.dirtyKeys.isNotEmpty() && record.unackedSaves.isNotEmpty())
 
             if (!hasUnsyncedLocal) {
                 record.dirtyKeys.clear()
@@ -699,17 +550,7 @@ class GenUiStateDraftStore(
                 val sameAsOwnSave = record.unackedSaves.any { saved ->
                     canonicalValueJson(saved.state[key]) == remoteValJson
                 }
-                val editedDuringRead = edits?.contains(key) == true
-                val editedDuringSubmit = record.terminalAction?.submitted?.let {
-                    canonicalValueJson(it[key]) != canonicalValueJson(record.draftState[key])
-                } == true
-                val localDiffers = canonicalValueJson(record.draftState[key]) != remoteValJson
-                if (localDiffers && !sameAsPrevRemote && !sameAsOwnSave && !editedDuringRead &&
-                    (edits != null || (connections.containsKey(record.key.hostId) && !verifiedLocked(record)))
-                ) {
-                    record.conflict = true
-                }
-                if (sameAsPrevRemote || sameAsOwnSave || editedDuringRead || editedDuringSubmit || record.conflict) {
+                if (sameAsPrevRemote || sameAsOwnSave) {
                     val localVal = record.draftState[key]
                     if (localVal != null) {
                         merged[key] = localVal
@@ -730,11 +571,7 @@ class GenUiStateDraftStore(
             record.draftState = merged
             record.draftJson = mergedJson
 
-            val hadConflict = record.conflict
-            if (mergedJson == remoteJson) record.conflict = false
-            if (record.conflict) {
-                deferSaveLocked(record)
-            } else if (!preservedLocalKey && record.dirtyKeys.isEmpty() && mergedJson == remoteJson) {
+            if (!preservedLocalKey && record.dirtyKeys.isEmpty() && mergedJson == remoteJson) {
                 record.debounceJob?.cancel()
                 record.debounceJob = null
                 record.debounceSeq++
@@ -746,9 +583,8 @@ class GenUiStateDraftStore(
                 }
             } else if (record.pendingSave != null) {
                 record.pendingSave = merged
-            } else if (preservedLocalKey && record.unackedSaves.lastOrNull()?.json != mergedJson) {
-                // Submit paused the debounce. Only a failed submit should save the merged draft.
-                if (record.terminalActionInFlight || record.owedSave || !isHostOnline(record.key.hostId)) {
+            } else if (preservedLocalKey) {
+                if (record.owedSave || !isHostOnline(record.key.hostId)) {
                     record.owedSave = true
                 } else {
                     record.localGeneration++
@@ -766,7 +602,7 @@ class GenUiStateDraftStore(
                 }
             }
 
-            if (mergedJson != prevDraftJson || hadConflict) {
+            if (mergedJson != prevDraftJson) {
                 notifySnapshot = GenUiDraftSnapshot(draftState = merged, settled = false)
                 listeners = record.listeners.toList()
                 merged
@@ -782,10 +618,6 @@ class GenUiStateDraftStore(
         if (snap != null && listeners.isNotEmpty()) {
             listeners.forEach { it(snap) }
         }
-        if (read != null) {
-            flushIfOwed(record)
-            read.merged.complete(synchronized(lock) { canActLocked(record) && !record.conflict })
-        }
         return result
     }
 
@@ -799,69 +631,54 @@ class GenUiStateDraftStore(
         }
     }
 
-    private fun canActLocked(record: CardRecord) =
-        cards[record.key] === record && !record.terminalSettled && !record.terminalActionInFlight &&
-            !record.status.isSettled && record.status != GenUiStatus.ERROR && isHostOnline(record.key.hostId)
-
-    /** A submit carries state itself. Promotion needs the state persisted on the host first. */
-    internal suspend fun flushAndAwait(record: CardRecord, forSubmit: Boolean): GenUiState? {
-        val connection = synchronized(lock) {
-            if (!canActLocked(record) || (record.conflict && verifiedLocked(record))) return null
-            connections[record.key.hostId]
-        }
-        val read = readBeforeWrite(record)
-        if (read != null && !read.merged.await()) return null
-        val shouldDrain = synchronized(lock) {
-            if (!canActLocked(record) || record.conflict || !verifiedLocked(record) ||
-                connections[record.key.hostId] !== connection
-            ) return null
-            when {
-                read != null -> false // Its merge already started the owed save. Never retry a failed write here.
-                record.pendingSave != null -> {
-                    if (forSubmit && !record.pendingReadyToSend && !record.inFlight && !record.owedSave) {
-                        return record.draftState
-                    }
-                    prepareScheduledFlushLocked(record)
-                }
-                else -> prepareOwedDrainLocked(record)
+    internal suspend fun flushAndAwait(record: CardRecord) {
+        var shouldDrain = false
+        synchronized(lock) {
+            if (cards[record.key] !== record) return
+            if (record.terminalSettled || record.terminalActionInFlight || record.status.isSettled) return
+            if (record.pendingSave != null) {
+                shouldDrain = prepareScheduledFlushLocked(record)
+            } else if (record.owedSave && isHostOnline(record.key.hostId)) {
+                shouldDrain = prepareOwedDrainLocked(record)
             }
         }
-        if (shouldDrain) launchDrainIfReady(record)
+        if (shouldDrain) {
+            launchDrainIfReady(record)
+        }
         val inFlightJob = synchronized(lock) { record.inFlightJob }
         inFlightJob?.join()
-        return synchronized(lock) {
-            record.draftState.takeIf {
-                canActLocked(record) && !record.conflict && verifiedLocked(record) &&
-                    connections[record.key.hostId] === connection && !record.inFlight &&
-                    !record.owedSave && record.pendingSave == null && inFlightJob?.isCancelled != true
-            }
-        }
     }
 
     internal fun flushIfOwed(record: CardRecord) {
-        if (synchronized(lock) { !record.owedSave || !canActLocked(record) || record.inFlight }) return
-        if (readBeforeWrite(record) != null) return
-        if (synchronized(lock) { prepareOwedDrainLocked(record) }) launchDrainIfReady(record)
+        if (!isHostOnline(record.key.hostId)) return
+        val shouldDrain = synchronized(lock) {
+            if (cards[record.key] !== record) return
+            prepareOwedDrainLocked(record)
+        }
+        if (shouldDrain) {
+            launchDrainIfReady(record)
+        }
     }
 
-    internal fun beginTerminalAction(record: CardRecord, submitted: GenUiState?): TerminalAction? =
+    internal fun beginTerminalAction(record: CardRecord) {
         synchronized(lock) {
-            if (cards[record.key] !== record || record.terminalActionInFlight || record.terminalSettled) return null
-            if (submitted != null) {
-                if (!canActLocked(record) || record.draftState != submitted || !verifiedLocked(record)) return null
-                if (record.conflict || record.owedSave || record.inFlight) return null
-            }
-            beginTerminalActionLocked(record, submitted)
+            if (cards[record.key] !== record) return
+            beginTerminalActionLocked(record)
         }
+    }
 
-    internal fun endTerminalAction(record: CardRecord, action: TerminalAction, succeeded: Boolean) {
+    internal fun endTerminalAction(record: CardRecord, succeeded: Boolean) {
+        val shouldDrain: Boolean
         val (snapshot, listeners) = synchronized(lock) {
-            if (cards[record.key] !== record || record.terminalAction !== action) return
-            val current = connections[record.key.hostId] === action.connection && isHostOnline(record.key.hostId)
-            endTerminalActionLocked(record, current && succeeded)
+            if (cards[record.key] !== record || !record.terminalActionInFlight) return
+            val notification = endTerminalActionLocked(record, succeeded)
+            shouldDrain = !succeeded && isHostOnline(record.key.hostId) && prepareOwedDrainLocked(record)
+            notification
         }
-        if (snapshot != null) listeners.forEach { it(snapshot) }
-        if (snapshot == null && readBeforeWrite(record) == null) flushIfOwed(record)
+        if (shouldDrain) launchDrainIfReady(record)
+        if (snapshot != null && listeners.isNotEmpty()) {
+            listeners.forEach { it(snapshot) }
+        }
     }
 
     internal fun attach(record: CardRecord, listener: (GenUiDraftSnapshot) -> Unit) {
@@ -901,7 +718,7 @@ class GenUiStateDraftStore(
         }
     }
 
-    private fun beginTerminalActionLocked(record: CardRecord, submitted: GenUiState?): TerminalAction {
+    private fun beginTerminalActionLocked(record: CardRecord) {
         val hadUnsaved = record.pendingSave != null || record.inFlight || record.owedSave
         record.interruptedUnsavedByTerminal = record.interruptedUnsavedByTerminal || hadUnsaved
         record.epoch++
@@ -910,11 +727,9 @@ class GenUiStateDraftStore(
         record.debounceSeq++
         record.pendingSave = null
         record.pendingReadyToSend = false
-        val action = TerminalAction(connections[record.key.hostId], submitted)
-        record.terminalAction = action
+        record.terminalActionInFlight = true
         // A cancelled save can still be finishing. Keep its slot until completion.
         record.inFlightJob?.cancel()
-        return action
     }
 
     private fun endTerminalActionLocked(
@@ -923,13 +738,8 @@ class GenUiStateDraftStore(
     ): Pair<GenUiDraftSnapshot?, List<(GenUiDraftSnapshot) -> Unit>> {
         val interruptedUnsaved = record.interruptedUnsavedByTerminal
         record.interruptedUnsavedByTerminal = false
-        val submitted = record.terminalAction?.submitted
-        record.terminalAction = null
+        record.terminalActionInFlight = false
         if (succeeded) {
-            if (submitted != null) {
-                record.draftState = submitted
-                record.draftJson = canonicalGenUiStateJson(submitted)
-            }
             val wasSettled = record.terminalSettled
             lockTerminalLocked(record)
             val listeners = if (!wasSettled) record.listeners.toList() else emptyList()
@@ -957,10 +767,6 @@ class GenUiStateDraftStore(
 
     private fun lockTerminalLocked(record: CardRecord) {
         record.terminalSettled = true
-        record.conflict = false
-        record.awaitingTimeline = null
-        record.terminalAction = null
-        record.keyedAction = null
         record.epoch++
         cancelJobsLocked(record)
         record.pendingSave = null
@@ -971,8 +777,6 @@ class GenUiStateDraftStore(
     }
 
     private fun cancelJobsLocked(record: CardRecord) {
-        record.reconnectRead?.merged?.complete(false)
-        record.reconnectRead = null
         record.debounceJob?.cancel()
         record.debounceJob = null
         record.debounceSeq++
@@ -1005,9 +809,15 @@ class GenUiStateDraftStore(
     }
 
     private fun prepareOwedDrainLocked(record: CardRecord): Boolean {
-        if (!record.owedSave || record.conflict || !canActLocked(record) ||
-            !verifiedLocked(record) || record.inFlight
-        ) return false
+        if (
+            !record.owedSave ||
+            record.inFlight ||
+            record.terminalSettled ||
+            record.terminalActionInFlight ||
+            record.status.isSettled
+        ) {
+            return false
+        }
         record.debounceJob?.cancel()
         record.debounceJob = null
         record.debounceSeq++
@@ -1029,7 +839,6 @@ class GenUiStateDraftStore(
         val job = scope.launch {
             delayMs(debounceMs)
             var shouldDrain = false
-            var retryRead = false
             synchronized(lock) {
                 if (
                     cards[record.key] !== record ||
@@ -1039,7 +848,6 @@ class GenUiStateDraftStore(
                     return@synchronized
                 }
                 record.debounceJob = null
-                retryRead = record.reconnectRead?.failed == true
                 if (record.pendingSave != null) {
                     if (!isHostOnline(record.key.hostId)) {
                         record.pendingSave = null
@@ -1056,8 +864,6 @@ class GenUiStateDraftStore(
             }
             if (shouldDrain) {
                 launchDrainIfReady(record)
-            } else if (retryRead) {
-                flushIfOwed(record)
             }
         }
         synchronized(lock) {
@@ -1073,10 +879,8 @@ class GenUiStateDraftStore(
     }
 
     private fun launchDrainIfReady(record: CardRecord) {
-        if (readBeforeWrite(record) != null) return
         val runId: Long
         val startEpoch: Long
-        val connection: Connection?
         val job = synchronized(lock) {
             if (
                 cards[record.key] !== record ||
@@ -1084,14 +888,12 @@ class GenUiStateDraftStore(
                 record.terminalSettled ||
                 record.terminalActionInFlight ||
                 record.status.isSettled ||
-                record.conflict || !verifiedLocked(record) ||
                 record.pendingSave == null ||
                 !record.pendingReadyToSend
             ) {
                 return
             }
             record.inFlight = true
-            connection = record.verified
             runId = ++record.activeRunId
             startEpoch = record.epoch
             scope.launch(start = CoroutineStart.LAZY) {
@@ -1100,7 +902,6 @@ class GenUiStateDraftStore(
                         if (
                             cards[record.key] !== record ||
                             record.epoch != startEpoch ||
-                            connections[record.key.hostId] !== connection ||
                             record.activeRunId != runId ||
                             record.terminalSettled ||
                             record.terminalActionInFlight ||
@@ -1148,9 +949,7 @@ class GenUiStateDraftStore(
                     val result = try {
                         saveState(record.key, step.state)
                     } catch (e: CancellationException) {
-                        // An RPC may time out or be cancelled without cancelling our drain.
-                        if (!isActive) throw e
-                        GenUiSaveResult.RETRYABLE_FAILURE
+                        throw e
                     } catch (e: Throwable) {
                         classifyGenUiSaveFailure(e)
                     }
@@ -1163,7 +962,6 @@ class GenUiStateDraftStore(
                         if (
                             cards[record.key] !== record ||
                             record.activeRunId != runId ||
-                            connections[record.key.hostId] !== connection || !isHostOnline(record.key.hostId) ||
                             (record.epoch != startEpoch && result != GenUiSaveResult.TERMINAL_REJECTED)
                         ) {
                             stopLoop = true
@@ -1226,22 +1024,27 @@ class GenUiStateDraftStore(
 
         // Also release a save cancelled before its coroutine body started.
         job.invokeOnCompletion {
-            val retryOwed = synchronized(lock) {
+            val restartDrain = synchronized(lock) {
                 if (record.activeRunId != runId) return@invokeOnCompletion
                 record.inFlight = false
                 record.inFlightJob = null
-                if (!scope.isActive || cards[record.key] !== record || record.terminalSettled ||
-                    record.terminalActionInFlight || record.status.isSettled
-                ) return@invokeOnCompletion
-                if (!isHostOnline(record.key.hostId)) {
-                    deferSaveLocked(record)
+                if (
+                    !scope.isActive ||
+                    cards[record.key] !== record ||
+                    record.terminalSettled ||
+                    record.terminalActionInFlight ||
+                    record.status.isSettled
+                ) {
                     return@invokeOnCompletion
                 }
-                // A stale completion only releases its slot. The new link owns reconciliation.
-                record.owedSave && (connections[record.key.hostId] !== connection || record.epoch != startEpoch)
+                // Only an interrupted run may retry here. A failed save waits for reconnect.
+                if (record.epoch != startEpoch && record.owedSave) {
+                    isHostOnline(record.key.hostId) && prepareOwedDrainLocked(record)
+                } else {
+                    record.pendingSave != null && record.pendingReadyToSend && !record.owedSave
+                }
             }
-            if (retryOwed) flushIfOwed(record)
-            else if (synchronized(lock) { record.pendingReadyToSend && !record.owedSave }) launchDrainIfReady(record)
+            if (restartDrain) launchDrainIfReady(record)
         }
         job.start()
     }
@@ -1327,32 +1130,13 @@ class GenUiStateDraftSession internal constructor(
 
     fun flushIfScheduled() = store.flushIfScheduled(record)
 
-    suspend fun flushAndAwait(forSubmit: Boolean = false): GenUiState? = store.flushAndAwait(record, forSubmit)
+    suspend fun flushAndAwait() = store.flushAndAwait(record)
 
     fun flushIfOwed() = store.flushIfOwed(record)
 
-    fun syncIssue(): GenUiSyncIssue? = store.syncIssue(record)
+    fun beginTerminalAction() = store.beginTerminalAction(record)
 
-    fun confirmDraft(displayed: GenUiState) = store.confirmDraft(record, displayed)
-
-    private var dismissal: GenUiStateDraftStore.TerminalAction? = null
-
-    fun beginTerminalAction(): Boolean {
-        val action = store.beginTerminalAction(record, submitted = null) ?: return false
-        dismissal = action
-        return true
-    }
-
-    fun beginSubmission(state: GenUiState) = store.beginTerminalAction(record, submitted = state)
-
-    fun endTerminalAction(action: GenUiStateDraftStore.TerminalAction, succeeded: Boolean) =
-        store.endTerminalAction(record, action, succeeded)
-
-    fun endTerminalAction(succeeded: Boolean) {
-        val action = dismissal ?: return
-        dismissal = null
-        endTerminalAction(action, succeeded)
-    }
+    fun endTerminalAction(succeeded: Boolean) = store.endTerminalAction(record, succeeded)
 
     fun attach(listener: (GenUiDraftSnapshot) -> Unit = {}) {
         if (attachedListener != null) return

@@ -27,9 +27,6 @@ import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
-import com.anzhiyu.yuyucode.kit.model.GenUiCardKey
-import com.anzhiyu.yuyucode.kit.model.GenUiStatus
-import com.anzhiyu.yuyucode.kit.model.GenUiValue
 import com.anzhiyu.yuyucode.kit.model.HostAppIssue
 import com.anzhiyu.yuyucode.kit.remote.Base64Url
 import com.anzhiyu.yuyucode.kit.remote.ChannelMessage
@@ -135,27 +132,6 @@ class HostModelConnectionTest {
         main.catchUp { computer.listsRead.get() >= 1 }
 
         assertConnected(host, refreshes = 1)
-    }
-
-    @Test
-    fun `a detached card reads edits from the computer before retrying its draft`(): Unit = runBlocking {
-        channel.start()
-        val host = model()
-        main.catchUp()
-        val key = GenUiCardKey(host.id, "session", "card")
-        val card = host.genUiDrafts.open(key, mapOf("b" to GenUiValue.of("old")), GenUiStatus.WAITING)
-        card.attach()
-        card.editField("a", GenUiValue.of("phone"))
-        card.beginTerminalAction()
-        card.dispose()
-        card.endTerminalAction(succeeded = false)
-        assertTrue(host.genUiDrafts.hasOwedSave(key))
-
-        computer.answering.complete(Unit)
-        awaitWelcome(1)
-        main.catchUp { computer.savedCards.isNotEmpty() }
-        assertEquals(listOf(jsonObj("a" to "phone", "b" to "computer")), computer.savedCards)
-        assertEquals(GenUiValue.of("computer"), card.currentDraft()["b"])
     }
 
     @Test
@@ -369,7 +345,6 @@ class HostModelConnectionTest {
         val welcomes = AtomicInteger()
         val listsRead = AtomicInteger()
         val notificationReads = AtomicInteger()
-        val savedCards = CopyOnWriteArrayList<JsonObject>()
         @Volatile
         var subscriptionExpiry: Boolean? = null
         private val key = NoiseKeyPair.generate()
@@ -478,14 +453,6 @@ class HostModelConnectionTest {
                         say(when (message.str("method")) {
                             "settings.update" -> renamed(message)
                             "notifications.get" -> notifications(message)
-                            "sessions.entry" -> answer(message, jsonObj(
-                                "kind" to "genui", "id" to "card", "status" to "waiting",
-                                "state" to jsonObj("b" to "computer"),
-                            ))
-                            "genui.saveState" -> {
-                                savedCards += message.obj("params")!!.obj("state")!!
-                                answer(message, jsonObj())
-                            }
                             else -> answer(message, JsonArray(emptyList()))
                         })
                     }
