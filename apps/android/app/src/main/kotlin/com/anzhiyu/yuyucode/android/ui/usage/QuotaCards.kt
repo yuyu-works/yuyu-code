@@ -1,0 +1,280 @@
+package com.anzhiyu.yuyucode.android.ui.usage
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.*
+import com.anzhiyu.yuyucode.android.ui.common.*
+import com.anzhiyu.yuyucode.kit.model.*
+
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.zIndex
+import com.anzhiyu.yuyucode.android.app.activeLocale
+import kotlin.math.roundToInt
+
+internal fun UsageColors.tone(tone: QuotaTone?) = when (tone) {
+    QuotaTone.BAD -> red
+    QuotaTone.WARN -> orange
+    QuotaTone.OK -> ring
+    else -> gray
+}
+
+internal fun UsageColors.status(row: AccountRow, default: Color) = when {
+    row.account.attention == "login" -> warn
+    row.failed || row.account.attention == "stopped" || row.account.kind == "used" -> red
+    row.account.kind == "early" -> warn
+    else -> default
+}
+
+@Composable
+internal fun UsageHeadline(title: String, subtitle: String?, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val count = title.takeWhile { it.isDigit() }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (count.isNotEmpty()) UsageValue(count, 25)
+            Text(title.drop(count.length), fontSize = 22.sp, lineHeight = 28.sp, color = Palette.colors.ink,
+                fontWeight = FontWeight.SemiBold)
+        }
+        if (!subtitle.isNullOrBlank()) UsageCaption(subtitle)
+    }
+}
+
+@Composable
+internal fun QuotaHeading(title: PageTitle, now: Double, sort: QuotaSort, left: Boolean,
+                          choose: (QuotaSort) -> Unit, display: (PlanLimitDisplayMode) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val labels = listOf(words("Highest risk", "风险最高"), words("First to reset", "最快恢复"),
+        words("Earliest expiry", "最早到期"), words("Account name", "账号名称"), words("Custom order", "自定义顺序"))
+    UsageRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        UsageHeadline(title.big.headline(now, left), title.small?.headline(now, left), Modifier.weight(1f))
+        Box {
+            Text(labels[sort.ordinal] + " ⌄", Modifier.clickable { expanded = true }.padding(6.dp),
+                fontSize = 14.sp, color = Palette.colors.ink2)
+            DropdownMenu(expanded, { expanded = false }, containerColor = usageColors.card,
+                shape = RoundedCornerShape(20.dp)) {
+                QuotaSort.entries.forEach { mode ->
+                    DropdownMenuItem(text = { Text(labels[mode.ordinal], color = Palette.colors.ink) },
+                        trailingIcon = { if (mode == sort) Text("✓", color = usageColors.blue) },
+                        onClick = { expanded = false; choose(mode) })
+                }
+                HorizontalDivider(color = Palette.colors.line)
+                PlanLimitDisplayMode.entries.forEach { mode ->
+                    DropdownMenuItem(text = { Text(if (mode.showsRemaining) words("Left", "剩余")
+                        else words("Used", "已使用"), color = Palette.colors.ink) },
+                        trailingIcon = { if (left == mode.showsRemaining) Text("✓", color = usageColors.blue) },
+                        onClick = { expanded = false; display(mode) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun QuotaRings(row: AccountRow, left: Boolean, diameter: Int) {
+    val colors = usageColors
+    val stopped = row.account.attention in listOf("login", "stopped")
+    val visible = row.rings.show.takeUnless { stopped }.orEmpty()
+    Canvas(Modifier.size(diameter.dp)) {
+        val stroke = (diameter * .09f).dp.toPx()
+        if (visible.isEmpty()) {
+            val dash = if (row.account.state == "reading") null
+                else PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+            drawCircle(colors.gray, size.width / 2 - stroke / 2,
+                style = Stroke(stroke * .7f, pathEffect = dash))
+        }
+        for ((i, ring) in visible.withIndex()) {
+            val analysis = ring.source?.analysis
+            val color = colors.tone(analysis?.tone)
+            val inset = stroke * (.5f + i * 1.36f)
+            val side = size.width - 2 * inset
+            val origin = Offset(inset, inset)
+            val box = androidx.compose.ui.geometry.Size(side, side)
+            fun arc(value: Float, alpha: Float) {
+                if (value > 0f) drawArc(color.copy(alpha), -90f, value * 360f, false,
+                    origin, box, style = Stroke(stroke, cap = StrokeCap.Round))
+            }
+            arc(1f, if (colors.dark) .24f else .16f)
+            if (analysis?.timeMark == true) arc(analysis.passed?.toFloat() ?: 0f, if (colors.dark) .26f else .20f)
+            if (analysis?.tone != QuotaTone.IDLE) arc((if (left) 100 - ring.percent else ring.percent) / 100f, 1f)
+        }
+    }
+}
+
+@Composable
+internal fun AccountName(row: AccountRow, modifier: Modifier, size: Int = 15) {
+    val mono = row.account.attention in listOf("login", "stopped")
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        AgentMark(row.card.harness, size = 18.dp, mono = mono, color = row.card.color.takeUnless { mono },
+            modifier = Modifier.alpha(if (mono) .55f else 1f))
+        val label = row.name
+        val number = label.takeLastWhile { it.isDigit() }
+        Row(Modifier.weight(1f)) {
+            Text(label.dropLast(number.length), Modifier.weight(1f, fill = false), fontSize = size.sp,
+                lineHeight = (size + 3).sp, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.SemiBold, color = Palette.colors.ink)
+            if (number.isNotEmpty()) Text(number, fontSize = size.sp, maxLines = 1,
+                fontWeight = FontWeight.SemiBold, color = Palette.colors.ink)
+        }
+    }
+}
+
+@Composable
+internal fun VisiblePlan(row: AccountRow, visible: MutableSet<Pair<String, String>>) {
+    DisposableEffect(row.card.hosts, visible) {
+        val entries = row.card.hosts.map { it.hostId to it.agentId }
+        visible.addAll(entries)
+        onDispose { entries.forEach { visible.remove(it) } }
+    }
+}
+
+@Composable
+internal fun Recovery(app: AppModel, row: AccountRow, navigate: (AppRoute) -> Unit) {
+    val card = row.card
+    val context = LocalContext.current
+    val login = row.account.attention == "login"
+    val ref = card.hosts.firstOrNull { it.loginRequired } ?: card.hosts.firstOrNull()
+    when {
+        row.account.attention == "stopped" -> PlanWebsiteButton(card)
+        login && ref != null -> PlanButton(words("Sign in again", "重新登录")) {
+            navigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
+        }
+        row.failed -> {
+            row.age?.let { UsageCaption(it, size = 12) }
+            SubscriptionFeedback(card, rememberSubscriptionActions(app))
+            if (PlanReadError.OFFLINE in card.status.errors.values && ref != null) {
+                PlanButton(words("Check connection and proxy", "检查网络或代理")) {
+                    navigate(AppRoute.AgentDetail(ref.hostId, ref.agentId))
+                }
+            }
+            val action = card.verification
+            listOf(action?.url to words("Verify account", "前往验证"),
+                action?.learnMoreUrl to words("Learn more", "了解详情")).forEach { (url, label) ->
+                if (url != null && runCatching { java.net.URI(url).let {
+                        it.scheme == "https" && !it.host.isNullOrEmpty() && it.userInfo == null
+                    } }.getOrDefault(false)) {
+                    PlanButton(label, external = true) { openExternalUrl(context, url) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.reorderAccount(
+    index: Int, columns: Int, count: Int, move: (Int, Int) -> Unit,
+): Modifier {
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val reorder by rememberUpdatedState(move)
+    return zIndex(if (offset == Offset.Zero) 0f else 1f).graphicsLayer {
+        translationX = offset.x
+        translationY = offset.y
+    }.semantics {
+        customActions = buildList {
+            if (index > 0) add(CustomAccessibilityAction(words("Move up", "上移")) { reorder(index, index - 1); true })
+            if (index + 1 < count) add(CustomAccessibilityAction(words("Move down", "下移")) {
+                reorder(index, index + 1); true
+            })
+        }
+    }.pointerInput(index, columns, count) {
+        detectDragGesturesAfterLongPress(onDragEnd = {
+            val x = (index % columns + (offset.x / (size.width + 10.dp.toPx())).roundToInt()).coerceIn(0, columns - 1)
+            val y = index / columns + (offset.y / (size.height + 10.dp.toPx())).roundToInt()
+            offset = Offset.Zero
+            reorder(index, (y * columns + x).coerceIn(0, count - 1))
+        }, onDragCancel = { offset = Offset.Zero }) { change, delta ->
+            change.consume()
+            offset += delta
+        }
+    }
+}
+
+@Composable
+internal fun QuotaTile(
+    app: AppModel, row: AccountRow, now: Double, left: Boolean, big: Boolean, narrow: Boolean,
+    modifier: Modifier, open: (AccountRow) -> Unit, reset: (PlanCardItem) -> Unit, navigate: (AppRoute) -> Unit,
+) {
+    val card = row.card
+    val colors = usageColors
+    val stopped = row.account.attention in listOf("login", "stopped")
+    val tierBelow = !big && narrow
+    val locale = YuyuStrings.activeLocale()
+    UsageSurface(modifier.clip(RoundedCornerShape(18.dp)).clickable(role = Role.Button) { open(row) },
+        18, PaddingValues(if (big) 18.dp else 13.dp, 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AccountName(row, Modifier.weight(1f), if (big) 17 else 15)
+            if (!tierBelow) card.planTier?.let { UsageCaption(it, size = 12) }
+        }
+        card.listAccountLabel?.let { UsageCaption(it, size = 12) }
+        Spacer(Modifier.height(12.dp))
+        val diameter = if (big) 104 else if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 392) 54 else 62
+        UsageRow(Modifier.fillMaxWidth().alpha(if (row.failed && !stopped) .45f else 1f),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (big) 22.dp else 9.dp)) {
+            QuotaRings(row, left, diameter)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (big) 8.dp else 2.dp)) {
+                if (!stopped) for (ring in row.rings.show) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(ring.label, Modifier.weight(1f), fontSize = (if (big) 15 else 12).sp,
+                                color = Palette.colors.ink2, maxLines = usageLineLimit, overflow = TextOverflow.Ellipsis)
+                            UsageValue("${if (left) 100 - ring.percent else ring.percent}%", if (big) 19 else 14,
+                                color = if (ring.source?.analysis?.tone == QuotaTone.WARN) colors.warn
+                                    else colors.tone(ring.source?.analysis?.tone))
+                        }
+                        if (big) ring.source?.resetText(now)?.let { UsageCaption(it, size = 12) }
+                    }
+                }
+                if (row.account.state == "reading" && !stopped) repeat(2) {
+                    Box(Modifier.fillMaxWidth(if (it == 0) .9f else .65f).height(11.dp)
+                        .background(colors.track, RoundedCornerShape(6.dp)))
+                }
+                if (stopped || row.rings.show.isEmpty() && row.account.state != "reading") {
+                    UsageCaption(row.message, color = colors.status(row, Palette.colors.ink2))
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (!stopped && (row.rings.show.isNotEmpty() || row.account.state == "reading") &&
+            row.message.isNotBlank() && (!big || row.account.line.kind != "reset" || row.failed))
+            UsageCaption(row.message, color = colors.status(row, Palette.colors.ink2))
+        if (!stopped) {
+            val note = listOfNotNull(card.planTier.takeIf { tierBelow }, row.date).joinToString(" · ")
+            if (note.isNotBlank()) UsageCaption(note, size = 12,
+                color = if (row.account.attention == "soon") colors.warn else Palette.colors.ink3)
+            for (balance in card.balances) {
+                UsageCaption(listOfNotNull(balance.localizedLabel(locale), balance.formattedAmount(locale),
+                    balance.expiryNote(now, locale)).joinToString(" · "), size = 12)
+            }
+            card.resets?.let { credits ->
+                PlanButton(if (credits.count > 0) YuyuStrings.tf("Reset credits · %lld", credits.count)
+                    else YuyuStrings.t("Reset credits"), enabled = card.resetSource != null) { reset(card) }
+            }
+        }
+        Recovery(app, row, navigate)
+    }
+}

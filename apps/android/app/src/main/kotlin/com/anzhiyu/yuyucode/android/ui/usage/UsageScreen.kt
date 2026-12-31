@@ -525,14 +525,17 @@ fun UsageTabScreen(
         currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
-    val visiblePlans = remember { mutableSetOf<Pair<String, String>>() }
+    val plans = remember(prefs) { QuotaListState(prefs) }
+    val accounts = accountRows(planCards, nowMs, targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents } || syncing)
+    val rows = orderedAccounts(accounts, plans, nowMs)
+    val maxColumns = usageColumns()
     fun triggerManualSync() {
         val online = targetHosts.filter { it.isOnline }
         if (online.isEmpty() || syncing) return
         syncing = true
         scope.launch {
             try {
-                coordinator.refreshUsage(online, pinnedAgent, visiblePlans.toSet())
+                coordinator.refreshUsage(online, pinnedAgent, plans.visible.toSet())
                 app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
             } finally {
                 syncing = false
@@ -685,7 +688,7 @@ fun UsageTabScreen(
             ) {
                 item(key = "usage_tabs") {
                     UsageSegments(tabs, tabIndex, Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
-                        tabs = true, badge = planCards.count { it.status.attention(LocalDate.now()) != null }) {
+                        tabs = true, badge = rows.count { it.account.kind == "need" }) {
                         quota = it == 1
                     }
                 }
@@ -696,35 +699,16 @@ fun UsageTabScreen(
                     UsageHostStatus(targetHosts, pageState, readClock, hidden)
                 }
                 if (quota) {
-                // 1. Plan limits section (with Used / Left switch and last-read timestamp)
-                if (planCards.isNotEmpty()) {
-                    item(key = "plan_limits_section") {
-                        val latestPlan = remember(planCards) {
-                            planCards.maxByOrNull { it.readAt ?: Double.NEGATIVE_INFINITY }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PlanLimitsHeaderRow(
-                                title = YuyuStrings.t("Plan limits"),
-                                count = planCards.size,
-                                subtitle = latestPlan?.lastRead(readClock),
-                                displayMode = displayMode,
-                                onSelectDisplayMode = { app.setPlanLimitDisplayMode(it) },
-                            )
-                            PlanLimitsGrid(
-                                app = app,
-                                cards = planCards,
-                                nowMs = nowMs,
-                                displayMode = displayMode,
-                                isZh = isZh,
-                                onOpenCard = { card ->
-                                    onNavigate(AppRoute.PlanLimits(card.primaryHostId, card.cardKey))
-                                },
-                                onOpenResets = { card -> activeResetCard = card },
-                            )
+                if (rows.isNotEmpty()) {
+                    quotaTiles(app, rows, plans, nowMs, displayMode.showsRemaining, maxColumns,
+                        { activeResetCard = it }, onNavigate)
+                    if (planCards.any { !it.status.unavailable && it.status.subscription?.date?.source == "estimated" }) {
+                        item("approximate") {
+                            UsageCaption(YuyuStrings.t("Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit."),
+                                Modifier.padding(horizontal = 20.dp))
                         }
                     }
                 }
-
                 if (subscriptionPlansEnabled && planCards.isEmpty()) {
                     item(key = "plans_empty") {
                         val reading = loading || targetHosts.any { it.isOnline && !it.hasAuthoritativeAgents }
@@ -847,6 +831,7 @@ fun UsageTabScreen(
         }
     }
 
+    QuotaDrawer(app, plans, onNavigate)
     chooser?.let { mode ->
         val account = mode == "account" || mode == "other"
         val choices = when (mode) {
@@ -984,67 +969,12 @@ private fun UsageHostStatus(hosts: List<HostModel>, pageState: UsagePageUiState,
     }
 }
 
-@Composable
-private fun PlanLimitsHeaderRow(
-    title: String,
-    count: Int?,
-    subtitle: String?,
-    displayMode: PlanLimitDisplayMode,
-    onSelectDisplayMode: (PlanLimitDisplayMode) -> Unit,
-) {
-    val colors = Palette.colors
-    UsageRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = if (subscriptionPlansEnabled) 20.dp else 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
-        ) {
-            Text(
-                text = if (count != null) "$title  $count" else title,
-                style = if (subscriptionPlansEnabled) YuyuType.button.tabular else YuyuType.section.tabular,
-                color = colors.ink2,
-                maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = if (subscriptionPlansEnabled) YuyuType.facts.tabular.copy(fontSize = 12.sp) else YuyuType.tag.tabular,
-                    color = colors.ink3,
-                    maxLines = if (subscriptionPlansEnabled) Int.MAX_VALUE else usageLineLimit,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        PlanLimitDisplaySwitch(
-            mode = displayMode,
-            onSelect = onSelectDisplayMode,
-        )
-    }
-}
-
-/**
- * Full-width 6-segment range bar (`Today · 7d · 30d · 90d · 1y · All`) with balanced slot weights
- * so neither English nor Chinese labels wrap or crowd, paired with Calendar and Filter buttons.
- */
 internal fun usageRangeShortLabel(range: UsageRange): String = when (range) {
     UsageRange.Days(1) -> YuyuStrings.t("Today")
     UsageRange.Days(365) -> YuyuStrings.t("1y")
     is UsageRange.Days -> YuyuStrings.tf("%lldd", range.count)
     UsageRange.All -> YuyuStrings.t("All")
     is UsageRange.Custom -> YuyuStrings.t("Custom")
-}
-
-private fun formatUsageMetricName(metric: UsageMetric, scope: UsageScope): String = when (metric.kind(scope)) {
-    UsageMetric.Kind.TOKENS -> YuyuStrings.t("Tokens")
-    UsageMetric.Kind.REQUESTS -> YuyuStrings.t("Requests")
-    UsageMetric.Kind.TURNS -> YuyuStrings.t("Turns")
-    UsageMetric.Kind.COST -> YuyuStrings.t("Cost")
 }
 
 /** Compact Used / Left segmented toggle synced globally via AppModel. */
@@ -1063,488 +993,6 @@ private fun PlanLimitDisplaySwitch(
         onSelect = onSelect,
         modifier = if (largeUsageText) modifier.fillMaxWidth() else modifier.width(124.dp),
     )
-}
-
-@Composable
-private fun PlanLimitsGrid(
-    app: AppModel,
-    cards: List<PlanCardItem>,
-    nowMs: Double,
-    displayMode: PlanLimitDisplayMode,
-    isZh: Boolean,
-    onOpenCard: (PlanCardItem) -> Unit,
-    onOpenResets: (PlanCardItem) -> Unit,
-) {
-    if (subscriptionPlansEnabled) {
-        SubscriptionRows(app, cards, nowMs, displayMode, onOpenCard, onOpenResets)
-        return
-    }
-    // 将卡片分为通栏卡（含多分组或全网格仅 1 张）与 2 列网格卡
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        val fullWidth = mutableListOf<PlanCardItem>()
-        val pairable = mutableListOf<PlanCardItem>()
-        cards.forEach { c ->
-            val groups = c.limits.cardGroups(nowMs)
-            if (largeUsageText || shouldPlanCardSpanFullWidth(groups, cards.size)) {
-                fullWidth.add(c)
-            } else {
-                pairable.add(c)
-            }
-        }
-
-        // 先绘制通栏卡片
-        fullWidth.forEach { card ->
-            PlanLimitCardView(
-                card = card,
-                nowMs = nowMs,
-                displayMode = displayMode,
-                isWide = true,
-                isZh = isZh,
-                onClick = { onOpenCard(card) },
-                onClickResets = { onOpenResets(card) },
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
-        // 再按 2 列网格绘制其余卡片
-        pairable.chunked(2).forEach { rowItems ->
-            if (rowItems.size == 1) {
-                PlanLimitCardView(
-                    card = rowItems.first(),
-                    nowMs = nowMs,
-                    displayMode = displayMode,
-                    isWide = true,
-                    isZh = isZh,
-                    onClick = { onOpenCard(rowItems.first()) },
-                    onClickResets = { onOpenResets(rowItems.first()) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    rowItems.forEach { item ->
-                        PlanLimitCardView(
-                            card = item,
-                            nowMs = nowMs,
-                            displayMode = displayMode,
-                            isWide = false,
-                            isZh = isZh,
-                            onClick = { onOpenCard(item) },
-                            onClickResets = { onOpenResets(item) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlanLimitCardView(
-    card: PlanCardItem,
-    nowMs: Double,
-    displayMode: PlanLimitDisplayMode,
-    isWide: Boolean,
-    isZh: Boolean,
-    onClick: () -> Unit,
-    onClickResets: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    val groups = remember(card.limits, nowMs) { card.limits.cardGroups(nowMs) }
-    val bodyLayout = remember(groups, isWide, isZh) {
-        buildPlanLimitCardBodyLayout(groups = groups, isWide = isWide, isZh = isZh)
-    }
-    val hasReached = remember(groups) { groups.any { g -> g.windows.any { it.reached } } }
-
-    YuyuCard(
-        modifier = modifier.clickable(onClick = onClick),
-        borderColor = if (hasReached) colors.dangerBorder else Color.Unspecified,
-        padding = PaddingValues(12.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Card header: AgentMark + account title + plan tier badge
-            UsageRow(
-                largeItemsPerRow = 2,
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                AgentMark(agentId = card.agentId, size = 20.dp)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = card.title,
-                        style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = usageLineLimit,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (isWide && !card.subtitle.isNullOrBlank()) {
-                        Text(
-                            text = card.subtitle,
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                            maxLines = usageLineLimit,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (!card.planTier.isNullOrBlank()) {
-                    YuyuTag(
-                        text = card.planTier,
-                        color = colors.ink2,
-                        background = colors.subtle,
-                        borderColor = colors.line,
-                    )
-                }
-            }
-
-            // Middle section: limit rings and window rows
-            when (bodyLayout) {
-                PlanLimitCardBodyLayout.Empty -> Unit
-                is PlanLimitCardBodyLayout.ModelGroups -> {
-                    if (bodyLayout.twoColumnRows && !largeUsageText) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            bodyLayout.sections.chunked(2).forEachIndexed { rowIdx, rowSections ->
-                                if (rowIdx > 0) {
-                                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(IntrinsicSize.Min),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    PlanCardModelGroupCell(
-                                        section = rowSections[0],
-                                        nowMs = nowMs,
-                                        displayMode = displayMode,
-                                        isZh = isZh,
-                                        ringSize = 38.dp,
-                                        ringStroke = 3.8.dp,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (rowSections.size > 1) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(0.5.dp)
-                                                .fillMaxHeight()
-                                                .background(colors.line),
-                                        )
-                                        PlanCardModelGroupCell(
-                                            section = rowSections[1],
-                                            nowMs = nowMs,
-                                            displayMode = displayMode,
-                                            isZh = isZh,
-                                            ringSize = 38.dp,
-                                            ringStroke = 3.8.dp,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            bodyLayout.sections.forEachIndexed { idx, section ->
-                                if (idx > 0) {
-                                    HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                                }
-                                PlanCardModelGroupCell(
-                                    section = section,
-                                    nowMs = nowMs,
-                                    displayMode = displayMode,
-                                    isZh = isZh,
-                                    ringSize = if (isWide) 42.dp else 34.dp,
-                                    ringStroke = if (isWide) 4.2.dp else 3.4.dp,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                    }
-                }
-                is PlanLimitCardBodyLayout.BasePoolWithExtras -> {
-                    // Wide card with a plan-wide base pool on the left and per-model slices on the right
-                    UsageRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ConcentricLimitRings(
-                                ratios = bodyLayout.primaryRatios,
-                                size = 44.dp,
-                                strokeWidth = 4.5.dp,
-                                showRemaining = displayMode.showsRemaining,
-                            )
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                bodyLayout.primaryGroup.windows.forEach { w ->
-                                    CompactWindowLine(w, nowMs, displayMode, isZh)
-                                }
-                            }
-                        }
-                        if (largeUsageText) {
-                            HorizontalDivider(color = colors.lineSubtle, thickness = 0.5.dp)
-                        } else Box(
-                            modifier = Modifier
-                                .width(0.5.dp)
-                                .height(46.dp)
-                                .background(colors.line),
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            bodyLayout.extraGroups.forEach { grp ->
-                                grp.windows.take(2).forEach { w ->
-                                    CompactWindowLine(w, nowMs, displayMode, isZh, prefix = grp.scope)
-                                }
-                            }
-                        }
-                    }
-                }
-                is PlanLimitCardBodyLayout.SinglePool -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ConcentricLimitRings(
-                            ratios = bodyLayout.primaryRatios,
-                            size = if (isWide) 46.dp else 38.dp,
-                            strokeWidth = if (isWide) 4.5.dp else 3.8.dp,
-                            showRemaining = displayMode.showsRemaining,
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            bodyLayout.visibleWindows.forEach { w ->
-                                CompactWindowLine(w, nowMs, displayMode, isZh)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 余额展示（若有）
-            val balanceLocale = YuyuStrings.activeLocale()
-            val hasExpiringBalances = card.balances.any { it.expiryNote(nowMs = nowMs, locale = balanceLocale) != null }
-            if (hasExpiringBalances) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    card.balances.forEach { bal ->
-                        val expiry = bal.expiryNote(nowMs = nowMs, locale = balanceLocale)
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(1.dp),
-                        ) {
-                            UsageRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = bal.localizedLabel(balanceLocale).ifBlank {
-                                        localizedBalanceLabel("Balance", balanceLocale)
-                                    },
-                                    style = YuyuType.tag,
-                                    color = colors.ink3,
-                                    maxLines = usageLineLimit,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = bal.formattedAmount(balanceLocale),
-                                    style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                                    color = colors.ink,
-                                )
-                            }
-                            if (expiry != null) {
-                                Text(
-                                    text = expiry,
-                                    style = YuyuType.tag,
-                                    color = colors.ink3,
-                                    maxLines = usageLineLimit,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                card.balanceTotal?.let { bal ->
-                    val singleLabel = bal.wallets.singleOrNull()
-                        ?.localizedLabel(balanceLocale)
-                        ?.takeIf { it.isNotBlank() }
-                    UsageRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = singleLabel ?: localizedBalanceLabel("Balance", balanceLocale),
-                            style = YuyuType.tag,
-                            color = colors.ink3,
-                            maxLines = usageLineLimit,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = formatPlanBalance(bal.amount, bal.currency, balanceLocale),
-                            style = YuyuType.buttonSmall.copy(fontWeight = FontWeight.SemiBold).tabular,
-                            color = colors.ink,
-                        )
-                    }
-                }
-            }
-
-            // Reset Credits 徽章（Codex 等支持速率重置额度的账号）
-            val resets = card.resets
-            if (resets != null && (resets.count > 0 || resets.error != null)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.primaryBg)
-                        .clickable(onClick = onClickResets)
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        YuyuIconView(YuyuIcon.Refresh, size = 12.dp, tint = colors.primaryInk)
-                        Text(
-                            text = if (resets.count > 0) {
-                                trU(
-                                    isZh,
-                                    CountForms.english("%lld reset {credit|credits}", resets.count),
-                                    "${resets.count} 次重置额度",
-                                )
-                            } else {
-                                trU(isZh, "Reset credits", "重置额度")
-                            },
-                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
-                            color = colors.primaryInk,
-                        )
-                    }
-                    YuyuIconView(YuyuIcon.ChevronRight, size = 12.dp, tint = colors.primaryInk)
-                }
-            }
-        }
-    }
-}
-
-internal data class PlanCardGroupSection(
-    val heading: String,
-    val windows: List<CardWindow>,
-    val ratios: List<Float>,
-)
-
-internal sealed interface PlanLimitCardBodyLayout {
-    data object Empty : PlanLimitCardBodyLayout
-
-    /** Symmetrical per-model-group layout (e.g. Antigravity Gemini and Claude and GPT pools). */
-    data class ModelGroups(
-        val sections: List<PlanCardGroupSection>,
-        val twoColumnRows: Boolean,
-    ) : PlanLimitCardBodyLayout
-
-    /** Plan-wide base pool on the left with per-model slices on the right (e.g. Claude Code). */
-    data class BasePoolWithExtras(
-        val primaryGroup: CardGroup,
-        val primaryRatios: List<Float>,
-        val extraGroups: List<CardGroup>,
-    ) : PlanLimitCardBodyLayout
-
-    /** Single plan-wide pool (e.g. Codex or OpenCode) in wide or narrow card layout. */
-    data class SinglePool(
-        val primaryGroup: CardGroup,
-        val primaryRatios: List<Float>,
-        val visibleWindows: List<CardWindow>,
-    ) : PlanLimitCardBodyLayout
-}
-
-/**
- * Returns true when a plan card should span the full row width rather than pair in a 2-column
- * grid (single card, multiple scope groups, or any multi-window model group).
- */
-internal fun shouldPlanCardSpanFullWidth(
-    groups: List<CardGroup>,
-    totalCardCount: Int,
-): Boolean = totalCardCount == 1 || groups.size > 1 || groups.hasMultiWindowModelGroups()
-
-/**
- * Builds the layout model for [PlanLimitCardView] so multi-group model pools (such as Google
- * Antigravity) render every model group in upstream order with its own heading, rings, and
- * period lines (longest-first) in both wide and narrow layouts, while single base-pool accounts
- * keep their existing primary-pool layout unchanged.
- */
-internal fun buildPlanLimitCardBodyLayout(
-    groups: List<CardGroup>,
-    isWide: Boolean,
-    isZh: Boolean,
-): PlanLimitCardBodyLayout {
-    if (groups.isEmpty()) return PlanLimitCardBodyLayout.Empty
-    if (groups.usesModelGroupPresentation()) {
-        val hasBasePool = groups.hasTimedBasePool()
-        val sections = groups.map { group ->
-            val heading = group.scope ?: if (hasBasePool) {
-                trU(isZh, "All models", "所有模型")
-            } else {
-                trU(isZh, "Other", "其他")
-            }
-            PlanCardGroupSection(
-                heading = heading,
-                windows = group.windows,
-                ratios = group.windows.map { it.percent / 100f },
-            )
-        }
-        return PlanLimitCardBodyLayout.ModelGroups(
-            sections = sections,
-            twoColumnRows = isWide && sections.size > 1,
-        )
-    }
-
-    val primaryGroup = groups.first()
-    val extraGroups = groups.drop(1)
-    val primaryRatios = primaryGroup.windows.map { it.percent / 100f }
-    return if (isWide && extraGroups.isNotEmpty()) {
-        PlanLimitCardBodyLayout.BasePoolWithExtras(
-            primaryGroup = primaryGroup,
-            primaryRatios = primaryRatios,
-            extraGroups = extraGroups.take(2),
-        )
-    } else {
-        PlanLimitCardBodyLayout.SinglePool(
-            primaryGroup = primaryGroup,
-            primaryRatios = primaryRatios,
-            visibleWindows = primaryGroup.windows.take(2),
-        )
-    }
 }
 
 /**
@@ -1574,104 +1022,6 @@ internal fun planDetailGroupHeaderTitle(
 } else {
     trU(isZh, "Other limits", "其他限额")
 }
-
-@Composable
-private fun PlanCardModelGroupCell(
-    section: PlanCardGroupSection,
-    nowMs: Double,
-    displayMode: PlanLimitDisplayMode,
-    isZh: Boolean,
-    ringSize: Dp,
-    ringStroke: Dp,
-    modifier: Modifier = Modifier,
-) {
-    val colors = Palette.colors
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Text(
-            text = section.heading,
-            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink2,
-            maxLines = usageLineLimit,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ConcentricLimitRings(
-                ratios = section.ratios,
-                size = ringSize,
-                strokeWidth = ringStroke,
-                showRemaining = displayMode.showsRemaining,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                section.windows.forEach { w ->
-                    CompactWindowLine(w, nowMs, displayMode, isZh)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactWindowLine(
-    window: CardWindow,
-    nowMs: Double,
-    displayMode: PlanLimitDisplayMode,
-    isZh: Boolean,
-    prefix: String? = null,
-) {
-    val colors = Palette.colors
-    val pctColor = when (window.level) {
-        PlanLimitLevel.BAD -> colors.planBadText
-        PlanLimitLevel.WARN -> colors.planWarnText
-        PlanLimitLevel.OK -> colors.ink
-    }
-    val shortTitle = prefix ?: shortWindowLabel(window.limit, isZh)
-    val resetText = window.limit.resetsAt?.let { formatResetShort(it, nowMs, isZh) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        UsageRow(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = shortTitle,
-                style = YuyuType.tag,
-                color = colors.ink3,
-                maxLines = usageLineLimit,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = window.formattedPercent(displayMode),
-                style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
-                color = pctColor,
-            )
-        }
-        if (!resetText.isNullOrBlank()) {
-            Text(
-                text = resetText,
-                style = YuyuType.tag.copy(fontSize = 10.sp).tabular,
-                color = colors.faint,
-                maxLines = usageLineLimit,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-// ============================================================================
-// 2. PlanLimits 套餐限额详情页（窗口明细 + 进度条 + 精确重置时间 + 余额 + Reset Credits + 刷新）
-// ============================================================================
 
 @Composable
 fun PlanLimitsDetailScreen(
@@ -2111,6 +1461,21 @@ fun PlanLimitsDetailScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                if (!card.isProvider && card.hosts.isNotEmpty()) {
+                    val owner = card.hosts.firstOrNull { it.hostId == host.id } ?: card.hosts.first()
+                    YuyuCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                        Column {
+                            PlanLinkRow(words("View this account’s usage", "看这个账号的用量")) {
+                                onNavigate(AppRoute.Usage(owner.hostId, owner.agentId, card.cardKey, quota = false))
+                            }
+                            PlanDivider()
+                            PlanLinkRow(words("Account settings", "账号设置")) {
+                                onNavigate(AppRoute.AgentDetail(owner.hostId, owner.agentId))
                             }
                         }
                     }
@@ -3010,24 +2375,6 @@ private fun SmallOptionPill(
 
 private fun trU(isZh: Boolean, en: String, zh: String): String = if (isZh) zh else en
 
-private fun buildUsageSubtitle(
-    hosts: List<HostModel>,
-    effectiveHostId: String?,
-    agentName: String?,
-    scope: UsageScope,
-    isZh: Boolean,
-): String {
-    val parts = mutableListOf<String>()
-    if (effectiveHostId != null) {
-        hosts.firstOrNull { it.id == effectiveHostId }?.state?.value?.name?.let { parts.add(it) }
-    } else if (hosts.size > 1) {
-        parts.add(trU(isZh, CountForms.english("%lld {computer|computers}", hosts.size), "${hosts.size} 台电脑汇总"))
-    }
-    if (!agentName.isNullOrBlank()) parts.add(agentName)
-    if (scope == UsageScope.KETTU) parts.add(trU(isZh, "Only Yuyu Code", "仅鱼鱼 Code"))
-    return parts.joinToString(" · ")
-}
-
 internal fun formatUsd(amount: Double): String = when {
     amount == 0.0 -> "$0.00"
     amount < 0.01 -> "<$0.01"
@@ -3070,13 +2417,6 @@ internal fun formatUsageCost(amount: Double, currency: String): String = when {
     else -> formatCurrency(amount, currency)
 }
 
-internal fun formatMetricValue(value: Double, metric: UsageMetric, scope: UsageScope, currency: String = "USD"): String =
-    when (metric.kind(scope)) {
-        UsageMetric.Kind.COST -> formatUsageCost(value, currency)
-        UsageMetric.Kind.TOKENS -> formatCompactNumber(value)
-        UsageMetric.Kind.REQUESTS, UsageMetric.Kind.TURNS -> formatLongInteger(value.roundToLong())
-    }
-
 internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
     limit.window == "five_hour" || limit.window == "rolling" || limit.window.startsWith("five_hour_") ->
         trU(isZh, "5-hour", "5 小时")
@@ -3112,11 +2452,6 @@ internal fun formatExactDateTime(ms: Double, isZh: Boolean): String {
     val zdt = Instant.ofEpochMilli(ms.toLong()).atZone(zone)
     val pattern = if (isZh) "M月d日 E HH:mm" else "EEE, MMM d · HH:mm"
     return zdt.format(DateTimeFormatter.ofPattern(pattern, if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH))
-}
-
-private fun formatUsageClockShort(ms: Double): String {
-    val zdt = Instant.ofEpochMilli(ms.toLong()).atZone(ZoneId.systemDefault())
-    return zdt.format(DateTimeFormatter.ofPattern("HH:mm"))
 }
 
 private fun formatDateFull(ms: Double, isZh: Boolean): String {
