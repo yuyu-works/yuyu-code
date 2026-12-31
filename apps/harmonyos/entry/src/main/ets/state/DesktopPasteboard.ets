@@ -2,6 +2,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { readDesktopImage, writeDesktopImage } from './DesktopImage';
 import type { DesktopPaste } from './RemoteDesktopViewer';
 
+const ALTERNATE_TEXT_MS = 300;
+
 function changeCount(board: pasteboard.SystemPasteboard): number | undefined {
   try { return board.getChangeCount(); } catch { return undefined; }
 }
@@ -14,6 +16,21 @@ async function plainText(data: pasteboard.PasteData, active: () => boolean): Pro
   const type = pasteboard.MIMETYPE_TEXT_PLAIN;
   const primary = data.hasType(type) ? data.getPrimaryText() : '';
   if (primary) return primary;
+  // One deadline for the entire copy. A slow provider must not hold the
+  // input queue while the user clicks or types.
+  let timer = -1;
+  const deadline = new Promise<string>(resolve => {
+    timer = setTimeout((): void => resolve(''), ALTERNATE_TEXT_MS);
+  });
+  try {
+    return await Promise.race([alternateText(data, active), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function alternateText(data: pasteboard.PasteData, active: () => boolean): Promise<string> {
+  const type = pasteboard.MIMETYPE_TEXT_PLAIN;
   let unavailable = false;
   const count = data.getRecordCount();
   for (let i = 0; i < count && active(); i++) {

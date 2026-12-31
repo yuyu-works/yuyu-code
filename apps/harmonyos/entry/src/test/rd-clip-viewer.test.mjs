@@ -946,3 +946,89 @@ test('an image copied during an earlier read supersedes the old picture but foll
     f.viewer.close('paused');
   }
 });
+
+for (const late of ['empty', 'text', 'reject', 'cancel']) {
+  test('a delayed alternate text releases all 142 inputs at 300 ms with a late ' + late, async t => {
+    clock(t);
+    const f = await desktop(t, { change: 7 });
+    const gate = Promise.withResolvers();
+    let lookups = 0;
+    const paste = phonePaste(f, async () => copyData('', [type => {
+      assert.equal(type, 'text/plain');
+      lookups++;
+      return gate.promise;
+    }]));
+    paste();
+    await setImmediate();
+    assert.equal(lookups, 1);
+    const expected = [];
+    function input(event) {
+      expected.push(event);
+      f.viewer.input(event);
+    }
+    input(click);
+    input(move);
+    let atDeadline;
+    for (let i = 0; i < 70; i++) {
+      input({ kind: 'key', code: 'KeyA', action: 'down' });
+      input({ kind: 'key', code: 'KeyA', action: 'up' });
+      if (i === 2) {
+        await tick(t, 59);
+        assert.deepEqual(f.frames(OFFER), []);
+        await tick(t, 1);
+        atDeadline = f.messages('input').map(m => m.event);
+        if (late === 'cancel') f.viewer.cancelImage();
+        await tick(t, 60);
+      } else await tick(t, 120);
+    }
+    assert.equal(f.state.phase, 'live');
+    assert.equal(expected.length, 142);
+    assert.equal(f.messages('input').length, 142);
+    assert.deepEqual(atDeadline, expected.slice(0, 8));
+    assert.deepEqual(f.frames(OFFER).map(frame => frame.paste), [false]);
+    assert.deepEqual(f.messages('input').map(m => m.event), expected);
+    if (late === 'reject') gate.reject(Error('expired'));
+    else gate.resolve(late === 'empty' ? '' : 'too late');
+    await setImmediate();
+    const [frame] = f.frames(OFFER);
+    await f.write(clipFrame(WANT, frame.id));
+    await tick(t, 10);
+    assert.equal(f.frames(CONTENT).length, late === 'cancel' ? 0 : 1);
+    assert.deepEqual(f.messages('input').map(m => m.event), expected);
+    assert.deepEqual(f.messages('clipboard'), []);
+    assert.deepEqual(f.notices, []);
+    assert.equal(f.frames(OFFER).length, 1);
+  });
+}
+
+test('all alternate records share one 300 ms budget and timely text still wins', async t => {
+  clock(t);
+  for (const timely of [true, false]) {
+    const f = await desktop(t, { change: 9 });
+    const a = Promise.withResolvers(), b = Promise.withResolvers();
+    let second = false;
+    phonePaste(f, async () => copyData('', [() => a.promise, () => {
+      second = true;
+      return b.promise;
+    }]))();
+    await setImmediate();
+    f.viewer.input(click);
+    await tick(t, 240);
+    a.resolve('');
+    await setImmediate();
+    assert.equal(second, true);
+    await tick(t, 59);
+    assert.deepEqual(f.frames(OFFER), []);
+    if (timely) {
+      b.resolve('notes');
+      await setImmediate();
+    }
+    await tick(t, 1);
+    assert.deepEqual(f.messages('clipboard').map(m => m.text), timely ? ['notes'] : []);
+    assert.deepEqual(f.frames(OFFER).map(m => m.paste), timely ? [] : [false]);
+    assert.deepEqual(f.messages('input').map(m => m.event), [click]);
+    b.resolve('late');
+    await setImmediate();
+    f.viewer.close('paused');
+  }
+});
