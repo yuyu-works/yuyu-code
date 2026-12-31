@@ -926,6 +926,7 @@ class BotComposerController(
         bot: BotView,
         chatId: String,
         agentOptions: List<AgentOptions>,
+        suggestion: String? = null,
         onSuccess: (sessionId: String) -> Unit = {},
         onFailure: (String) -> Unit = {},
     ) {
@@ -933,6 +934,7 @@ class BotComposerController(
             chatId = chatId,
             bot = bot,
             agentOptions = agentOptions,
+            suggestion = suggestion,
             onSuccess = onSuccess,
             onFailure = onFailure,
         )
@@ -1066,6 +1068,7 @@ class BotComposerController(
         chatId: String?,
         bot: BotView?,
         agentOptions: List<AgentOptions>,
+        suggestion: String? = null,
         onSuccess: (sessionId: String) -> Unit,
         onFailure: (String) -> Unit,
     ) {
@@ -1075,7 +1078,8 @@ class BotComposerController(
             _state.update { cur ->
                 captured = null
                 failure = null
-                if (!cur.hasPayload || cur.sending || cur.uploading > 0) return@update cur
+                val outgoing = suggestion?.let { cur.copy(draft = it, attachments = emptyList(), pendingSend = null) } ?: cur
+                if (!outgoing.hasPayload || cur.sending || cur.uploading > 0) return@update cur
                 if (!host.isOnline) {
                     failure = YuyuStrings.t("Computer is offline")
                     return@update cur
@@ -1086,7 +1090,7 @@ class BotComposerController(
                 val agent = current?.let { cur.effectiveAgentId(it) } ?: cur.agentId
                 val entries = live.agentOptions.takeIf { list -> list.any { it.agentId == agent } } ?: agentOptions
                 val plan = resolveStartPlan(cur, current, entries)
-                val message = PendingSend.message(cur.content())
+                val message = PendingSend.message(outgoing.content())
                 val options = cur.picksFingerprint()
                 val mode = plan.start?.mode
                 val chat = chatId?.let { current?.chat(it) }
@@ -1110,8 +1114,9 @@ class BotComposerController(
                     failure = YuyuStrings.t("This permission mode is unavailable in this chat. Choose another mode before sending.")
                     return@update cur
                 }
-                val send = PendingSend.next(cur.pendingSend, botId, message, options)
-                captured = cur.copy(pendingSend = send) to plan
+                val send = PendingSend.next(outgoing.pendingSend, botId, message, options)
+                captured = outgoing.copy(pendingSend = send) to plan
+                if (suggestion != null) return@update cur.copy(sending = true)
                 cur.copy(
                     draft = "",
                     attachments = emptyList(),
@@ -1121,7 +1126,7 @@ class BotComposerController(
                     sending = true,
                 )
             }
-            captured?.first?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
+            if (suggestion == null) captured?.first?.let { saveOnItsWay(it.copy(pendingSend = it.pendingSend?.copy(unsure = true))) }
         }
         failure?.let { onFailure(it) }
         val (sent, startPlan) = captured ?: return

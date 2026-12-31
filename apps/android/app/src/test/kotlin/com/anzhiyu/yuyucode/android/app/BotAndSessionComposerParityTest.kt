@@ -483,6 +483,36 @@ class BotAndSessionComposerParityTest {
     }
 
     @Test
+    fun `a Bot suggestion sends only its text and carries the draft and file into the session`() = runBlocking {
+        val bot = BotView(id = "b", name = "Dev")
+        val file = Attachment(id = "file", type = "file", name = "file.txt", mimeType = "text/plain", size = 4)
+        val requests = mutableListOf<JsonObject>()
+        val channel = FixtureChannel()
+            .handle("attachments.add") { YuyuJson.encodeToJsonElement(file) }
+            .handle("bots.sendChat") {
+                requests.add(it)
+                YuyuJson.parseToJsonElement("""{"sessionId":"s","bot":{"id":"b","name":"Dev"}}""")
+            }
+        val host = sampleHost(channel)
+        val controller = BotComposerController(botId = bot.id, host = host)
+        try {
+            controller.updateDraft("Original")
+            controller.attachNow { Triple("file".toByteArray(), "text/plain", "file.txt") }
+            assertEquals(listOf(file), controller.state.value.attachments)
+            controller.sendFirstChatMessage(bot, "main", emptyList(), suggestion = "Suggestion")
+            val request = requests.single()
+            assertEquals("Suggestion", request.str("text"))
+            assertEquals(1, (request["content"] as kotlinx.serialization.json.JsonArray).size)
+            val migrated = host.sessionModel("s").state.value
+            assertEquals("Original", migrated.draft)
+            assertEquals(listOf(file), migrated.attachments)
+        } finally {
+            controller.dispose()
+            host.stop()
+        }
+    }
+
+    @Test
     fun `Bot pre-session agent override resets stale picks and sends BotChatStart on both sendMain and sendChat`() = runBlocking {
         val bot = BotView(
             id = "bot-ops",
