@@ -28,6 +28,7 @@ export class RunRemovals {
   constructor(
     private readonly stored: ReadonlyMap<string, SessionRecord>,
     private readonly live: ReadonlyMap<string, Live>,
+    private readonly owner: { assertUserWritable(id: string): void },
   ) {}
 
   /** Protect every known family before even the first page of runs arrives. */
@@ -128,14 +129,23 @@ export class RunRemovals {
   }
 
   /** A closed session may not have told us which option sets its mode yet. */
-  beforeMode(id: string, optionId: string, live?: Live): Promise<string> | undefined {
+  beforeMode(id: string, optionId: string, live?: Live): Promise<void> | undefined {
     if (!this.find(id)) return
     const option = live?.thread.session.config.find((item) => item.id === optionId)
     if (!option || option.category === 'mode') return this.beforeWrite(id)
   }
 
+  /** The turn in front can end long after the user pressed Resume. */
+  beforeDequeue(live: Live): Promise<void> | undefined {
+    if (!this.watching.size && !this.pending.size) return
+    if (
+      live.thread.session.queue.some((item) => item.source === 'user' || live.sentOn.has(item.id))
+    )
+      return this.beforeWrite(live.id, live)
+  }
+
   /** Never act for the user with the permissions of a departing routine. */
-  beforeWrite(id: string, live?: Live, since = this.failures): Promise<string> | undefined {
+  beforeWrite(id: string, live?: Live, since = this.failures): Promise<void> | undefined {
     if ((live?.failedRunCleanup ?? 0) > since)
       throw new HostError('busy', t('session.closing'), { reason: SESSION_CLOSING })
     return this.retain(id)?.finished.then((kept) => {
@@ -145,7 +155,7 @@ export class RunRemovals {
         (live && (live !== this.live.get(id) || live.closing || live.removing))
       )
         throw new HostError('busy', t('session.closing'), { reason: SESSION_CLOSING })
-      return id
+      this.owner.assertUserWritable(id)
     })
   }
 

@@ -1072,6 +1072,70 @@ it('keeps a child mode chosen while another run is being checked', async () => {
   expect(modeOf(window, child)).toBe('read-only')
 })
 
+it.each(['kept', 'failed'])(
+  'rechecks a resumed queue when the running turn ends during cleanup (%s)',
+  async (outcome) => {
+    const started = await start(CODEX)
+    const { host, window } = started
+    const { sessions } = host.host
+    const routineId = await createRoutine(window, FULL_ACCESS)
+    const root = await runsOf(started, routineId).run('pinned')
+    await window.request('sessions.pin', { sessionId: root, pinned: true })
+    const sessionId = await startFrom(started, root)
+    await send(window, sessionId, '/cancel')
+    await untilStatus(window, sessionId, 'running')
+    const { itemId } = await window.request('sessions.queue', {
+      sessionId,
+      content: [{ type: 'text', text: 'Continue' }],
+    })
+    await window.request('sessions.cancel', { sessionId })
+    await until(window, () => window.thread(sessionId).session.queuePaused === true)
+    await untilStatus(window, sessionId, 'ready')
+    const internals = sessions as unknown as {
+      live: Map<string, { connection: AgentConnection }>
+      narrowMode(record: SessionRecord): Promise<void>
+      drainQueue(live: { id: string }): void
+      sendQueued(): void
+    }
+    const { connection } = internals.live.get(sessionId)!
+    const prompt = connection.prompt.bind(connection)
+    const turn = Promise.withResolvers<void>()
+    const working = vi.spyOn(connection, 'prompt').mockImplementationOnce(async (...args) => {
+      await turn.promise
+      return prompt(...args)
+    })
+    await send(window, sessionId, 'Before the queue')
+    await vi.waitFor(() => expect(working).toHaveBeenCalled(), PATIENT)
+    await window.request('sessions.resumeQueue', { sessionId })
+    const narrow = internals.narrowMode.bind(sessions)
+    const sent = vi.spyOn(internals, 'sendQueued')
+    const drain = vi.spyOn(internals, 'drainQueue')
+    vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+      turn.resolve()
+      await vi.waitFor(
+        () => expect(drain.mock.calls.some(([live]) => live.id === sessionId)).toBe(true),
+        PATIENT,
+      )
+      expect(sent.mock.calls.length).toBe(0)
+      if (outcome === 'failed') throw new Error('Interrupted')
+      await narrow(record)
+    })
+    const result = await tryDelete(started, routineId)
+    if (outcome === 'failed') {
+      expect(result).toBe('Interrupted')
+      expect(sent.mock.calls.length).toBe(0)
+      expect((await window.open(sessionId)).session).toMatchObject({
+        queuePaused: true,
+        queue: [{ id: itemId }],
+      })
+    } else {
+      expect(result).toBe('deleted')
+      await vi.waitFor(() => expect(sent.mock.calls.length).toBe(1), PATIENT)
+      expect(modeOf(window, sessionId)).toBe('agent')
+    }
+  },
+)
+
 async function runWithAnotherProject() {
   const started = await start(CODEX)
   const { host, window } = started

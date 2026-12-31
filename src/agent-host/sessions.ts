@@ -1793,7 +1793,7 @@ export class SessionManager {
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
-  readonly runRemovals = new RunRemovals(this.records, this.live)
+  readonly runRemovals = new RunRemovals(this.records, this.live, this)
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -27715,7 +27715,7 @@ export class SessionManager {
     this.refuseWhileHeld()
     this.assertRegistered(sessionId)
     const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     this.reportsSent.delete(sessionId)
@@ -27726,9 +27726,7 @@ export class SessionManager {
     ) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    const hold = promptHold(revived, (live) => {
-      if (this.live.get(live.id) === live) this.refreshRelease(live)
-    })
+    const hold = promptHold(revived, this.live, (live) => this.refreshRelease(live))
     try {
       this.refuseIfClosing(sessionId)
       if (this.restartHoldsTurns(revived)) {
@@ -27751,7 +27749,7 @@ export class SessionManager {
         hold(live)
       }
       const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
-      if (cleanup) this.assertUserWritable(await cleanup)
+      if (cleanup) await cleanup
       if (this.restartHoldsTurns(live) || this.outsideTurns.waitsForHelpers(live, {})) {
         await this.queue(sessionId, content, portId, device, undefined, { language, source })
         return
@@ -28755,7 +28753,7 @@ export class SessionManager {
     const since = this.runRemovals.revision
     const { sessionId, agentId } = params
     const keeping = source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     // Not the current agent's checks: a session whose agent was removed or turned off goes on so.
     if (this.recordOf(sessionId).origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
@@ -28779,7 +28777,7 @@ export class SessionManager {
     const roleTransition = await this.resolveRoleTransition(live.record, params.role)
     const danglingProvider = await this.isDanglingProvider(live.record)
     const prepared = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
-    if (prepared) this.assertUserWritable(await prepared)
+    if (prepared) await prepared
     const { status } = live.thread.session
     const provider = this.providerFor(live.record, params)
     const providerChanged =
@@ -28819,7 +28817,7 @@ export class SessionManager {
           throw agentError(error)
         })
         const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
-        if (cleanup) this.assertUserWritable(await cleanup)
+        if (cleanup) await cleanup
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
         }
@@ -28835,7 +28833,7 @@ export class SessionManager {
           roleTransition,
         )
         const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
-        if (cleanup) this.assertUserWritable(await cleanup)
+        if (cleanup) await cleanup
         if (!this.isHandoffOwned(live, activeHandoff.token, activeHandoff.generation)) {
           throw busyError(live.thread.session.status)
         }
@@ -30184,7 +30182,7 @@ export class SessionManager {
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     const keeping = options?.source === 'user' && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     // A retry must not undo an archive made after the original send.
     const itemId = await this.sends.once(
@@ -30233,9 +30231,7 @@ export class SessionManager {
     ) {
       throw new HostError('restricted', t('session.subagent.noPrompt'))
     }
-    const hold = promptHold(revived, (live) => {
-      if (this.live.get(live.id) === live) this.refreshRelease(live)
-    })
+    const hold = promptHold(revived, this.live, (live) => this.refreshRelease(live))
     try {
       this.refuseIfClosing(sessionId)
       if (revived.applyingPendingSwitch) {
@@ -30273,7 +30269,7 @@ export class SessionManager {
         if (!this.isLiveCurrent(sessionId, live)) throw busyError(live.thread.session.status)
       }
       const cleanup = source === 'user' && this.runRemovals.beforeWrite(sessionId, live, since)
-      if (cleanup) this.assertUserWritable(await cleanup)
+      if (cleanup) await cleanup
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
       // A prompt queued in a session being archived, closed or deleted would be lost with it.
@@ -30926,7 +30922,7 @@ export class SessionManager {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
     const keeping = this.runRemovals.beforeWrite(sessionId, live)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     live.sentOn.add(itemId)
     await this.steerOrInterrupt(live, itemId, options)
     this.flushPatches(live)
@@ -31073,8 +31069,9 @@ export class SessionManager {
         const offered = this.pluginMessages.offers(live, sent)
           ? await this.pluginMessages.offer(live, sent)
           : null
-        const preparing = byUser && this.runRemovals.beforeWrite(live.id, live, since)
-        if (preparing) this.assertUserWritable(await preparing)
+        const userSend = byUser || item.source === 'user' || live.sentOn.has(item.id)
+        const preparing = userSend && this.runRemovals.beforeWrite(live.id, live, since)
+        if (preparing) await preparing
         if (!stillQueued()) return 'cancelled'
         if (offered && 'held' in offered) {
           this.removeQueuedItem(live, itemId, true)
@@ -31114,8 +31111,8 @@ export class SessionManager {
         // The user may have let the session do more while that was written.
         if (this.waitsForUser(live, item)) return 'promptRequired'
         const joins = await this.outsideTurns.join(live, item)
-        const cleanup = byUser && this.runRemovals.beforeWrite(live.id, live, since)
-        if (cleanup) this.assertUserWritable(await cleanup)
+        const cleanup = userSend && this.runRemovals.beforeWrite(live.id, live, since)
+        if (cleanup) await cleanup
         if (!stillQueued()) return 'cancelled'
         if (!live.turn || live.turn.ended) throw new HostError('busy', t('session.noTurn'))
         const blockedAfter =
@@ -31374,7 +31371,7 @@ export class SessionManager {
     this.assertRegistered(sessionId)
     const live = await this.revive(sessionId)
     const keeping = this.runRemovals.beforeWrite(sessionId, live)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     live.sentOn.add(itemId)
     await this.sendItemNow(live, itemId)
     this.flushPatches(live)
@@ -31417,7 +31414,7 @@ export class SessionManager {
       await live.applyingPendingSwitch.catch(() => {})
     }
     const keeping = this.runRemovals.beforeWrite(live.id, live, since)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     const hasPendingSwitch = live.pendingModelSwitch !== null || live.pendingProviderSwitch !== null
     if (!hasPendingSwitch && this.deps.agents.status(live.record.agentId).capabilities.steering) {
       const steerOutcome = await this.steerItemWithOutcome(live, itemId, true)
@@ -31439,7 +31436,7 @@ export class SessionManager {
     const byUser = options?.byUser ?? true
     this.assertRegistered(sessionId)
     const keeping = byUser && this.runRemovals.beforeWrite(sessionId)
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     await this.assertSubagentCanPrompt(sessionId)
     this.refuseIfCannotSend(sessionId, { allowRecoverGoneWorktree: true })
     const live = await this.revive(sessionId)
@@ -31456,7 +31453,7 @@ export class SessionManager {
     if (live.record.botTurnRestore) await this.outsideTurns.restoreBotMode(live)
     while (live.queueMoveWrite) await live.queueMoveWrite
     const cleanup = byUser && this.runRemovals.beforeWrite(sessionId, live, since)
-    if (cleanup) this.assertUserWritable(await cleanup)
+    if (cleanup) await cleanup
     const cancelling = live.turn?.cancelRequested ? live.turn : null
     const { queuePaused, queue } = live.thread.session
     if (!byUser && queue.length > 0 && queue.every((item) => this.waitsForUser(live, item))) {
@@ -31511,23 +31508,29 @@ export class SessionManager {
     ) {
       return
     }
-    if (live.record.origin === 'subagent' && !this.isLiveDirectPromptableSwarmWorker(live.id)) {
+    if (live.record.origin === 'subagent' && !this.isLiveDirectPromptableSwarmWorker(live.id))
       return
-    }
-    if (!this.deps.agents.has(live.record.agentId)) {
-      return
-    }
+    if (!this.deps.agents.has(live.record.agentId)) return
     this.leaveToUser(live)
     const { status, queue: waiting, queuePaused } = live.thread.session
     if (
       waiting.length === 0 ||
       (queuePaused && !chosen) ||
-      (!canSend(status) && status !== 'auth_required' && status !== 'failed') ||
-      this.waitsForWorktree(live)
-    ) {
+      !canSend(status) ||
+      this.waitsForWorktree(live) ||
+      this.deps.agents.isDisabled?.(live.record.agentId) === true
+    )
       return
-    }
-    if (this.deps.agents.isDisabled?.(live.record.agentId) === true || !canSend(status)) {
+    const cleanup = this.runRemovals.beforeDequeue(live)
+    if (cleanup) {
+      void cleanup.then(
+        () => this.drainQueue(live, chosen),
+        () => {
+          if (!this.isLiveCurrent(live.id, live)) return
+          this.pauseQueue(live)
+          this.persist(live)
+        },
+      )
       return
     }
     if (this.botLevels.isChatAboveCeiling(live)) {
@@ -41163,7 +41166,7 @@ export class SessionManager {
     opts?: { remember?: boolean },
   ): Promise<void> {
     const keeping = this.runRemovals.beforeMode(sessionId, optionId, this.live.get(sessionId))
-    if (keeping) this.assertUserWritable(await keeping)
+    if (keeping) await keeping
     // A level set before it goes first, as the last one set holds.
     const level = this.botLevels.pending(sessionId)
     if (level) await level
