@@ -243,10 +243,7 @@ fun RemoteDesktopScreen(
     val session by controller.uiState.collectAsState()
     val zoomed by remember(host.id) { derivedStateOf { viewport.zoom > ZOOMED } }
 
-    val canControl = session.viewerId != null &&
-        session.phase is RemoteDesktopSessionUiState.Phase.Live &&
-        session.mode == RemoteDesktopMode.CONTROL &&
-        !localTouchLocked
+    val canControl = session.canControl && !localTouchLocked
     val otherController = session.activeController?.deviceName?.takeIf { it.isNotBlank() }
 
     val latestCanControl = rememberUpdatedState(canControl)
@@ -337,8 +334,10 @@ fun RemoteDesktopScreen(
                 session.phase is RemoteDesktopSessionUiState.Phase.Closed ||
                     session.phase is RemoteDesktopSessionUiState.Phase.Failed ||
                     session.phase is RemoteDesktopSessionUiState.Phase.Restricted -> connectionSummary(session)
-                session.phase !is RemoteDesktopSessionUiState.Phase.Live ->
+                session.phase !is RemoteDesktopSessionUiState.Phase.Live || session.reconnecting ->
                     YuyuStrings.t("Wait until the computer is connected.")
+                !session.hasCurrentPicture && session.noticeCode != "display_asleep" ->
+                    YuyuStrings.t("Waiting for video stream…")
                 localTouchLocked -> YuyuStrings.t("View only is on. Turn it off in Controls.")
                 otherController != null ->
                     YuyuStrings.tf("%@ is controlling. Take over in Controls.", otherController)
@@ -481,7 +480,7 @@ fun RemoteDesktopScreen(
             videoRect = videoRect,
             viewport = { viewport },
             showsPointer = drawsPointer(
-                hasPicture = session.hasRenderedVideo && session.phase is RemoteDesktopSessionUiState.Phase.Live,
+                hasPicture = session.hasCurrentPicture && session.phase is RemoteDesktopSessionUiState.Phase.Live,
                 mode = touchMode,
                 canControl = canControl,
                 mouseKeysShown = mouseKeysShown,
@@ -533,7 +532,7 @@ fun RemoteDesktopScreen(
 
             // 2. Mouse keys, out of the way of whatever else opens at the bottom.
             ChromeVisibility(
-                canControl && mouseKeysShown && session.hasRenderedVideo && !panelOpen && !keyboardOpen && !voiceShown,
+                canControl && mouseKeysShown && session.hasCurrentPicture && !panelOpen && !keyboardOpen && !voiceShown,
             ) {
                 RemoteDesktopMouseKeys(
                     layout = layout,
@@ -680,7 +679,7 @@ fun RemoteDesktopScreen(
                     session = session,
                     controlRoute = RelayDisplay.formatHostDetailCurrentRoute(hostUi, region, app.regions.main),
                     nodes = if (session.phase is RemoteDesktopSessionUiState.Phase.Live &&
-                        session.hasRenderedVideo && !session.reconnecting
+                        session.hasCurrentPicture
                     ) nodes else emptyList(),
                     roundTrips = region.roundTrips,
                     currentNodeId = controller.currentNodeId,

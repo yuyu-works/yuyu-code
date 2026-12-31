@@ -245,6 +245,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private val pendingFrames = AtomicInteger(0)
     private val latestJpegSeq = AtomicInteger(Int.MIN_VALUE)
     private val surfaceGeneration = AtomicLong(0L)
+    private val resetGeneration = AtomicLong(0L)
     private val releaseFinishedLatch = CountDownLatch(1)
     private val pendingFrameTasks = ConcurrentHashMap.newKeySet<PendingFrameTask>()
     private val frameGate = RemoteDesktopFrameGate()
@@ -252,6 +253,10 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     /** Number of video frames currently queued or decoding on the decoder thread. */
     val pendingDecodeCount: Int
         get() = pendingFrames.get().coerceAtLeast(0)
+
+    /** Monotonic token bumped on [reset] so callbacks from a previous session or display are ignored. */
+    val currentResetGeneration: Long
+        get() = resetGeneration.get()
 
     private var surface: DecoderSurface? = null
     private var avccConfig: AvccConfig? = null
@@ -402,8 +407,13 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 if (frame.seq <= cur || latestJpegSeq.compareAndSet(cur, frame.seq)) break
             }
         }
+        val submitResetGen = resetGeneration.get()
         pendingFrames.incrementAndGet()
         val task = PendingFrameTask(frame.seq, onProcessed) {
+            if (resetGeneration.get() != submitResetGen) {
+                onProcessed(frame.seq, null, false)
+                return@PendingFrameTask
+            }
             when (frame.kind) {
                 RemoteDesktopFrameKind.CONFIG -> {
                     val startNs = System.nanoTime()
@@ -423,7 +433,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         BitmapFactory.decodeByteArray(payloadCopy, 0, payloadCopy.size)
                     }.getOrNull()
                     val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-                    if (bitmap != null) {
+                    if (bitmap != null && resetGeneration.get() == submitResetGen) {
                         val w = if (frame.width > 0) frame.width else bitmap.width
                         val h = if (frame.height > 0) frame.height else bitmap.height
                         if (w != outputWidth || h != outputHeight) {
@@ -451,8 +461,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                         timestampUs = frame.timestampUs,
                         frameWidth = frame.width,
                         frameHeight = frame.height,
+                        submitResetGen = submitResetGen,
                     )
-                    if (!outcome.inputQueued && !outcome.recoveryTriggered) {
+                    if (!outcome.inputQueued && !outcome.recoveryTriggered && resetGeneration.get() == submitResetGen) {
                         frameGate.onSurfaceOrCodecReset(preserveConfig = avccConfig != null)
                         onKeyframeNeeded()
                     }
@@ -473,7 +484,9 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     /** Clears decoder state across display switches or pause/resume transitions. */
     fun reset() {
         if (released.get()) return
+        resetGeneration.incrementAndGet()
         latestJpegSeq.set(Int.MIN_VALUE)
+        cancelPendingFrameTasks()
         executor.post {
             if (released.get()) return@post
             stopCodecLocked()
@@ -646,6 +659,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
         timestampUs: Long,
         frameWidth: Int,
         frameHeight: Int,
+        submitResetGen: Long,
     ): DecodeOutcome {
         val config = avccConfig ?: return DecodeOutcome(inputQueued = false, rendered = false)
         if (frameWidth > 0 && frameHeight > 0 && (frameWidth != widthHint || frameHeight != heightHint)) {
@@ -678,17 +692,25 @@ internal class RemoteDesktopVideoDecoder internal constructor(
                 }
             }
 
-            val drain = drainOutputsLocked(instance, firstTryTimeoutUs = OUTPUT_DEQUEUE_TIMEOUT_US)
+            val drain = drainOutputsLocked(
+                instance,
+                firstTryTimeoutUs = OUTPUT_DEQUEUE_TIMEOUT_US,
+                submitResetGen = submitResetGen,
+            )
             var rendered = drain.rendered
 
             // If input slots were transiently full and draining freed output buffers, retry input once.
-            if (!inputQueued && drain.drainedAny) {
+            if (!inputQueued && drain.drainedAny && resetGeneration.get() == submitResetGen) {
                 val retryIndex = instance.dequeueInputBuffer(0L)
                 if (retryIndex >= 0) {
                     when (submitToInputBufferLocked(instance, retryIndex, annexB, isKeyFrame, timestampUs)) {
                         InputSubmitResult.Queued -> {
                             inputQueued = true
-                            val followUp = drainOutputsLocked(instance, firstTryTimeoutUs = 0L)
+                            val followUp = drainOutputsLocked(
+                                instance,
+                                firstTryTimeoutUs = 0L,
+                                submitResetGen = submitResetGen,
+                            )
                             if (followUp.rendered) rendered = true
                         }
                         InputSubmitResult.BufferUnavailable -> {
@@ -769,6 +791,7 @@ internal class RemoteDesktopVideoDecoder internal constructor(
     private fun drainOutputsLocked(
         instance: VideoCodecInstance,
         firstTryTimeoutUs: Long,
+        submitResetGen: Long,
     ): DrainOutcome {
         // Drain all ready output buffers and render ONLY the newest frame when queued.
         val readyIndices = ArrayList<Int>(4)
@@ -798,10 +821,14 @@ internal class RemoteDesktopVideoDecoder internal constructor(
             return DrainOutcome(drainedAny = drainedAny, rendered = false)
         }
         val lastIdx = readyIndices.lastIndex
+        val stale = resetGeneration.get() != submitResetGen
         for (i in 0 until lastIdx) {
             instance.releaseOutputBuffer(readyIndices[i], false)
         }
-        instance.releaseOutputBuffer(readyIndices[lastIdx], true)
+        instance.releaseOutputBuffer(readyIndices[lastIdx], !stale)
+        if (stale) {
+            return DrainOutcome(drainedAny = true, rendered = false)
+        }
         onHardwareFrameRendered()
         return DrainOutcome(drainedAny = true, rendered = true)
     }

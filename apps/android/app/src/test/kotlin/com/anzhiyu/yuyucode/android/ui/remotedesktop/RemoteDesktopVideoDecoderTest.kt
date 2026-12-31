@@ -906,4 +906,62 @@ class RemoteDesktopVideoDecoderTest {
         assertTrue(fakeCodec.stopped)
         assertTrue(fakeCodec.released)
     }
+
+    @Test
+    fun `reset cancels queued frames and suppresses render callback for an in-flight stale frame`() {
+        val executor = ThreadedDecoderExecutor()
+        val firstFrameEntered = CountDownLatch(1)
+        val allowFirstFrameToFinish = CountDownLatch(1)
+        val renderedCallbacks = AtomicInteger(0)
+
+        val decoder = RemoteDesktopVideoDecoder(
+            onVideoSizeChanged = { _, _ -> },
+            onHardwareFrameRendered = { renderedCallbacks.incrementAndGet() },
+            onJpegFrameDecoded = { _, _, _ -> },
+            onHardwareDecoderUnavailable = {},
+            executor = executor,
+            codecFactory = VideoCodecFactory { _, config ->
+                FakeCodecInstance(
+                    config = config,
+                    slotCount = 4,
+                    inputCapacity = 4_096,
+                    onDequeueInputHook = {
+                        firstFrameEntered.countDown()
+                        allowFirstFrameToFinish.await(2_000L, TimeUnit.MILLISECONDS)
+                    },
+                )
+            },
+        )
+
+        val configDone = CountDownLatch(1)
+        decoder.attachDecoderSurface(FakeSurface(), 1280, 720)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.CONFIG, seq = 1, data = buildValidAvcC())) { _, _, _ ->
+            configDone.countDown()
+        }
+        assertTrue(configDone.await(2_000L, TimeUnit.MILLISECONDS))
+
+        val processed = CopyOnWriteArrayList<Pair<Int, Boolean>>()
+        val inFlightDone = CountDownLatch(1)
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.KEY, seq = 2, data = buildAvccAccessUnit(64))) { seq, _, rendered ->
+            processed.add(seq to rendered)
+            inFlightDone.countDown()
+        }
+        assertTrue(firstFrameEntered.await(2_000L, TimeUnit.MILLISECONDS))
+
+        decoder.submitFrame(makeFrame(RemoteDesktopFrameKind.DELTA, seq = 3, data = buildAvccAccessUnit(64, nalHeader = 0x41))) { seq, _, rendered ->
+            processed.add(seq to rendered)
+        }
+        val beforeReset = decoder.currentResetGeneration
+        decoder.reset()
+        assertEquals(beforeReset + 1L, decoder.currentResetGeneration)
+        assertTrue(processed.contains(3 to false))
+
+        allowFirstFrameToFinish.countDown()
+        assertTrue(inFlightDone.await(2_000L, TimeUnit.MILLISECONDS))
+        assertEquals(0, renderedCallbacks.get())
+        assertTrue(processed.contains(2 to false))
+
+        decoder.release()
+        assertTrue(executor.awaitShutdown())
+    }
 }

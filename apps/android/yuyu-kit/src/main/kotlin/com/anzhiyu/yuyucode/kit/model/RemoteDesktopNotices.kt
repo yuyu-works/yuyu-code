@@ -5,7 +5,7 @@ private val NOTICE_ENDS = mapOf(
     "uipi_cleared" to setOf("uipi_blocked"),
     "screen_saver_cleared" to setOf("screen_saver_view_only", "screen_saver_protected", "screen_saver_active"),
     "screen_unlocked" to setOf("screen_locked"),
-    "display_ready" to setOf("display_waiting"),
+    "display_ready" to setOf("display_waiting", "display_asleep", "no_active_display"),
 )
 
 /** The notices this app has words of its own for, whatever message they come with. */
@@ -25,7 +25,8 @@ enum class RemoteDesktopNoticeEffect {
 const val UNKNOWN_REMOTE_DESKTOP_NOTICE_MS = 10_000L
 
 /** Whether a picture shown after it ends the notice too, as the one that ends it may never come. */
-fun remoteDesktopNoticeEndsWithPicture(code: String?): Boolean = code == "display_waiting"
+fun remoteDesktopNoticeEndsWithPicture(code: String?): Boolean =
+    code == "display_waiting" || code == "display_asleep"
 
 fun remoteDesktopNoticeEffect(shown: String?, code: String, message: String): RemoteDesktopNoticeEffect {
     if (code == "privacy_covered" || code == "privacy_uncovered") return RemoteDesktopNoticeEffect.KEEP

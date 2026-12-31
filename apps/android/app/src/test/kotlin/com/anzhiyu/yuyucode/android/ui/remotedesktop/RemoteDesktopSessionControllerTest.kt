@@ -46,10 +46,12 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopDisplay
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopHostToViewerControl
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPrivacy
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopQuality
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopSessionStats
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
@@ -873,6 +875,7 @@ class RemoteDesktopSessionControllerTest {
             fun inputs() = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
 
             bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = ready(RemoteDesktopMode.VIEW))
+            h.controller.pictureCame()
             sendAll()
             assertEquals(emptyList<RemoteDesktopInputEvent>(), inputs())
 
@@ -1901,6 +1904,299 @@ class RemoteDesktopSessionControllerTest {
             runCurrent()
             assertEquals(2, h.transport.openedSessions.size)
             assertTrue(h.transport.openedSessions.last().openParams.bypassP2pBackoff)
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    // ==================== Picture-Gated Control & Releases ====================
+
+    @Test
+    fun `blocks toolbar shortcuts typing and pointer input until the first picture arrives on connect and reconnect`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            fun inputsOf(session: FakeBinarySession) =
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            fun sendToolbarAndTyping() {
+                val allWindows = shortcutKey(RemoteDesktopShortcut.ALL_WINDOWS, mac = true)
+                val desktop = shortcutKey(RemoteDesktopShortcut.DESKTOP, mac = true)
+                h.controller.sendInput(RemoteDesktopInputEvent.Key(allWindows.code, modifiers = allWindows.modifiers))
+                h.controller.sendInput(RemoteDesktopInputEvent.Key(desktop.code, modifiers = desktop.modifiers))
+                h.controller.sendInput(RemoteDesktopInputEvent.Text("hello"))
+                h.controller.sendInput(RemoteDesktopInputEvent.MouseMove(0.4, 0.6))
+                h.controller.sendInput(
+                    RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.CLICK),
+                )
+            }
+
+            // Initial connect: SessionReady + LIVE arrive two seconds before the first frame.
+            bringToLive(first, RemoteDesktopRouteKind.DIRECT)
+            assertFalse(h.controller.uiState.value.hasCurrentPicture)
+            assertFalse(h.controller.uiState.value.canControl)
+            sendToolbarAndTyping()
+            advanceTimeBy(1_999L)
+            runCurrent()
+            assertEquals(emptyList<RemoteDesktopInputEvent>(), inputsOf(first))
+
+            // Non-input controls like quality and take-over remain usable before the first frame.
+            h.controller.setQuality(RemoteDesktopQuality.SMOOTH)
+            assertTrue(
+                first.sentMessages.contains(
+                    RemoteDesktopViewerToHostControl.SessionSetQuality(RemoteDesktopQuality.SMOOTH),
+                ),
+            )
+
+            // First frame arrives after 2 seconds -> input unlocks immediately.
+            advanceTimeBy(1L)
+            h.controller.pictureCame()
+            assertTrue(h.controller.uiState.value.hasCurrentPicture)
+            assertTrue(h.controller.uiState.value.canControl)
+            h.controller.sendInput(RemoteDesktopInputEvent.Text("live"))
+            assertEquals(listOf(RemoteDesktopInputEvent.Text("live")), inputsOf(first))
+
+            // Automatic reconnect keeps the old picture on screen; ready arrives 2 seconds before the new frame.
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.DIRECT))
+            runCurrent()
+            val second = sessions.last()
+            bringToLive(second, RemoteDesktopRouteKind.DIRECT)
+            assertTrue(h.controller.uiState.value.hasRenderedVideo)
+            assertTrue(h.controller.uiState.value.reconnecting)
+            assertFalse(h.controller.uiState.value.hasCurrentPicture)
+            assertFalse(h.controller.uiState.value.canControl)
+
+            sendToolbarAndTyping()
+            advanceTimeBy(2_000L)
+            runCurrent()
+            assertEquals(emptyList<RemoteDesktopInputEvent>(), inputsOf(second))
+
+            h.controller.pictureCame()
+            assertFalse(h.controller.uiState.value.reconnecting)
+            assertTrue(h.controller.uiState.value.hasCurrentPicture)
+            assertTrue(h.controller.uiState.value.canControl)
+            val allWindows = shortcutKey(RemoteDesktopShortcut.ALL_WINDOWS, mac = true)
+            val expectedKey = RemoteDesktopInputEvent.Key(allWindows.code, modifiers = allWindows.modifiers)
+            h.controller.sendInput(expectedKey)
+            h.controller.sendInput(RemoteDesktopInputEvent.Text("after"))
+            assertEquals(listOf(expectedKey, RemoteDesktopInputEvent.Text("after")), inputsOf(second))
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `blocks input during display switch until a frame for the new display arrives and ignores stale frames`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            val displays = listOf(
+                RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true),
+                RemoteDesktopDisplay(id = 2, index = 1, name = "Side", width = 2560, height = 1440, primary = false),
+            )
+            bringToLive(
+                session,
+                RemoteDesktopRouteKind.DIRECT,
+                ready = sampleSessionReady(session.viewerId).copy(displays = displays, activeDisplayIndex = 0),
+            )
+            h.controller.pictureCame()
+            assertTrue(h.controller.uiState.value.canControl)
+
+            fun inputs() =
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+
+            // Switch to display 1 -> control blocks until display 1 renders.
+            h.controller.selectDisplay(1)
+            assertFalse(h.controller.uiState.value.hasCurrentPicture)
+            assertFalse(h.controller.uiState.value.canControl)
+            assertTrue(session.sentMessages.contains(RemoteDesktopViewerToHostControl.SessionSelectDisplay(1)))
+
+            h.controller.sendInput(RemoteDesktopInputEvent.Text("stale-screen"))
+            assertEquals(emptyList<RemoteDesktopInputEvent>(), inputs())
+
+            // Stale packet from display 0 is acknowledged for flow control, but ignored for state and decode.
+            session.emit(
+                RemoteDesktopBinaryInbound.Video(
+                    RemoteDesktopVideoPacket(
+                        kind = RemoteDesktopFrameKind.CONFIG,
+                        displayIndex = 0,
+                        cursorIncluded = false,
+                        hardwareEncoded = false,
+                        seq = 10u,
+                        timestampUs = 0uL,
+                        width = 1920,
+                        height = 1080,
+                        payload = buildValidAvcC(),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertTrue(
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.VideoAck>().any { it.seq == 10 },
+            )
+            assertTrue(h.controller.uiState.value.cursorIncluded)
+            assertFalse(h.controller.uiState.value.canControl)
+
+            // Packet for display 1 is accepted, and once rendered control resumes immediately.
+            session.emit(
+                RemoteDesktopBinaryInbound.Video(
+                    RemoteDesktopVideoPacket(
+                        kind = RemoteDesktopFrameKind.CONFIG,
+                        displayIndex = 1,
+                        cursorIncluded = false,
+                        hardwareEncoded = true,
+                        seq = 11u,
+                        timestampUs = 0uL,
+                        width = 2560,
+                        height = 1440,
+                        payload = buildValidAvcC(),
+                    ),
+                ),
+            )
+            runCurrent()
+            assertFalse(h.controller.uiState.value.cursorIncluded)
+            h.controller.pictureCame()
+            assertTrue(h.controller.uiState.value.canControl)
+            h.controller.sendInput(RemoteDesktopInputEvent.Text("new-display"))
+            assertEquals(listOf(RemoteDesktopInputEvent.Text("new-display")), inputs())
+
+            // Host-initiated display change also blocks input until the replacement display renders.
+            session.emit(
+                RemoteDesktopBinaryInbound.Control(
+                    RemoteDesktopHostToViewerControl.DisplaysChanged(listOf(displays[0]), activeDisplayIndex = 0),
+                ),
+            )
+            runCurrent()
+            assertFalse(h.controller.uiState.value.canControl)
+            h.controller.sendInput(RemoteDesktopInputEvent.Text("blocked-again"))
+            assertEquals(listOf(RemoteDesktopInputEvent.Text("new-display")), inputs())
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `releases held keys and mouse buttons on disconnect pause display switch and before the first frame`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val sessions = requireNotNull(h.transport).openedSessions
+            val first = sessions.single()
+            val displays = listOf(
+                RemoteDesktopDisplay(id = 1, index = 0, name = "Main", width = 1920, height = 1080, primary = true),
+                RemoteDesktopDisplay(id = 2, index = 1, name = "Side", width = 2560, height = 1440, primary = false),
+            )
+            bringToLive(
+                first,
+                RemoteDesktopRouteKind.LAN_DIRECT,
+                ready = sampleSessionReady(first.viewerId).copy(displays = displays, activeDisplayIndex = 0),
+            )
+            h.controller.pictureCame()
+            fun inputsOf(session: FakeBinarySession) =
+                session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+
+            val keyDown = RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.DOWN)
+            val keyUp = RemoteDesktopInputEvent.Key("KeyA", RemoteDesktopKeyAction.UP)
+            val mouseDown = RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.DOWN)
+            val mouseUp = RemoteDesktopInputEvent.MouseButton(RemoteDesktopMouseButton.LEFT, RemoteDesktopMouseAction.UP)
+
+            // Hold key + mouse button, then pause -> releases go out before VideoPause(true).
+            h.controller.sendInput(keyDown)
+            h.controller.sendInput(mouseDown)
+            first.sentMessages.clear()
+            h.controller.setLifecyclePaused(true)
+            assertEquals(
+                listOf(
+                    RemoteDesktopViewerToHostControl.Input(mouseUp),
+                    RemoteDesktopViewerToHostControl.Input(keyUp),
+                    RemoteDesktopViewerToHostControl.VideoPause(true),
+                ),
+                first.sentMessages.toList(),
+            )
+            h.controller.setLifecyclePaused(false)
+            runCurrent()
+
+            // Hold again, then switch display -> releases go out before SessionSelectDisplay(1).
+            h.controller.sendInput(keyDown)
+            h.controller.sendInput(mouseDown)
+            first.sentMessages.clear()
+            h.controller.selectDisplay(1)
+            assertEquals(
+                listOf(
+                    RemoteDesktopViewerToHostControl.Input(mouseUp),
+                    RemoteDesktopViewerToHostControl.Input(keyUp),
+                    RemoteDesktopViewerToHostControl.SessionSelectDisplay(1),
+                ),
+                first.sentMessages.toList(),
+            )
+            // Explicit releases before the new display renders still go through, while new presses are blocked.
+            first.sentMessages.clear()
+            h.controller.sendInput(RemoteDesktopInputEvent.Key("KeyB", RemoteDesktopKeyAction.PRESS))
+            h.controller.sendInput(keyUp)
+            h.controller.sendInput(mouseUp)
+            assertEquals(listOf(keyUp, mouseUp), inputsOf(first))
+
+            // Hold again, then Asking (disconnect probe) -> releases go out immediately.
+            h.controller.pictureCame()
+            h.controller.sendInput(keyDown)
+            h.controller.sendInput(mouseDown)
+            first.sentMessages.clear()
+            first.emit(RemoteDesktopBinaryInbound.Asking)
+            runCurrent()
+            assertEquals(listOf(mouseUp, keyUp), inputsOf(first))
+
+            // After disconnect + reconnect, before first frame arrives, releases still go through while new inputs block.
+            first.emit(RemoteDesktopBinaryInbound.Closed(null, transportDropped = true, RemoteDesktopRouteKind.LAN_DIRECT))
+            runCurrent()
+            val second = sessions.last()
+            bringToLive(second, RemoteDesktopRouteKind.LAN_DIRECT)
+            assertFalse(h.controller.uiState.value.canControl)
+            h.controller.sendInput(RemoteDesktopInputEvent.Key("KeyC", RemoteDesktopKeyAction.PRESS))
+            h.controller.sendInput(RemoteDesktopInputEvent.MouseMove(0.5, 0.5))
+            h.controller.sendInput(keyUp)
+            h.controller.sendInput(mouseUp)
+            advanceTimeBy(100L)
+            runCurrent()
+            assertEquals(listOf(keyUp, mouseUp), inputsOf(second))
+        } finally {
+            h.tearDown()
+        }
+    }
+
+    @Test
+    fun `keeps waking a sleeping display allowed without a picture until the first frame arrives`() = runTest {
+        val h = createHarness()
+        try {
+            h.controller.start()
+            runCurrent()
+            val session = requireNotNull(h.transport).openedSessions.single()
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            assertFalse(h.controller.uiState.value.canControl)
+
+            // Sleeping display notice arrives with no picture yet -> wake input is allowed.
+            notify(h, "display_asleep", "")
+            assertEquals("display_asleep", h.controller.uiState.value.noticeCode)
+            assertTrue(h.controller.uiState.value.canControl)
+
+            val move = RemoteDesktopInputEvent.MouseMove(0.5, 0.5)
+            val wakeKey = RemoteDesktopInputEvent.Key("ShiftLeft")
+            h.controller.sendInput(move)
+            h.controller.sendInput(wakeKey)
+            advanceTimeBy(100L)
+            runCurrent()
+            val inputs = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>().map { it.event }
+            assertEquals(listOf(move, wakeKey), inputs)
+
+            // First frame wakes the session and clears the sleeping notice while keeping control active.
+            h.controller.pictureCame()
+            assertNull(h.controller.uiState.value.noticeCode)
+            assertTrue(h.controller.uiState.value.hasCurrentPicture)
+            assertTrue(h.controller.uiState.value.canControl)
         } finally {
             h.tearDown()
         }

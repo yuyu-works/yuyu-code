@@ -24,12 +24,16 @@ class RemoteDesktopNoticesTest {
     fun `a notice is shown when there are words for it`() {
         assertEquals(SHOW, remoteDesktopNoticeEffect(null, "screen_saver_active", ""))
         assertEquals(SHOW, remoteDesktopNoticeEffect(null, "display_waiting", "Capture is set up again."))
+        assertEquals(SHOW, remoteDesktopNoticeEffect(null, "display_asleep", ""))
+        assertEquals(SHOW, remoteDesktopNoticeEffect(null, "no_active_display", ""))
         assertEquals(SHOW, remoteDesktopNoticeEffect("from_a_newer_host", "display_waiting", ""))
+        assertEquals(CLEAR, remoteDesktopNoticeEffect("display_asleep", "display_ready", ""))
     }
 
     @Test
     fun `a picture ends only the wait for one`() {
         assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_waiting"))
+        assertEquals(true, remoteDesktopNoticeEndsWithPicture("display_asleep"))
         for (code in listOf("screen_locked", "screen_saver_protected", "permission_lost", "from_a_newer_host", null)) {
             assertEquals(false, remoteDesktopNoticeEndsWithPicture(code))
         }
