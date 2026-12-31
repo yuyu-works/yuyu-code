@@ -29,7 +29,6 @@ import com.anzhiyu.yuyucode.kit.teams.TeamLeave
 import com.anzhiyu.yuyucode.kit.teams.TeamProjectView
 import com.anzhiyu.yuyucode.kit.teams.TeamTrouble
 import com.anzhiyu.yuyucode.kit.teams.TeamView
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -138,7 +137,7 @@ internal fun rememberLeaveButton(
 
         var openingWebsite by remember { mutableStateOf(false) }
         if (openingWebsite && server.isOfficial) {
-            val url = "${YuyuBrand.SITE}/account/teams/"
+            val url = app.account.page("/account/teams/")
             LinkConfirmationDialog(
                 url = url,
                 onConfirm = {

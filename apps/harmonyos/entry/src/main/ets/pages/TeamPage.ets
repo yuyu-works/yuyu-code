@@ -176,10 +176,11 @@ export struct TeamPage {
   private openTeamsPage(): void {
     if (!this.question().dissolve) return;
     const ctx = this.getUIContext().getHostContext() as common.Context | undefined;
-    void openAccountTeams(ctx).catch((): void => {
+    const zh = this.lang().toLowerCase().startsWith('zh');
+    void openAccountTeams(ctx, zh).catch((): void => {
       try {
         this.getUIContext().getPromptAction().showToast({
-          message: this.lang().toLowerCase().startsWith('zh') ? '无法打开账号网页' : 'Could not open the account page',
+          message: zh ? '无法打开账号网页' : 'Could not open the account page',
         });
       } catch {
         // Ignore toast errors.

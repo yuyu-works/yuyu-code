@@ -55,10 +55,8 @@ private struct LeaveRow: View {
         } else if let failure {
           VStack(alignment: .leading, spacing: 8) {
             TeamStepNote(text: explanation(failure), ink: Palette.danger)
-            if case .owner = failure, project == nil, app.activeInstance.isOfficial,
-              let url = URL(string: YuyuBrand.site + "/account/teams/")
-            {
-              Link(destination: url) { Text(verbatim: yuyuText("Dissolve on the website")) }
+            if case .owner = failure, project == nil, app.activeInstance.isOfficial {
+              Link(destination: app.account.teamsURL) { Text(verbatim: yuyuText("Dissolve on the website")) }
             }
           }
         } else if let trouble = team.holdup(hosted: app.activeInstance.isOfficial) {

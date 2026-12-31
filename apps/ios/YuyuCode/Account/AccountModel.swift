@@ -89,6 +89,7 @@ final class AccountModel {
   /// The website's list of the account's signed-in devices, where one can be signed out to make
   /// room after a sign-in stopped at the plan's device limit.
   var devicesURL: URL { core.page("/account/devices/") }
+  var teamsURL: URL { core.page("/account/teams/") }
   /// The website's privacy policy.
   var privacyURL: URL { core.page("/privacy/") }
   /// The website's downloads of Kettu for computers.
