@@ -32,6 +32,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopVideoPacket
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
+import com.anzhiyu.yuyucode.kit.model.RemoteShortcut
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteDesktopPictureTest {
@@ -715,6 +716,33 @@ class RemoteDesktopPictureTest {
         hostShowsPointer = cursorVisible,
         pointerInPicture = cursorIncluded,
     )
+
+    @Test
+    fun legacyShortcutWaitsForThePictureThenSendsEveryKeyEdge() = runTest {
+        val calls = mutableListOf<JsonElement?>()
+        val channel = FakeHostChannel()
+            .handle("remoteDesktop.open") { _, _ -> legacyOpen("rpc") }
+            .handle("remoteDesktop.input") { _, params ->
+                calls.add(params["event"])
+                JsonNull
+            }
+        val h = createHarness(useBinaryTransport = false, channel = channel)
+        try {
+            h.controller.start()
+            runCurrent()
+            val input = RemoteDesktopInput(h.controllerScope, { false }, h.controller::sendInput)
+            val screenshot = RemoteShortcut.defaults.single { it.id == "screenshot" }
+            fun press() = h.controller.sendShortcut(input, screenshot, mac = false, locked = false)
+            legacyPacket(channel, RemoteDesktopFrameKind.CONFIG, 1, 0)
+            assertFalse(press())
+            legacyPacket(channel, RemoteDesktopFrameKind.KEY, 2, 0)
+            assertTrue(press())
+            runCurrent()
+            assertEquals(screenshot.resolve(false).events().map { it.toJson() }, calls)
+        } finally {
+            h.tearDown()
+        }
+    }
 
     @Test
     fun `legacy packets change the pointer only on output and missing flags keep a pointer`() = runTest {

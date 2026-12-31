@@ -39,9 +39,13 @@ internal class DesktopShortcutWrites(private val host: HostModel, private val sc
                         })
                     })
                     val reply = host.client.updateHostSettings(patch)
-                    checkNotNull(reply.desktopShortcuts)
-                    // A newer settings.changed may already have replaced this reply.
+                    val confirmed = checkNotNull(reply.desktopShortcuts)
                     host.applyHostSettings(reply, state.settingsRevision)
+                    // A concurrent read may predate the write, or another phone may have won.
+                    val current = host.state.value
+                    if (pending[os] === edit && current.connectionEpoch == edit.epoch &&
+                        current.desktopShortcuts?.get(os) != confirmed[os]
+                    ) host.refreshHostSettings()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {

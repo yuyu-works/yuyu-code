@@ -162,6 +162,38 @@ class RemoteDesktopShortcutsTest {
     }
 
     @Test
+    fun refreshBeforeTheWriteCommitsCannotHideTheSavedOrder() = runTest {
+        var lists = buildJsonObject {}
+        val gate = CompletableDeferred<Unit>()
+        val channel = FakeHostChannel()
+            .handle("settings.get") { _, _ -> hostSettings(lists) }
+            .handle("settings.update") { _, params ->
+                gate.await()
+                val patch = params.getValue("patch").jsonObject.getValue("remoteDesktop").jsonObject
+                lists = patch.getValue("shortcuts").jsonObject
+                hostSettings(lists)
+            }
+        val h = createHarness(channel = channel)
+        try {
+            renderVideo(connect(h))
+            val list = h.list()
+            list.edit { listOf(combo, save) }
+            runCurrent()
+            assertEquals(1, channel.count("settings.update"))
+            h.host.refreshHostSettings()
+            assertEquals(listOf(combo, save), list.items(h.host.state.value))
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(listOf(combo, save), h.list().items(h.host.state.value))
+            assertEquals(1, channel.count("settings.update"))
+            assertTrue(saved.isEmpty())
+        } finally {
+            gate.complete(Unit)
+            h.tearDown()
+        }
+    }
+
+    @Test
     fun rapidEditsSerializeAndFailedReadsNeverBecomeALocalList() = runTest {
         var available = false
         val gate = CompletableDeferred<Unit>()
