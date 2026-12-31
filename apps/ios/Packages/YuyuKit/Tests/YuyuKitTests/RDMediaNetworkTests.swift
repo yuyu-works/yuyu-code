@@ -57,6 +57,7 @@ import Testing
     host.holdControl = true
     host.holdVideo = true
     try await waitForMedia { host.pendingControl != nil }
+    #expect(host.pendingControl?.meta?["quality"] == "crisp")
     host.session.send(.sessionSetQuality(.auto))
     try host.acceptControl()
     try await waitForMedia { host.pendingVideo != nil }
@@ -76,6 +77,8 @@ import Testing
     try await waitForMedia { host.videos.count == 4 && host.lane.activeStreams == 2 }
     #expect(host.video?.meta?["maxBitrateBps"] == nil)
     #expect(host.channels.filter { $0 == "rd/control" }.count == 1)
+    try await waitForMedia { host.messages.contains { $0["quality"] == "native" } }
+    #expect(host.messages.filter { $0["type"] == "session.setQuality" }.map { $0["quality"] } == ["auto", "native"])
     try await host.ready()
     try await host.picture(1)
     try await waitForMedia { host.pictures.count == 1 }

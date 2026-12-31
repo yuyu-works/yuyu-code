@@ -492,6 +492,8 @@ struct RemoteDesktopPanel: View {
           .init(value: .crisp, name: Text("Crisp (remote desktop)", tableName: "Yuyu")),
           .init(value: .native, name: Text("Native")),
         ])
+      .disabled(stream.phase.isEnded)
+      .opacity(stream.phase.isEnded ? 0.38 : 1)
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text("Picture quality", tableName: "Yuyu"))
