@@ -385,7 +385,7 @@ export struct YuyuInboxDetailPage {
     if (!this.rowId.startsWith('msg:')) return buildUnifiedReviewItems(this.store, this.hostScope);
     const thread = this.senderThread();
     if (!thread) return [];
-    return thread.allItems.map(msg => inboxReviewItem(this.store, thread.hostId, msg, thread.hostNow));
+    return thread.allItems.map(msg => inboxReviewItem(this.store, thread.hostId, msg));
   }
 
   /**
