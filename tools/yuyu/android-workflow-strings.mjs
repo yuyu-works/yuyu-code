@@ -142,7 +142,10 @@ const TEXT = [
   ['Stopped before it was done', '没做完就停了'],
   ['Shows more of this step', '展开这一步'],
   ['Sent back (workflow)', '退回了'],
-  ['This step changed. Review it before allowing another round.', '步骤有变化，请核对后再允许退回。'],
+  [
+    'This step changed. Review it before allowing another round.',
+    '步骤有变化，请核对后再允许退回。',
+  ],
   ['This round is no longer waiting for a send-back.', '这一轮已经不在等退回了。'],
   ['See this step’s conversation', '看这一步的对话'],
   ['Changes so far', '做到一半的改动'],
