@@ -233,10 +233,9 @@ internal data class RemoteDesktopSessionUiState(
     val takesClicks: Boolean
         get() = REMOTE_DESKTOP_CLICKS_CAPABILITY in capabilities
 
-    fun changesDisplay(next: List<RemoteDesktopDisplay>, index: Int): Boolean {
-        if (index != activeDisplayIndex) return true
-        val previous = activeDisplay ?: return hasCurrentPicture
-        val replacement = next.firstOrNull { it.index == index } ?: return true
+    fun lostDisplayIdentity(next: List<RemoteDesktopDisplay>): Boolean {
+        val previous = activeDisplay ?: return false
+        val replacement = next.firstOrNull { it.index == activeDisplayIndex } ?: return next.isEmpty()
         return previous.id != replacement.id ||
             (displays.count { it.id == previous.id } == 1 && next.count { it.id == previous.id } > 1)
     }

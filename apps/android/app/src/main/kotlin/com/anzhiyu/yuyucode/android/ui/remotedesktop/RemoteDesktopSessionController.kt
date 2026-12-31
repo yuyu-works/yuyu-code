@@ -631,8 +631,17 @@ internal class RemoteDesktopSessionController(
     private fun updateDisplays(displays: List<RemoteDesktopDisplay>, reported: Int, known: Boolean = true) {
         val before = _uiState.value
         val (activeIndex, correct) = place.resolve(displays, reported, known)
-        if (known && before.activeDisplay != null && displays.isEmpty()) captures.interrupted()
-        if (correct || before.viewerId != null && before.changesDisplay(displays, activeIndex)) {
+        val lost = before.lostDisplayIdentity(displays)
+        val unclocked = known && lost && !captures.interrupted()
+        if (unclocked && activeIndex == before.activeDisplayIndex && activeIndex >= 0) {
+            // An undated packet from the old display can only be isolated by changing viewers.
+            beginDisplaySwitch(-1, displays)
+            if (!follow(Ending.LOST)) enterClosed("host_disconnected")
+            return
+        }
+        val changed = lost || activeIndex != before.activeDisplayIndex ||
+            (before.activeDisplay == null && before.hasCurrentPicture && displays.isNotEmpty())
+        if (correct || before.viewerId != null && changed) {
             beginDisplaySwitch(activeIndex, displays, immediate = true)
         } else {
             _uiState.update { it.copy(displays = displays, activeDisplayIndex = activeIndex) }
@@ -1138,6 +1147,7 @@ internal class RemoteDesktopSessionController(
                     binarySession?.send(RemoteDesktopViewerToHostControl.SessionTakeOver)
                 }
                 updateDisplays(message.displays, message.activeDisplayIndex, message.displaysKnown)
+                if (message.viewerId != binarySession?.viewerId) return
                 if (message.width > 0 && message.height > 0) {
                     decoder.updateDimensionsHint(message.width, message.height)
                 }

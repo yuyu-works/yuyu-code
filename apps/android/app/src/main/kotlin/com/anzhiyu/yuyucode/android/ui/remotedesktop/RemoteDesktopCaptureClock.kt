@@ -18,9 +18,10 @@ internal class RemoteDesktopCaptureClock(private val elapsedNanos: () -> Long) {
         return true
     }
 
-    fun interrupted() {
+    fun interrupted(): Boolean {
         // A ready notice or the return of the same display does not make an in-flight picture fresh.
         afterUs = offsetUs?.let { nowUs() - it }
+        return afterUs != null
     }
 
     fun accepts(kind: RemoteDesktopFrameKind, capturedUs: Long): Boolean {
