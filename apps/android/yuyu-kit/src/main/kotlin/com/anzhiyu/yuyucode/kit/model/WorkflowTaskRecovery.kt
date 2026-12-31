@@ -15,10 +15,9 @@ fun TaskView.checkSendBack(expected: TaskNeed.Stuck, fresh: TaskView): SendBackC
     if (fresh.status != TaskStatus.RUNNING || waiting.isEmpty()) return SendBackCheck.MOVED
     val current = waiting.singleOrNull() ?: return SendBackCheck.CHANGED
     if (current.roundId != expected.roundId) return SendBackCheck.MOVED
-    val round = rounds.singleOrNull { it.id == expected.roundId } ?: return SendBackCheck.CHANGED
-    if (current != expected || round.stepId != expected.stepId ||
-        fresh.rounds.singleOrNull { it.id == expected.roundId } != round
-    ) return SendBackCheck.CHANGED
+    if (current != expected || fresh.rounds.singleOrNull { it.id == expected.roundId }?.stepId != expected.stepId) {
+        return SendBackCheck.CHANGED
+    }
     return SendBackCheck.READY
 }
 
