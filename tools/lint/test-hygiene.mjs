@@ -182,7 +182,7 @@ export const LEGACY_REAL_TIME_ASSERTIONS = new Map([
   ['src/shared/diagram/mermaid.test.ts', 1],
   ['src/shared/leading-markup.test.ts', 1],
   ['src/shared/log/forward-output.test.ts', 1],
-  ['src/shared/log/redact.test.ts', 2],
+  ['src/shared/log/redact.test.ts', 1],
   ['src/shared/markdown-formulas.test.ts', 1],
   ['src/shared/office-xml.test.ts', 1],
   ['src/shared/plain-line.test.ts', 1],
