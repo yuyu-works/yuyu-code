@@ -3213,8 +3213,10 @@ export class AgentHost {
       },
       log,
     })
-    const needsBrowserApproval = (answer: BrowserCallAnswer) =>
-      'error' in answer && answer.error.code === 'needs_allow'
+    const needsBrowserApproval = (answer: BrowserCallAnswer): boolean | 'upload' => {
+      if (!('error' in answer) || answer.error.code !== 'needs_allow') return false
+      return answer.error.upload ? 'upload' : true
+    }
     this.artifactService = new ArtifactService({
       platform,
       personalAgentV1: this.personalAgentV1,
