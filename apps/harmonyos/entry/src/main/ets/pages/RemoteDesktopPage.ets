@@ -357,8 +357,8 @@ struct DesktopStage {
         if (this.info.imagePercent !== state.imagePercent || this.info.imageRevision !== state.imageRevision) {
           this.imageProgress(state.imagePercent, state.imageRevision);
         }
-        // A scheduled edge pan can fire before the canvas receives its new props.
-        if (this.info.hasPicture && !state.hasPicture) this.gestures?.mouseGone();
+        // Edge pan and tap timers can fire before the canvas receives its new props.
+        if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -1380,7 +1380,7 @@ struct DesktopStage {
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (lostFocus: boolean): void => this.release(lostFocus),
           onKeyboardFocus: (): void => {
-            this.handledV = undefined;
+            if (this.handledV !== undefined) this.handledV = true;
             this.clearModifiers();
             this.viewer?.blurClipboard();
           },

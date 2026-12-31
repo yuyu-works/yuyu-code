@@ -9,6 +9,7 @@ import {
   RemoteDesktopControlDecoder, encodeRemoteDesktopControlMessage, encodeRemoteDesktopVideoFrame,
 } from '../main/ets/remote-desktop/RemoteDesktopBinary.ts';
 import { RemoteDesktopBinarySession } from '../main/ets/remote-desktop/RemoteDesktopClient.ts';
+import { ClipTransfer } from '../main/ets/remote-desktop/RemoteDesktopClipTransfer.ts';
 import { StreamMux } from '../main/ets/remote-desktop/StreamMux.ts';
 
 const shared = new URL('../../../../../src/shared/remote/', import.meta.url);
@@ -227,6 +228,35 @@ test('rd/clip checks PNG and JPEG dimensions and bounds offer allocations', () =
   assert.equal(decode(clipFrame(OFFER, 1, 1, Uint8Array.of(0xc0, 0x80))), null);
 });
 
+test('rd/clip sends odd image IDs and wraps from uint32 max to 1', async t => {
+  const state = await pair(t);
+  const standalone = new ClipTransfer({ async write() {}, async image() {} });
+  const ids = [1, 3, 5, 0xffffffff, 1];
+  for (const id of ids) {
+    if (id === 0xffffffff) {
+      state.session.imageId = 0xfffffffd;
+      standalone.next = 0xfffffffd;
+    }
+    assert.equal(standalone.offer(png), id);
+    assert.equal(state.link.offer(png), id);
+    await settle();
+  }
+  assert.deepEqual(state.controls.filter(c => c.type === 'clipboard.target').map(c => c.id), ids);
+  assert.deepEqual(state.frames.filter(f => f.kind === OFFER).map(f => f.id), ids);
+});
+
+test('rd/clip accepts both even and odd image IDs from the computer', async t => {
+  const state = await pair(t);
+  const ids = [0, 1, 2, 0xffffffff];
+  for (const id of ids) {
+    await state.clip.write(offer(id));
+    await state.clip.write(clipFrame(CONTENT, id, 0, png));
+    await settle();
+  }
+  assert.deepEqual(state.frames.map(f => [f.kind, f.id]), ids.map(id => [WANT, id]));
+  assert.deepEqual(state.images, ids.map(() => png));
+});
+
 test('rd/clip only writes images matching the latest offer and rejects oversize before WANT', async t => {
   const state = await pair(t);
   await state.clip.write(offer(1, {}, MAX_IMAGE_BYTES + 1));
@@ -298,7 +328,7 @@ test('rd/clip keeps IDs across a capability change and accepts a receipt during 
   await ready(['clipboard.image']);
   await settle();
   const id = state.link.offer(png);
-  assert.notEqual(id, first);
+  assert.deepEqual([first, id], [1, 3]);
   await settle();
   state.early = Promise.withResolvers();
   await state.clip.write(clipFrame(WANT, id));

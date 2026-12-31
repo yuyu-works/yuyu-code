@@ -235,7 +235,7 @@ test('the keyboard returns the side strip but keeps its key row, safe insets and
 
 // Keep the mounted stage and canvas, but let a real viewer publish readiness
 // and send input. The test controls presentation.
-async function connected(t, binary = false) {
+async function connected(t, binary = false, capabilities) {
   const f = desktop(t);
   const viewerId = 'mouse';
   f.now = 1000;
@@ -252,7 +252,9 @@ async function connected(t, binary = false) {
     allowed: () => true, dispose() {}, options: { host: { id: 'mac' } },
     link: { hostId: 'mac', route: 'direct', features: [], async request(method, params) {
       if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
-      if (method === 'remoteDesktop.open') return { viewerId, mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] };
+      if (method === 'remoteDesktop.open') {
+        return { viewerId, mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }], capabilities };
+      }
       if (method === 'remoteDesktop.selectDisplay') return { activeDisplayIndex: params.displayIndex };
       if (method === 'remoteDesktop.input') f.sent.push(params.event);
       return { ok: true };
@@ -299,10 +301,10 @@ async function connectStreams(t, f, viewer, binding) {
   await f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }] });
 }
 
-function tap(f, x, y) {
+function tap(f, x, y, stack) {
   const finger = { id: 2, x, y };
   for (const type of ['Down', 'Up']) {
-    f.stack().onTouch[0]({ type: 'TouchType.' + type, touches: type === 'Up' ? [] : [finger],
+    (stack ?? f.stack()).onTouch[0]({ type: 'TouchType.' + type, touches: type === 'Up' ? [] : [finger],
       changedTouches: [finger], stopPropagation() {} });
   }
 }
@@ -405,6 +407,59 @@ for (const pad of [false, true]) {
     assert.deepEqual(f.sent[0].modifiers, ['shift']);
     assert.ok(f.sent.slice(1).every(e => !e.modifiers?.includes('shift')));
   });
+}
+
+for (const source of ['direct', 'pointer', 'button']) {
+  for (const counts of [false, true]) {
+    test(`display loss clears local ${source} ${counts ? 'click counts' : 'pending taps'} before the canvas redraw`, async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+      const wait = source === 'button' ? 250 : 320;
+      const first = source === 'button' ? [['down', 1], ['up', 1]] : [['click', 1]];
+      for (const index of [0, 1]) {
+        for (const redrawFirst of [false, true]) {
+          const f = await connected(t, false, counts ? ['input.clicks'] : []);
+          const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+          const context = `screen=${index}, redrawFirst=${redrawFirst}`;
+          f.frame(5000);
+          f.present();
+          f.stage.trackpad = source !== 'direct';
+          // Calling f.stack() again would force the prop update we need to race.
+          const stack = f.stack();
+          const press = f.controls.onPress;
+          const click = () => {
+            if (source !== 'button') return tap(f, 195, 420, stack);
+            press('left', true);
+            press('left', false);
+          };
+          const buttons = () => f.sent.filter(e => e.kind === 'mouseButton').map(e => [e.action, e.clicks]);
+          click();
+          tick(wait - 6);
+          assert.deepEqual(buttons(), counts ? first : [], context);
+          f.sent.length = 0;
+          f.emit('displays', { activeDisplayIndex: 0, displays: [] });
+          assert.equal(f.stage.info.hasPicture, false);
+          f.emit('displays', { activeDisplayIndex: index, displays: [{ index }] });
+          tick(1);
+          f.frame(5000 + wait - 5, index);
+          if (redrawFirst) f.canvas();
+          f.present();
+          assert.equal(f.stage.info.hasPicture, true);
+          if (redrawFirst) f.canvas();
+          if (!counts) {
+            tick(6);
+            assert.deepEqual(f.sent, [], context);
+            f.canvas();
+          }
+          // Counted taps land before the old double-click window closes.
+          click();
+          tick(500);
+          assert.deepEqual(buttons(), counts ? first : [['click', undefined]], context);
+          f.wheel();
+          assert.equal(f.sent.filter(e => e.kind === 'wheel').length, 1, context);
+        }
+      }
+    });
+  }
 }
 
 for (const binary of [false, true]) {
