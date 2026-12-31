@@ -36,6 +36,11 @@ export class CaptureGate {
     return this.source !== undefined && this.source === this.locked() && !this.viewer.closing
   }
 
+  /** The pause fixes the boundary even when the next restart pair is already here. */
+  get afterSeq(): number {
+    return this.retired
+  }
+
   get canInput(): boolean {
     return this.live && this.acknowledged
   }

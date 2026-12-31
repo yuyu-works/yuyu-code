@@ -4421,17 +4421,17 @@ export class RemoteDesktopHostService {
       return
     }
     if (code === 'no_active_display') viewer.noActiveDisplayNotified = true
+    const notice = {
+      code,
+      message,
+      ...(code === 'screen_locked' && viewer.capture ? { afterSeq: viewer.capture.afterSeq } : {}),
+    }
     this.emitToViewer(viewer, {
       type: 'remoteDesktop.notice',
       viewerId: viewer.viewerId,
-      code,
-      message,
+      ...notice,
     })
-    this.sendDataLaneControl(viewer, {
-      type: 'notice',
-      code,
-      message,
-    })
+    this.sendDataLaneControl(viewer, { type: 'notice', ...notice })
   }
 
   private rejectAgentFrameWaiters(viewerId: string, message: string): void {

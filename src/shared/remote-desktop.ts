@@ -511,6 +511,8 @@ export type RemoteDesktopHostToViewerControl =
       type: 'notice'
       code: RemoteDesktopNoticeCode | RemoteDesktopPrivacyNoticeCode
       message: string
+      /** On screen_locked, the last sequence before the locked capture. */
+      afterSeq?: number
     }
   | ({ type: 'session.stats' } & RemoteDesktopSessionStats)
   | {
@@ -727,6 +729,7 @@ export type RemoteDesktopEvent =
       viewerId: string
       code: RemoteDesktopNoticeCode
       message: string
+      afterSeq?: number
     }
   | {
       type: 'remoteDesktop.stats'

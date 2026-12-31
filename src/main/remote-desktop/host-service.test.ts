@@ -8674,11 +8674,50 @@ describe('media controls on the video port', () => {
     expect(frames()).toHaveLength(1)
   })
 
+  function binaryLockNotices(sent: RemoteDesktopLanePortMessage[]) {
+    const decoder = new RemoteDesktopControlDecoder()
+    return sent.flatMap((m) => {
+      if (m.type !== 'lane.data') return []
+      const result = decoder.push(m.data)
+      if (!result.ok) throw new Error(result.message)
+      return (result.messages as RemoteDesktopHostToViewerControl[]).filter(
+        (msg) => msg.type === 'notice' && msg.code === 'screen_locked',
+      )
+    })
+  }
+
+  it.each(['system', 'pause', 'restart pair'])(
+    'marks the last pre-lock frame on rd/control with the %s first',
+    async (first) => {
+      const { service, handle, video, control } = await start(true, true, 'direct', undefined, true)
+      onTestFinished(() => service.dispose())
+      handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+      handle.emitControl({ type: 'capture.resumed', seq: 1, locked: false })
+      handle.emitVideo(picture('jpeg', 1))
+      handle.emitVideo(picture('jpeg', 2))
+      const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      expect(frames()).toEqual([picture('jpeg', 1), picture('jpeg', 2)])
+      if (first === 'system') service.onScreenLockChanged(true)
+      handle.emitControl({ type: 'capture.paused', reason: first === 'restart pair' ? 'interrupted' : 'locked' })
+      handle.emitControl({ type: 'capture.resumed', seq: 4, locked: true })
+      handle.emitVideo(picture('config', 3))
+      handle.emitVideo(picture('key', 4))
+      if (first === 'restart pair') expect(frames()).toHaveLength(2)
+      service.onScreenLockChanged(true)
+      await Promise.resolve()
+      expect(binaryLockNotices(control.sent)).toMatchObject([{ afterSeq: 2 }])
+      expect(frames().slice(2)).toEqual([picture('config', 3), picture('key', 4)])
+    },
+  )
+
   it('keeps v1 video and input for an earlier Mac helper without capture notices', async () => {
-    const { service, handle, video, send } = await start(true, true, 'direct')
+    const { service, handle, video, control, send } = await start(true, true, 'direct')
     onTestFinished(() => service.dispose())
     send({ type: 'session.takeOver' })
     service.onScreenLockChanged(true)
+    const notices = binaryLockNotices(control.sent)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).not.toHaveProperty('afterSeq')
     handle.emitVideo(picture('jpeg', 1))
     send({ type: 'input', event: { kind: 'key', code: 'Enter', action: 'press' } })
     expect(video.sent.filter((m) => m.type === 'lane.data')).toHaveLength(1)
@@ -8712,7 +8751,7 @@ describe('media controls on the video port', () => {
         inputs: () => handle.sentControls.filter((m) => m.type === 'input'),
         ack: (seq: number) => port.rpc('remoteDesktop.ack', { viewerId, seq }),
         key: () => port.rpc('remoteDesktop.input', { viewerId, event: { kind: 'text', text: 'x' } }),
-        notices: () => port.clientEvents.flatMap((m) => m.type === 'remoteDesktop.notice' ? [m.code] : []),
+        locks: () => port.clientEvents.filter((m) => m.type === 'remoteDesktop.notice' && m.code === 'screen_locked'),
       }
     }
     const a = await open('controller', 'control')
@@ -8734,7 +8773,7 @@ describe('media controls on the video port', () => {
     await a.key()
     expect(a.inputs()).toHaveLength(1)
     service.onScreenLockChanged(true)
-    expect(a.notices().filter((code) => code === 'screen_locked')).toHaveLength(1)
+    for (const v of [a, b]) expect(v.locks()).toMatchObject([{ afterSeq: 0 }])
     a.handle.emitControl({ type: 'capture.paused', reason: 'sleep' })
     await a.key()
     a.handle.emitVideo(picture('jpeg', 3))
@@ -8757,6 +8796,14 @@ describe('media controls on the video port', () => {
     await a.ack(5)
     await a.key()
     expect(a.inputs()).toHaveLength(3)
+    b.handle.emitControl({ type: 'capture.paused', reason: 'unlocked' })
+    b.handle.emitVideo(picture('jpeg', 8))
+    b.handle.emitControl({ type: 'capture.resumed', seq: 8, locked: false })
+    expect(b.frames()).toEqual([2, 8])
+    locked = true
+    service.onScreenLockChanged(true)
+    expect(a.locks()).toMatchObject([{ afterSeq: 0 }, { afterSeq: 5 }])
+    expect(b.locks()).toMatchObject([{ afterSeq: 0 }, { afterSeq: 8 }])
   })
 
   it.each([

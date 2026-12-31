@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { REMOTE_DESKTOP_ID, type RemoteDesktopBinaryViewerOpenParams } from '@shared/remote-desktop'
-import { StreamMux, type StreamMuxTransport } from '@shared/remote/stream-mux'
+import { StreamMux, type MuxStream, type StreamMuxTransport } from '@shared/remote/stream-mux'
 import { streamFrameBytes } from '@shared/remote/channel'
 import { clipboardParts } from '@shared/remote-desktop-clipboard'
 import { CLIP_WINDOW, ClipTransfer, clipFrame } from '@shared/remote-desktop-clip'
@@ -11,7 +11,9 @@ import { writeClipFrame } from '@shared/remote-desktop-clip-lane'
 import type { FileOffer, FileResult, PageFileCall } from '@shared/remote-desktop-files'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
 import { HostViewer } from './rd-viewer-lane'
-import type { MediaConnection, BackReason } from './rd-media/line'
+import { MediaHost } from './rd-media/host'
+import { MEDIA_CHANNEL, systemClock, type MediaConnection, type BackReason } from './rd-media/line'
+import { path, signals } from './rd-media/testing'
 import {
   ROUTES,
   RTT,
@@ -1128,29 +1130,180 @@ describe('moving a picture from a relay to a better way', () => {
   const frames = (t: Awaited<ReturnType<typeof relayed>>) =>
     t.of('video').map(({ message }) => message.packet)
 
+  const lock = { type: 'notice', code: 'screen_locked', message: '' } as const
+  const notices = (t: ReturnType<typeof open>) =>
+    t
+      .of('control')
+      .flatMap(({ message: { message } }) =>
+        message.type === 'notice' && message.code === lock.code ? [message] : [],
+      )
+
   it.each(['relay', 'trial'])(
-    'drops only the trial pictures buffered before a lock on the %s',
+    'keeps the trial picture when an older host sends an unnumbered lock on the %s',
     async (route) => {
       const t = await relayed(3_500, {}, 'dark')
       await until(() => !!t.viewers()[1]?.video)
       const [relay, trial] = t.viewers()
       const before = frames(t).length
-      for (const kind of ['config', 'key', 'jpeg'] as const) t.host.frame(trial!.id, kind)
-      const lock = { type: 'notice', code: 'screen_locked', message: '' } as const
+      for (const kind of ['config', 'key'] as const) t.host.frame(trial!.id, kind)
       t.host.say(route === 'relay' ? relay! : trial!, lock)
-      t.host.frame(trial!.id, 'jpeg')
       // The two streams drain in one turn, before the waiting handover can run.
       vi.advanceTimersByTime(RTT)
       await until(() => t.lives().length === 2)
-      expect(t.of('control').map(({ message }) => message.message)).toContainEqual(lock)
+      expect(notices(t)).toEqual([lock])
       expect(
         frames(t)
           .slice(before)
-          .map((p) => new TextDecoder().decode(p.payload)),
-      ).toEqual([`${trial!.id} 4`])
+          .map((p) => p.kind),
+      ).toEqual(['config', 'key'])
       expect(t.host.controller).toBe(trial!.id)
     },
   )
+
+  it.each([
+    ['direct', 'jpeg', 'jpeg'],
+    ['direct', 'config', 'key'],
+    ['trial', 'jpeg', 'jpeg'],
+    ['trial', 'config', 'key'],
+  ] as const)('acks stale %s frames before the first fresh %s and %s', async (route, a, b) => {
+    const trial = route === 'trial'
+    const t = trial ? await relayed(3_500, {}, 'dark') : open({ direct: { at: 0, but: 'dark' } })
+    await until(() => !!t.viewers()[trial ? 1 : 0]?.video)
+    const viewer = t.viewers().at(-1)!
+    const line = viewer.control.line
+    if (trial) t.host.frame(t.viewers()[0]!.id, 'jpeg')
+    line.delay = 200
+    t.host.frame(viewer.id, a)
+    t.host.frame(viewer.id, b)
+    line.delay = 10
+    t.host.say(viewer, { ...lock, afterSeq: 2 })
+    await passed(250)
+    const last = trial ? 3 : 0
+    expect(frames(t)).toHaveLength(last)
+    expect(viewer.acked).toEqual(a === 'config' ? [2] : [1, 2])
+    t.host.frame(viewer.id, a)
+    t.host.frame(viewer.id, b)
+    await passed(500)
+    expect(notices(t)).toEqual([{ ...lock, afterSeq: last }])
+    expect(
+      frames(t)
+        .slice(last)
+        .map((p) => [p.seq, p.kind]),
+    ).toEqual([
+      [last + 1, a],
+      [last + 2, b],
+    ])
+    if (trial) expect(t.host.controller).toBe(viewer.id)
+  })
+
+  it.each(['jpeg', 'config'] as const)(
+    'applies each route lock only to its own buffered frames and keeps the fresh %s',
+    async (first) => {
+      const t = await relayed(3_500, {}, 'dark')
+      await until(() => !!t.viewers()[1]?.video)
+      const [relay, trial] = t.viewers()
+      const line = trial!.control.line
+      line.delay = 10
+      t.host.frame(trial!.id, first)
+      t.host.frame(trial!.id, first === 'config' ? 'key' : 'jpeg')
+      t.host.say(relay!, { ...lock, afterSeq: 2 })
+      line.delay = 200
+      t.host.say(trial!, { ...lock, afterSeq: first === 'config' ? 0 : 1 })
+      line.delay = RTT / 2
+      // Hold the switch until the trial picture and both notices have been received.
+      vi.advanceTimersByTime(200)
+      await until(() => t.lives().length === 2)
+      expect(notices(t)).toEqual([
+        { ...lock, afterSeq: 2 },
+        { ...lock, afterSeq: 2 },
+      ])
+      const payloads = frames(t)
+        .slice(2)
+        .map((p) => new TextDecoder().decode(p.payload))
+      const kept = first === 'config' ? [1, 2] : [2]
+      expect(payloads).toEqual(kept.map((seq) => `${trial!.id} ${seq}`))
+      expect(trial!.acked).toEqual(first === 'config' ? [] : [1])
+    },
+  )
+
+  it.each([
+    [10, 200],
+    [200, 10],
+  ])('translates a lock after a switch (%i ms control, %i ms video)', async (delay, video) => {
+    const t = await relayed(3_500)
+    await until(() => t.lives().length === 2)
+    const viewer = t.viewers()[1]!
+    const line = viewer.control.line
+    line.delay = video
+    t.host.frame(viewer.id, 'jpeg')
+    line.delay = delay
+    t.host.say(viewer, { ...lock, afterSeq: 3 })
+    line.delay = video
+    t.host.frame(viewer.id, 'jpeg')
+    line.delay = RTT / 2
+    await passed(300)
+    expect(notices(t)).toEqual([{ ...lock, afterSeq: 5 }])
+    const after = frames(t)
+      .slice(4)
+      .map((p) => p.seq)
+    expect(after).toEqual(delay === 10 ? [6] : [5, 6])
+    for (const seq of after) t.session.control({ type: 'video.ack', seq })
+    await passed(RTT)
+    expect(viewer.acked).toEqual([3, 4])
+  })
+
+  it.each([
+    [10, 200],
+    [200, 10],
+  ])('orders media keys around a lock (%i ms control, %i ms media)', async (control, picture) => {
+    const { link, peers } = path({
+      ...systemClock,
+      after: (_, run) => systemClock.after(picture, run),
+    })
+    link.loss = 0
+    const connection = { peers, stun: [] }
+    const stream = signals()
+    const target = vi.fn()
+    const media = new MediaHost({ writeVideo: vi.fn(), target, requestKey: vi.fn() })
+    const t = open({ direct: { at: 0 } }, {}, true, { media: connection })
+    onTestFinished(() => {
+      t.session.close()
+      media.close()
+    })
+    t.host.rate = true
+    await until(() => frames(t).length === 2)
+    const viewer = t.viewers()[0]!
+    const line = viewer.control.line
+    const openStream = line.openStream.bind(line)
+    line.openStream = async (channel, meta) => {
+      if (channel.kind !== 'plugin' || channel.channel !== MEDIA_CHANNEL)
+        return openStream(channel, meta)
+      media.connect(stream.host, connection)
+      return stream.viewer as unknown as MuxStream
+    }
+    await until(() => target.mock.calls.length > 0)
+    viewer.video!.send = (bytes) => void media.video(bytes)
+    const pair = () => {
+      t.host.frame(viewer.id, 'config')
+      t.host.frame(viewer.id, 'key')
+    }
+    pair()
+    await until(() => link.pictures > 0)
+    line.delay = control
+    t.host.say(viewer, { ...lock, afterSeq: 4 })
+    media.discardPictures()
+    pair()
+    await passed(500)
+    expect(media.onMedia).toBe(true)
+    expect(notices(t)).toEqual([{ ...lock, afterSeq: 4 }])
+    const shown = frames(t).slice(2)
+    expect(shown.map((p) => p.seq)).toEqual(control === 10 ? [5, 6] : [3, 4, 5, 6])
+    for (const { seq, kind } of shown) {
+      if (kind === 'key') t.session.control({ type: 'video.ack', seq })
+    }
+    await passed(control)
+    expect(viewer.acked).toEqual([4, 6])
+  })
 
   it('keeps clipboard negotiation on the replacement control route', async () => {
     const t = await relayed(6000, { clipboard: true })

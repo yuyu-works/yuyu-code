@@ -105,6 +105,7 @@ interface Carrier {
   /** What came before its picture is the one shown. */
   held: RemoteDesktopHostToViewerControl[]
   packets: RemoteDesktopVideoPacket[]
+  afterSeq?: number
   pictured: () => void
   picture: Promise<void>
 }
@@ -573,8 +574,14 @@ export class ViewerSession {
     this.tryMedia(carrier)
   }
 
+  private currentPicture(carrier: Carrier, packet: RemoteDesktopVideoPacket): boolean {
+    if (carrier.afterSeq === undefined || packet.seq > carrier.afterSeq) return true
+    if (packet.kind !== 'config') carrier.viewer.write({ type: 'video.ack', seq: packet.seq })
+    return false
+  }
+
   private fromPicture(carrier: Carrier, packet: RemoteDesktopVideoPacket): void {
-    if (this.over) return
+    if (this.over || !this.currentPicture(carrier, packet)) return
     if (packet.kind === 'key' || packet.kind === 'jpeg') carrier.pictured()
     if (carrier !== this.shown) {
       if (carrier !== this.next) return
@@ -601,8 +608,17 @@ export class ViewerSession {
 
   private fromHost(carrier: Carrier, message: RemoteDesktopHostToViewerControl): void {
     if (this.over) return
-    if (message.type === 'notice' && message.code === 'screen_locked') {
-      if (this.next && this.next !== this.shown) this.next.packets.length = 0
+    if (
+      message.type === 'notice' &&
+      message.code === 'screen_locked' &&
+      message.afterSeq !== undefined
+    ) {
+      carrier.afterSeq = message.afterSeq
+      carrier.packets = carrier.packets.filter((p) => this.currentPicture(carrier, p))
+      if (carrier === this.shown) {
+        const afterSeq = this.seqBase === null ? this.lastSeq : message.afterSeq + this.seqBase
+        return this.toWindow({ ...message, afterSeq })
+      }
     }
     // Clipboard changes follow control, which can lag behind the picture.
     if (message.type === 'clipboard.image' || message.type === 'clipboard.files') {
@@ -666,7 +682,14 @@ export class ViewerSession {
     // What a person ended there is over for the window, whichever of its viewers hears of it.
     const over = message.type === 'session.closed' && !remoteDesktopReturnsAfter(message.reason)
     if (carrier !== this.shown && !over) {
-      if (carrier === this.next) carrier.held.push(message)
+      if (
+        carrier === this.next ||
+        (carrier === this.hands &&
+          carrier.afterSeq !== undefined &&
+          message.type === 'notice' &&
+          (message.code === 'screen_locked' || message.code === 'screen_unlocked'))
+      )
+        carrier.held.push(message)
       return
     }
     switch (message.type) {
