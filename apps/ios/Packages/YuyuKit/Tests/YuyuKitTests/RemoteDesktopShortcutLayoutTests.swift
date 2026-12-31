@@ -123,15 +123,20 @@ import Testing
   func reopeningActionsAtTheSamePointNeverHitsTheKeyboard(latency: Bool) {
     for size in [
       CGSize(width: 874, height: 402), CGSize(width: 667, height: 320),
-      CGSize(width: 620, height: 600), CGSize(width: 600, height: 820),
+      CGSize(width: 620, height: 600), CGSize(width: 600, height: 820), CGSize(width: 600, height: 600),
+      CGSize(width: 800, height: 820), CGSize(width: 640, height: 700), CGSize(width: 744, height: 1133),
     ] {
-      func layout(panel: Bool) -> Layout {
+      func layout(panel: Bool, eligible: Bool = true) -> Layout {
         Layout(
           size: size, safe: .init(bottom: 14), video: CGSize(width: 1728, height: 1117), cutoutOnRight: false,
-          showsLatency: latency, showsShortcuts: true, showsMouseKeys: true, panelOpen: panel)
+          showsLatency: latency, showsShortcuts: true, showsMouseKeys: true, panelOpen: panel, eligible: eligible)
       }
       let before = layout(panel: false)
       let during = layout(panel: true)
+      for open in [true, false] {
+        let waiting = layout(panel: open, eligible: false)
+        #expect(waiting.toolbarContent == before.toolbarContent && waiting.toolbar == before.toolbar)
+      }
       #expect(during.shortcuts == nil)
       #expect(before.toolbar == during.toolbar && before.toolbarContent == during.toolbarContent)
       // The toolbar reverses its four equal cells in the side column.
@@ -145,6 +150,52 @@ import Testing
         atDistance: (sideways ? after.height : after.width) / 4, from: sideways ? .minYEdge : .maxXEdge).slice
       #expect(actions.contains(tap))
       #expect(!during.panel.contains(tap))
+    }
+  }
+
+  @Test func disabledShortcutsKeepTheOriginalLatencyAndReconnectTarget() {
+    for size in [CGSize(width: 667, height: 375), CGSize(width: 320, height: 568), CGSize(width: 600, height: 820)] {
+      let video = CGSize(width: 1920, height: 1080)
+      let off = Layout(size: size, safe: .init(), video: video, cutoutOnRight: false, showsLatency: true)
+      #expect(off.latencyRoom(in: .init(), mouseVisible: true) == off.latency)
+      #expect(off.shortcuts == nil && off.free.maxY == (off.form == .sideways ? size.height : off.toolbar.minY))
+      if off.form == .sideways {
+        #expect(off.latency == CGRect(x: 603, y: 0, width: 64, height: 52))
+        #expect(off.pictureUnderLatency(in: .init(), typing: false) == nil)
+        #expect(off.pictureUnderLatency(in: .init(), typing: true) != nil)
+        let on = Layout(
+          size: size, safe: .init(), video: video, cutoutOnRight: false, showsLatency: true,
+          showsShortcuts: true, eligible: false)
+        #expect(on.latencyRoom(in: .init(), mouseVisible: true) == nil)
+      } else {
+        let picture = off.picture(in: .init())
+        #expect(off.pictureUnderLatency(in: .init(), typing: false) == picture.offsetBy(dx: -4, dy: 0))
+      }
+    }
+  }
+
+  @Test(arguments: [226, 227, 228, 267, 268])
+  func shortWindowsKeepTheRightButtonAndToolbarReachable(usable: Int) {
+    for mouse in [false, true] {
+      for latency in [false, true] {
+        for enabled in [false, true] {
+          let layout = Layout(
+            size: CGSize(width: 640, height: CGFloat(usable + 14)), safe: .init(bottom: 14),
+            video: CGSize(width: 1920, height: 1080), cutoutOnRight: false, showsLatency: latency,
+            showsShortcuts: enabled, showsMouseKeys: mouse)
+          let safe = CGRect(x: 0, y: 0, width: 640, height: CGFloat(usable))
+          let right = Layout.area(around: layout.rightKey)
+          #expect(safe.contains(right) && safe.contains(layout.wheelHit))
+          #expect(!right.intersects(layout.wheelHit) && !right.intersects(layout.toolbar))
+          if enabled {
+            #expect(layout.toolbarContent.height >= 4 * 44)
+            #expect(layout.shortcuts?.intersects(right) != true)
+            if usable < 228 { #expect(layout.latencyRoom(in: .init(), mouseVisible: mouse) == nil) }
+          } else {
+            #expect(layout.shortcuts == nil && layout.toolbarContent.minY == (latency ? 52 : 0))
+          }
+        }
+      }
     }
   }
 
@@ -185,7 +236,7 @@ import Testing
     #expect(small.latencyRoom(in: .init(), mouseVisible: false) == nil)
     let phone = Layout(
       size: CGSize(width: 402, height: 874), safe: .init(top: 62, bottom: 34),
-      video: CGSize(width: 1920, height: 1080), cutoutOnRight: false, showsLatency: true)
+      video: CGSize(width: 1920, height: 1080), cutoutOnRight: false, showsLatency: true, showsShortcuts: true)
     let room = try #require(phone.latencyRoom(in: .init(), mouseVisible: false))
     #expect(room.width >= 212 && room.height >= 48)
     #expect(phone.latencyRoom(in: .init(), mouseVisible: false, keyboardTop: 310, cursorY: 1) == nil)

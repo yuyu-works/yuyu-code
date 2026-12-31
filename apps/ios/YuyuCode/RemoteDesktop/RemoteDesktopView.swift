@@ -142,14 +142,14 @@ struct RemoteDesktopView: View {
     let size = CGSize(
       width: proxy.size.width + safe.leading + safe.trailing, height: proxy.size.height + safe.top + safe.bottom)
     // Position the toolbar as it was before opening Actions. The layout hides the strip itself.
-    let shortcuts = shortcutsPreference(for: size).wrappedValue && !showsState
+    let eligible = !showsState
       && stream.shortcutInput.visible(typing: typing, dictating: dictating, panelOpen: false)
     return RemoteDesktopLayout(
       size: size,
       safe: .init(top: safe.top, left: safe.leading, bottom: safe.bottom, right: safe.trailing),
       video: stream.pictureSize ?? CGSize(width: 1920, height: 1080), cutoutOnRight: cutoutOnRight,
-      showsLatency: showsLatency, showsShortcuts: shortcuts, viewport: viewport, showsMouseKeys: showsMouseKeys,
-      panelOpen: panelOpen)
+      showsLatency: showsLatency, showsShortcuts: shortcutsPreference(for: size).wrappedValue,
+      viewport: viewport, showsMouseKeys: showsMouseKeys, panelOpen: panelOpen, eligible: eligible)
   }
 
   private func screen(_ layout: RemoteDesktopLayout) -> some View {
@@ -197,12 +197,20 @@ struct RemoteDesktopView: View {
         let room = layout.latencyRoom(
           in: viewport, mouseVisible: mouseVisible, keyboardTop: keyboardTop, cursorY: stream.cursor.y)
       {
-        ViewThatFits {
-          RemoteDesktopLatencyLabel(stream: stream, layout: layout, onTap: toggleDiagnostics)
-            .fixedSize()
-          Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+        Group {
+          if layout.shortcutsEnabled {
+            ViewThatFits {
+              RemoteDesktopLatencyLabel(stream: stream, layout: layout, onTap: toggleDiagnostics)
+                .fixedSize()
+              Color.clear.frame(width: 0, height: 0).allowsHitTesting(false).accessibilityHidden(true)
+            }
+            .frame(width: room.width, height: room.height, alignment: .topLeading)
+          } else {
+            RemoteDesktopLatencyLabel(
+              stream: stream, layout: layout,
+              picture: layout.pictureUnderLatency(in: viewport, typing: typing || dictating), onTap: toggleDiagnostics)
+          }
         }
-        .frame(width: room.width, height: room.height, alignment: .topLeading)
         .disabled(dictating)
         .offset(x: room.minX, y: room.minY)
         // Sideways it is on the toolbar's ground.

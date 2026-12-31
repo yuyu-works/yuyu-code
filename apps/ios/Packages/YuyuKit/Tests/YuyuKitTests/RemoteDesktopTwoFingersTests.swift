@@ -568,6 +568,35 @@ import Testing
   }
 
   @Test(arguments: [true, false])
+  func pinchContinuesWhenTheShortcutStripRelayouts(isTrackpad: Bool) {
+    for landscape in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad)
+      let size = landscape ? CGSize(width: 844, height: 390) : CGSize(width: 390, height: 844)
+      h.context.containerSize = .init(width: size.width, height: size.height)
+      let y = landscape ? 195.0 : 360.0
+      func pair(_ span: Double) -> [Finger] { Harness.pair(x: size.width / 2, y: y, span: span) }
+      func relayout() -> Bool {
+        let layout = RemoteDesktopControlLayout(
+          size: size, safe: .init(bottom: 28), video: CGSize(width: 1920, height: 1080),
+          cutoutOnRight: false, showsLatency: true, showsShortcuts: true, viewport: h.context.viewport)
+        h.context.viewport.covers = layout.covers
+        return layout.shortcuts != nil
+      }
+      #expect(relayout())
+      h.down(pair(100))
+      var hidden = false
+      for span in [121.0, 220, 300, 330, 220, 100] {
+        h.slide(to: pair(span), duration: 0.12)
+        if !relayout() { hidden = true }
+        #expect(abs(h.context.viewport.scale - max(1, span / 110)) < 0.0001)
+      }
+      h.up()
+      #expect(hidden && h.wheels.isEmpty)
+      #expect(relayout())
+    }
+  }
+
+  @Test(arguments: [true, false])
   func twoFingerPinchZoomsAndPansWithoutEmittingWheel(isTrackpad: Bool) {
     var h = Harness(isTrackpad: isTrackpad)
     h.down(Harness.pair(x: 200, y: 200, span: 60))

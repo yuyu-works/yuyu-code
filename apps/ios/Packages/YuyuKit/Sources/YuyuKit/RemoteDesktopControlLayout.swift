@@ -52,12 +52,14 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
 
   /// Bounds of the scrolling row or column, already inset from the screen edges.
   public let shortcuts: CGRect?
+  public let shortcutsEnabled: Bool
 
   public init(
     size: CGSize, safe: Insets, video: CGSize, cutoutOnRight: Bool, showsLatency: Bool,
     showsShortcuts: Bool = false, viewport: RemoteDesktopViewport = .init(), shortcutHeight: CGFloat = 44,
-    showsMouseKeys: Bool = true, panelOpen: Bool = false
+    showsMouseKeys: Bool = true, panelOpen: Bool = false, eligible: Bool = true
   ) {
+    shortcutsEnabled = showsShortcuts
     self.size = size
     self.safe = safe
     self.video = video
@@ -79,8 +81,9 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       // The delay goes above the buttons, low enough to clear the screen's round corner. When the
       // toolbar hugs the round right edge, reserve the full bottom safe inset so the bottom label
       // clears the corner curve under display zoom and large text.
-      let top = showsLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
+      let preferredTop = showsLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
       let bottom = cutoutOnRight ? (showsLatency ? safe.bottom / 2 : 0) : safe.bottom
+      let top = showsShortcuts && size.height - bottom - preferredTop < 4 * 44 ? 0 : preferredTop
       toolbarContent = CGRect(x: toolbar.minX, y: top, width: width, height: size.height - top - bottom)
     case .roomy:
       let width = min(480, size.width - safe.left - safe.right - 32)
@@ -121,16 +124,14 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
         let center = size.height - max(safe.bottom, 8) - max(height, toolbar.height) / 2
         let left = max(toolbar.minX, safe.left + 112)
         let row = CGRect(x: safe.left + 8, y: center - height / 2, width: left - safe.left - 16, height: height)
-        if row.minY > safe.top, viewport.scale == 1 || current.maxY <= row.minY {
-          strip = row
-          toolbar.origin = CGPoint(x: left, y: center - toolbar.height / 2)
-          toolbar.size.width = min(toolbar.width, edge - left - 16)
-          toolbarContent = toolbar
-        }
+        toolbar.origin = CGPoint(x: left, y: center - toolbar.height / 2)
+        toolbar.size.width = min(toolbar.width, edge - left - 16)
+        toolbarContent = toolbar
+        if row.minY > safe.top, viewport.scale == 1 || current.maxY <= row.minY { strip = row }
       }
     }
     // Opening Actions removes the strip, but its button must stay under the same finger.
-    if panelOpen { strip = nil }
+    if panelOpen || !eligible { strip = nil }
     self.shortcuts = strip
     self.toolbar = toolbar
     self.toolbarContent = toolbarContent
@@ -246,11 +247,22 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     return min(whole, max(room, pointer + near - top))
   }
 
+  /// Without shortcuts, keep the original hit area around the text, minus the computer's picture.
+  public func pictureUnderLatency(in viewport: RemoteDesktopViewport, typing: Bool) -> CGRect? {
+    var picture = self.picture(in: viewport)
+    if form == .sideways {
+      guard typing else { return nil }
+      picture = picture.union(CGRect(x: picture.minX, y: 0, width: picture.width, height: 0))
+    }
+    return picture.offsetBy(dx: -latency.minX, dy: -latency.minY)
+  }
+
   /// Space for the complete latency button, including padding. Keep the toolbar's cells
   /// reserved even when a panel hides the other controls. The canvas uses the same lift.
   public func latencyRoom(
     in viewport: RemoteDesktopViewport, mouseVisible: Bool, keyboardTop: CGFloat? = nil, cursorY: Double = 0.5
   ) -> CGRect? {
+    guard shortcutsEnabled else { return latency }
     var picture = self.picture(in: viewport)
     if let keyboardTop {
       let y = cursorY.isFinite ? min(1, max(0, cursorY)) : 0.5
