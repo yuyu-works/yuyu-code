@@ -197,6 +197,8 @@
     "name": "定时任务名称",
     "rename": "重命名",
     "create": "创建定时任务",
+    "createNoReply": "没收到那台电脑的回话，可能已经建好了。先到列表看一眼，再决定要不要重新创建。",
+    "openList": "去列表看看",
     "createdToast": "已创建「{{name}}」",
     "cancel": "取消",
     "runNow": "现在跑",
