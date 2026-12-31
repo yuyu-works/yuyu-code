@@ -325,6 +325,44 @@ describe('existing Remote Desktop traffic', () => {
 
 const limits = { type: 'lane.limits', bitrateBps: 12_000_000, fps: 60 }
 
+it.each(['ios', 'android', 'harmonyos'])(
+  'binds %s media to its active opted-in video',
+  async (kind) => {
+    for (const route of ['direct', 'lan-direct', 'p2p'] as const) {
+      const b = bridge()
+      onTestFinished(b.off)
+      const lane = Symbol()
+      const open = (channel: string, media = false, owner = lane, viewer = viewerId) =>
+        b.open(channel, route, kind, 'one', media, owner, viewer)
+      await open('rd/control', true)
+      const video = await open('rd/video', true)
+      expect((await open(MEDIA_CHANNEL)).reject).toHaveBeenCalledOnce()
+      video.port.send(limits)
+      expect((await open(MEDIA_CHANNEL, false, Symbol())).reject).toHaveBeenCalledOnce()
+      expect((await open(MEDIA_CHANNEL, false, lane, 'other')).reject).toHaveBeenCalledOnce()
+      const media = await open(MEDIA_CHANNEL)
+      expect(media.accept).toHaveBeenCalledWith({ initWindow: 262144 })
+      video.port.close()
+      expect(media.stream.closed).toBe(true)
+    }
+  },
+)
+
+it.each<[DataLaneRouteKind, string, boolean]>([
+  ['direct', 'web', true],
+  ['direct', 'unknown', true],
+  ['own-relay', 'ios', true],
+  ['official-relay', 'android', true],
+  ['direct', 'harmonyos', false],
+])('declines media for %s / %s with opt-in %s', async (route, kind, optIn) => {
+  const b = bridge()
+  onTestFinished(b.off)
+  const video = await b.open('rd/video', route, kind, 'one', optIn)
+  video.port.send(limits)
+  expect(b.opened).toMatchObject([{ meta: { viewerId, ...(optIn ? { media: false } : {}) } }])
+  expect((await b.open(MEDIA_CHANNEL, route, kind)).reject).toHaveBeenCalledOnce()
+})
+
 it('reports the outstanding reliable stall again when media falls back before drain', async () => {
   vi.useFakeTimers()
   const { peers, link } = path(systemClock)
