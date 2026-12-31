@@ -387,7 +387,8 @@ private final class VirtualWatchdogClock: Sendable {
     wait.watch.close()
   }
 
-  @MainActor @Test(arguments: [false, true], ["list,sleep,lock", "list,lock,sleep", "sleep,lock,list", "lock,sleep,list"])
+  @MainActor @Test(
+    arguments: [false, true], ["list,sleep,lock", "list,lock,sleep", "sleep,lock,list", "lock,sleep,list"])
   func wakingAsksForOnePictureOnceTheDisplayIsBack(rpc: Bool, order: String) async throws {
     let wait = Waiting(rpc)
     try wait.ready("viewer", rpc: rpc)
