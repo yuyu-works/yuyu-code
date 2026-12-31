@@ -74,6 +74,7 @@ import com.anzhiyu.yuyucode.android.ui.settings.SettingsItemRow
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsLazyPage
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsRowDivider
 import com.anzhiyu.yuyucode.android.ui.settings.localizedNotice
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.instance.InstanceOrigin
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -127,7 +128,11 @@ internal fun JoinTeamScreen(
     val open = app.teams.invitation
     val invitation = open.invitation
     val named = invitation?.let { ui.serverNamedBy(it, isSignedIn = account is AccountStatus.SignedIn) }
-    val server = named ?: ui.usableServers.firstOrNull { it.key == open.server }
+    val server = when {
+        YuyuBrand.TEAM_INSTANCES -> named ?: ui.usableServers.firstOrNull { it.key == open.server }
+        invitation?.to == InvitedTo.Unsaid -> ui.activeInstance
+        else -> named?.takeIf { it.isOfficial }
+    }
     val progress = invitationProgress(app)
     val leave = {
         app.leaveInvitation()
@@ -136,7 +141,7 @@ internal fun JoinTeamScreen(
     val stepBack: (() -> Unit)? = when {
         signIn != null && signIn?.instanceKey == server?.key -> app::cancelCompanySignIn
         !open.isEntered || progress.isOver(open.answer) -> null
-        server != null && named == null -> { -> app.teams.chooseInvitationServer(null) }
+        YuyuBrand.TEAM_INSTANCES && server != null && named == null -> { -> app.teams.chooseInvitationServer(null) }
         open.isLink -> null
         else -> { -> app.teams.editInvitation() }
     }
@@ -155,6 +160,7 @@ internal fun JoinTeamScreen(
             when {
                 !open.isEntered -> PastePage(place)
                 invitation == null -> UnreadablePage(place)
+                server == null && !YuyuBrand.TEAM_INSTANCES -> UnsupportedInvite(place)
                 server == null -> UnsavedServerPages(place, invitation)
                 server.isOfficial -> OfficialPages(place, server, invitation)
                 else -> CompanyPages(place, server, invitation)
@@ -551,7 +557,10 @@ private fun ServerCarePage(
 @Composable
 private fun ReadsInvitation(place: JoinPlace, server: ServerInstance, invitation: TeamInvitation) {
     val (app, open) = place.app to place.open
-    val teams = app.instanceManager.teamsOf(server) ?: return
+    if (!YuyuBrand.TEAM_INSTANCES) {
+        LaunchedEffect(invitation, place.account, app.hostedTeams.session) { app.hostedTeams.prepareInvitation() }
+    }
+    val teams = (app.instanceManager.teamsOf(server) ?: app.hostedTeams.active) ?: return
     key(teams) {
         val directory by teams.directory.collectAsState()
         WhileShown(app, invitation, directory, place.account) {
@@ -581,6 +590,7 @@ private fun ReviewPages(place: JoinPlace, server: ServerInstance, invitation: Te
     val preview = place.open.preview
     if (joining == TeamProgress.Done && preview != null) {
         LaunchedEffect(preview.team) {
+            app.hostedTeams.joined()
             place.onLeave()
             app.openJoinedTeam(preview.team)
         }
@@ -795,8 +805,9 @@ private fun JoinTrouble(
 ) {
     val again = TeamPageButton(YuyuTeamStrings.t("Try again"), YuyuButtonStyle.Primary, onClick = onRetry)
     when (trouble) {
-        TeamTrouble.NOT_ALLOWED -> UnknownServerPage(place, mayBeOfficial = false)
-        TeamTrouble.GONE -> if (invitation.to == InvitedTo.Unsaid) {
+        TeamTrouble.NOT_ALLOWED -> if (YuyuBrand.TEAM_INSTANCES) UnknownServerPage(place, mayBeOfficial = false)
+            else UnsupportedInvite(place)
+        TeamTrouble.GONE -> if (YuyuBrand.TEAM_INSTANCES && invitation.to == InvitedTo.Unsaid) {
             JoinNotice(
                 place,
                 YuyuIcon.Link,
@@ -862,6 +873,14 @@ private fun JoinTrouble(
 private fun closeButton(place: JoinPlace) = TeamPageButton(YuyuStrings.t("Close"), onClick = place.onLeave)
 
 /** One thing about the invitation, with [heading] and [text] in English. */
+@Composable
+private fun UnsupportedInvite(place: JoinPlace) {
+    JoinNotice(
+        place, YuyuIcon.Link, "Company server invites aren’t supported in this version.",
+        "Nothing changed on this phone.", closeButton(place),
+    )
+}
+
 @Composable
 private fun JoinNotice(
     place: JoinPlace,

@@ -1,0 +1,54 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
+import java.util.concurrent.atomic.AtomicReference
+
+/** One login. A failed request never replaces a previous decision. */
+class HostedTeamGate {
+    private var account: String? = null
+    private var last: Long? = null
+    private val first = AtomicReference<AccountHttpResponse?>()
+
+    fun begin(id: String?, now: Long, enabled: Boolean = YuyuBrand.HOSTED_TEAMS): Boolean {
+        if (account != id) {
+            account = id
+            last = null
+            first.set(null)
+        }
+        if (!enabled || id == null || last?.let { now - it < 1_800_000L } == true) return false
+        last = now
+        return true
+    }
+
+    suspend fun read(origin: String, fetch: AccountHttpFetcher, access: suspend () -> String?): Boolean? {
+        val login = object : TeamSignIn {
+            override val isSignedIn = true
+            override val session: YuyuAccount.Session? = null
+            override suspend fun token(refused: String?) = if (refused == null) access() else null
+        }
+        var reply: AccountHttpResponse? = null
+        val api = TeamApi(origin, AccountHttpFetcher { fetch.fetch(it).also { response -> reply = response } }, login)
+        return try {
+            api.teams()
+            if (reply?.statusCode != 200) return null
+            first.set(reply)
+            true
+        } catch (_: TeamCallException) {
+            if (reply?.statusCode == 404) false else null
+        }
+    }
+
+    /** Reuse the validated list once, only on this sign-in's first sync. */
+    fun forSync(fetch: AccountHttpFetcher, withdrawn: () -> Unit) = AccountHttpFetcher { request ->
+        if (request.method == "GET" && request.url.endsWith("/api/v1/teams")) {
+            first.getAndSet(null) ?: fetch.fetch(request).also { if (it.statusCode == 404) withdrawn() }
+        } else fetch.fetch(request)
+    }
+
+    companion object {
+        fun acceptsInvite(signedIn: Boolean) = YuyuBrand.HOSTED_TEAMS && signedIn
+    }
+}

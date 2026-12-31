@@ -7,6 +7,7 @@ package com.anzhiyu.yuyucode.android.app
 object YuyuTeamStrings {
     private val zh: Map<String, String> = mapOf(
         // The list of computers and teams
+        "Company server invites aren’t supported in this version." to "这个版本暂不支持公司服务器的邀请。",
         "Computers & teams" to "电脑和团队",
         "Computers" to "电脑",
         "%@ project" to "%@ 个项目",

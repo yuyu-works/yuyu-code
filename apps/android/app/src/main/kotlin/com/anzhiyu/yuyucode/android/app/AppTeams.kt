@@ -241,6 +241,8 @@ internal class AppTeams(
     }
 
     /** Lets go of what was about the teams of another server or account. */
+    fun detachHosted() = turnTo(null)
+
     private fun turnTo(directory: TeamDirectory?) {
         if (current === directory) return
         current = directory

@@ -236,6 +236,8 @@ import com.anzhiyu.yuyucode.kit.remote.RelayRegions
 import com.anzhiyu.yuyucode.kit.remote.RemoteChannel
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.remote.Welcome
+import com.anzhiyu.yuyucode.kit.teams.HostedTeamGate
+import com.anzhiyu.yuyucode.kit.teams.TeamInvitation
 import com.anzhiyu.yuyucode.kit.teams.ScannedDevice
 import com.anzhiyu.yuyucode.kit.teams.TeamStanding
 import com.anzhiyu.yuyucode.kit.voice.VoiceInputSecretStore
@@ -476,7 +478,11 @@ class AppModel(val context: Context) {
     @Volatile
     private var activeScope: InstanceScope = instanceManager.createScope(instanceManager.initialActiveInstance())
 
-    internal val teams = AppTeams(scope = scope, prefs = prefs, inUse = { activeScope.teams })
+    internal val teams = AppTeams(scope = scope, prefs = prefs, inUse = { activeScope.teams ?: instanceManager.hostedTeams?.active })
+    internal val hostedTeams = HostedTeams(scope, prefs, instanceManager, teams).also { instanceManager.hostedTeams = it }
+    internal val teamsVisible get() = YuyuBrand.TEAM_INSTANCES || hostedTeams.visible
+    internal val acceptsTeamInvite get() = YuyuBrand.TEAM_INSTANCES ||
+        HostedTeamGate.acceptsInvite(account.status.value is AccountStatus.SignedIn)
 
     val secureStore: AndroidSecureStore get() = activeScope.secureStore
     /** Device-only Volcengine credentials. This value is never part of AppUiState or sync. */
@@ -1536,6 +1542,9 @@ class AppModel(val context: Context) {
                     else teams.reads.whileActive { directory.refresh() }
                 }
             }
+            if (YuyuBrand.HOSTED_TEAMS && !YuyuBrand.TEAM_INSTANCES && targetScope.instance.isOfficial) {
+                launch { hostedTeams.observe(targetScope) }
+            }
             targetScope.teams?.let { launch { teams.follow(it) } }
         }
     }
@@ -1952,7 +1961,10 @@ class AppModel(val context: Context) {
     internal fun closeLeftInvitation() {
         val isOpen = teams.invitation.isOverWelcome || _navigationQueue.value == AppRoute.JoinTeam ||
             activeTabStacks.values.any { AppRoute.JoinTeam in it }
-        if (!isOpen && teams.invitation.pages == 0) teams.closeInvitation()
+        if (!isOpen && teams.invitation.pages == 0) {
+            teams.closeInvitation()
+            hostedTeams.closeInvitation()
+        }
     }
 
     /** Opens [team], which the user just joined, and goes on with getting this phone in. */
@@ -2475,14 +2487,20 @@ class AppModel(val context: Context) {
 
     /** Goes on with a code that any of the app's scanners read, when it is that of a device that waits in a team. */
     internal fun openApprovalCode(text: String): Boolean {
+        if (isInviteLink(text)) {
+            openInvitation(text)
+            return true
+        }
         val device = approvalCode(text) ?: return false
         openScanned(device)
         return true
     }
 
-    internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null
+    private fun isInviteLink(text: String) = "://" in text && acceptsTeamInvite && TeamInvitation.of(text) != null
 
-    private fun approvalCode(text: String): ScannedDevice? = if (YuyuBrand.TEAM_INSTANCES) ScannedDevice.of(text) else null
+    internal fun isApprovalCode(text: String): Boolean = approvalCode(text) != null || isInviteLink(text)
+
+    private fun approvalCode(text: String): ScannedDevice? = if (teamsVisible) ScannedDevice.of(text) else null
 
     /** Reads the teams because the user asked for it, and looks whether their server answers again. */
     internal suspend fun readTeams() {
@@ -3785,7 +3803,7 @@ class AppModel(val context: Context) {
         }
         val isInvitation = uri.scheme.equals(YuyuBrand.URL_SCHEME, ignoreCase = true) && uri.host == "team" &&
             uri.pathSegments.firstOrNull() == "invite"
-        if (YuyuBrand.TEAM_INSTANCES && isInvitation) {
+        if (acceptsTeamInvite && (isInvitation || isInviteLink(uri.toString()))) {
             // Opened from the recent apps, the same link comes once more.
             if (!fromHistory) openInvitation(uri.toString())
             return
@@ -3960,6 +3978,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
+        hostedTeams.setForeground(true)
         companyServerMonitor.setInFront(true)
         updateReadAheadEligibility()
         YuyuKeepAliveService.stop(context)
@@ -3993,6 +4012,7 @@ class AppModel(val context: Context) {
         linkForegroundEpoch++
         pausePairing()
         foregroundState.onActivityLeavingForeground()
+        hostedTeams.setForeground(false)
         companyServerMonitor.setInFront(false)
         genUiDrafts.flushAllScheduled()
         updateReadAheadEligibility()
@@ -4511,6 +4531,7 @@ class AppModel(val context: Context) {
         YuyuKeepAliveService.stop(context)
         lock.onEnterForeground()
         refreshManagedPolicy()
+        hostedTeams.setForeground(true)
         companyServerMonitor.setInFront(true)
         knownHostStore.open()
         resumeSessionNotice()
@@ -4575,6 +4596,7 @@ class AppModel(val context: Context) {
         linkForegroundEpoch++
         foregroundState.onEnterBackground()
         account.setForeground(false)
+        hostedTeams.setForeground(false)
         companyServerMonitor.setInFront(false)
         lock.onEnterBackground()
         externalPairing.clear()
