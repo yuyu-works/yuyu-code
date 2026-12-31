@@ -150,7 +150,10 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-internal fun Pair<Double, UsageTotal>.dashboardTotalAt(now: Double = System.currentTimeMillis().toDouble()) = second.takeIf { first == UsageCalendar().day(now) }
+internal fun Pair<Double, UsageTotal>.dashboardTotalAt(
+    now: Double = System.currentTimeMillis().toDouble(),
+) = second.takeIf { first == UsageCalendar().day(now) }
+
 // ============================================================================
 // 4. HostDashboardScreen：单台电脑主机仪表盘（实时负载 4 格卡 + 完整管理入口）
 // ============================================================================
