@@ -506,11 +506,11 @@ export function withRoutineRuns(
 export function parseRoutineList(value: unknown, hostId: string): RoutineListResult {
   const raw = asObj(value);
   if (raw === undefined) return { routines: [] };
+  const zone = optStr(raw.timeZone);
   const routines: Routine[] = [];
   for (const item of asArr(raw.routines)) {
     const parsed = parseRoutine(item, hostId);
     if (parsed !== undefined) {
-      const zone = optStr(raw.timeZone);
       if (zone) parsed.hostTimeZone = zone;
       routines.push(parsed);
     }
@@ -523,7 +523,9 @@ export function parseRoutineList(value: unknown, hostId: string): RoutineListRes
       problem = { reason, backup: optStr(rawProb.backup) };
     }
   }
-  return problem !== undefined ? { routines, problem } : { routines };
+  const list: RoutineListResult = problem !== undefined ? { routines, problem } : { routines };
+  if (zone) list.timeZone = zone;
+  return list;
 }
 
 export function parseRoutineRunPage(value: unknown): RoutineRunPage {

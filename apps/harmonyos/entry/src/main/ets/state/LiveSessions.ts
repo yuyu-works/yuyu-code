@@ -564,6 +564,7 @@ export interface LiveSessionUpdate {
   conversationSearch?: ConversationSearch;
   routines?: SearchRoutine[];
   fullRoutines?: Routine[];
+  routinesTimeZone?: string;
   routineChanged?: Routine;
   routineRemovedId?: string;
   routineRunEvent?: RoutineRun;
@@ -5561,9 +5562,11 @@ export class LiveSessions {
           prompt: routine.prompt, enabled: routine.enabled, state: text(routine.state) || undefined,
           nextRunAt: optionalNumber(routine.nextRunAt) };
       });
+      const list = parseRoutineList(result, this.hostId);
       return {
         routines,
-        fullRoutines: parseRoutineList(result, this.hostId).routines,
+        fullRoutines: list.routines,
+        routinesTimeZone: list.timeZone,
         botRoutines: parseBotRoutines(result, this.hostId),
       };
     }

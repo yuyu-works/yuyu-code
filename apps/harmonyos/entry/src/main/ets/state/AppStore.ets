@@ -1548,6 +1548,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Each active list read tracks the rows changed or removed since it started.
   private routineReads: Map<string, Set<string>> = new Map();
   routinesLoadedByHost: Record<string, boolean> = {};
+  /** Each computer's own time zone, as its list of routines says it. */
+  routineZoneByHost: Record<string, string> = {};
   routinesUnsupportedByHost: Record<string, boolean> = {};
   routinesErrorByHost: Record<string, string> = {};
   routineRunsByKey: Record<string, RoutineRun[]> = {};
@@ -5514,6 +5516,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const res = await client.call(request, undefined, current);
       if (!valid()) return undefined;
       if (res.fullRoutines === undefined) throw new Error('Missing routines');
+      this.routineZoneByHost = res.routinesTimeZone
+        ? recordSet(this.routineZoneByHost, hostId, res.routinesTimeZone)
+        : recordDropKey(this.routineZoneByHost, hostId);
       const fresh = res.fullRoutines.filter((row: Routine): boolean => !changed.has(row.id));
       const newer = this.routines.filter((row: Routine): boolean => row.hostId === hostId && changed.has(row.id));
       report('ready');
@@ -14387,6 +14392,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.projectsLoadedHosts = {};
     this.hostOfflineSince = {};
     this.routines = [];
+    this.routineZoneByHost = {};
     this.routinesLoadedByHost = {};
     this.routinesUnsupportedByHost = {};
     this.routinesErrorByHost = {};
@@ -18905,6 +18911,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.hostDeviceIds.delete(hostId);
     this.workflowSuggestionsBySession = recordDropPrefix(this.workflowSuggestionsBySession, hostId + '/');
     this.routines = this.routines.filter((r: Routine): boolean => r.hostId !== hostId);
+    this.routineZoneByHost = recordDropKey(this.routineZoneByHost, hostId);
     this.routinesLoadedByHost = recordDropKey(this.routinesLoadedByHost, hostId);
     this.routinesUnsupportedByHost = recordDropKey(this.routinesUnsupportedByHost, hostId);
     this.routinesErrorByHost = recordDropKey(this.routinesErrorByHost, hostId);
