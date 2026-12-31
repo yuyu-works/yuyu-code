@@ -73,7 +73,8 @@ private extension HostClient {
   private struct PendingOrder {
     let base: Set<String>
     var items: [RemoteDesktopShortcut]
-    var moved: Set<String> = []
+    enum Anchor { case previous, next }
+    var moved: [String: Anchor] = [:]
 
     func applying(to list: [RemoteDesktopShortcut]) -> [RemoteDesktopShortcut] {
       let removed = base.subtracting(items.map(\.id))
@@ -83,7 +84,9 @@ private extension HostClient {
       }
       // Position each moved key next to a surviving neighbour. Use the incoming
       // binding, and never bring back a key removed on another device.
-      for index in items.indices.reversed() where moved.contains(items[index].id) {
+      let down = items.indices.filter { moved[items[$0].id] == .previous }
+      let up = items.indices.reversed().filter { moved[items[$0].id] == .next }
+      for index in down + up {
         guard let source = result.firstIndex(where: { $0.id == items[index].id }) else { continue }
         let key = result.remove(at: source)
         let right = items.suffix(from: index + 1).lazy.compactMap { item in
@@ -92,7 +95,9 @@ private extension HostClient {
         let left = items.prefix(index).reversed().lazy.compactMap { item in
           result.firstIndex { $0.id == item.id }
         }.first
-        result.insert(key, at: right ?? left.map { $0 + 1 } ?? source)
+        let after = left.map { $0 + 1 }
+        let destination = moved[key.id] == .previous ? (after ?? right) : (right ?? after)
+        result.insert(key, at: destination ?? source)
       }
       return result
     }
@@ -221,7 +226,11 @@ private extension HostClient {
     }
     var order = pending ?? PendingOrder(base: Set(self.items.map(\.id)), items: next)
     order.items = next
-    order.moved.formUnion(moving)
+    for id in moving {
+      guard let old = self.items.firstIndex(where: { $0.id == id }), let new = next.firstIndex(where: { $0.id == id })
+      else { continue }
+      order.moved[id] = new > old ? .previous : .next
+    }
     pending = order
     self.items = next
     guard !isSaving else { return }
@@ -265,7 +274,7 @@ private extension HostClient {
     if items == list {
       pending = nil
     } else {
-      pending = PendingOrder(base: Set(list.map(\.id)), items: items, moved: pending?.moved ?? [])
+      pending = PendingOrder(base: Set(list.map(\.id)), items: items, moved: pending?.moved ?? [:])
     }
     loaded = true
   }

@@ -287,6 +287,29 @@ import Testing
     #expect(host.shortcuts == ["mac": [search.json, save.json, copy.json, undo.json], "windows": []])
   }
 
+  @Test func aDownwardDragStaysAfterItsTargetWhenAnotherPhoneInsertsANeighbour() async throws {
+    let undo = try #require(RemoteDesktopShortcut(id: "undo"))
+    let search = try #require(RemoteDesktopShortcut(id: "search"))
+    let host = ShortcutComputer(["mac": []])
+    let phone = viewer(host)
+    defer {
+      host.resume()
+      phone.stop()
+    }
+    try await wait { phone.isReady }
+    host.hold = "settings.update"
+    phone.replace([copy, save, undo])
+    try await wait { host.waiting }
+    phone.replace([save, copy, undo], moving: [copy.id])
+    host.shortcuts = ["mac": [copy.json, save.json, search.json, undo.json]]
+    host.broadcast()
+    try await wait { phone.items.contains(search) }
+    #expect(phone.items == [save, copy, search, undo])
+    host.resume()
+    try await wait { !phone.isSaving }
+    #expect(host.shortcuts == ["mac": [save.json, copy.json, search.json, undo.json]])
+  }
+
   @Test func aQueuedMoveDoesNotRestoreADeletedKey() async throws {
     let undo = try #require(RemoteDesktopShortcut(id: "undo"))
     let host = ShortcutComputer(["mac": []])
