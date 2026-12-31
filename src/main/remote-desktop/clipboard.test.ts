@@ -41,6 +41,33 @@ describe('ClipboardShare', () => {
     return { clipboard, share, sent, peer, warn }
   }
 
+  it('keeps the first read private even when an ordinary click beats its reply', async () => {
+    const board = new FakeClipboard()
+    const first = Promise.withResolvers<ClipboardText>()
+    const read = vi.fn(board.read).mockReturnValueOnce(first.promise)
+    const send = vi.fn()
+    const share = new ClipboardShare({ ...board, read }, vi.fn())
+    share.follow({ viewerId: 'a', send })
+    await vi.advanceTimersByTimeAsync(0)
+    share.noteInput({ kind: 'mouseButton', action: 'up', button: 'left' })
+    await vi.advanceTimersByTimeAsync(110)
+    first.resolve(board.held)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(send).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(5)
+    board.held = { kind: 'text', text: 'after' }
+    share.noteInput(COPY)
+    await vi.advanceTimersByTimeAsync(1700)
+    expect(send).toHaveBeenCalledExactlyOnceWith(clipboardParts(0, 'after')[0])
+  })
+  it('does not probe for screenshots without an image stream', async () => {
+    const { clipboard, share } = await setUp()
+    for (const code of ['KeyS', 'Digit3', 'Digit4', 'PrintScreen']) {
+      share.noteInput({ kind: 'key', code, action: 'down', modifiers: ['meta', 'shift'] })
+      await vi.advanceTimersByTimeAsync(1600)
+    }
+    expect(clipboard.reads).toBe(1)
+  })
   it('sends what is copied after an input, once, and nothing from before', async () => {
     const { clipboard, share, sent } = await setUp()
     share.noteInput(COPY)

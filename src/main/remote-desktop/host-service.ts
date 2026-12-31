@@ -291,7 +291,7 @@ export class RemoteDesktopHostService {
     this.platform = deps.platform ?? process.platform
     this.log = deps.log ?? SILENT_LOG
     this.clipboard = deps.clipboard
-      ? new ClipboardShare(deps.clipboard, (message) => this.log.warn(message))
+      ? new ClipboardShare(deps.clipboard, (message) => this.log.warn(message), this.platform)
       : null
     this.lockScreen = deps.lockScreen ?? (() => lockHostScreen(this.platform))
     this.wakeDisplay = deps.wakeDisplay ?? (() => wakeMacDisplay({ platform: this.platform }))
@@ -2381,7 +2381,7 @@ export class RemoteDesktopHostService {
       }
       case 'input': {
         if (viewer.mode !== 'control') return
-        if (viewer.clipboard) this.clipboard?.noteInput(parsed.event)
+        if (viewer.clipboard) this.clipboard?.noteInput(parsed.event, viewer.pressedKeys)
         await this.forwardViewerInput(viewer, parsed.event).catch(() => {})
         break
       }

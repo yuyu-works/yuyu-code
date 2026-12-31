@@ -1,5 +1,6 @@
 // The clipboard's text between this computer and the device that controls it.
 
+import { clipboardSequence } from './clipboard-sequence'
 import { PortRequestError } from '@shared/port-rpc'
 import { createHash } from 'node:crypto'
 import { Worker } from 'node:worker_threads'
@@ -94,6 +95,7 @@ export function ownClipboard(
       : {}
   return {
     ...images,
+    sequence: clipboardSequence,
     async read(): Promise<ClipboardText> {
       const held = await readOpenText(platform, clipboard)
       if (held === null) return { kind: 'private' }
@@ -158,7 +160,7 @@ export class ClipboardShare {
   private peer: ClipboardPeer | null = null
   private assembler = new ClipboardAssembler()
   /** What the clipboard held when last looked at, which is not sent again. */
-  private known: ClipboardText = { kind: 'none' }
+  private known?: ClipboardText
   private looks: NodeJS.Timeout[] = []
   private nextId = 0
   private writes = 0
@@ -170,8 +172,10 @@ export class ClipboardShare {
   private writing: Promise<void> | null = null
   private pasteUntil = 0
   private focus = 0
-  private imageKey = ''
-  private imageTurn = 0
+  private initial?: Promise<void>
+  private board?: Promise<number | null>
+  private ownImage?: { stamp: number; key: string }
+  private loading?: number
   private tail = Promise.resolve()
   /** Serialize both formats through the paste itself, not just the native write. */
   enqueue(task: () => Promise<void>): Promise<void> {
@@ -221,7 +225,6 @@ export class ClipboardShare {
         this.enqueue(async () => {
           await this.free()
           if (!offer.current()) return
-          const check = ++this.imageTurn
           const writes = ++this.writes
           const writing = this.clipboard.writeImage!(bytes, offer.signal)
           this.writing = writing
@@ -232,15 +235,23 @@ export class ClipboardShare {
           }
           if (!offer.current()) return
           this.known = { kind: 'none' }
-          this.imageKey = fingerprint(bytes)
-          // Snapshot the OS representation immediately, before another copy can become the baseline.
-          if (check === this.imageTurn)
+          const stamp = await (this.board = this.sequence())
+          if (!offer.current()) return
+          if (stamp !== null) {
+            const own = (this.ownImage = { stamp, key: fingerprint(bytes) })
+            // The system may have encoded the same pixels differently.
             void this.clipboard.readImage!()
-              .then((own) => {
-                if (check === this.imageTurn && writes === this.writes && own instanceof Uint8Array)
-                  this.imageKey = fingerprint(own)
+              .then(async (image) => {
+                if (
+                  image instanceof Uint8Array &&
+                  this.ownImage === own &&
+                  this.writes === writes &&
+                  (await this.sequence()) === stamp
+                )
+                  own.key = fingerprint(image)
               })
               .catch(() => {})
+          }
           const current = () =>
             offer.current() &&
             target?.id === offer.id &&
@@ -271,7 +282,7 @@ export class ClipboardShare {
       picture: (bytes) => pace?.picture(bytes),
       start: () => {
         started = true
-        if (active() && this.peer) void this.look(this.peer, false)
+        if (active()) this.board = this.sequence()
       },
       close: () => {
         if (viewer.clip !== clip) return
@@ -288,6 +299,7 @@ export class ClipboardShare {
   constructor(
     private readonly clipboard: RemoteDesktopOwnClipboard,
     private readonly warn: (message: string) => void,
+    private readonly platform: NodeJS.Platform = process.platform,
   ) {}
 
   followViewer(
@@ -309,24 +321,25 @@ export class ClipboardShare {
   follow(peer: ClipboardPeer | null): void {
     if (peer?.viewerId === this.peer?.viewerId) return
     this.peer?.clip?.()?.link.cancel()
-    this.imageTurn++
     this.peer = peer
     this.assembler = new ClipboardAssembler()
     this.stopLooking()
-    if (peer) void this.look(peer, false)
+    this.known = undefined
+    this.board = peer?.clip?.() ? this.sequence() : undefined
+    this.ownImage = undefined
+    this.initial = peer ? this.look(peer, false) : undefined
   }
 
   /** Never finish a paste with pieces from another screen or control stream. */
   cancelInput(): void {
     this.peer?.clip?.()?.blur()
     this.peer?.clip?.()?.link.cancel()
-    this.imageTurn++
     this.assembler = new ClipboardAssembler()
     this.newest?.abort()
   }
 
   /** The device clicked or typed: something may be copied now. */
-  noteInput(event: RemoteDesktopInputEvent): void {
+  noteInput(event: RemoteDesktopInputEvent, pressed?: ReadonlySet<string>): void {
     const peer = this.peer
     if (
       (event.kind === 'key' && event.action !== 'up') ||
@@ -335,8 +348,8 @@ export class ClipboardShare {
     )
       this.focus++
     if (mayPaste(event)) this.leaveForPaste()
-    if (!peer || !mayCopy(event)) return
-    this.imageTurn++
+    if (!peer || (!mayCopy(event) && !(peer.clip?.() && screenshot(event, this.platform, pressed))))
+      return
     this.stopLooking()
     this.looks = LOOKS_AFTER_MS.map((ms) =>
       setTimeout(() => void this.look(peer, true), ms).unref(),
@@ -364,7 +377,7 @@ export class ClipboardShare {
     const writing = this.clipboard.write(text, signal).then(
       () => {
         this.known = { kind: 'text', text }
-        this.imageKey = ''
+        this.ownImage = undefined
         this.leaveForPaste()
       },
       (error: unknown) => {
@@ -398,58 +411,73 @@ export class ClipboardShare {
     this.looks = []
   }
 
+  private async sequence(): Promise<number | null> {
+    return this.clipboard.sequence?.().catch(() => null) ?? null
+  }
+
   private async look(peer: ClipboardPeer, send: boolean): Promise<void> {
-    let now: ClipboardText
-    let writes: number
-    let turn: number
-    const baseline = this.imageTurn
+    if (send) await this.initial
+    await this.free()
+    if (this.peer !== peer) return
+    const clip = send ? peer.clip?.() : undefined
+    const writes = this.writes
+    const turn = ++this.reads
+    const valid = () =>
+      this.peer === peer &&
+      this.writes === writes &&
+      turn >= this.answered &&
+      (!clip || peer.clip?.() === clip)
+    const previous = clip ? await this.board : null
+    const stamp = clip ? await this.sequence() : null
+    if (!valid() || (stamp !== null && (stamp === previous || stamp === this.loading))) return
+    if (stamp !== null) this.loading = stamp
     try {
-      await this.free()
-      if (!send && baseline !== this.imageTurn) return
-      writes = this.writes
-      turn = ++this.reads
-      now = await this.clipboard.read()
+      const now = await this.clipboard.read()
+      if (!valid()) return
+      const image =
+        now.kind === 'none' && clip && stamp !== null && previous != null
+          ? await this.clipboard.readImage?.()
+          : null
+      if ((stamp !== null && (await this.sequence()) !== stamp) || !valid()) return
+      this.answered = turn
+      const before = this.known
+      this.known = now
+      if (clip && stamp !== null) this.board = Promise.resolve(stamp)
+      if (image && clip) {
+        if (image === 'large') peer.send({ type: 'clipboard.image', status: 'large' })
+        else if (this.ownImage?.stamp !== stamp || this.ownImage.key !== fingerprint(image))
+          clip.link.offer(image)
+        return
+      }
+      if (!before) return
+      if (send && now.kind === 'text' && textOf(before) !== now.text) clip?.link.cancel()
+      if (!send || (now.kind === before.kind && textOf(now) === textOf(before))) return
+      if (now.kind === 'long') peer.send({ type: 'clipboard.long' })
+      if (now.kind !== 'text') return
+      for (const part of clipboardParts(this.nextId++, now.text)) peer.send(part)
     } catch (error) {
       this.warn(`Could not read the clipboard: ${(error as Error).message}`)
-      return
+    } finally {
+      if (this.loading === stamp) this.loading = undefined
     }
-    // What was read may be from before a text that came meanwhile.
-    if (this.peer !== peer || this.writes !== writes || (!send && baseline !== this.imageTurn))
-      return
-    // Nor is it sent after what a later look found.
-    if (turn < this.answered) return
-    this.answered = turn
-    const before = this.known
-    const clip = peer.clip?.()
-    const check = ++this.imageTurn
-    if (now.kind === 'none' && clip && this.clipboard.readImage) {
-      const bytes = await this.clipboard.readImage().catch(() => undefined)
-      if (bytes === undefined) return
-      if (
-        check !== this.imageTurn ||
-        this.peer !== peer ||
-        peer.clip?.() !== clip ||
-        this.writes !== writes
-      )
-        return
-      this.known = now
-      const key = bytes instanceof Uint8Array ? fingerprint(bytes) : (bytes ?? '')
-      if (this.imageKey === key) return
-      this.imageKey = key
-      if (send && bytes) {
-        if (bytes === 'large') peer.send({ type: 'clipboard.image', status: 'large' })
-        else clip.link.offer(bytes)
-      }
-      return
-    }
-    this.known = now
-    this.imageKey = ''
-    if (send && now.kind === 'text' && textOf(before) !== now.text) clip?.link.cancel()
-    if (!send || (now.kind === before.kind && textOf(now) === textOf(before))) return
-    if (now.kind === 'long') peer.send({ type: 'clipboard.long' })
-    if (now.kind !== 'text') return
-    for (const part of clipboardParts(this.nextId++, now.text)) peer.send(part)
   }
+}
+
+function screenshot(
+  event: RemoteDesktopInputEvent,
+  platform: NodeJS.Platform,
+  pressed?: ReadonlySet<string>,
+): boolean {
+  if (event.kind !== 'key' || event.action === 'up') return false
+  if (event.code === 'PrintScreen') return true
+  const down = (key: 'Meta' | 'Shift') =>
+    event.modifiers?.includes(key === 'Meta' ? 'meta' : 'shift') ||
+    pressed?.has(key + 'Left') ||
+    pressed?.has(key + 'Right')
+  if (!down('Meta') || !down('Shift')) return false
+  return platform === 'darwin'
+    ? event.code === 'Digit3' || event.code === 'Digit4'
+    : platform === 'win32' && event.code === 'KeyS'
 }
 
 const mayPaste = (event: RemoteDesktopInputEvent): boolean =>

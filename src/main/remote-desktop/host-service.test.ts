@@ -8734,6 +8734,46 @@ describe('input and cursor copies across the desktop bridge', () => {
     expect(s.held.last).toBe('paste')
     expect(pasteKeys(s)).toHaveLength(1)
   })
+  it('samples only changed boards after a screenshot shortcut on a live image stream', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    expect(s.held.read).toHaveBeenCalledTimes(1)
+    const before = s.held.sequence.mock.calls.length
+    s.viewer.write({ type: 'input', event: { kind: 'key', action: 'press', code: 'KeyS' } })
+    await new Promise((resolve) => setTimeout(resolve, 180))
+    expect(s.held.sequence).toHaveBeenCalledTimes(before)
+    s.held.image = sample()
+    s.viewer.write({
+      type: 'input',
+      event: { kind: 'key', action: 'press', code: 'KeyS', modifiers: ['shift', 'meta'] },
+    })
+    await vi.waitFor(() => expect(s.received).toHaveLength(1))
+    s.viewer.write(key)
+    await new Promise((resolve) => setTimeout(resolve, 360))
+    expect(s.held.readImage).toHaveBeenCalledTimes(1)
+  })
+  it('does not bounce a reencoded image after a click during its slow snapshot', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    s.held.reencode = true
+    const finish = Promise.withResolvers<void>()
+    s.held.readImage.mockImplementationOnce(async () => {
+      const own = s.held.image
+      await finish.promise
+      return own
+    })
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+    s.viewer.write(down)
+    s.viewer.write(up)
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    finish.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    expect(s.received).toHaveLength(0)
+    s.held.image = sample()
+    s.viewer.write(key)
+    await vi.waitFor(() => expect(s.received).toHaveLength(1))
+  })
   it('does not swallow a screenshot copied 75 ms after a paste', async () => {
     const s = await setup()
     await vi.waitFor(() => expect(s.client.connected).toBe(true))
@@ -8955,12 +8995,29 @@ describe('input and cursor copies across the desktop bridge', () => {
     const images: Uint8Array[] = []
     const received: Uint8Array[] = []
     const notices: (ClipboardNotice | null)[] = []
+    let image: Uint8Array | null = null
+    let stamp = 1
     const held: {
       image: Uint8Array | null
+      readImage: ReturnType<typeof vi.fn<() => Promise<Uint8Array | null>>>
+      sequence: ReturnType<typeof vi.fn<() => Promise<number>>>
+      read: ReturnType<typeof vi.fn<() => Promise<{ kind: 'none' }>>>
+
       beforeImage?: () => Promise<void>
       last?: string
       reencode?: boolean
-    } = { image: null }
+    } = {
+      get image() {
+        return image
+      },
+      set image(value) {
+        stamp++
+        image = value
+      },
+      sequence: vi.fn(async () => stamp),
+      readImage: vi.fn(async () => image),
+      read: vi.fn(async () => ({ kind: 'none' as const })),
+    }
     const paste = Promise.withResolvers<void>()
     const writing = Promise.withResolvers<void>()
     const wakeDisplay = vi.fn(async () => true)
@@ -8978,8 +9035,9 @@ describe('input and cursor copies across the desktop bridge', () => {
         autoLockOnDisconnect: false,
       }),
       clipboard: {
-        read: async () => ({ kind: 'none' }),
-        readImage: async () => held.image,
+        read: held.read,
+        sequence: held.sequence,
+        readImage: held.readImage,
         writeImage: async (bytes) => {
           if (held.beforeImage) await held.beforeImage()
           held.last = 'image'
