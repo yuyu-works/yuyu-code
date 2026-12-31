@@ -1806,3 +1806,44 @@ test('the same editor keeps a named chord through focus and surface changes and 
   f.see().strip.onEdit();
   assert.equal(all(stage, 'TextInput').length, 0);
 });
+
+for (const chrome of [true, false]) {
+  test('the sideways latency label leaves a wide desktop tap alone, chrome=' + chrome, () => {
+    const f = desktop();
+    Object.assign(f.stage, { areaWidth: 874, windowWidth: 874, areaHeight: 402, windowHeight: 402,
+      top: 0, side: 0, bottom: 14, trackpad: false, chrome, videoSize: { width: 21, height: 9 } });
+    f.stage.arrange();
+    f.live({ hasPicture: true, rtt: 45, countsClicks: true });
+    const canvas = open(RemoteDesktopCanvas, { ...f.see().canvas,
+      getUIContext: () => ({ animateTo: (_, change) => change() }) });
+    all(canvas, 'Stack')[0].onAreaChange[0]({}, { width: 874, height: 402 });
+    const label = () => all(f.stage, 'Text').find(t => t.onClick && t.markAnchor);
+    const tap = { x: 805, y: 28 };
+    const hit = label();
+    if (hit && Math.abs(tap.y - hit.position[0].y) <= 11 &&
+      tap.x >= hit.position[0].x && tap.x < hit.position[0].x + hit.width[0]) {
+      hit.onClick[0]();
+    } else {
+      f.stage.gestures.touch([tap], true);
+      f.stage.gestures.touch([], false);
+    }
+    assert.equal(f.stage.panel, false);
+    assert.deepEqual(f.sent.filter(e => e.kind === 'mouseButton').map(e => [e.button, e.action]), [['left', 'click']]);
+    assert.equal(hit, undefined);
+    f.live({ hasPicture: true, askingHost: true });
+    assert.match(textOn(f.stage), /Reconnecting/);
+    assert.ok(!controls(f.stage).some(c => c.label.includes('Reconnecting')));
+    f.live({ hasPicture: true, rtt: 45 });
+    f.stage.showShortcuts(false);
+    assert.deepEqual(label().position[0], { x: 812, y: 28 });
+    label().onClick[0]();
+    assert.equal(f.stage.panel, true);
+    f.see().controls.onPanel();
+    f.stage.showShortcuts(true);
+    f.stage.video.onVideoSizeChanged(16, 9);
+    assert.deepEqual(label().position[0], { x: 800, y: 28 });
+    f.see().canvas.onView(2, { x: -100, y: -100, width: 1250, height: 700 });
+    assert.equal(label(), undefined);
+    canvas.aboutToDisappear();
+  });
+}

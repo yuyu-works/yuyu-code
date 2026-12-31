@@ -235,6 +235,7 @@ struct DesktopStage {
   @State private zoom: number = 1;
   @State private zoomed: boolean = false;
   @State private shaded: boolean = false;
+  @State private zoomCoversLatency: boolean = false;
   @State private videoSize: DesktopSize = { width: 0, height: 0 };
   @State private cursorX: number = -1;
   @State private cursorY: number = -1;
@@ -1174,9 +1175,20 @@ struct DesktopStage {
     }.width('100%').height('100%').backgroundColor(this.palette.app).scrollBar(BarState.Auto);
   }
 
+  private coversSideLabel(picture: DesktopRect): boolean {
+    // Keep the slot, but don't put a tap target over the desktop even at the largest text size.
+    const slot = this.plan.latency;
+    return overlaps({ x: slot.x + 2, y: slot.y + slot.height - 44, width: slot.width - 4, height: 40 }, picture);
+  }
+
   private latencyWords(): string {
-    if (!this.showsLatency || this.displayedPlan().latency.height === 0 ||
-      ((this.zoomed || this.pinchFree) && !this.plan.sideways && this.showsShortcuts())) return '';
+    const plan = this.displayedPlan();
+    if (!this.showsLatency || !plan.latency.height) return '';
+    if (this.showsShortcuts()) {
+      if (this.zoomed || this.pinchFree) {
+        if (!plan.sideways || this.zoomCoversLatency) return '';
+      } else if (plan.sideways && this.coversSideLabel(plan.picture)) return '';
+    }
     if (this.reconnecting || this.info.askingHost) return this.copy().reconnecting;
     if (this.info.phase !== 'live' || !this.info.rtt) return '';
     const format = this.info.poor ? this.copy().poorNetwork : this.copy().milliseconds;
@@ -1486,6 +1498,7 @@ struct DesktopStage {
             this.zoom = zoom;
             this.zoomed = zoom > 1;
             this.shaded = overlaps(picture, this.displayedPlan().bar);
+            this.zoomCoversLatency = this.plan.sideways && this.coversSideLabel(picture);
           },
           onGestures: (gestures: RemoteDesktopGestures): void => { this.gestures = gestures; },
         });
