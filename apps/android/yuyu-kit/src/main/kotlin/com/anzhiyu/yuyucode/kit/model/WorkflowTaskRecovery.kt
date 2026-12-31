@@ -101,6 +101,7 @@ object WorkflowHostCapabilities {
     const val SINCE_KETTU_0_1_109 = "0.2.18"
     private const val SINCE_KETTU_0_1_107 = "0.2.14"
 
+    const val METHOD_EXTEND_SEND_BACK = "tasks.extendSendBackLimit"
     const val METHOD_RETRY = "tasks.retry"
     const val METHOD_REOPEN_ROUND = "tasks.reopenRound"
     const val METHOD_EXTEND_CIRCUIT_BREAKER = "tasks.extendCircuitBreaker"
@@ -133,6 +134,11 @@ object WorkflowHostCapabilities {
 
     fun supportsRetry(unsupportedMethods: Set<String> = emptySet()): Boolean =
         METHOD_RETRY !in unsupportedMethods
+
+    fun supportsSendBackExtension(
+        hostVersion: String?,
+        unsupportedMethods: Set<String> = emptySet(),
+    ): Boolean = METHOD_EXTEND_SEND_BACK !in unsupportedMethods && versionAtLeast(hostVersion, "0.2.14")
 
     fun supportsReopenRound(
         hostVersion: String?,

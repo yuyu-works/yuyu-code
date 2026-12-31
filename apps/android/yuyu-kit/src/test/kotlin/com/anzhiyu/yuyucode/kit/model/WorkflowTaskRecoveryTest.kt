@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.WorkflowContinueOutcome
 import com.anzhiyu.yuyucode.kit.client.continueInterruptedWorkflow
 import com.anzhiyu.yuyucode.kit.client.dismissInterrupted
+import com.anzhiyu.yuyucode.kit.client.allowSendBack
 import com.anzhiyu.yuyucode.kit.client.extendCircuitBreaker
 import com.anzhiyu.yuyucode.kit.client.hostDetails
 import com.anzhiyu.yuyucode.kit.client.reopenRound
@@ -346,6 +347,27 @@ class WorkflowTaskRecoveryTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun `extra send back requires a compatible computer and preserves notes`() = runTest {
+        val method = "tasks.extendSendBackLimit"
+        for (version in listOf(null, "", "0.2.13", "unknown")) {
+            assertFalse(WorkflowHostCapabilities.supportsSendBackExtension(version))
+        }
+        assertTrue(WorkflowHostCapabilities.supportsSendBackExtension("0.2.14"))
+        assertFalse(WorkflowHostCapabilities.supportsSendBackExtension("0.2.18", setOf(method)))
+        val answer = taskViewJson("running", "working")
+        val channel = FixtureChannel().respondJson(method, answer).respondJson("tasks.retry", answer)
+        val client = HostClient(channel)
+        client.allowSendBack("task-1", "backend", "  ")
+        assertEquals(method, channel.lastRequest?.method)
+        assertEquals("task-1", channel.lastRequest?.params?.str("taskId"))
+        assertEquals("backend", channel.lastRequest?.params?.str("stepId"))
+        assertEquals(setOf("taskId", "stepId"), channel.lastRequest?.params?.keys)
+        client.allowSendBack("task-1", "backend", "  use tests  ")
+        assertEquals("tasks.retry", channel.lastRequest?.method)
+        assertEquals("use tests", channel.lastRequest?.params?.str("note"))
     }
 
     @Test

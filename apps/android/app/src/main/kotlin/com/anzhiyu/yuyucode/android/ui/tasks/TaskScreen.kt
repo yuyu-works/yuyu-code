@@ -153,6 +153,7 @@ import com.anzhiyu.yuyucode.kit.client.extendCircuitBreaker
 import com.anzhiyu.yuyucode.kit.client.isMethodUnavailable
 import com.anzhiyu.yuyucode.kit.client.pinStep
 import com.anzhiyu.yuyucode.kit.client.readArtifact
+import com.anzhiyu.yuyucode.kit.client.allowSendBack
 import com.anzhiyu.yuyucode.kit.client.retryStep
 import com.anzhiyu.yuyucode.kit.client.reviewRound
 import com.anzhiyu.yuyucode.kit.client.task
@@ -457,6 +458,31 @@ fun TaskScreen(
         PinActionRunner.pinTask(app, host, task.id, place, showComputerPlace, alwaysShowToast = true)
     }
 
+    val canExtendSendBack = WorkflowHostCapabilities.supportsSendBackExtension(
+        state.effectiveVersion, state.unsupportedTaskMethods,
+    )
+    fun extendSendBack(expected: TaskNeed.Stuck, note: String, sent: () -> Unit) {
+        if (shown == null || !canExtendSendBack) return
+        allow(YuyuStrings.t("Continuing workflow")) {
+            val fresh = host.client.task(shown.id)
+            if (fresh.id != shown.id || fresh.summary.updatedAt != shown.summary.updatedAt ||
+                expected !in activeTaskNeeds(fresh)
+            ) {
+                show(fresh)
+                error(YuyuStrings.t("Already continued"))
+            }
+            try {
+                host.client.allowSendBack(shown.id, expected.stepId, note).also { sent() }
+            } catch (e: HostRpcException) {
+                if (note.isBlank() && e.isMethodUnavailable) {
+                    host.markTaskMethodUnsupported(WorkflowHostCapabilities.METHOD_EXTEND_SEND_BACK)
+                    throw IllegalStateException(YuyuStrings.t("Kettu on that computer is too old for this."))
+                }
+                throw e
+            }
+        }
+    }
+
     val canExtendCircuitBreaker = remember(state.effectiveVersion, state.unsupportedTaskMethods) {
         WorkflowHostCapabilities.supportsExtendCircuitBreaker(
             hostVersion = state.effectiveVersion,
@@ -748,6 +774,7 @@ fun TaskScreen(
                                     canExtendCircuitBreaker = canExtendCircuitBreaker,
                                     onExtendCircuitBreaker = onExtendCircuitBreakerAction,
                                     onReviewRound = ::review, onAnswerStep = ::answer,
+                                    onAllowSendBack = if (canExtendSendBack) ::extendSendBack else null,
                                     onRetryStep = { id, note, sent ->
                                         perform(YuyuStrings.t("Retrying step")) {
                                             host.client.retryStep(task.id, id, note.trim().ifEmpty { null }).also { sent() }

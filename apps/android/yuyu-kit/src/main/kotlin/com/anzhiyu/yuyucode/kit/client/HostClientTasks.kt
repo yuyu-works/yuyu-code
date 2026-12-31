@@ -93,6 +93,15 @@ suspend fun HostClient.retryStep(
     if (note != null) put("note", note)
 })
 
+/** Retry grants the same extra round and is the only form that carries a note. */
+suspend fun HostClient.allowSendBack(taskId: String, stepId: String, note: String): TaskView {
+    if (note.isNotBlank()) return retryStep(taskId, stepId, note.trim())
+    return call(WorkflowHostCapabilities.METHOD_EXTEND_SEND_BACK, buildJsonObject {
+        put("taskId", taskId)
+        put("stepId", stepId)
+    })
+}
+
 suspend fun HostClient.reopenRound(
     taskId: String,
     roundId: String,
