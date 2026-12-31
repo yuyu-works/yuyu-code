@@ -101,13 +101,19 @@ export struct RemoteDesktopPage {
   @State private reconnecting: boolean = false;
   // Only an explicit restart replaces the canvas.
   private choices: DesktopChoices = new DesktopChoices();
+  private unwatchHost?: () => void;
   private reconnect: DesktopReconnect = new DesktopReconnect(
     (): boolean => {
-      if (this.security.locked || !this.store.hostById(this.hostId) || this.choices.allowed?.() === false) {
+      const host = this.store.hostById(this.hostId);
+      if (!host && !this.store.sessionCardHostsReady) return false;
+      const scope = this.store.overviewResolutionScope(this.hostId);
+      if (this.security.locked || !scope || (this.choices.scope && this.choices.scope !== scope) ||
+        this.choices.allowed?.() === false) {
         this.reconnect.stop();
         return false;
       }
-      return !this.inactive && this.store.desktopReachable(this.hostId);
+      this.choices.scope = scope;
+      return !this.inactive && !this.security.authenticating && this.store.desktopReachable(this.hostId);
     },
     (): void => { this.choices.reopen?.(); },
     (active: boolean): void => { this.reconnecting = active; },
@@ -123,9 +129,14 @@ export struct RemoteDesktopPage {
 
   aboutToAppear(): void {
     this.syncOrientation();
+    this.choices.scope = this.store.overviewResolutionScope(this.hostId);
+    this.unwatchHost = this.store.onHostConnectionChange((id: string): void => {
+      if ((!id || id === this.hostId) && !this.choices.allowed) this.reconnect.sessionConnected();
+    });
   }
 
   aboutToDisappear(): void {
+    this.unwatchHost?.();
     this.reconnect.stop();
     this.orientation.leave();
     this.statusBar.hide(false);
@@ -428,8 +439,12 @@ struct DesktopStage {
     this.mouseDevices.stop();
     this.handledV = undefined;
     this.closeVoice();
-    if (this.security.locked) this.cancelResume();
-    else if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
+    if (this.info.phase !== 'stopped' || this.reconnect?.isActive) this.paused = true;
+    if (this.security.locked) {
+      // The old binding is permanently invalid after a lock.
+      this.choices.allowed = undefined;
+      if (!this.choices.scope) this.cancelResume();
+    }
     this.reconnect?.stop();
     this.viewer?.close('paused');
     this.video.close();
@@ -455,7 +470,9 @@ struct DesktopStage {
       this.resumeTimer = setTimeout((): void => {
         this.resumeTimer = -1;
         if (!this.visible || !this.foreground || this.inactive || this.security.locked ||
-          this.choices.allowed?.() === false) return;
+          this.security.authenticating || this.choices.allowed?.() === false) return;
+        if (this.choices.scope && !this.security.loaded) return;
+        if (this.choices.scope && this.store.overviewResolutionScope(this.hostId) !== this.choices.scope) return;
         if (this.info.previousNode) {
           // The interrupted switch waits for a new decision, even after grants return.
           void relayRegions.refreshDesktopNodes(this.info.previousNode).catch((): void => {});

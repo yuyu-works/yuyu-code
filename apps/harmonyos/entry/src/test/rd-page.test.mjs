@@ -259,6 +259,118 @@ function returning(t, firstFrame = true) {
   return f;
 }
 
+function desktopPage() {
+  const { RemoteDesktopPage } = load('pages/RemoteDesktopPage.ets', {
+    DesktopChoices, DesktopReconnect, DesktopViewState, hasPhoneScreen: () => false,
+    window: { Orientation: {} }, readOrientation() {}, writeOrientation() {}, RemoteDesktopOrientation: class { leave() {} },
+    RemoteDesktopStatusBar: class { hide() {} }, emptySecuritySnapshot: () => ({ locked: false }),
+    systemDateTime: { getUptime: Date.now, TimeType: {} },
+  });
+  const listeners = new Set();
+  const store = {
+    host: { name: 'Studio', signal: 'offline' }, account: 'a', pairing: 'pair',
+    desktopReachable() { return this.hostOnline(); },
+    hostOnline() { return this.host?.signal === 'connected'; },
+    hostById() { return this.host; },
+    overviewResolutionScope(id) { return this.host && this.pairing ? JSON.stringify([this.account, this.pairing, id]) : ''; },
+    onHostConnectionChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  return { store, listeners, enter: (hostId = 'h1') => open(RemoteDesktopPage, { store, hostId }),
+    notify: (id = 'h1') => listeners.forEach(fn => fn(id)) };
+}
+
+test('a desktop without a binding wakes once on its own welcome and never after exit or a host ending', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const page = f.enter();
+  let opens = 0;
+  page.choices.reopen = () => opens++;
+  const lost = () => page.reconnect.stopped({ issue: 'offline' }, true);
+  lost();
+  t.mock.timers.tick(301000);
+  f.store.host.signal = 'connected';
+  f.notify('another');
+  t.mock.timers.tick(1);
+  assert.equal(opens, 0);
+  f.notify();
+  f.notify();
+  t.mock.timers.tick(50);
+  assert.equal(opens, 1);
+  page.reconnect.pictureCame();
+  f.notify();
+  t.mock.timers.tick(2000);
+  assert.equal(opens, 1);
+  for (const issue of ['owner', 'permission', 'enable', 'install', 'unsupported']) {
+    lost();
+    page.reconnect.stopped({ issue }, true);
+    f.notify();
+    t.mock.timers.tick(2000);
+    assert.equal(opens, 1, issue);
+  }
+  lost();
+  f.notify();
+  page.aboutToDisappear();
+  t.mock.timers.tick(2000);
+  assert.equal(opens, 1);
+  assert.equal(f.listeners.size, 0);
+});
+
+test('an early welcome while the path is not ready keeps the original retry deadline', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const f = desktopPage();
+  const page = f.enter();
+  let opens = 0;
+  page.choices.reopen = () => opens++;
+  page.reconnect.stopped({ cut: true }, true);
+  t.mock.timers.tick(1200);
+  page.reconnect.sessionConnected();
+  t.mock.timers.tick(299);
+  f.store.host.signal = 'connected';
+  t.mock.timers.tick(1);
+  assert.equal(opens, 1);
+  page.aboutToDisappear();
+});
+
+test('unlock obtains a new binding only in the foreground of the original account and pairing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const change of ['none', 'account', 'pairing', 'removed', 'leave', 'owner']) {
+    const f = returning();
+    const { stage } = f;
+    const { store } = desktopPage();
+    stage.choices.scope = store.overviewResolutionScope('h1');
+    stage.store.overviewResolutionScope = id => store.overviewResolutionScope(id);
+    const allowed = () => true;
+    stage.store.desktopConnection = () => ({ allowed, observe: () => () => {} });
+    stage.reconnect.resume = () => stage.reopen();
+    if (change === 'owner') f.ended('owner');
+    f.show(false);
+    stage.security.locked = true;
+    f.show(true);
+    t.mock.timers.tick(0);
+    if (change === 'account' || change === 'pairing') store[change] = 'other';
+    if (change === 'removed') store.pairing = '';
+    if (change === 'leave') stage.leave();
+    stage.inactive = true;
+    stage.security.locked = false;
+    f.show(true);
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, [false]);
+    stage.inactive = false;
+    stage.security.loaded = true;
+    stage.security.authenticating = true;
+    f.show(true);
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, [false]);
+    stage.security.authenticating = false;
+    f.show(true);
+    f.connected();
+    t.mock.timers.tick(0);
+    assert.deepEqual(f.starts, change === 'none' ? [false, true] : [false], change);
+    if (change === 'none') assert.equal(stage.choices.allowed, allowed);
+    stage.aboutToDisappear();
+  }
+});
+
 test('a declined node on reconnect shows the reason and Retry', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { stage, output } = desktop({}, false);

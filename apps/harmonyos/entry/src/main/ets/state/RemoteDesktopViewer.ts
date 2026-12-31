@@ -117,6 +117,7 @@ interface DesktopNodeChange {
 
 /** What the user chose on a desktop, for the one that replaces it. */
 export class DesktopChoices {
+  scope = '';
   privacy = new RemoteDesktopPrivacy();
   privacyHost = '';
   quality: RemoteDesktopQuality = 'auto';
@@ -1851,7 +1852,7 @@ export class DesktopReconnect {
   }
 
   sessionConnected(): void {
-    if (this.timer !== undefined && this.nowMs() >= this.fullUntil) this.wait(0);
+    if (this.timer !== undefined && this.nowMs() >= this.fullUntil && this.reachable()) this.wait(0);
   }
 
   networkChanged(): void {
