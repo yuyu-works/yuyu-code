@@ -305,7 +305,14 @@ data class HostDirectoryRead(
     val roots: HostFsRootsResult? = null,
     val listing: HostFsListDirResult? = null,
     val error: Exception? = null,
-)
+) {
+    /** Only a superseded request leaves the current spinner alone. */
+    fun finishIfCurrent(requested: Int, current: Int, sameConnection: Boolean): HostDirectoryRead? = when {
+        requested != current -> null
+        !sameConnection -> copy(listing = null)
+        else -> this
+    }
+}
 
 suspend fun HostClient.readHostDirectory(
     path: String?,

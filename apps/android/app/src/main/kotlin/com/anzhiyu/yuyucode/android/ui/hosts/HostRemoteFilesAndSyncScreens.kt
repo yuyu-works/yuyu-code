@@ -203,8 +203,8 @@ internal fun HostFileBrowserScreen(
         if (epoch == null) return@LaunchedEffect
         val requested = revision
         val result = host.client.readHostDirectory(directory.path, includeHidden, directory.roots)
-        if (requested != revision || host.state.value.onlineEpoch != epoch) return@LaunchedEffect
-        directory = result
+        directory = result.finishIfCurrent(requested, revision, sameConnection = host.state.value.onlineEpoch == epoch)
+            ?: return@LaunchedEffect
         loading = false
     }
 
