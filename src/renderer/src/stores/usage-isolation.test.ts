@@ -749,6 +749,151 @@ describe('usage changes across computers', () => {
     return hostAt.mock.calls.filter(([, method]) => method === 'usage.summary')
   }
 
+  it.each([
+    [true, null],
+    [false, null],
+    [true, '/work'],
+    [false, '/work'],
+  ] as const)('keeps routine changes quiet (single: %s, project: %s)', async (single, project) => {
+    record(null, 10)
+    record('remote', 70)
+    if (single) useUsageStore.setState({ hostFilter: 'remote' })
+    await loadUsagePage()
+    if (project) setUsageFilters({ project })
+    await vi.advanceTimersByTimeAsync(0)
+    const warnings: (string | null)[] = []
+    const off = useUsageStore.subscribe((s) => warnings.push(...s.tileMissing))
+    const total = (tokens: number) => {
+      expect(useUsageStore.getState().tile?.todayTokens).toBe(tokens + (single ? 0 : 10))
+    }
+    hostAt.mockClear()
+    try {
+      total(70)
+      for (let i = 1; i <= 5; i++) {
+        record('remote', 70 + i)
+        usageChanged('remote')
+        await vi.advanceTimersByTimeAsync(1800)
+        total(71)
+      }
+      await vi.advanceTimersByTimeAsync(1000)
+      total(75)
+      expect(reads('usage.summary')).toEqual(Array(project ? 4 : 2).fill('remote'))
+      expect(warnings).toEqual([])
+    } finally {
+      off()
+    }
+  })
+
+  it('names a changed computer only after failure and until its own success', async () => {
+    record('remote', 71)
+    await loadUsagePage()
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    const gate = Promise.withResolvers<void>()
+    const normal = hostAt.getMockImplementation()!
+    hostAt.mockImplementation((...args) =>
+      args[1] === 'usage.summary' && isTile(args[2]) ? gate.promise : normal(...args),
+    )
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tileMissing).toEqual([])
+    gate.reject(new Error('busy'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState().tileMissing).toEqual(['remote'])
+    hostAt.mockImplementation(normal)
+    record('remote', 89)
+    usageChanged('remote')
+    usageChanged('remote')
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 71 },
+      tileMissing: ['remote'],
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(useUsageStore.getState()).toMatchObject({ tile: { todayTokens: 89 }, tileMissing: [] })
+  })
+
+  it('waits quietly for the first answer on opening and switching sources', async () => {
+    usagePageShown(false)
+    const stop = followUsageHosts()
+    useUsageStore.setState({ ...useUsageStore.getInitialState(), hostFilter: 'remote' }, true)
+    record('remote', 71)
+    for (const scope of ['computer', 'kettu'] as const) {
+      if (scope === 'computer') usagePageShown(true)
+      else setUsageFilters({ scope })
+      expect(useUsageStore.getState()).toMatchObject({ loading: true, tile: null, tileMissing: [] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(useUsageStore.getState().tile?.todayTokens).toBe(71)
+    }
+    stop()
+  })
+
+  it('names only the outstanding computer after the first source answer', async () => {
+    record(null, 10)
+    record('remote', 71)
+    const gate = Promise.withResolvers<void>()
+    const normal = hostAt.getMockImplementation()!
+    hostAt.mockImplementation((...args) =>
+      args[0] === 'remote' && args[1] === 'usage.summary'
+        ? gate.promise.then(() => normal(...args))
+        : normal(...args),
+    )
+    setUsageFilters({ scope: 'kettu' })
+    expect.soft(useUsageStore.getState().tileMissing).toEqual([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 10 },
+      tileMissing: ['remote'],
+    })
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({ tile: { todayTokens: 81 }, tileMissing: [] })
+  })
+
+  it('waits for the first source answer before naming an offline peer', async () => {
+    setOffline(true)
+    await vi.advanceTimersByTimeAsync(0)
+    record(null, 10)
+    setUsageFilters({ scope: 'kettu' })
+    expect(useUsageStore.getState()).toMatchObject({ loading: true, tile: null, tileMissing: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(useUsageStore.getState()).toMatchObject({
+      tile: { todayTokens: 10 },
+      tileMissing: ['remote'],
+    })
+  })
+
+  it('paces filtered tile changes from each completion without losing a follow-up', async () => {
+    setUsageFilters({ project: '/work' })
+    await vi.advanceTimersByTimeAsync(0)
+    const normal = hostAt.getMockImplementation()!
+    const times: number[] = []
+    const start = Date.now()
+    hostAt.mockImplementation((...args) => {
+      if (args[0] !== 'remote' || args[1] !== 'usage.summary' || !isTile(args[2]))
+        return normal(...args)
+      times.push(Date.now() - start)
+      return new Promise((resolve, reject) =>
+        setTimeout(() => {
+          if (times.length >= 3) reject(new Error('busy'))
+          else resolve(normal(...args))
+        }, 3000),
+      )
+    })
+    usageChanged('remote')
+    for (let i = 1; i <= 3; i++) {
+      await vi.advanceTimersByTimeAsync(1000)
+      usageChanged('remote')
+      await vi.advanceTimersByTimeAsync(11999)
+      expect(times).toHaveLength(i)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(times).toHaveLength(i + 1)
+    }
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(times).toEqual([0, 13000, 26000, 39000])
+    expect(useUsageStore.getState().tileMissing).toEqual(['remote'])
+  })
+
   async function missRemote() {
     record(null, 10)
     record('remote', 71)
@@ -866,7 +1011,7 @@ describe('usage changes across computers', () => {
     expect(summaries().filter(([, , p]) => !p.project)).toHaveLength(1)
     expect(useUsageStore.getState()).toMatchObject({
       tile: { todayTokens: 71 },
-      tileMissing: ['remote'],
+      tileMissing: [],
     })
     gate.resolve()
     await vi.advanceTimersByTimeAsync(0)

@@ -604,6 +604,8 @@ interface TileReading {
   today: number
   change: number
   read: number
+  // Only a failure or reconnect requires confirmation. A normal change just queues a read.
+  confirmFrom?: number
   days?: UsageSummary['days']
   pending: number
 }
@@ -619,12 +621,18 @@ function tileReading(host: string | null, scope: UsageScope, today: number): Til
   return reading
 }
 
-function invalidateTiles(host: string | null, forget = false): void {
+function invalidateTiles(
+  host: string | null,
+  reason: 'change' | 'reconnect' | 'forget' = 'change',
+): void {
   for (const scope of ['computer', 'kettu'] as const) {
     const key = tileKey(host, scope)
     const kept = keptTiles.get(key)
-    if (forget) keptTiles.delete(key)
-    else if (kept) kept.change++
+    if (reason === 'forget') keptTiles.delete(key)
+    else if (kept) {
+      kept.change++
+      if (reason === 'reconnect') kept.confirmFrom = kept.change
+    }
   }
 }
 
@@ -632,6 +640,7 @@ function confirmTile(entry: TileReading, version: number, starts: number[], answ
   const offset = starts.indexOf(addDays(entry.today, 1 - TILE_SPARK_DAYS))
   if (version < entry.read || offset < 0) return
   entry.read = version
+  if (entry.confirmFrom !== undefined && version >= entry.confirmFrom) entry.confirmFrom = undefined
   entry.days = answer.days
     .filter((row) => row.day >= offset && row.day < offset + TILE_SPARK_DAYS)
     .map((row) => ({ ...row, day: row.day - offset }))
@@ -656,13 +665,16 @@ async function readComputer(
     if (entry) confirmTile(entry, version, periods.starts, result.summary)
     return result
   } catch (error) {
-    if (entry && entry.read === version && entry.change === version) entry.change++
+    if (entry && version >= entry.read) entry.confirmFrom = entry.change
     throw error
   } finally {
     if (entry) {
       entry.pending--
       // A project opened during this read may be waiting for its unfiltered answer.
-      if (!holdsTile(useUsageStore.getState())) publishTile(host, scope, entry, version)
+      const state = useUsageStore.getState()
+      if (!holdsTile(state) || (state.loading && (!state.tile || state.tileMissing.length))) {
+        publishTile(host, scope, entry, version)
+      }
     }
   }
 }
@@ -676,13 +688,16 @@ function tileOf(
   const tileMissing: (string | null)[] = []
   const days: UsageSummary['days'] = []
   let read = 0
+  let awaitingFirst = true
   for (const host of hosts) {
     const kept = tileReading(host, scope, today)
-    if (!reachable(host) || kept.read !== kept.change) tileMissing.push(host)
+    if (kept.days || kept.confirmFrom !== undefined) awaitingFirst = false
+    if (!reachable(host) || kept.confirmFrom !== undefined || !kept.days) tileMissing.push(host)
     if (!kept.days) continue
     days.push(...kept.days)
     read++
   }
+  if (awaitingFirst && hosts.some(reachable)) return { tile: null, tileMissing: [] }
   // Empty answers cannot establish zero for a computer we have never read.
   if (!read || (read < hosts.length && !days.length)) return { tile: null, tileMissing }
   const tile = {
@@ -800,7 +815,9 @@ export function retryUsageTile(hosts = usageHosts()): void {
   const starts = dayStarts(range)
   for (const host of hosts) {
     const entry = tileReading(host, scope, today)
-    if (!reachable(host) || entry.pending || entry.read === entry.change) continue
+    const current = entry.read === entry.change && entry.confirmFrom === undefined
+    if (!reachable(host) || entry.pending || current) continue
+    const done = tileReads.start(host, 'auto')
     const version = entry.change
     entry.pending++
     void hostAt(host, 'usage.summary', summaryParams(range, scope, starts, null, null, null))
@@ -808,10 +825,13 @@ export function retryUsageTile(hosts = usageHosts()): void {
         (answer) => {
           if (reachable(host)) confirmTile(entry, version, starts, answer)
         },
-        () => {},
-      ) // Leave the unconfirmed reading in place for retry.
+        () => {
+          if (version >= entry.read) entry.confirmFrom = entry.change
+        },
+      )
       .finally(() => {
         entry.pending--
+        done()
         publishTile(host, scope, entry, version)
       })
   }
@@ -827,7 +847,8 @@ function publishTile(host: string | null, scope: UsageScope, entry: TileReading,
   )
     return
   useUsageStore.setState(tileOf(selected, scope, entry.today))
-  if (entry.change > version && pageOpen) retryUsageTile([host])
+  if (entry.change > version && pageOpen && !holdsTile(useUsageStore.getState()))
+    tileReads.changed(host)
 }
 
 /** Each host's answers behind the page, so a change on one host reads only that host again. */
@@ -986,7 +1007,10 @@ export async function loadUsagePage(
   })
   try {
     const pending = fetchRange(id, hosts, filters, generations.figures, today, firstDay, page)
-    if (includeTile && !holdsTile({ filters })) retryUsageTile()
+    if (includeTile && !holdsTile({ filters })) {
+      if (kind === 'auto') targets.forEach((host) => tileReads.changed(host))
+      else retryUsageTile()
+    }
     const result = await pending
     if (!result || id !== request) return
     if (dayOf(Date.now()) !== today) return loadUsagePage(kind)
@@ -1364,8 +1388,10 @@ function readPart(host: string | null, kind: UsageReadKind): void {
 const partReads = new UsageRefresh((hostId, kind) => {
   if (!pageOpen || !usageHosts().includes(hostId)) return
   readPart(hostId, kind)
-  const { page } = useUsageStore.getState()
-  if (page && !holdsTile(page)) retryUsageTile([hostId])
+})
+const tileReads = new UsageRefresh((host) => {
+  if (pageOpen && usageHosts().includes(host) && !holdsTile(useUsageStore.getState()))
+    retryUsageTile([host])
 })
 const todayReads = new UsageRefresh((hostId, kind) => {
   if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
@@ -1464,10 +1490,8 @@ export function usageChanged(hostId: string | null = null): void {
   keptPages.invalidate(hostId)
   invalidateTiles(hostId)
   if (pageOpen && usageHosts().includes(hostId)) {
-    useUsageStore.setState((s) =>
-      s.tileMissing.includes(hostId) ? s : { tileMissing: [...s.tileMissing, hostId] },
-    )
     partReads.changed(hostId)
+    if (!holdsTile(useUsageStore.getState())) tileReads.changed(hostId)
   }
   if (sidebarUsageHosts().includes(hostId)) todayReads.changed(hostId)
 }
@@ -1567,10 +1591,10 @@ export function followUsageHosts(): () => void {
       for (const { id, connection } of otherHosts(previous)) {
         if (!known.has(id)) {
           keptPages.clear(id)
-          invalidateTiles(id, true)
+          invalidateTiles(id, 'forget')
         } else if (known.get(id) !== connection.state) {
           keptPages.invalidate(id)
-          if (known.get(id) === 'online') invalidateTiles(id)
+          if (known.get(id) === 'online') invalidateTiles(id, 'reconnect')
         }
       }
       followSidebar()
@@ -1591,6 +1615,7 @@ export function followUsageHosts(): () => void {
     offHosts()
     offSettings()
     partReads.clear()
+    tileReads.clear()
     todayReads.clear()
     keptPages.clear()
     keptTiles.clear()
@@ -1647,7 +1672,7 @@ async function replaceUsageRecord(
   const invalidate = () => {
     firstRecord = null
     keptPages.clear(hostId)
-    invalidateTiles(hostId, true)
+    invalidateTiles(hostId, 'forget')
     cancelWarm?.()
     cancelWarm = null
     if (!usageHosts().includes(hostId)) return
