@@ -24,6 +24,14 @@ export class RemoteReads {
     return this.holdBelow === null ? cursor : Math.min(cursor, this.holdBelow)
   }
 
+  hasPending(domain?: ConfigSyncDomain): boolean {
+    if (domain === undefined) return this.pending.size > 0
+    for (const key of this.pending) {
+      if (key.startsWith(`${domain}\0`)) return true
+    }
+    return false
+  }
+
   isPending(domain: ConfigSyncDomain, wireItemId: string): boolean {
     return this.pending.has(`${domain}\0${wireItemId}`)
   }

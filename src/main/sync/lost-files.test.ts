@@ -17,6 +17,7 @@ import { NO_SYSTEM_ENCRYPTION } from '../../daemon/key'
 import { SettingsStore } from '../settings'
 import { SshSecretsStore, sshSecretsFile } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
+import { SyncBackendError } from './cloud-backend'
 import { FakeSyncGateway } from './fake-gateway'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import type { ConfigSyncManager } from './manager'
@@ -31,7 +32,7 @@ import {
   savedChoices,
   SYNCED_FILES,
 } from './synced-files'
-import { device, manager, removeDevices, type TestDevice } from './test-devices'
+import { device, gatewayBackend, manager, removeDevices, type TestDevice } from './test-devices'
 import { host } from './test-hosts'
 
 const copies: string[] = []
@@ -443,6 +444,63 @@ describe('the keys of a server', () => {
     spec: { ...SERVER.spec, headers: [HEADER] } as MarketServer['spec'],
   }
   const keysOf = (of: Computer) => of.marketKeys.state()[SERVER.id]
+
+  it('keeps inputs across a pending server read, a restart and approval', async () => {
+    const { gateway, a, b } = await twoComputers()
+    const enabledDomains: ConfigSyncDomain[] = ['mcp', 'commands-roles']
+    const server: MarketServer = {
+      ...SERVER,
+      spec: {
+        type: 'stdio',
+        command: 'notes',
+        args: [],
+        env: [{ name: 'NOTES_TOKEN', input: true, secret: true, required: true }],
+      },
+    }
+    const writer = manager(a, gateway, 'dev-a', { enabledDomains })
+    const reader = manager(b, gateway, 'dev-b', { enabledDomains })
+    a.settings.update({ marketplace: { mcp: [server] } })
+    await writer.sync()
+    await reader.sync()
+    await b.marketKeys.set({ serverId: SERVER.id, values: { NOTES_TOKEN: 'kept' } })
+    await reader.dispose()
+    await b.settings.flush()
+    await rm(join(b.dir, 'settings.json'))
+
+    await a.write('ready', 'cloud')
+    await writer.sync()
+    const after = await started(b)
+    const backend = gatewayBackend(gateway, 'acc', 'dev-b')
+    const get = backend.get.bind(backend)
+    backend.get = async (domain, id) => {
+      if (domain === 'mcp') throw new SyncBackendError('blob_pending', 'Waiting for the server')
+      return get(domain, id)
+    }
+    const options = { enabledDomains, requireExecutableGate: true }
+    const waiting = manager(after, gateway, 'dev-b', { ...options, backend })
+    await after.write('other', 'local')
+    expect(await waiting.sync()).toMatchObject({ status: 'ok', pushed: 1, pendingApprovals: [] })
+    expect(await after.read('ready')).toBe('cloud')
+    await after.marketKeys.flush()
+    expect(await isAwaited(b.dir, 'settings.json')).toBe(true)
+    expect(keysOf(after)).toEqual(['NOTES_TOKEN'])
+    await waiting.dispose()
+
+    const again = await started(after)
+    const restoring = manager(again, gateway, 'dev-b', options)
+    const { pendingApprovals } = await restoring.sync()
+    expect(pendingApprovals).toMatchObject([{ kind: 'mcp_stdio' }])
+    expect(servers(again)).toEqual([])
+    expect(await isAwaited(b.dir, 'settings.json')).toBe(true)
+    await restoring.approveExecutables(pendingApprovals.map((item) => item.id))
+    expect((await restoring.sync()).status).toBe('ok')
+    await again.marketKeys.flush()
+    expect(await isAwaited(b.dir, 'settings.json')).toBe(false)
+    const restored = await started(again)
+    expect(servers(restored)).toEqual(['notes'])
+    expect(keysOf(restored)).toEqual(['NOTES_TOKEN'])
+    expect(restored.marketKeys.values()[SERVER.id]?.NOTES_TOKEN === 'kept').toBe(true)
+  })
 
   it.each(['missing', 'corrupt', 'older'])(
     'outlive the settings that had it, until it is back or gone: %s',

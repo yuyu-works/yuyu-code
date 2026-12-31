@@ -2935,11 +2935,13 @@ export class ConfigSyncManager {
       if (round.rerun !== 'write') this.state.lastSyncAt = this.now()
       this.runState = 'idle'
       await this.saveState(masterKey)
-      // A server that still waits for the user needs the keys kept for it.
-      const waits = Object.values(this.state.items).some(
-        ({ record, gated, pendingApply }) =>
-          record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
-      )
+      // Keep inputs for servers waiting for content, approval or a local write.
+      const waits =
+        round.reads.hasPending('mcp') ||
+        Object.values(this.state.items).some(
+          ({ record, gated, pendingApply }) =>
+            record.domain === 'mcp' && !record.deleted && (gated || pendingApply),
+        )
       if (!waits) await this.options.adapter.lostContentReturned?.()
       if (latest.folderIssues.some((issue) => issue.reason === 'folder_restored')) {
         await this.options.onFolderRestore?.()
@@ -6128,6 +6130,8 @@ export class ConfigSyncManager {
    */
   private async pushChanges(round: SyncRound, local: LocalRead): Promise<SyncRunResult | null> {
     const { state } = round
+    // Let the vault confirm the key before sending our changes while its content is pending.
+    if (!state.keyConfirmed && round.reads.hasPending()) return null
     const deletions: PersistedItemState[] = []
     const uploads: PersistedItemState[] = []
     for (const [key, entry] of Object.entries(state.items)) {
