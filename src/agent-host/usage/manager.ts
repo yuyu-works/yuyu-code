@@ -4,6 +4,7 @@
 import { constants, type Dir } from 'node:fs'
 import { access, open, opendir, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { harnessOf } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import {
@@ -852,11 +853,14 @@ export class UsageManager {
             if (result.error === null) this.pendingFullScan.delete(result.agentId)
           }
         }
+        // An early batch may have notified readers while the last scan still said "not found".
+        const before = this.sources('computer')
         await this.loadStats()
         if (!this.fromComputer || this.stopped) return null
         this.applyResults(outcome.results)
         this.syncWatchers()
         this.publish()
+        if (!isDeepStrictEqual(before, this.sources('computer'))) this.deps.changed()
         return null
       })
       .catch((error: unknown) => {
