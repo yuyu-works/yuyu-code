@@ -251,7 +251,10 @@ async function connected(t, binary = false, capabilities, resume = false) {
   const binding = {
     allowed: () => true, dispose() {}, options: { host: { id: 'mac' } },
     link: { hostId: 'mac', route: 'direct', features: [], async request(method, params) {
-      if (method === 'remoteDesktop.status') return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      if (method === 'remoteDesktop.status') {
+        if (f.readStatus) return f.readStatus();
+        return { supported: true, installed: true, enabled: true, permissionsReady: true };
+      }
       if (method === 'remoteDesktop.open') {
         return { viewerId, mode: 'control', activeDisplayIndex: 0, displays: [{ index: 0 }], capabilities };
       }
@@ -282,8 +285,12 @@ async function connectStreams(t, f, viewer, binding, resume = false) {
     onIncoming({ open, accept }) {
       const stream = accept();
       if (open.target.channel === 'rd/control') {
+        f.messages = [];
         stream.onData(bytes => {
-          for (const m of decoder.push(bytes).messages) if (m.type === 'input') f.sent.push(m.event);
+          for (const m of decoder.push(bytes).messages) {
+            f.messages.push(m);
+            if (m.type === 'input') f.sent.push(m.event);
+          }
           stream.consume(bytes.length);
         });
         f.control = (type, data) => stream.write(kit.encodeRemoteDesktopControlMessage({
@@ -291,8 +298,8 @@ async function connectStreams(t, f, viewer, binding, resume = false) {
         }));
       } else {
         assert.equal(open.target.channel, 'rd/video');
-        f.frame = seq => stream.write(kit.encodeRemoteDesktopVideoFrame({
-          seq, displayIndex: 0, kind: 'jpeg', timestampUs: seq * 1000, width: 1600, height: 900,
+        f.frame = (seq, displayIndex = 0) => stream.write(kit.encodeRemoteDesktopVideoFrame({
+          seq, displayIndex, kind: 'jpeg', timestampUs: seq * 1000, width: 1600, height: 900,
           cursorIncluded: false, hardwareEncoded: false, payload: Uint8Array.of(seq),
         }));
       }
@@ -705,6 +712,120 @@ test('Wake on an empty screen list reaches the computer until it confirms there 
     assert.equal(button('Wake'), undefined);
   }
 });
+
+async function pendingPermission(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const f = await connected(t, true);
+  f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  f.list = (activeDisplayIndex, displays) => f.control('displays.changed', { activeDisplayIndex, displays });
+  f.status = Promise.withResolvers();
+  f.readStatus = () => f.status.promise;
+  f.retry = () => controls(f.stage).find(c => c.label === 'Retry');
+  await f.frame(1);
+  f.present();
+  return f;
+}
+
+for (const transition of ['empty list', 'switch', 'lock and unlock']) {
+  test('pending denial survives ' + transition + ' without a fresh draw', async t => {
+    const f = await pendingPermission(t);
+    const screens = [{ index: 0 }, { index: 1 }];
+    await f.list(0, screens);
+    await f.control('notice', { code: 'permission_lost' });
+    f.stage.viewer.dismissPermission();
+    f.tick(3000);
+    await f.frame(3001);
+    const stale = f.present;
+    if (transition === 'empty list') await f.list(0, []);
+    if (transition === 'switch') {
+      f.stage.viewer.selectDisplay(1);
+      await f.list(1, screens);
+    }
+    if (transition === 'lock and unlock') {
+      await f.control('notice', { code: 'screen_locked', afterSeq: 3001 });
+      await f.control('notice', { code: 'screen_unlocked' });
+    }
+    stale();
+    f.tick(1200);
+    f.status.resolve({ permissionsReady: false, permissions: { screenRecording: false, accessibility: true } });
+    await setImmediate();
+    assert.equal(f.stage.info.issue, 'permission');
+    assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+    const count = f.messages.length;
+    f.stage.viewer.input({ kind: 'key', action: 'press', code: 'Enter' });
+    f.tick(20000);
+    assert.equal(f.messages.length, count);
+    let retried = false;
+    f.stage.onRetry = () => { retried = true; };
+    f.retry().press();
+    assert.equal(retried, true);
+  });
+}
+
+test('pending denial leaves Retry when the status lookup fails and the display disappears', async t => {
+  const f = await pendingPermission(t);
+  await f.control('notice', { code: 'permission_lost' });
+  f.stage.viewer.dismissPermission();
+  f.status.reject(new Error('offline'));
+  await setImmediate();
+  await f.list(0, []);
+  f.tick(20000);
+  assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+  assert.ok(f.retry());
+});
+
+test('pending denial cannot close a newly drawn display', async t => {
+  const f = await pendingPermission(t);
+  const screens = [{ index: 0 }, { index: 1 }];
+  await f.list(0, screens);
+  await f.control('notice', { code: 'permission_lost' });
+  f.stage.viewer.selectDisplay(1);
+  await f.list(1, screens);
+  await f.frame(2, 1);
+  f.present();
+  f.status.resolve({ permissions: { screenRecording: false } });
+  await setImmediate();
+  f.tick(16000);
+  assert.equal(f.stage.info.hasPicture, true);
+  assert.equal(f.stage.info.screen, 1);
+  assert.equal(f.retry(), undefined);
+});
+
+for (const offline of [false, true]) {
+  test('pending denial blocks taps, mouse, wheel and keys until a draw, offline=' + offline, async t => {
+    const f = await pendingPermission(t);
+    f.stage.trackpad = false;
+    const key = () => f.stack().onKeyEvent[0]({
+      keyCode: 2047, type: 'KeyType.Down', getModifierKeyState: ([name]) => name === 'Shift',
+    });
+    tap(f, 160, 420);
+    await f.control('notice', { code: 'permission_lost' });
+    if (offline) f.status.reject(new Error('offline'));
+    await setImmediate();
+    f.sent.length = 0;
+    f.tick(3500);
+    assert.equal(f.stage.info.hasPicture, true);
+    assert.match(textOn(f.stage), /hasn’t allowed Screen Recording/);
+    f.stage.viewer.dismissPermission();
+    tap(f, 160, 420);
+    f.click();
+    f.wheel();
+    key();
+    f.tick(500);
+    await f.frame(4001);
+    f.click();
+    await setImmediate();
+    assert.deepEqual(f.sent, []);
+    f.present();
+    f.tick(600);
+    await setImmediate();
+    assert.deepEqual(f.sent, []);
+    f.click();
+    await setImmediate();
+    assert.deepEqual(f.buttons(), ['left down', 'left up']);
+    if (!offline) f.status.resolve({ permissions: { screenRecording: true, accessibility: false } });
+  });
+}
 
 test('rd/control permission: a frozen display gets the permission card and Retry without a status push', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });

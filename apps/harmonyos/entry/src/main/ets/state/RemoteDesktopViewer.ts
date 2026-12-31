@@ -32,6 +32,7 @@ export type DesktopPhase = 'checking' | 'opening' | 'live' | 'stopped';
 
 export class DesktopViewState {
   sessionReady = false;
+  checkingPermission = false;
   hasPicture = false;
   awaitingWake = false;
   phase: DesktopPhase = 'checking';
@@ -286,6 +287,7 @@ export class RemoteDesktopViewer {
   private returning = false;
   private missingDisplay = false;
   private interruption?: DisplayInterruption;
+  private permissionCheck?: DisplayInterruption;
   private readonly capture = new DesktopCaptureClock();
   private pictureQueued = false;
   private afterSeq = -1;
@@ -326,6 +328,7 @@ export class RemoteDesktopViewer {
 
   private publish(): void {
     this.state.sessionReady = this.ready && !this.closed;
+    this.state.checkingPermission = this.permissionCheck !== undefined;
     this.state.hasPicture = this.streaming() && !this.initialPicture && !this.presentation && !this.interruption &&
       !this.missingDisplay;
     this.state.canSwitchDisplay = this.streaming() ? this.state.screens.length > 1 :
@@ -801,7 +804,7 @@ export class RemoteDesktopViewer {
   }
 
   private coverDisplay(afterSeq: unknown): void {
-    if (this.timeout.permissionCheck || (this.state.lockCover && !this.state.screenLocked)) this.timeout.stop();
+    if (this.permissionCheck || (this.state.lockCover && !this.state.screenLocked)) this.timeout.stop();
     this.state.screenLocked = true;
     this.state.lockCover = true;
     this.state.numberedLock = false;
@@ -838,10 +841,7 @@ export class RemoteDesktopViewer {
     this.state.screenLocked = false;
     this.state.numberedLock = false;
     this.updateNotice('screen_unlocked');
-    if (waiting && this.timeout.permissionCheck) {
-      this.timeout.stop();
-      this.checkPermissionPicture();
-    }
+    if (waiting && this.permissionCheck && this.state.hasPicture) this.waitForPermissionPicture();
     if (!waiting || this.state.hasPicture || (this.missingDisplay && !this.state.screens.length)) return;
     this.timeout.clearStartup();
     this.clearDecodeRetry();
@@ -857,18 +857,27 @@ export class RemoteDesktopViewer {
 
   // rd/control carries the same notice for both permissions. Status pushes only reach legacy viewers.
   private checkPermissionPicture(): void {
-    const session = this.binary;
-    if (!session || this.timeout.permissionCheck) return;
+    if (this.permissionCheck) return;
     const check = this.capture.interrupt(false, this.output.nowMs(), 0);
-    this.timeout.waitForPermissionPicture(check, this.state.screenLocked, () => {
-      if (this.binding?.allowed() && this.output.watching?.() !== false) session.requestPicture();
-    }, () => this.close('permission'));
-    // The main connection can move independently of the video lane. A newer draw wins over a late reply.
+    this.permissionCheck = check;
+    this.displayRevision++;
+    this.cancelPaste();
+    this.release();
+    this.resetClipboard();
+    this.waitForPermissionPicture();
+    // Display changes cancel requests, but only a new draw or closing this viewer retires the check.
     void this.client?.status().then(status => {
-      if (this.timeout.permissionCheck === check && record(record(status)?.permissions)?.screenRecording === false) {
-        this.close('permission');
-      }
+      const denied = record(record(status)?.permissions)?.screenRecording === false;
+      if (denied && this.permissionCheck === check) this.close('permission');
     }).catch(() => {});
+  }
+
+  private waitForPermissionPicture(): void {
+    this.timeout.waitForPermissionPicture(this.state.screenLocked, () => {
+      if (!this.binding?.allowed() || this.output.watching?.() === false) return;
+      if (this.binary) this.binary.requestPicture();
+      else this.recoverPicture('refresh');
+    }, () => this.close('permission'));
   }
 
   dismissPermission(): void {
@@ -1007,13 +1016,16 @@ export class RemoteDesktopViewer {
   private watchCapture(captureUs: number): void {
     const now = this.output.nowMs();
     const gap = this.interruption;
-    const check = this.timeout.permissionCheck;
+    const check = this.permissionCheck;
     const fresh = this.capture.watch(captureUs, now, gap ?? check);
-    if (check && fresh && !check.awaitingDraw) {
+    if (check && !gap && !this.presentation && fresh && !check.awaitingDraw) {
       check.awaitingDraw = true;
       // Keep the live surface and H.264 references, but exclude output queued before this packet.
       this.output.resetDisplay(() => {
-        if (this.timeout.permissionCheck === check) this.timeout.stop();
+        if (this.permissionCheck !== check || !this.state.hasPicture) return;
+        this.permissionCheck = undefined;
+        this.timeout.stop();
+        this.publish();
       }, true);
     }
     if (!gap || gap.awaitingDraw) return;
@@ -1189,7 +1201,8 @@ export class RemoteDesktopViewer {
   }
 
   private canShareClipboard(): boolean {
-    return !this.closed && this.sharesClipboard && !this.state.screenLocked && !this.state.lockCover && this.state.control && !this.locked;
+    return !this.closed && !this.permissionCheck && this.sharesClipboard && !this.state.screenLocked &&
+      !this.state.lockCover && this.state.control && !this.locked;
   }
 
   cancelImage(revision?: number): void {
@@ -1265,7 +1278,7 @@ export class RemoteDesktopViewer {
   }
 
   private canInput(event?: RemoteDesktopInputEvent): boolean {
-    if (this.closed || this.locked || !this.state.control) return false;
+    if (this.closed || this.locked || this.permissionCheck || !this.state.control) return false;
     const waking = this.waitingForWake();
     if (waking && desktopWakePress(event)) return true;
     if (this.missingDisplay) return false;
@@ -1725,6 +1738,7 @@ export class RemoteDesktopViewer {
     const presented = (): void => {
       if (this.closed || this.missingDisplay || this.selecting !== undefined || this.presentation !== presented) return;
       if (this.interruption !== resuming || (this.state.lockCover && !this.pictureQueued)) return;
+      this.permissionCheck = undefined;
       this.state.lockCover = false;
       if (this.state.notice === 'screen_locked') this.state.notice = '';
       if (resuming) {
@@ -1830,6 +1844,7 @@ export class RemoteDesktopViewer {
     this.cancelPaste();
     this.release();
     this.closed = true;
+    this.permissionCheck = undefined;
     this.stopAudio();
     this.resetClipboard();
     this.sharesClipboard = false;

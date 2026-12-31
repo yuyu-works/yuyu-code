@@ -429,8 +429,9 @@ struct DesktopStage {
         // A quick unlock or a reconnect is not a draw on this canvas.
         if (state.hasPicture) this.lockCover = false;
         else if (state.lockCover) this.lockCover = true;
-        if (!state.control || state.phase !== 'live' || state.screenLocked || state.askingHost || state.approval ||
-          this.info.screen !== state.screen || this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
+        if (!state.control || state.checkingPermission || state.phase !== 'live' || state.screenLocked ||
+          state.askingHost || state.approval || this.info.screen !== state.screen ||
+          this.info.route !== state.route || this.info.nodeName !== state.nodeName) {
           this.closeVoice();
         }
         if (!state.control || state.phase !== 'live' || state.screenLocked || this.info.screen !== state.screen ||
@@ -453,7 +454,9 @@ struct DesktopStage {
           this.imageProgress(state.imagePercent, state.imageRevision);
         }
         // Edge pan and tap timers can fire before the canvas receives its new props.
-        if (this.info.hasPicture && !state.hasPicture) this.gestures?.displayLost();
+        if ((this.info.hasPicture && !state.hasPicture) || (!this.info.checkingPermission && state.checkingPermission)) {
+          this.gestures?.displayLost();
+        }
         if (state.hasPicture || state.phase === 'stopped' ||
           (state.notice !== 'display_asleep' && state.notice !== 'screen_locked')) this.resetWake();
         if (!this.info.hasPicture && state.hasPicture) this.viewId++;
@@ -651,14 +654,14 @@ struct DesktopStage {
   private mouseAvailable(wake: boolean = false): boolean {
     const ready = wake ? this.info.control && this.info.awaitingWake : this.info.phase === 'live' && this.info.hasPicture;
     const connected = wake ? !this.showsReconnect() : !this.reconnecting && !this.info.askingHost;
-    return ready && this.visible && connected &&
+    return ready && !this.info.checkingPermission && this.visible && connected &&
       !this.info.approval && !this.panel && !this.switchPrompt && !this.voiceStep &&
       !this.security.locked && this.foreground && !this.inactive;
   }
 
   private canSendInput(): boolean {
-    return !this.lockCover && this.visible && this.foreground && !this.inactive && !this.security.locked && !this.switchPrompt &&
-      this.info.phase === 'live' && this.info.control;
+    return this.ready() && !this.lockCover && this.visible && this.foreground &&
+      !this.inactive && !this.security.locked && !this.switchPrompt;
   }
 
   private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
@@ -669,7 +672,7 @@ struct DesktopStage {
     this.viewer?.input(event, releaseOnly);
   }
 
-  private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
+  private ready(): boolean { return this.info.phase === 'live' && this.info.control && !this.info.checkingPermission; }
 
   private imageProgress(percent?: number, revision?: number): void {
     if (percent === undefined) {
@@ -829,7 +832,7 @@ struct DesktopStage {
   private blocked(): boolean {
     if (this.ready()) return false;
     const copy = desktopControlsStrings(this.language);
-    if (this.info.phase !== 'live') showAppToast(copy.waiting);
+    if (this.info.phase !== 'live' || this.info.checkingPermission) showAppToast(copy.waiting);
     else if (this.info.owner) showAppToast(copy.taken.replace('%s', () => this.info.owner));
     else showAppToast(this.info.operator ? copy.takenByAgent : copy.viewing);
     return true;
@@ -1140,7 +1143,7 @@ struct DesktopStage {
   }
 
   private showsWake(): boolean {
-    return this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake;
+    return this.info.notice === 'display_asleep' && this.info.control && this.info.awaitingWake && !this.info.checkingPermission;
   }
 
   private wakeDisplay(): void {
@@ -1152,14 +1155,20 @@ struct DesktopStage {
     this.viewer?.input({ kind: 'key', action: 'press', code: 'ShiftLeft' });
   }
 
+  private permissionWait(): boolean {
+    return this.info.checkingPermission && !this.info.hasPicture && !this.info.lockCover &&
+      (!this.info.notice || this.info.notice === 'permission_lost');
+  }
+
   private retryPicture(): boolean {
-    return this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display' ||
+    return this.permissionWait() || this.info.notice === 'capture_failed' || this.info.notice === 'no_active_display' ||
       (this.info.lockCover && !this.info.screenLocked && this.info.notice !== 'display_asleep') ||
-      (this.info.notice === 'display_asleep' && this.info.control && this.retryWake);
+      (this.info.notice === 'display_asleep' && (this.info.checkingPermission || (this.info.control && this.retryWake)));
   }
 
   private notice(): string {
     const copy = this.copy();
+    if (this.permissionWait()) return copy.permission;
     if (this.info.notice === 'display_asleep') return this.info.control ? copy.asleep : copy.asleepViewOnly;
     if (this.info.notice === 'capture_failed') return copy.captureFailed;
     if (this.info.notice === 'no_active_display') return copy.noActiveDisplay;
@@ -1321,7 +1330,7 @@ struct DesktopStage {
             }
           }.backgroundColor('#B3000000').padding(11).borderRadius(15).hitTestBehavior(HitTestMode.None);
         }
-      } else if (this.info.notice === 'permission_lost') {
+      } else if (this.info.notice === 'permission_lost' && this.info.hasPicture) {
         Row({ space: 8 }) {
           Text(this.copy().permission).fontColor(this.dark.ink).fontSize(13).maxFontScale(1.3).layoutWeight(1);
           Button(this.copy().leave).height(44).onClick((): void => this.viewer?.dismissPermission());

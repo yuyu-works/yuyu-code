@@ -765,6 +765,39 @@ async function permissionLane(t, status) {
   return f;
 }
 
+test('pending denial releases held inputs and discards the paste queue without replay', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.viewer.input(keyEvent('ShiftLeft', 'down'));
+  f.viewer.input(buttonEvent('down'));
+  const read = Promise.withResolvers();
+  f.viewer.paste('darwin', () => read.promise);
+  f.viewer.input(enterKey);
+  const status = Promise.withResolvers();
+  f.answers.status = () => status.promise;
+  const start = f.messages.length;
+  f.control('notice', { code: 'permission_lost' });
+  f.viewer.dismissPermission();
+  f.viewer.input(buttonEvent('click'));
+  f.viewer.input(enterKey);
+  f.viewer.input({ kind: 'wheel', deltaX: 0, deltaY: 20 });
+  f.video(2);
+  f.viewer.input(enterKey);
+  await setImmediate();
+  const sent = () => f.messages.slice(start).filter(m => m.type.startsWith('input'));
+  assert.deepEqual(sent().map(m => m.type), ['input.releaseAll']);
+  f.presented();
+  read.resolve({ text: 'stale', shareable: false });
+  status.resolve({ permissions: { screenRecording: true, accessibility: false } });
+  await setImmediate();
+  assert.equal(sent().length, 1);
+  f.viewer.input(enterKey);
+  assert.deepEqual(sent().map(m => m.event), [undefined, enterKey]);
+});
+
 test('rd/control permission: recording revoked after the first draw, no main-link push', async t => {
   const f = await permissionLane(t, () => ({
     ...ready, permissionsReady: false, permissions: { screenRecording: false, accessibility: true },
