@@ -104,7 +104,7 @@ export function unchanged(a: UsagePage, b: UsagePage): boolean {
 export class UsagePages {
   private entries = new Map<
     string,
-    { page: UsagePage; bytes: number; idle: boolean; stale: boolean }
+    { page: UsagePage; before: Map<Host, UsagePage>; bytes: number; idle: boolean; stale: boolean }
   >()
   private day: number | null = null
   private active: string | null = null
@@ -112,8 +112,9 @@ export class UsagePages {
 
   clear(host?: Host): void {
     this.idleFull = false
-    for (const [key, { page }] of this.entries) {
-      if (host === undefined || page.byHost.summaries.has(host)) this.entries.delete(key)
+    for (const [key, { page, before }] of this.entries) {
+      if (host === undefined || page.byHost.summaries.has(host) || before.has(host))
+        this.entries.delete(key)
     }
   }
 
@@ -131,7 +132,7 @@ export class UsagePages {
       if (
         key !== this.active &&
         entry.stale &&
-        [...entry.page.byHost.summaries.keys()].every(online)
+        [...entry.page.byHost.summaries.keys(), ...entry.before.keys()].every(online)
       ) {
         this.entries.delete(key)
         this.idleFull = false
@@ -165,7 +166,8 @@ export class UsagePages {
   ): UsagePage | null {
     let latest: UsagePage | null = null
     let newest = -1
-    for (const page of [current, ...Array.from(this.entries.values(), (entry) => entry.page)]) {
+    const pages = Array.from(this.entries.values(), (entry) => entry.before.get(host) ?? entry.page)
+    for (const page of [current, ...pages]) {
       if (
         !page ||
         page.today !== today ||
@@ -249,16 +251,29 @@ export class UsagePages {
     this.day = page.today
     for (const [host, value] of page.byHost.summaries) {
       for (const entry of this.entries.values()) {
-        const last = entry.page.byHost.summaries.get(host)
+        const last = (entry.before.get(host) ?? entry.page).byHost.summaries.get(host)
         if (last && last.pricesAsOf !== value.pricesAsOf) {
           this.clear(host)
           break
         }
       }
     }
-    if (this.entries.get(key)?.page === page && this.has(key)) return
+    const old = this.entries.get(key)
+    if (old?.page === page && this.has(key)) return
+    // Keep each missing computer's last answer in its original date range, never in the live page.
+    const before = new Map<Host, UsagePage>()
+    if (old) {
+      for (const host of page.missing) {
+        if (page.byHost.summaries.has(host)) continue
+        const prior = old.before.get(host) ?? old.page
+        if (prior.byHost.summaries.has(host)) before.set(host, prior)
+      }
+    }
     this.entries.delete(key)
-    const bytes = weight(page) + textBytes(key)
+    let bytes = weight(page) + textBytes(key)
+    const extra = [...new Set(before.values())].reduce((sum, prior) => sum + weight(prior), 0)
+    if (bytes + extra > MAX_BYTES) before.clear()
+    else bytes += extra
     if (!idle) {
       this.active = key
       this.idleFull = false
@@ -271,7 +286,7 @@ export class UsagePages {
       }
     }
     if (bytes <= MAX_BYTES)
-      this.entries.set(key, { page, bytes, idle, stale: page.missing.length > 0 })
+      this.entries.set(key, { page, before, bytes, idle, stale: page.missing.length > 0 })
     this.trim()
   }
 }
