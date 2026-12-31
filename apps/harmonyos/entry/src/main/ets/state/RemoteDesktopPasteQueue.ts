@@ -131,9 +131,15 @@ export class RemoteDesktopPasteQueue {
   }
 
   release(): void {
+    // Only the unpaired downs (including repeats) after the last up are held.
+    for (let i = this.waiting.length - 1; i >= 0 && this.downs.size; i--) {
+      const event = this.waiting[i];
+      if (event.kind !== 'key' && event.kind !== 'mouseButton') continue;
+      const id = event.kind === 'key' ? 'key:' + event.code : event.button;
+      if (event.action === 'up') this.downs.delete(id);
+      if (event.action === 'down' && this.downs.has(id)) this.waiting.splice(i, 1);
+    }
     this.downs.clear();
-    this.waiting = this.waiting.filter(event => (event.kind !== 'key' && event.kind !== 'mouseButton') ||
-      (event.action !== 'down' && event.action !== 'up'));
   }
 
   clear(): void {

@@ -1335,7 +1335,7 @@ export class RemoteDesktopViewer {
     }
   }
 
-  input(event: RemoteDesktopInputEvent): void {
+  input(event: RemoteDesktopInputEvent, releaseOnly = false): void {
     if (!this.canInput(event)) return;
     this.images.note(event);
     // Release a hold already sent even while the pasteboard is still being read.
@@ -1343,7 +1343,7 @@ export class RemoteDesktopViewer {
       const held = event.kind === 'key' ? (this.binary?.keys ?? this.keys).has(event.code) : this.buttons.has(event.button);
       if (held) this.send(this.writeInput(event));
       // A key repeat can also have a down waiting behind the paste.
-      this.pasting?.input(event);
+      if (!releaseOnly) this.pasting?.input(event);
       return;
     }
     // A repeat read of an in-flight image must not hold a click behind its last fragment.

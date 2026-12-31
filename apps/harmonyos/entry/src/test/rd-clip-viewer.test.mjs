@@ -1227,6 +1227,65 @@ for (const outcome of ['denied', 'image']) {
   });
 }
 
+for (const pluginVersion of ['1.2.0', '1.0.0']) {
+  test('window leave preserves completed key and mouse pairs during an alternate read on ' + pluginVersion, async t => {
+    clock(t);
+    for (const finish of ['timeout', 'text', 'later', 'held', 'twice', 'repeat', 'mouseHeld', 'revoked']) {
+      const f = await desktop(t, { pluginVersion, change: 7 });
+      const gate = Promise.withResolvers();
+      const ui = focusActions(f, async () => copyData('', [() => gate.promise]));
+      ui.shortcut();
+      await setImmediate();
+      await tick(t, 30);
+      ui.key(true);
+      await tick(t, 45);
+      ui.key(false);
+      await tick(t, 45);
+      ui.mouse('Press');
+      await tick(t, 45);
+      ui.mouse('Release');
+      if (finish === 'twice' || finish === 'held') ui.key(true);
+      if (finish === 'twice') ui.key(false);
+      if (finish === 'repeat') { ui.key(true); ui.key(true); }
+      if (finish === 'mouseHeld') ui.mouse('Press');
+      await tick(t, finish === 'later' ? 150 : 45);
+      ui.mouse('LEAVE_WINDOW');
+      if (finish === 'revoked') await f.send({ type: 'mode.changed', mode: 'view' });
+      if (finish === 'text') gate.resolve('words');
+      await setImmediate();
+      await tick(t, 100);
+      const events = f.messages('input').map(m => m.event);
+      const pairs = events.filter(e => e.action).map(e => [e.code ?? e.button, e.action]);
+      const letters = [['KeyA', 'down'], ['KeyA', 'up']];
+      const expected = [...letters, ['left', 'down'], ['left', 'up']];
+      if (finish === 'twice') expected.push(...letters);
+      assert.deepEqual(pairs, finish === 'revoked' ? [] : expected, finish);
+      assert.deepEqual(f.messages('clipboard').map(m => m.text), finish === 'text' ? ['words'] : []);
+      assert.deepEqual(f.frames(OFFER).map(m => m.paste), ['text', 'revoked'].includes(finish) ? [] : [false]);
+      gate.resolve('');
+      f.viewer.close('paused');
+    }
+  });
+}
+
+test('window leave still releases a mouse press sent before the pasteboard read', async t => {
+  for (const pluginVersion of ['1.2.0', '1.0.0']) {
+    const f = await desktop(t, { pluginVersion, change: 7 });
+    const gate = Promise.withResolvers();
+    const ui = focusActions(f, () => gate.promise);
+    ui.mouse('Press');
+    ui.shortcut();
+    ui.mouse('LEAVE_WINDOW');
+    await setImmediate();
+    const actions = () => f.messages('input').filter(m => m.event.kind === 'mouseButton').map(m => m.event.action);
+    assert.deepEqual(actions(), ['down', 'up']);
+    gate.resolve(copyData('text'));
+    await setImmediate();
+    assert.deepEqual(actions(), ['down', 'up']);
+    assert.deepEqual(f.messages('clipboard').map(m => m.text), ['text']);
+  }
+});
+
 for (const first of ['denied', 'timeout', 'keyboard', 'text']) {
   test('each gesture reads the same version even with a pending first ' + first, async t => {
     clock(t);

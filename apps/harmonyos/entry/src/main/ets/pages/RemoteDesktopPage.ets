@@ -488,12 +488,12 @@ struct DesktopStage {
       this.info.phase === 'live' && this.info.control;
   }
 
-  private input(event: RemoteDesktopInputEvent, canvas: boolean): void {
+  private input(event: RemoteDesktopInputEvent, canvas: boolean, releaseOnly = false): void {
     if (this.voiceStep || !this.canSendInput()) return;
     // Typing ends a glide. The system keyboard does not tell of its touches.
     if (!canvas) this.gestures?.stopGlide();
     if (canvas && this.sticky.attach(event)) this.stickyRevision++;
-    this.viewer?.input(event);
+    this.viewer?.input(event, releaseOnly);
   }
 
   private ready(): boolean { return this.info.phase === 'live' && this.info.control; }
@@ -1280,7 +1280,7 @@ struct DesktopStage {
           cursorX: this.cursorX, cursorY: this.cursorY, rtt: this.info.rtt, controlling: this.info.control,
           cursorIncluded: this.info.cursorIncluded, cursorVisible: this.cursorVisible, cursorShape: this.cursorShape, resetId: this.resetId,
           fullHeight: this.fullHeight, visibleHeight: this.areaHeight, motion: this.motion(),
-          onInput: (event: RemoteDesktopInputEvent): void => this.input(event, true),
+          onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean): void => this.input(event, true, releaseOnly),
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
           onRelease: (lostFocus: boolean): void => this.release(lostFocus),
           onToggleChrome: (): void => this.toggleChrome(),

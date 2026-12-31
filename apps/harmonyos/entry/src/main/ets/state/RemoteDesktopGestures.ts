@@ -13,7 +13,7 @@ import { RemoteDesktopScroll, RemoteDesktopTwoFingers, desktopScrollScale } from
 
 export interface DesktopGestureSink {
   // Adds the modifiers that the keys on the screen hold to the event itself.
-  input: (event: RemoteDesktopInputEvent) => void;
+  input: (event: RemoteDesktopInputEvent, releaseOnly?: boolean) => void;
   release: (lostFocus: boolean) => void;
   toggleChrome: () => void;
   changed: () => void;
@@ -272,9 +272,10 @@ export class RemoteDesktopGestures {
   // `clicks` tells a computer that counts which click in a row this is. One that follows the first takes
   // over its modifiers, since a key that was tapped once gave them to that one only.
   private button(
-    button: RemoteDesktopMouseButton, action: RemoteDesktopMouseAction, clicks = 0, follows = false,
+    button: RemoteDesktopMouseButton, request: RemoteDesktopMouseAction | 'cancel', clicks = 0, follows = false,
   ): void {
-    // A release belongs to its press.
+    // A release belongs to its press. Cancellation releases only a press already sent.
+    const action = request === 'cancel' ? 'up' : request;
     const count = action === 'up' ? this.buttons.get(button) : clicks;
     if (count === undefined || (action === 'down' && this.buttons.has(button))) return;
     if (action === 'down') this.buttons.set(button, count);
@@ -285,7 +286,7 @@ export class RemoteDesktopGestures {
     };
     if (count > 0) event.clicks = count;
     if (follows && this.first?.modifiers) event.modifiers = this.first.modifiers;
-    this.sink.input(event);
+    this.sink.input(event, request === 'cancel');
     if (clicks > 0 && !follows) this.first = event;
     this.sink.changed();
   }
@@ -431,7 +432,7 @@ export class RemoteDesktopGestures {
     this.pressed.clear();
     this.keys.clear();
     this.keyboard.clear();
-    for (const button of Array.from(this.buttons.keys())) this.button(button, 'up');
+    for (const button of Array.from(this.buttons.keys())) this.button(button, 'cancel');
     if (this.control) this.sink.release(lostFocus);
   }
 

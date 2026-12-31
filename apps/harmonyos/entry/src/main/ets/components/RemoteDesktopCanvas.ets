@@ -42,7 +42,7 @@ export struct RemoteDesktopCanvas {
   @Prop cursorVisible: boolean = true;
   @Prop @Watch('paintPointer') cursorShape: DesktopCursorShape = 'arrow';
   @Prop @Watch('resetView') resetId: number = 0;
-  onInput: (event: RemoteDesktopInputEvent) => void = (): void => {};
+  onInput: (event: RemoteDesktopInputEvent, releaseOnly: boolean) => void = (): void => {};
   onRelease: (lostFocus: boolean) => void = (_lostFocus: boolean): void => {};
   onPasteKey?: (event: KeyEvent) => boolean;
   onToggleChrome: () => void = (): void => {};
@@ -64,7 +64,9 @@ export struct RemoteDesktopCanvas {
   private fingers: Set<number> = new Set<number>();
   private context2d: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private gestures: RemoteDesktopGestures = new RemoteDesktopGestures({
-    input: (event: RemoteDesktopInputEvent): void => { if (this.canControl) this.onInput(event); },
+    input: (event: RemoteDesktopInputEvent, releaseOnly: boolean = false): void => {
+      if (this.canControl) this.onInput(event, releaseOnly);
+    },
     release: (lostFocus: boolean): void => this.onRelease(lostFocus),
     toggleChrome: (): void => this.onToggleChrome(),
     changed: (): void => this.project(),
