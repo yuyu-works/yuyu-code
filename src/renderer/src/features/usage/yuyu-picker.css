@@ -9,7 +9,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   width: 100%;
   padding: 0 9px;
   border-radius: 7px;
@@ -30,7 +30,7 @@
 }
 .y-picker-list {
   overflow-y: auto;
-  max-height: min(352px, 55vh);
+  max-height: min(352px * var(--ui-scale), 55vh);
   overscroll-behavior: contain;
 }
 .y-picker-list button span {

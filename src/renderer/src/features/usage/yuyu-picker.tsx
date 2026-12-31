@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowDown01Icon,
@@ -232,13 +233,15 @@ function AccountMenu({
 }
 
 function Choices({ entries }: { entries: Choice[] }) {
-  const [start, setStart] = useState(0)
+  const height = 32 * useUiScale()
+  const [scrollTop, setScrollTop] = useState(0)
+  const start = Math.floor(scrollTop / height)
   const from = Math.max(0, Math.min(start, entries.length - 12) - 3)
   return (
     <GlideList
       className="y-picker-list"
       rows="button"
-      onScroll={(e) => setStart(Math.floor(e.currentTarget.scrollTop / 32))}
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       onKeyDown={(e) => {
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
         e.preventDefault()
@@ -247,7 +250,7 @@ function Choices({ entries }: { entries: Choice[] }) {
         buttons[i + (e.key === 'ArrowUp' ? -1 : 1)]?.focus()
       }}
     >
-      <div style={{ height: 32 * entries.length, paddingTop: from * 32 }}>
+      <div style={{ height: height * entries.length, paddingTop: from * height }}>
         {entries.slice(from, from + 20).map((item, i) =>
           item.heading ? (
             <p key={item.key}>{item.title}</p>

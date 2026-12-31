@@ -1,5 +1,6 @@
 import { useLabels } from './yuyu-board'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { useTranslation } from 'react-i18next'
 import { agents, cell, count, fit, states, type Segment } from '@shared/yuyu/usage-accounts'
 import { AGENT_NAMES } from '@renderer/stores/agents'
@@ -55,6 +56,7 @@ type GridProps = {
 }
 export const AccountGrid = memo(function AccountGrid({ items, now, selected, choose }: GridProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const scale = useUiScale()
   const [width, setWidth] = useState(0)
   const rows = useMemo(() => {
     const index = new Map(items.map((a) => [a.id, a]))
@@ -63,19 +65,19 @@ export const AccountGrid = memo(function AccountGrid({ items, now, selected, cho
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const measure = () => setWidth(Math.max(0, el.clientWidth - 28 - 146))
+    const measure = () => setWidth(Math.max(0, el.clientWidth - (28 + 146) * scale))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [scale])
   const layout = useMemo(
     () =>
       fit(
         rows.map((r) => r.group.count),
-        { width, height: 178, from: 20, min: 33, between: 13 },
+        { width, height: 178 * scale, from: 20, min: 33 * scale, between: 13 },
       ),
-    [rows, width],
+    [rows, width, scale],
   )
   return (
     <div ref={ref} className="k-u-card y-grid">

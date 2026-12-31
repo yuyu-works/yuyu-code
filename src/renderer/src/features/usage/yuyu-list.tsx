@@ -1,4 +1,5 @@
 import { useRef, useState, useLayoutEffect, useMemo, type ReactNode, type RefObject } from 'react'
+import { useUiScale } from '@renderer/lib/ui-scale'
 import { useTranslation } from 'react-i18next'
 import { Search01Icon, ArrowDown01Icon, Cancel01Icon } from '@hugeicons/core-free-icons'
 import { agents, listGroups, kindOf, type Segment } from '@shared/yuyu/usage-accounts'
@@ -82,10 +83,12 @@ type Entry =
   | { ok: Account[] }
 function useViewport(root: Root | undefined, large: boolean, total: number) {
   const ref = useRef<HTMLDivElement>(null)
+  const stride = (large ? 190 : 32) * useUiScale()
   const [range, setRange] = useState({ start: 0, end: 32, cols: 3 })
   useLayoutEffect(() => {
-    const el = ref.current,
-      port = root?.current
+    const el = ref.current
+    // A child layout effect can run before the parent scroll ref is attached.
+    const port = root?.current ?? el?.closest<HTMLDivElement>('.k-u')
     if (!port || !el) return
     function measure() {
       if (!el || !port) return
@@ -97,7 +100,6 @@ function useViewport(root: Root | undefined, large: boolean, total: number) {
             ? 2
             : 3
         : 1
-      const stride = large ? 190 : 32
       const start = Math.max(0, Math.floor(top / stride) - (large ? 1 : 5)) * cols
       const end =
         Math.max(0, Math.ceil((top + port.clientHeight) / stride) + (large ? 1 : 5)) * cols
@@ -116,12 +118,12 @@ function useViewport(root: Root | undefined, large: boolean, total: number) {
       resize.disconnect()
       port.removeEventListener('scroll', measure)
     }
-  }, [large, root, total])
-  return { ref, ...range }
+  }, [large, root, total, stride])
+  return { ref, stride, ...range }
 }
 
 function Cards({ items, root, render }: Props) {
-  const { ref, start, end, cols } = useViewport(root, true, items.length)
+  const { ref, stride, start, end, cols } = useViewport(root, true, items.length)
   const virtual = items.length > 24
   const first = virtual ? Math.min(start, items.length) : 0
   const last = virtual ? Math.min(items.length, end) : items.length
@@ -132,8 +134,8 @@ function Cards({ items, root, render }: Props) {
       data-virtual={virtual || undefined}
       style={{
         gridTemplateColumns: 'repeat(' + cols + ',minmax(0,1fr))',
-        paddingTop: Math.ceil(first / cols) * 190,
-        paddingBottom: Math.ceil((items.length - last) / cols) * 190,
+        paddingTop: Math.ceil(first / cols) * stride,
+        paddingBottom: Math.ceil((items.length - last) / cols) * stride,
       }}
     >
       {items.slice(first, last).map((a, i) => render(a, i + first))}
@@ -172,7 +174,7 @@ function Rows({ board: b, now, items, render, root, flat }: Props) {
     }
     return result
   }, [b.segment, items, flat, now])
-  const { ref, start, end } = useViewport(root, false, entries.length)
+  const { ref, stride, start, end } = useViewport(root, false, entries.length)
   // All expanded sections contain only fixed-height rows. The collapsed overview
   // has at most sixteen rows, plus its agent buttons.
   const overview = !flat && b.segment === 'all'
@@ -190,7 +192,7 @@ function Rows({ board: b, now, items, render, root, flat }: Props) {
       </header>
       <div
         ref={ref}
-        style={{ paddingTop: first * 32, paddingBottom: (entries.length - last) * 32 }}
+        style={{ paddingTop: first * stride, paddingBottom: (entries.length - last) * stride }}
       >
         {entries.slice(first, last).map((entry) => {
           if ('account' in entry) return render(entry.account, entry.index)

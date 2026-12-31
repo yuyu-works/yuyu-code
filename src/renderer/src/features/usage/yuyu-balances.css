@@ -19,11 +19,11 @@
 }
 .y-wallet {
   display: grid;
-  grid-template-rows: 26px minmax(102px, 1fr) auto;
-  min-height: 184px;
+  grid-template-rows: calc(26px * var(--ui-scale)) minmax(calc(102px * var(--ui-scale)), 1fr) auto;
+  min-height: calc(184px * var(--ui-scale));
   padding: 10px 14px 0;
   align-items: center;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
 }
 .y-wallet .y-name,
 .y-blind .y-name {
@@ -41,13 +41,13 @@
 }
 .y-sum strong,
 .y-spend strong {
-  font-size: 20px;
+  font-size: calc(20px * var(--ui-scale));
   color: var(--fill-ink);
   line-height: 1.3;
 }
 .y-sum strong.y-usage-number,
 .y-spend strong.y-usage-number {
-  font-size: 26px;
+  font-size: calc(26px * var(--ui-scale));
 }
 .y-wallet dl,
 .y-cap {
@@ -55,8 +55,8 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px 8px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(20px * var(--ui-scale));
   color: var(--thread-muted);
 }
 .y-cap {
@@ -66,7 +66,7 @@
 .y-wallet dd {
   text-align: right;
   color: var(--fill-ink);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 .y-wallet dt,
 .y-wallet footer span,
@@ -83,7 +83,7 @@
   align-items: center;
   min-width: 0;
   border-top: 1px solid var(--border-subtle);
-  min-height: 40px;
+  min-height: calc(40px * var(--ui-scale));
   white-space: nowrap;
 }
 .y-wallet footer:empty {
@@ -93,7 +93,7 @@
 .y-wallet small,
 .y-wallets small,
 .y-wallet-strip button span {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--thread-muted);
 }
 .y-wallet footer button,
@@ -107,7 +107,7 @@
 }
 .y-blind > div {
   margin: 0 14px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 .y-blind > div:first-of-type {
   border: none;
@@ -119,10 +119,10 @@
 .y-spend > div,
 .y-spend button {
   margin: 0 14px 6px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 .y-spark {
-  height: 46px;
+  height: calc(46px * var(--ui-scale));
   display: flex;
   align-items: flex-end;
   gap: 3px;
@@ -150,7 +150,7 @@
   min-width: 0;
   text-align: start;
   padding: 4px 14px;
-  font-size: 15px;
+  font-size: calc(15px * var(--ui-scale));
   border-inline-start: 1px solid var(--border-subtle);
 }
 .y-wallet-strip button:first-child,

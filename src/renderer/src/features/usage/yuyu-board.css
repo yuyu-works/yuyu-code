@@ -18,9 +18,9 @@
 .y-heading,
 .y-filters {
   margin: 2px 0 10px;
-  min-height: 28px;
+  min-height: calc(28px * var(--ui-scale));
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
 }
 .y-heading h2,
 .y-section b {
@@ -37,7 +37,7 @@
 .y-plan small,
 .y-when,
 .y-detail small {
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   color: var(--thread-muted);
 }
 .y-meta,
@@ -68,7 +68,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   color: var(--thread-faint);
-  height: 31px;
+  height: calc(31px * var(--ui-scale));
   width: clamp(110px, 16cqi, 168px);
 }
 .y-find:focus-within {
@@ -79,7 +79,7 @@
   min-width: 0;
   background: none;
   outline: none;
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
   color: var(--text-primary);
 }
 .k-u-bar__inner:has(.y-find) .y-find {
@@ -152,23 +152,23 @@
 .y-grid {
   display: grid;
   gap: 13px;
-  padding: 12px 14px;
+  padding: 12px calc(14px * var(--ui-scale));
   align-content: center;
 }
 .y-kind {
   display: grid;
-  grid-template-columns: 134px minmax(0, 1fr);
+  grid-template-columns: calc(134px * var(--ui-scale)) minmax(0, 1fr);
   align-items: center;
-  gap: 12px;
+  gap: calc(12px * var(--ui-scale));
 }
 .y-who {
   display: grid;
   grid-template-columns: 16px minmax(0, auto) 1fr;
   gap: 0 7px;
   align-items: center;
-  min-height: 33px;
-  font-size: 12.5px;
-  line-height: 17px;
+  min-height: calc(33px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
+  line-height: calc(17px * var(--ui-scale));
   white-space: nowrap;
   text-align: start;
 }
@@ -182,8 +182,8 @@
 }
 .y-who small {
   grid-column: 2/-1;
-  line-height: 16px;
-  font-size: 11.5px;
+  line-height: calc(16px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
 }
 .y-cells {
   position: relative;
@@ -208,7 +208,7 @@
   padding-bottom: 10px;
 }
 .y-side .k-u-card__head {
-  height: 36px;
+  height: calc(36px * var(--ui-scale));
 }
 .y-slot,
 .y-times button {
@@ -217,11 +217,11 @@
   width: calc(100% - 20px);
   margin: 0 10px;
   padding: 0 4px;
-  height: 27px;
+  height: calc(27px * var(--ui-scale));
   gap: 7px;
   grid-template-columns: 84px minmax(0, 1fr) auto;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   white-space: nowrap;
   text-align: start;
   color: var(--text-primary);
@@ -230,7 +230,7 @@
 .y-main p {
   padding: 12px 14px;
   color: var(--thread-muted);
-  font-size: 13px;
+  font-size: calc(13px * var(--ui-scale));
 }
 .y-side button:enabled:hover,
 .y-row:hover,
@@ -286,8 +286,8 @@
   min-width: 0;
   padding: 5px 2px 4px;
   border-radius: 10px;
-  font-size: 12px;
-  line-height: 15px;
+  font-size: calc(12px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
 }
 .y-mini > span:first-child {
   position: relative;
@@ -311,14 +311,14 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 202px), 1fr));
 }
 .y-plan {
-  padding: 12px 14px 0;
+  padding: calc(12px * var(--ui-scale)) 14px 0;
   min-width: 0;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
 }
 .y-plan > header {
-  height: 22px;
-  font-size: 13px;
+  height: calc(22px * var(--ui-scale));
+  font-size: calc(13px * var(--ui-scale));
 }
 .y-name {
   flex: 1;
@@ -336,7 +336,7 @@
 .y-tier {
   border-radius: 6px;
   background: var(--bg-selected);
-  font-size: 11px;
+  font-size: calc(11px * var(--ui-scale));
   padding: 1px 6px;
   white-space: nowrap;
 }
@@ -356,7 +356,7 @@
   align-items: center;
   grid-template-columns: 80px minmax(0, 1fr);
   gap: 12px;
-  min-height: 92px;
+  min-height: calc(92px * var(--ui-scale));
 }
 .y-lines {
   display: grid;
@@ -374,8 +374,8 @@
 }
 .y-lines .k-u-qrow__t {
   grid-column: 1/-1;
-  line-height: 15px;
-  font-size: 11.5px;
+  line-height: calc(15px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
 }
 .y-lines > span {
   display: -webkit-box;
@@ -385,14 +385,14 @@
 }
 .y-plan > small {
   display: block;
-  height: 15px;
-  font-size: 11.5px;
-  line-height: 15px;
+  height: calc(15px * var(--ui-scale));
+  font-size: calc(11.5px * var(--ui-scale));
+  line-height: calc(15px * var(--ui-scale));
 }
 .y-end {
-  min-height: 36px;
+  min-height: calc(36px * var(--ui-scale));
   border-top: 1px solid var(--border-subtle);
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   white-space: nowrap;
 }
 .y-end:empty {
@@ -406,7 +406,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   white-space: nowrap;
   overflow: hidden;
 }
@@ -420,10 +420,10 @@
 }
 .y-end .k-sub-actions .k-u-qbtn,
 .y-row .k-sub-actions .k-u-qbtn {
-  min-height: 24px;
-  height: 24px;
+  min-height: calc(24px * var(--ui-scale));
+  height: calc(24px * var(--ui-scale));
   padding: 0 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   white-space: nowrap;
 }
 .y-plan .k-u-qfoot {
@@ -447,7 +447,7 @@
 }
 .y-detail {
   padding: 0 14px 12px;
-  font-size: 12px;
+  font-size: calc(12px * var(--ui-scale));
   white-space: normal;
 }
 .y-detail small {
@@ -459,8 +459,8 @@
   padding: 4px 14px 12px;
 }
 .y-section {
-  height: 32px;
-  font-size: 12.5px;
+  height: calc(32px * var(--ui-scale));
+  font-size: calc(12.5px * var(--ui-scale));
   border-top: 1px solid var(--border-subtle);
 }
 .y-section button {
@@ -475,14 +475,14 @@
     minmax(94px, 1.08fr) minmax(90px, 1fr) 22px;
   gap: clamp(5px, 1cqi, 14px);
   align-items: center;
-  height: 30px;
+  height: calc(30px * var(--ui-scale));
 }
 .y-row {
-  height: 32px;
+  height: calc(32px * var(--ui-scale));
   margin: 0 -6px;
   padding: 0 6px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--ui-scale));
   white-space: nowrap;
   color: var(--text-primary);
 }
@@ -548,10 +548,11 @@
   box-shadow: 0 0 0 0.5px var(--border-subtle);
 }
 .y-cards {
+  row-gap: calc(12px * var(--ui-scale));
   align-items: start;
 }
 .y-cards[data-virtual] .y-plan {
-  height: 178px;
+  height: calc(178px * var(--ui-scale));
   overflow: auto;
 }
 .y-columns:has(+ .k-u-qsec),
