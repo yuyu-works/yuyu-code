@@ -29591,7 +29591,7 @@ export class SessionManager {
     connection: AgentConnection,
     carry: PendingCarry,
     turn: Turn,
-  ): Promise<{ prefix?: PromptBlock; consume?: () => void }> {
+  ): Promise<{ prefix?: PromptBlock; dispatch?: (main?: CarriedContext | null) => void }> {
     const { record } = live
     const { acpSessionId } = record
     const current = pendingCarry(live, carry)
@@ -29599,18 +29599,10 @@ export class SessionManager {
     if (!this.isLiveCurrent(live.id, live) || !current()) return {}
     if (live.turn !== turn || turn.ended || turn.cancelRequested) return {}
     const carried = this.carriedFor(live, carry, turn.entryId)
-    const consume = (): void => {
+    const consume = (main?: CarriedContext | null): void => {
       const pending = current()
       if (!pending || !this.isLiveCurrent(live.id, live, true)) return
-      if (carried && live.thread.byId[carry.entryId]?.kind === 'takeover') {
-        this.emit(live, [
-          {
-            op: 'entry.update',
-            id: carry.entryId,
-            changes: { turns: carried.turns, omitted: carried.omitted, carried: carried.text },
-          },
-        ])
-      }
+      this.sides.showCarry(live, carry.entryId, carried, main)
       this.rememberTakeover(live, pending)
       delete record.carry
       // Editing the first message gives the history to the agent again.
@@ -29621,7 +29613,7 @@ export class SessionManager {
       }
       this.save(live)
     }
-    if (!carried) return { consume }
+    if (!carried) return { dispatch: consume }
     if (connection.injectHistory) {
       const send = () =>
         connection.injectHistory!(acpSessionId, carried.messages).catch((error: unknown) => {
@@ -29631,9 +29623,16 @@ export class SessionManager {
           )
           return false
         })
-      if (await injectOnce(live, carry, carried.messages, send, consume)) return {}
+      if (await injectOnce(live, carry, carried.messages, send, consume)) {
+        // Native history is already consumed. Only the main conversation still goes inline.
+        return {
+          dispatch: (main) => {
+            if (main) this.sides.showCarry(live, carry.entryId, carried, main)
+          },
+        }
+      }
     }
-    return { prefix: { type: 'text', text: `${carried.text}\n\n` }, consume }
+    return { prefix: { type: 'text', text: `${carried.text}\n\n` }, dispatch: consume }
   }
 
   /**
@@ -33546,7 +33545,6 @@ export class SessionManager {
           }
         }
         const carry = live.record.carry
-        const carryEntryId = carry?.entryId ?? null
         const carried = carry ? await this.prepareCarry(live, connection, carry, turn) : null
         if (cancelledBeforePrompt()) return
         // A slash command must open the prompt to be one, so what goes ahead waits for the next.
@@ -33573,9 +33571,9 @@ export class SessionManager {
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
         const lacks =
           slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
-        const beside = await this.sides.ahead(live, slash ? null : turn.entryId, carryEntryId)
+        const beside = await this.sides.ahead(live, slash ? null : turn.entryId)
         if (cancelledBeforePrompt()) return
-        const notes = [beside, lacks, plan].filter((note) => note !== null)
+        const notes = [beside?.text ?? null, lacks, plan].filter((note) => note !== null)
         let wire = [
           ...notes.map((note) => ({ type: 'text' as const, text: `${note}\n\n` })),
           ...(carried?.prefix ? [carried.prefix] : []),
@@ -33707,7 +33705,8 @@ export class SessionManager {
           return
         }
         turn.promptDispatched = true
-        carried?.consume?.()
+        carried?.dispatch?.(beside?.main)
+        beside?.commit?.()
         if (ahead && live.record === record && record.acpSessionId === aheadFor) {
           if (live.memoryRevision === memoryRevision) {
             record.memorySentTo = aheadFor

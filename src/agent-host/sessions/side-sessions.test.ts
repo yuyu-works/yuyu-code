@@ -718,6 +718,7 @@ describe('side chats', () => {
     rememberedMode?: string
     failNextNew?: boolean
     failNextFork?: boolean
+    injectHistory?: () => Promise<boolean>
   }
 
   function multiHarness(specs: AgentSpec[], extra?: { file?: ReturnType<typeof sessionsFile> }) {
@@ -785,6 +786,7 @@ describe('side chats', () => {
       })
 
       const connection = {
+        injectHistory: spec.injectHistory,
         isClosed: false,
         closed: new Promise<void>(() => {}),
         register: (id: string, target: SessionTarget) => targets.set(id, target),
@@ -1111,6 +1113,82 @@ describe('side chats', () => {
     expect(s2.text).toContain('Double check timezone fallback')
     s2.end('Looks good.')
     await h.idle(side.id)
+
+    const takeover = (await h.entries(side.id)).find((entry) => entry.kind === 'takeover')
+    expect(takeover).toMatchObject({
+      turns: 2,
+      omitted: 0,
+      carried: expect.stringMatching(/Fix midnight bug[\s\S]*What timezone does it use\?/),
+    })
+  })
+
+  it.each([false, true])(
+    'counts omitted turns from both histories when native injection returns %s',
+    async (accepted) => {
+      const injectHistory = vi.fn(async () => accepted)
+      const h = multiHarness([CLAUDE_SPEC, { ...CODEX_SPEC, injectHistory }])
+      const main = await h.sessions.create({ agentId: 'claude-code', projectPath: projectDir })
+      const side = await h.sessions.sides.open(main.id)
+      for (const [id, topic] of [
+        [main.id, 'main'],
+        [side.id, 'side'],
+      ] as const) {
+        const first = await h.ask(id, 'a'.repeat(40_000))
+        first.end('b'.repeat(40_000))
+        await h.idle(id)
+        const last = await h.ask(id, `Latest ${topic} question`)
+        last.end(`Latest ${topic} reply`)
+        await h.idle(id)
+      }
+
+      const next = await h.switchAndAsk(side.id, 'codex', 'Continue')
+      expect(injectHistory).toHaveBeenCalledTimes(1)
+      expect(next.text).toContain('Latest main reply')
+      expect(next.text.includes('Latest side reply')).toBe(!accepted)
+      next.end('Done')
+      await h.idle(side.id)
+      const takeover = (await h.entries(side.id)).find((entry) => entry.kind === 'takeover')
+      expect(takeover).toMatchObject({
+        turns: 2,
+        omitted: 2,
+        carried: expect.stringMatching(/Latest main reply[\s\S]*Latest side reply/),
+      })
+    },
+  )
+
+  it('keeps main history unread when a side chat switch stops before dispatch', async () => {
+    const h = multiHarness([CLAUDE_SPEC, CODEX_SPEC])
+    const main = await h.sessions.create({ agentId: 'claude-code', projectPath: projectDir })
+    const first = await h.ask(main.id, 'Fix midnight bug')
+    first.end('Fixed in streak.ts')
+    await h.idle(main.id)
+    const side = await h.sessions.sides.open(main.id)
+    const question = await h.ask(side.id, 'What timezone does it use?')
+    question.end('Account timezone')
+    await h.idle(side.id)
+
+    clock = 20_000
+    vi.spyOn(h.sessions.pluginMessages, 'attachments').mockImplementationOnce(async () => {
+      await h.sessions.cancel(side.id)
+      return null
+    })
+    await h.sessions.switchAgent({
+      sessionId: side.id,
+      agentId: 'codex',
+      content: [{ type: 'text', text: 'Never sent' }],
+    })
+    await h.idle(side.id)
+    expect(h.sent).toHaveLength(2)
+    expect(h.sessions.summary(side.id).side?.readAt).toBe(10_000)
+    const card = async () => (await h.entries(side.id)).find((entry) => entry.kind === 'takeover')
+    expect(await card()).toMatchObject({ turns: 0, omitted: 0, carried: '' })
+    const retry = await h.ask(side.id, 'Try again')
+    expect(retry.text).toContain('Fixed in streak.ts')
+    expect(retry.text).toContain('Account timezone')
+    retry.end('Done')
+    await h.idle(side.id)
+    expect(h.sessions.summary(side.id).side?.readAt).toBe(20_000)
+    expect(await card()).toMatchObject({ turns: 2, omitted: 0 })
   })
 
   it('resumes original agent and catches up both missed main turns and missed side turns without rereading full main', async () => {

@@ -55,7 +55,13 @@ import {
   type SessionSetup,
   type ToolStop,
 } from '../connection'
-import { cutEnd, renderTurns, sideContext, threadTurns } from '../carried-context'
+import {
+  cutEnd,
+  renderTurns,
+  sideContext,
+  threadTurns,
+  type CarriedContext,
+} from '../carried-context'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { askSmallModelWithModel } from '../outline-titles'
@@ -905,15 +911,14 @@ export class SideSessions {
   async ahead(
     live: Live,
     entryId: string | null,
-    takeoverEntryId: string | null = null,
-  ): Promise<string | null> {
-    const { side } = live.record
+  ): Promise<{ text: string; main?: CarriedContext | null; commit?: () => void } | null> {
+    const { side, acpSessionId } = live.record
     if (!side) {
       if (!live.record.sideKept || entryId === null) return null
       delete live.record.sideKept
       this.host.save(live)
       this.host.touch(live.id)
-      return sideKeptNotice()
+      return { text: sideKeptNotice() }
     }
     const now = this.host.now()
     const main = this.host.records.has(side.of) ? await this.host.revive(side.of) : null
@@ -926,6 +931,7 @@ export class SideSessions {
     const running = main !== null && main.turn !== null && !main.turn.ended
     const first = side.told === undefined
     const parts = [first ? sideInstructions(access) : sideReminder(access, side.told !== access)]
+    let carried: CarriedContext | null = null
     let turns: number | undefined
     if (main) {
       const agents = {
@@ -939,33 +945,12 @@ export class SideSessions {
             ? modelOpt.choices?.find((choice) => choice.value === modelOpt.value)?.contextWindow
             : undefined
         const window = modelWindow ?? (live.thread.session.usage?.size || undefined)
-        const carried = sideContext(entries, {
+        carried = sideContext(entries, {
           firstAgent: agents.first,
           agentName: agents.name,
           ...(window ? { window } : {}),
         })
-        if (carried) {
-          parts.unshift(carried.text)
-          if (takeoverEntryId) {
-            const existing = live.thread.byId[takeoverEntryId]
-            if (existing?.kind === 'takeover') {
-              const combined = existing.carried
-                ? `${carried.text}\n\n${existing.carried}`
-                : carried.text
-              this.host.emit(live, [
-                {
-                  op: 'entry.update',
-                  id: takeoverEntryId,
-                  changes: {
-                    turns: existing.turns + carried.turns,
-                    omitted: existing.omitted + carried.omitted,
-                    carried: combined,
-                  },
-                },
-              ])
-            }
-          }
-        }
+        if (carried) parts.unshift(carried.text)
       } else {
         const read = {
           seen: side.seen,
@@ -976,23 +961,51 @@ export class SideSessions {
         if (news) parts.push(news.text)
         if (news && !first) turns = news.turns
       }
-      delete side.open
-      Object.assign(side, readUpTo(entries, running))
     }
-    side.told = access
-    if (first || turns !== undefined) {
-      side.readAt = now
-      this.host.emit(live, [
-        {
-          op: 'entry.update',
-          id: entryId,
-          changes: { read: { at: now, ...(turns === undefined ? {} : { turns }) } },
+    // Capture the exact position sent, but keep it unread if preparation is cancelled.
+    const position = main ? readUpTo(entries, running) : null
+    const commit = (): void => {
+      if (live.record.side !== side || live.record.acpSessionId !== acpSessionId) return
+      if (position) {
+        delete side.open
+        Object.assign(side, position)
+      }
+      side.told = access
+      if (first || turns !== undefined) {
+        side.readAt = now
+        this.host.emit(live, [
+          {
+            op: 'entry.update',
+            id: entryId,
+            changes: { read: { at: now, ...(turns === undefined ? {} : { turns }) } },
+          },
+        ])
+      }
+      this.host.save(live)
+      this.host.touch(live.id)
+    }
+    return { text: parts.join('\n\n'), main: carried, commit }
+  }
+
+  /** Rebuild from this delivery only: a retry can reuse an already populated card. */
+  showCarry(
+    live: Live,
+    id: string,
+    carried: CarriedContext | null,
+    main?: CarriedContext | null,
+  ): void {
+    if ((!main && !carried) || live.thread.byId[id]?.kind !== 'takeover') return
+    this.host.emit(live, [
+      {
+        op: 'entry.update',
+        id,
+        changes: {
+          turns: (main?.turns ?? 0) + (carried?.turns ?? 0),
+          omitted: (main?.omitted ?? 0) + (carried?.omitted ?? 0),
+          carried: [main?.text, carried?.text].filter(Boolean).join('\n\n'),
         },
-      ])
-    }
-    this.host.save(live)
-    this.host.touch(live.id)
-    return parts.join('\n\n')
+      },
+    ])
   }
 
   /** Has the next message begin as the first one does, once its agent starts a session anew. */
