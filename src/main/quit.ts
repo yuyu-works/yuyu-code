@@ -428,11 +428,20 @@ export class QuitFlow {
       this.unsavedGuards.delete(contentsId)
       this.pendingFlush.delete(contentsId)
     })
-    const confirmUnsaved = (event: Electron.Event): void => {
-      if (this.hasUnsavedForWindow(contentsId)) {
-        event.preventDefault()
-        void this.confirmClose(window, contentsId)
-      }
+    let preparingClose = false
+    const prepareClose = (event: Electron.Event): void => {
+      if (
+        !preparingClose &&
+        !this.hasUnsavedForWindow(contentsId) &&
+        !this.pendingFlush.has(contentsId)
+      )
+        return
+      event.preventDefault()
+      if (preparingClose) return
+      preparingClose = true
+      void this.confirmClose(window, contentsId).finally(() => {
+        preparingClose = false
+      })
     }
     if (process.platform === 'darwin') {
       window.on('close', (event) => {
@@ -444,19 +453,19 @@ export class QuitFlow {
           hideOnClose(window)
           return
         }
-        confirmUnsaved(event)
+        prepareClose(event)
       })
       return
     }
     window.on('close', (event) => {
       if (this.phase === 'done' || this.closing === window) return
       if (appWindows().some((other) => other !== window)) {
-        confirmUnsaved(event)
+        prepareClose(event)
         return
       }
       const behavior = closeBehavior(this.deps.settings(), this.background)
       if (behavior === 'hide') {
-        confirmUnsaved(event)
+        prepareClose(event)
         return
       }
       event.preventDefault()
@@ -607,6 +616,19 @@ export class QuitFlow {
     }
     const queued = this.queuedAfterClose
     this.queuedAfterClose = null
+    if (answer && !window.isDestroyed() && this.pendingFlush.has(contentsId)) {
+      // Unload cannot wait for a reply queued behind another host call. Flush this page
+      // after confirmation, leaving other windows free to close independently.
+      const files = this.unsaved.get(contentsId)
+      const guards = this.unsavedGuards.get(contentsId)
+      await this.flushPendingWindows([contentsId])
+      // A slow queue or new edits need the page to stay alive. App quit has its own deadline.
+      answer =
+        this.phase === 'idle' &&
+        !this.pendingFlush.has(contentsId) &&
+        files === this.unsaved.get(contentsId) &&
+        guards === this.unsavedGuards.get(contentsId)
+    }
     if (answer && !window.isDestroyed()) {
       this.closing = window
       this.unsaved.delete(contentsId)
@@ -842,7 +864,7 @@ export class QuitFlow {
     }
     commitExit()
     if (this.pendingFlush.size > 0) {
-      await this.flushWindowsBeforeShutdown()
+      await this.flushPendingWindows()
     }
     const started = performance.now()
     const [shutDownResult] = await Promise.allSettled([
@@ -933,14 +955,12 @@ export class QuitFlow {
   }
 
   /**
-   * Asks every live window that reported pending work to flush it to the still-running hosts
-   * before `shutDown()` stops them. Bounded by `FLUSH_BEFORE_QUIT_TIMEOUT_MS` and a zero-cost
-   * no-op when no window has pending work.
+   * Flush one closing page or all pending pages before stopping hosts on quit.
+   * The caller decides whether to close a page still pending after the deadline.
    */
-  private async flushWindowsBeforeShutdown(): Promise<void> {
-    if (this.pendingFlush.size === 0) return
+  private async flushPendingWindows(ids = [...this.pendingFlush]): Promise<void> {
     const targets: { window: BrowserWindow; contents: WebContents }[] = []
-    for (const contentsId of [...this.pendingFlush]) {
+    for (const contentsId of ids) {
       const window = this.windowFor(contentsId)
       const contents = liveContents(window)
       if (

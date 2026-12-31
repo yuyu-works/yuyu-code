@@ -230,6 +230,10 @@ export class NoticeSubjects {
     return action !== undefined && found.subject.actions.includes(action) ? found.subject : null;
   }
 
+  hasId(id: number): boolean {
+    return this.kept.some((it: KeptNotice): boolean => it.subject.id === id);
+  }
+
   /** Drops all tokens issued for a withdrawn notification id so stale buttons only open the session. */
   forget(id: number): void {
     const before = this.kept.length;

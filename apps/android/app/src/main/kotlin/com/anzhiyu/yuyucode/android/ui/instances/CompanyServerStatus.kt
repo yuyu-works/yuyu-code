@@ -129,7 +129,13 @@ internal fun AppUiState.activeServerCondition(
     instance = activeInstance,
     policy = instancePolicy,
     hasNewCertificate = pendingCertificateChange?.instanceKey == activeInstance.key,
-    reach = if (watch.instanceKey == activeInstance.key) watch.reach else ServerReach.Unknown,
+    reach = when {
+        watch.instanceKey == activeInstance.key -> watch.reach
+        // The official service has no company monitor target. Only the phone's connectivity applies.
+        activeInstance.isOfficial && watch.instanceKey == null && watch.reach == ServerReach.DeviceOffline ->
+            ServerReach.DeviceOffline
+        else -> ServerReach.Unknown
+    },
     account = account,
     renewal = renewal,
 )

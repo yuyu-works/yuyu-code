@@ -628,6 +628,8 @@ function keptTile({ key, filters }: UsagePage): UsageTileSnapshot | null {
 /** What was last read for a choice of hosts, shown until they answer. */
 function keptFor(key: string): Pick<UsageStore, 'page' | 'tile'> {
   const page = keptPages.get(key) ?? null
+  if (page && page.filters.scope !== useUsageStore.getState().filters.scope)
+    return { page: null, tile: null }
   return { page, tile: page && keptTile(page) }
 }
 
@@ -746,6 +748,7 @@ export function setUsageFilters(patch: Partial<UsageFilters>): void {
     filters.project !== before.project
   useUsageStore.setState((s) => ({
     filters,
+    ...(filters.scope !== before.scope && { page: null, tile: null }),
     accountChip: 'agent' in patch ? null : s.accountChip,
     awaitedWindow: 'agent' in patch || 'range' in patch ? null : s.awaitedWindow,
     generations: {
