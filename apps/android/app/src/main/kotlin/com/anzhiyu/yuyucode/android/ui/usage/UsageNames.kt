@@ -13,6 +13,16 @@ import com.anzhiyu.yuyucode.android.app.HostModel
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+@Composable
+internal fun usageNamesHidden(prefs: SharedPreferences): State<Boolean> =
+    produceState(prefs.getBoolean("usageHideAccountNames", false), prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { settings, key ->
+            if (key == "usageHideAccountNames") value = settings.getBoolean(key, false)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        awaitDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
 internal fun usageHarness(id: String) = when (id.substringBefore('~')) {
     "codex" -> "Codex"
     "claude-code", "claude" -> "Claude Code"
@@ -46,22 +56,20 @@ internal fun usageAliases(
     states: Map<String, HostUiState>,
 ): UsageAliases {
     val language = LocalLanguageVersion.current
-    val known = hosts.flatMap { host ->
+    val known = remember(hosts, states, language) { hosts.flatMap { host ->
         val agents = states[host.id]?.agents.orEmpty()
-        remember(host.id, agents, language) {
-            agents.listedAgents().map { agent ->
-                val family = agent.harnessName?.trim()?.takeIf { it.isNotEmpty() && '@' !in it }
-                    ?: usageHarness(agent.harnessId ?: agent.id)
-                UsageIdentity(agent.planKey(host.id), agent.id, family)
-            }
+        agents.listedAgents().map { agent ->
+            val family = agent.harnessName?.trim()?.takeIf { it.isNotEmpty() && '@' !in it }
+                ?: usageHarness(agent.harnessId ?: agent.id)
+            UsageIdentity(agent.planKey(host.id), agent.id, family)
         }
-    }
+    } }
     val result = remember(known, history, language) {
         val saved = prefs.getString("usageAccountNumbers", null)
         val slots = saved?.let { runCatching { Json.decodeFromString<Map<String, Map<String, Int>>>(it) }.getOrNull() }
             .orEmpty().mapValues { it.value.toMutableMap() }.toMutableMap()
         val ids = known.mapTo(hashSetOf()) { it.id }
-        val all = known + history.sorted().filterNot { it in ids }.map {
+        val all = known + history.filterNot { it in ids }.map {
             UsageIdentity(planRouteKey("history/$it"), it, usageHarness(it))
         }
         val unique = all.distinctBy { it.key }

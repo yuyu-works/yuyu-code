@@ -1160,6 +1160,18 @@ private fun PhoneTabRootContent(
 }
 
 @Composable
+private fun UsagePrimaryBar(app: AppModel) {
+    val state = LocalUsageTopBarRefreshState.current
+    Box(Modifier.fillMaxWidth().topSafeInsetPadding().height(PHONE_TOP_BAR_HEIGHT_DP.dp)
+        .padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+        YuyuGlassIconButton(icon = YuyuIcon.Back, contentDescription = YuyuStrings.t("Back"),
+            modifier = Modifier.align(Alignment.CenterStart), onClick = { app.setSection(AppSection.Computers) })
+        Box(Modifier.fillMaxWidth().padding(horizontal = 88.dp)) { state?.title?.invoke() }
+        Box(Modifier.align(Alignment.CenterEnd)) { state?.actions?.invoke() }
+    }
+}
+
+@Composable
 private fun PhoneUnifiedTopBar(
     app: AppModel,
     section: AppSection,
@@ -1169,6 +1181,10 @@ private fun PhoneUnifiedTopBar(
     onOpenSearch: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
+    if (section == AppSection.Usage) {
+        UsagePrimaryBar(app)
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1186,8 +1202,7 @@ private fun PhoneUnifiedTopBar(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
         ) {
-            val usageTitle = LocalUsageTopBarRefreshState.current?.title
-            if (section == AppSection.Usage && usageTitle != null) usageTitle() else ComputerScopeCapsule(
+            ComputerScopeCapsule(
                 app = app,
                 onNavigate = onNavigate,
             )
@@ -1217,10 +1232,7 @@ private fun PhoneUnifiedTopBar(
                         onClick = { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
                         iconSize = 18.dp,
                     )
-                    AppSection.Usage -> {
-                        LocalUsageTopBarRefreshState.current?.actions?.invoke()
-                    }
-                    AppSection.Artifacts -> Spacer(Modifier.size(0.dp))
+                    AppSection.Usage, AppSection.Artifacts -> Spacer(Modifier.size(0.dp))
                 }
             }
             if (isInTeam) {
@@ -2400,6 +2412,10 @@ private fun TabletPrimaryTopBar(
     onNewSession: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
+    if (section == AppSection.Usage) {
+        UsagePrimaryBar(app)
+        return
+    }
     val sidebarToggle = LocalTabletSidebarToggle.current
     val sidebarOpen = LocalTabletSidebarOpen.current
     Row(
@@ -2429,16 +2445,13 @@ private fun TabletPrimaryTopBar(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                val usageTitle = LocalUsageTopBarRefreshState.current?.title
-                if (section == AppSection.Usage && usageTitle != null) usageTitle() else ComputerScopeCapsule(
+                ComputerScopeCapsule(
                     app = app,
                     onNavigate = onNavigate,
                 )
             }
         } else {
-            Box(Modifier.weight(1f)) {
-                if (section == AppSection.Usage) LocalUsageTopBarRefreshState.current?.title?.invoke()
-            }
+            Spacer(Modifier.weight(1f))
         }
 
         Row(
@@ -2453,10 +2466,7 @@ private fun TabletPrimaryTopBar(
                     onClick = { onNavigate(AppRoute.NewRoutine(app.state.value.hostFilter)) },
                     iconSize = 18.dp,
                 )
-                AppSection.Usage -> {
-                    LocalUsageTopBarRefreshState.current?.actions?.invoke()
-                }
-                AppSection.Artifacts -> Unit
+                AppSection.Usage, AppSection.Artifacts -> Unit
             }
             val isInTeam = section == AppSection.Sessions && app.homePlace() != HomePlace.Computers
             if (!showsDockedSidebar && !isInTeam) {

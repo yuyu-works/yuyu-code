@@ -1,21 +1,15 @@
 package com.anzhiyu.yuyucode.android.ui.usage
-import com.anzhiyu.yuyucode.android.app.CountForms
-import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,9 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,21 +29,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import com.anzhiyu.yuyucode.android.ui.common.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,50 +47,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import kotlinx.serialization.json.JsonObject
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.activeLocale
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
+import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
-import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
-import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.common.ConcentricLimitRings
 import com.anzhiyu.yuyucode.android.ui.common.ConnectionStatusDot
-import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
-import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
+import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
+import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarScrollReporter
+import com.anzhiyu.yuyucode.android.ui.common.LocalUsageTopBarRefreshState
+import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
@@ -110,76 +87,16 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
-import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarOverlayPadding
-import com.anzhiyu.yuyucode.android.ui.common.LocalTopBarScrollReporter
-import com.anzhiyu.yuyucode.android.ui.common.LocalUsageTopBarRefreshState
-import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
-import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
 import com.anzhiyu.yuyucode.android.ui.common.rememberLazyListScrolledState
+import com.anzhiyu.yuyucode.android.ui.common.rememberYuyuHaptics
+import com.anzhiyu.yuyucode.android.ui.common.topSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.composer.localizedPlanLimitLabel
 import com.anzhiyu.yuyucode.kit.client.refreshLimits
 import com.anzhiyu.yuyucode.kit.client.spendReset
-import com.anzhiyu.yuyucode.kit.client.syncUsage
-import com.anzhiyu.yuyucode.kit.model.*
-import com.anzhiyu.yuyucode.kit.model.AccountResets
-import com.anzhiyu.yuyucode.kit.model.AgentProvider
-import com.anzhiyu.yuyucode.kit.model.AgentStatus
-import com.anzhiyu.yuyucode.kit.model.PlanStatus
-import com.anzhiyu.yuyucode.kit.model.canEditSubscription
-import com.anzhiyu.yuyucode.kit.model.needsPlanLogin
-import com.anzhiyu.yuyucode.kit.model.subscriptionPlansEnabled
-import com.anzhiyu.yuyucode.kit.model.BalanceTotal
-import com.anzhiyu.yuyucode.kit.model.BreakdownRow
-import com.anzhiyu.yuyucode.kit.model.CardGroup
-import com.anzhiyu.yuyucode.kit.model.CardWindow
-import com.anzhiyu.yuyucode.kit.model.DayRange
-import com.anzhiyu.yuyucode.kit.model.DayTotal
-import com.anzhiyu.yuyucode.kit.model.DayUsage
-import com.anzhiyu.yuyucode.kit.model.HostPlanSnapshot
-import com.anzhiyu.yuyucode.kit.model.HourUsage
-import com.anzhiyu.yuyucode.kit.model.ModelUsage
-import com.anzhiyu.yuyucode.kit.model.PlanLimit
-import com.anzhiyu.yuyucode.kit.model.PlanLimitDisplayMode
-import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
-import com.anzhiyu.yuyucode.kit.model.ProjectUsage
-import com.anzhiyu.yuyucode.kit.model.ProviderBalance
-import com.anzhiyu.yuyucode.kit.model.ResetSpendCode
-import com.anzhiyu.yuyucode.kit.model.TokenParts
-import com.anzhiyu.yuyucode.kit.model.TrendBar
-import com.anzhiyu.yuyucode.kit.model.TrendSeries
-import com.anzhiyu.yuyucode.kit.model.TrendUnit
-import com.anzhiyu.yuyucode.kit.model.UsageCalendar
-import com.anzhiyu.yuyucode.kit.model.UsageMetric
-import com.anzhiyu.yuyucode.kit.model.UsagePreset
-import com.anzhiyu.yuyucode.kit.model.UsageRange
-import com.anzhiyu.yuyucode.kit.model.UsageScope
-import com.anzhiyu.yuyucode.kit.model.UsageSource
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
-import com.anzhiyu.yuyucode.kit.model.UsageStatus
-import com.anzhiyu.yuyucode.kit.model.UsageSummary
-import com.anzhiyu.yuyucode.kit.model.UsageTotal
-import com.anzhiyu.yuyucode.kit.model.currencyTotals
-import com.anzhiyu.yuyucode.kit.model.selectingCost
-import com.anzhiyu.yuyucode.kit.model.cardGroups
-import com.anzhiyu.yuyucode.kit.model.cardWindows
-import com.anzhiyu.yuyucode.kit.model.hasMultiWindowModelGroups
-import com.anzhiyu.yuyucode.kit.model.hasTimedBasePool
-import com.anzhiyu.yuyucode.kit.model.isStale
-import com.anzhiyu.yuyucode.kit.model.listedAgents
-import com.anzhiyu.yuyucode.kit.model.planName
-import com.anzhiyu.yuyucode.kit.model.planSummary
-import com.anzhiyu.yuyucode.kit.model.resetsSoon
-import com.anzhiyu.yuyucode.kit.model.summarizePlanLimitSources
-import com.anzhiyu.yuyucode.kit.model.scope
-import com.anzhiyu.yuyucode.kit.model.leadTightest
-import com.anzhiyu.yuyucode.kit.model.expiryNote
-import com.anzhiyu.yuyucode.kit.model.formatPlanBalance
-import com.anzhiyu.yuyucode.kit.model.formattedAmount
-import com.anzhiyu.yuyucode.kit.model.localizedBalanceLabel
-import com.anzhiyu.yuyucode.kit.model.localizedLabel
-import com.anzhiyu.yuyucode.kit.model.total
-import com.anzhiyu.yuyucode.kit.model.usesModelGroupPresentation
+import com.anzhiyu.yuyucode.kit.model.*
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -188,13 +105,14 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.roundToLong
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 // ============================================================================
 // 跨主机套餐限额卡片聚合模型（1:1 对照 UsageLimits.swift）
@@ -304,7 +222,7 @@ internal fun buildPlanCards(
 }
 
 // ============================================================================
-// 1. Usage Tab Screen (Hello + Plan Limits + 6-Segment Range Bar + Overview + Trend + Breakdown + Time of Day + Heatmap)
+// Usage statistics, plan quota and provider balances
 // ============================================================================
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -339,11 +257,8 @@ fun UsageTabScreen(
     }
 
     val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
-    var hidden by remember { mutableStateOf(prefs.getBoolean("usageHideAccountNames", false)) }
-    val toggle = {
-        hidden = !hidden
-        prefs.edit().putBoolean("usageHideAccountNames", hidden).apply()
-    }
+    val hidden by usageNamesHidden(prefs)
+    val toggle = { prefs.edit().putBoolean("usageHideAccountNames", !hidden).apply() }
     val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
     var selectedAgentFilter by remember(usageCache, pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
     var selectedScope by remember(usageCache) { mutableStateOf(usageCache.keptScope) }
@@ -416,7 +331,7 @@ fun UsageTabScreen(
     val readClock = rememberUsageReadClock(nowMs)
     // Observe each target host's state stream for live plan limits and connectivity changes
     val states = usageHostStates(knownHosts)
-    val hostStatesKey = targetHosts.map { states.getValue(it.id) }
+    val hostStatesKey = remember(states, targetHosts) { targetHosts.map { states.getValue(it.id) } }
     val pinnedAccount = if (pinnedAgent != null) hostStatesKey.singleOrNull()?.agents?.singleOrNull {
         it.id == pinnedAgent && it.planKey(effectiveHostId.orEmpty()) == accountPlanKey
     } else null
@@ -476,7 +391,7 @@ fun UsageTabScreen(
     val figuresModifier = if (behind) Modifier.alpha(0.5f) else Modifier
     val activeDayRange = activeSnapshot?.range ?: cal.range(usageRange, todayMs, null)
     val summary = activeSnapshot?.summary ?: UsageSummary()
-    val agentOrder = remember(hostStatesKey, summary.agents) {
+    val agentOrder = remember(hostStatesKey, summary) {
         (hostStatesKey.flatMap { h -> h.agents.listedAgents().map { it.id } } + summary.agents +
             summary.days.map { it.agentId }).distinct()
     }
@@ -501,7 +416,9 @@ fun UsageTabScreen(
     var chosenCurrency by remember { mutableStateOf<String?>(null) }
     val currencies = data?.currencies.orEmpty()
     val currency = chosenCurrency?.takeIf { it in currencies } ?: currencies.firstOrNull() ?: "USD"
-    val windows = remember(planCards, nowMs, langVersion) { windowChoices(planCards, nowMs) }
+    val windows = remember(planCards, nowMs, langVersion, chooser, filterMenu) {
+        if (chooser == "window" || filterMenu) windowChoices(planCards, nowMs) else emptyList()
+    }
     val export = usageExport(app, data.takeUnless { behind })
     val wideStats = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 720 && !largeUsageText
     fun selectAccount(id: String?) {
@@ -521,8 +438,8 @@ fun UsageTabScreen(
         window?.let { add(it.label to { window = null }) }
         if (selectedScope == UsageScope.KETTU) add(words("Yuyu Code only", "仅鱼鱼 Code") to { selectedScope = UsageScope.COMPUTER })
     }
-    val usedDaysSet = remember(currentSnapshot, pinnedAgent) {
-        currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
+    val usedDaysSet = remember(currentSnapshot, pinnedAgent, showCustomRangeSheet) {
+        if (!showCustomRangeSheet) emptySet() else currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
     val plans = remember(prefs) { QuotaListState(prefs) }
@@ -934,7 +851,7 @@ fun UsageTabScreen(
     }
 
     // Reset Credits 详情与消耗弹窗
-    val resetCard = activeResetCard
+    val resetCard = activeResetCard?.let { active -> planCards.find { it.cardKey == active.cardKey } }
     if (resetCard != null && resetCard.resets != null) {
         val resetHost = resetCard.resetSource?.let { app.hostById(it.hostId) }
         if (resetHost != null) {
@@ -954,7 +871,7 @@ fun UsageTabScreen(
 }
 
 // ============================================================================
-// Usage Greeting, 6-Segment Range Row & Plan Limits
+// Read status, date controls and account details
 // ============================================================================
 
 @Composable
@@ -1068,7 +985,7 @@ fun PlanLimitsDetailScreen(
     val allHosts = appState.hosts.ifEmpty { listOf(host) }
     val hostSnapshots = usageHostStates(allHosts)
     val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
-    val hidden = prefs.getBoolean("usageHideAccountNames", false)
+    val hidden by usageNamesHidden(prefs)
     val aliases = usageAliases(prefs, allHosts, emptyList(), hostSnapshots)
     val cards = remember(allHosts, hostSnapshots, hidden, aliases) {
         buildPlanCards(allHosts, hostSnapshots).let { if (hidden) it.map(aliases::mask) else it }
@@ -2402,47 +2319,7 @@ private fun SmallOptionPill(
 
 private fun trU(isZh: Boolean, en: String, zh: String): String = if (isZh) zh else en
 
-internal fun formatUsd(amount: Double): String = when {
-    amount == 0.0 -> "$0.00"
-    amount < 0.01 -> "<$0.01"
-    amount < 100.0 -> "$%.2f".format(Locale.US, amount)
-    amount < 1000.0 -> "$%.1f".format(Locale.US, amount)
-    else -> "$%,.0f".format(Locale.US, amount)
-}
-
-private fun formatCurrency(amount: Double, currency: String): String {
-    val code = currency.uppercase(Locale.ROOT)
-    return when (code) {
-        "USD", "$" -> formatUsd(amount)
-        "CNY", "RMB" -> "¥%.2f".format(Locale.US, amount)
-        "EUR" -> "€%.2f".format(Locale.US, amount)
-        else -> "%.2f %s".format(Locale.US, amount, code)
-    }
-}
-
-internal fun formatCompactNumber(n: Double): String {
-    if (!n.isFinite()) return "0"
-    val sign = if (n < 0.0) "-" else ""
-    val absVal = abs(n)
-    return when {
-        absVal >= 1_000_000_000_000.0 -> "$sign%.2fT".format(Locale.US, absVal / 1_000_000_000_000.0)
-        absVal >= 1_000_000_000.0 -> "$sign%.2fB".format(Locale.US, absVal / 1_000_000_000.0)
-        absVal >= 1_000_000.0 -> "$sign%.1fM".format(Locale.US, absVal / 1_000_000.0)
-        absVal >= 10_000.0 -> "$sign%.1fK".format(Locale.US, absVal / 1_000.0)
-        absVal >= 1_000.0 -> "$sign%.2fK".format(Locale.US, absVal / 1_000.0)
-        else -> "$sign${absVal.roundToLong()}"
-    }
-}
-
 internal fun formatInteger(n: Int): String = "%,d".format(Locale.US, n)
-
-internal fun formatLongInteger(n: Long): String = "%,d".format(Locale.US, n)
-
-internal fun formatUsageCost(amount: Double, currency: String): String = when {
-    currency == "USD" -> formatUsd(amount)
-    amount > 0 && amount < 0.01 -> "<${formatCurrency(0.01, currency)}"
-    else -> formatCurrency(amount, currency)
-}
 
 internal fun shortWindowLabel(limit: PlanLimit, isZh: Boolean): String = when {
     limit.window == "five_hour" || limit.window == "rolling" || limit.window.startsWith("five_hour_") ->
@@ -2481,18 +2358,15 @@ internal fun formatExactDateTime(ms: Double, isZh: Boolean): String {
     return zdt.format(DateTimeFormatter.ofPattern(pattern, if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH))
 }
 
-private fun formatDateFull(ms: Double, isZh: Boolean): String {
-    val zdt = Instant.ofEpochMilli(ms.toLong()).atZone(ZoneId.systemDefault())
-    val pattern = if (isZh) "yyyy年M月d日 E" else "EEE, MMM d, yyyy"
-    return zdt.format(DateTimeFormatter.ofPattern(pattern, if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH))
-}
-
 private fun formatDayRangeLabel(range: DayRange, isZh: Boolean): String {
     val zone = ZoneId.systemDefault()
     val start = Instant.ofEpochMilli(range.from.toLong()).atZone(zone).toLocalDate()
     val end = Instant.ofEpochMilli((range.to - 1.0).toLong()).atZone(zone).toLocalDate()
-    val fmt = DateTimeFormatter.ofPattern(if (isZh) "yyyy/M/d" else "MMM d, yyyy", if (isZh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
-    return if (start == end) start.format(fmt) else "${start.format(fmt)} – ${end.format(fmt)}"
+    val fmt = DateTimeFormatter.ofPattern(if (isZh) "M月d日" else "MMM d", Locale.ENGLISH)
+    if (start == end) return start.format(fmt)
+    val through = if (start.month == end.month && start.year == end.year)
+        DateTimeFormatter.ofPattern(if (isZh) "d日" else "d", Locale.ENGLISH) else fmt
+    return "${start.format(fmt)}–${end.format(through)}"
 }
 
 internal fun formatTrendBarDate(bar: TrendBar, unit: TrendUnit, isZh: Boolean): String {

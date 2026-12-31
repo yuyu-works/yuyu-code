@@ -1,32 +1,26 @@
 package com.anzhiyu.yuyucode.android.ui.usage
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anzhiyu.yuyucode.android.app.AppModel
-import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.*
 import com.anzhiyu.yuyucode.android.ui.common.*
 import com.anzhiyu.yuyucode.kit.model.*
-
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.geometry.*
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.roundToInt
 
 internal fun kindLabel(kind: String) = when (kind) {
@@ -82,7 +76,7 @@ internal fun QuotaMap(rows: List<AccountRow>, filter: String, open: (AccountRow)
                 Row(Modifier.fillMaxWidth().offset(y = (band.y - heading).dp).height(heading.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     agent.agent?.let { AgentMark(it, size = 15.dp) }
-                    val name = agent.agent?.let(::usageHarness) ?: words("Other", "其他")
+                    val name = agent.agent?.let(::usageHarness) ?: words("Other (${agent.kinds})", "其他 ${agent.kinds} 种")
                     Text(name, Modifier.weight(1f, fill = false), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     UsageValue(agent.count.toString(), 14, color = Palette.colors.ink3)
