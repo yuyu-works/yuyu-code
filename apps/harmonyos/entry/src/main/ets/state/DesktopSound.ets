@@ -158,7 +158,7 @@ let recordings: number = 0;
 
 export interface DesktopPlaybackHold {
   ready: Promise<void>;
-  release(): void;
+  release: () => void;
 }
 
 async function releaseOutput(renderer: audio.AudioRenderer): Promise<void> {
