@@ -76,7 +76,8 @@ test('a direct computer still signals a waiting hand-off at its deadline after a
 
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', {
   ...kit, ...need, needWords, ...load('components/OverviewReviewTypes.ets', kit),
-  ...load('theme/WorkflowStrings.ets', kit), buildUnifiedReviewItems: () => [], TEAM_INSTANCES: false,
+  ...load('theme/WorkflowStrings.ets', { ...kit, ...load('theme/RoutineStrings.ets', kit) }),
+  buildUnifiedReviewItems: () => [], TEAM_INSTANCES: false,
 });
 
 function switchingInbox(t) {
