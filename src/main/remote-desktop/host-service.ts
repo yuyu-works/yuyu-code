@@ -1939,7 +1939,9 @@ export class RemoteDesktopHostService {
       write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
-        if (pictures) pictures.push(data, (part, start) => stream.write(part, { start }))
+        const { audioCapable } = sink
+        if (pictures)
+          pictures.push(data, (part, start) => stream.write(part, { start, audioCapable }))
         else await stream.write(data)
       },
       close: (error) => {
@@ -2065,6 +2067,7 @@ export class RemoteDesktopHostService {
         onData,
       )
     if (channel === REMOTE_DESKTOP_VIDEO_CHANNEL) {
+      sink.audioCapable = this.pluginState.capabilities.includes('audio.capture')
       if (!requestedViewerId) {
         throw new PortRequestError({
           code: 'invalid_params',

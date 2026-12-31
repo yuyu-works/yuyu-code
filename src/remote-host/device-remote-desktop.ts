@@ -464,6 +464,7 @@ export function bridgeRemoteDesktopDataLane(
               },
             )
           : undefined
+      let audioCapable = false
       let audioPending = 0
       let audioGap = false
       const write = (to: NonNullable<typeof stream>, data: Uint8Array): void => {
@@ -492,7 +493,7 @@ export function bridgeRemoteDesktopDataLane(
         }
         pictures.push(data, (part, start) =>
           to
-            .write(part, { signal: dedicated ? leaving.signal : undefined, start })
+            .write(part, { signal: dedicated ? leaving.signal : undefined, start, audioCapable })
             .then(reportBackpressure),
         )
       }
@@ -578,6 +579,7 @@ export function bridgeRemoteDesktopDataLane(
           stream = request.accept({
             initWindow: channel === REMOTE_DESKTOP_VIDEO_CHANNEL ? 1_048_576 : 262_144,
           })
+          audioCapable = msg.audioCapable === true
           if (!audio) active.add(request)
           if (dedicated && !audio) {
             if (channel === REMOTE_DESKTOP_CONTROL_CHANNEL) expected = REMOTE_DESKTOP_VIDEO_CHANNEL

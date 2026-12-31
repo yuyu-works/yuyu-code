@@ -460,16 +460,26 @@ describe('Channel', () => {
 
     const p1 = device.channel.send({ kind: 'json', value: { tag: 'first-in-flight' } })
     const p2 = device.channel.send({ kind: 'json', value: { tag: 'queued-bulk' } })
+    const ack = device.channel.send(
+      { kind: 'json', value: { tag: 'audio-ack' } },
+      { priority: 'audio' },
+    )
+    const audio = device.channel.send(
+      { kind: 'bytes', stream: 3, data: Uint8Array.of(5) },
+      { priority: 'audio' },
+    )
     const p3 = device.channel.send({ kind: 'json', value: { type: 'pong' } }, { priority: 'high' })
 
     releaseFirst()
-    await Promise.all([p1, p2, p3])
+    await Promise.all([p1, p2, p3, ack, audio])
     await deliver(device, host)
 
     expect(host.errors).toEqual([])
     expect(host.messages).toEqual([
       { kind: 'json', value: { tag: 'first-in-flight' } },
       { kind: 'json', value: { type: 'pong' } },
+      { kind: 'json', value: { tag: 'audio-ack' } },
+      { kind: 'bytes', stream: 3, data: Uint8Array.of(5) },
       { kind: 'json', value: { tag: 'queued-bulk' } },
     ])
   })

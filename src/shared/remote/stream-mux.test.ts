@@ -1,3 +1,4 @@
+import { encodeRemoteDesktopAudioPacket } from '../remote-desktop-audio'
 import { REMOTE_DESKTOP_ID } from '../remote-desktop'
 // Data Lane 线缆消息严格校验器与 StreamMux 单流信用流控多路复用器单元测试。
 
@@ -1389,55 +1390,108 @@ describe('StreamMux 单流信用流控与多路复用', () => {
   })
 })
 
-it('lets audio pass a 512 KiB key frame within 100 ms at 2 Mbps', async () => {
-  const target = { kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel: 'rd/video' } as const
-  let queued = 0
-  let ahead = 0
-  let maximum = 0
-  let resume = () => {}
-  const mux = new StreamMux({
-    role: 'initiator',
-    transport: {
-      async sendJson(msg) {
-        if (msg.type === 'lane.open')
-          queueMicrotask(() =>
-            mux.handleJson({
-              type: 'lane.ack',
-              stream: msg.stream,
-              ok: true,
-              initWindow: DEFAULT_STREAM_WINDOW_BYTES,
-            }),
-          )
-      },
-      async sendBytes(id, data) {
-        if (id === audio.id) ahead = queued
-        else {
-          queued += data.length + 32
-          maximum = Math.max(maximum, queued)
+describe('desktop sound on a rate-limited link', () => {
+  for (const rate of [16, 250]) {
+    it(`keeps video moving and limits audio delay at ${rate * 8} kbps`, async () => {
+      vi.useFakeTimers()
+      const sending = new Map<string, MuxStream>()
+      const { initiator, responder } = createLinkedMuxes({
+        initiatorWindow: 1_048_576,
+        responderOnIncoming: (req) => {
+          if (req.target.kind === 'plugin') sending.set(req.target.channel, req.accept())
+        },
+      })
+      try {
+        let free = 0
+        let peak = 0
+        const now = () => performance.now()
+        const buffered = () => Math.max(0, Math.ceil((free - now()) * rate))
+        // Each write occupies the FIFO until the sealed, padded bytes actually arrive.
+        const enqueue = (size: number, arrive: () => void) => {
+          free =
+            Math.max(free, now()) +
+            (Math.min(65519, 2 ** Math.max(8, Math.ceil(Math.log2(size)))) + 16) / rate
+          peak = Math.max(peak, buffered())
+          setTimeout(arrive, Math.ceil(free - now()))
         }
-      },
-      buffered: () => queued,
-      drained: () =>
-        new Promise<void>((resolve) => {
-          resume = () => {
-            queued = 0
-            resolve()
-          }
-        }),
-    },
-  })
-  const video = await mux.openStream(target)
-  const audio = await mux.openStream({ ...target, channel: 'rd/audio' })
-  const picture = video.write(new Uint8Array(512 * 1024))
-  await vi.waitFor(() => expect(queued).toBeGreaterThan(0))
-  const sound = audio.write(new Uint8Array(240))
-  for (let i = 0; i < 300; i++) {
-    await Promise.resolve()
-    if (i > 1) resume()
+        const tx = responder.transport
+        tx.buffered = buffered
+        tx.drained = async () => {
+          while (buffered() > 65536) await new Promise((resolve) => setTimeout(resolve, 5))
+        }
+        tx.sendBytes = async (id, data) => {
+          enqueue(data.length + 7, () => initiator.handleBytes(id, data))
+        }
+        tx.sendJson = async (msg) => {
+          enqueue(100, () => initiator.handleJson(msg))
+        }
+        const open = (channel: string) =>
+          initiator.openStream({ kind: 'plugin', pluginId: REMOTE_DESKTOP_ID, channel })
+        const opening = open('rd/video')
+        await vi.advanceTimersByTimeAsync(25)
+        const video = await opening
+        let received = 0
+        video.onData((chunk) => {
+          received += chunk.length
+          video.consume(chunk.length)
+        })
+        const picture = sending
+          .get('rd/video')!
+          .write(new Uint8Array(512 * 1024), { audioCapable: true })
+          .catch(() => {})
+        await vi.advanceTimersByTimeAsync(45)
+        const joining = open('rd/audio')
+        await vi.advanceTimersByTimeAsync(rate === 16 ? 1200 : 90)
+        // Fail at the ACK deadline rather than awaiting a timer on a frozen clock.
+        const audio = await Promise.race([joining, Promise.resolve(null)])
+        if (!audio) {
+          void joining.catch(() => {})
+          throw new Error('Audio ACK still queued behind the key frame')
+        }
+        const arrivals: { seq: number; flags: number; delay: number }[] = []
+        audio.onData((chunk) => {
+          const header = new DataView(chunk.buffer, chunk.byteOffset)
+          arrivals.push({
+            seq: header.getUint32(4),
+            flags: chunk[1]!,
+            delay: now() - Number(header.getBigUint64(8)) / 1000,
+          })
+          audio.consume(chunk.length)
+        })
+        const progress: number[] = []
+        for (let seq = 0; seq < 150; seq++) {
+          const bytes = encodeRemoteDesktopAudioPacket({
+            seq,
+            flags: 0,
+            timestampUs: BigInt(now() * 1000),
+            payload: new Uint8Array(240),
+          })
+          const written = sending.get('rd/audio')!.write(bytes)
+          await vi.advanceTimersByTimeAsync(20)
+          void written.catch(() => {})
+          if (seq % 50 === 49) progress.push(received)
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(peak).toBeLessThan(22 * 1024)
+        if (rate === 250) {
+          expect(received).toBe(512 * 1024)
+          await picture
+          expect(arrivals).toHaveLength(150)
+          expect(Math.max(...arrivals.map((a) => a.delay))).toBeLessThan(100)
+        } else {
+          expect(progress[1]).toBeGreaterThan(progress[0]!)
+          expect(progress[2]).toBeGreaterThan(progress[1]!)
+          expect(arrivals.length).toBeGreaterThan(1)
+          expect(arrivals.length).toBeLessThan(150)
+          expect(arrivals.some((a) => a.flags === 1)).toBe(true)
+          for (const [i, a] of arrivals.entries())
+            expect(a.flags).toBe(Number(a.seq !== (arrivals[i - 1]?.seq ?? -1) + 1))
+        }
+      } finally {
+        responder.close()
+        initiator.close()
+        vi.useRealTimers()
+      }
+    })
   }
-  await Promise.all([sound, picture])
-  expect(ahead).toBe(8217)
-  expect(maximum).toBe(8217)
-  expect((maximum * 8) / 2000).toBeLessThan(100)
-  mux.close()
 })

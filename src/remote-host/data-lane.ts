@@ -456,11 +456,9 @@ export class HostDataLane {
   // subsequent writes in the same queue so the first cursor cannot get there before the ack.
   private streamPriority(stream: number): ChannelSendOptions | undefined {
     const target = this.mux.getStream(stream)?.target
-    return target?.kind === 'plugin' &&
-      target.pluginId === REMOTE_DESKTOP_ID &&
-      (target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL ||
-        target.channel === MEDIA_CHANNEL ||
-        target.channel === 'rd/audio')
+    if (target?.kind !== 'plugin' || target.pluginId !== REMOTE_DESKTOP_ID) return
+    if (target.channel === 'rd/audio') return { priority: 'audio' }
+    return target.channel === REMOTE_DESKTOP_CONTROL_CHANNEL || target.channel === MEDIA_CHANNEL
       ? { priority: 'high' }
       : undefined
   }
