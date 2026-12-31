@@ -232,8 +232,8 @@ class RemoteDesktopClipTransferTest {
         phone.stamp++
         assertTrue(share.paste())
         release.complete(Unit)
-        assertEquals(jsonObj("type" to "clipboard.target", "id" to 2), controlMessage())
-        assertTrue(next(ClipFrame.OFFER, 2).paste)
+        assertEquals(jsonObj("type" to "clipboard.target", "id" to 3), controlMessage())
+        assertTrue(next(ClipFrame.OFFER, 3).paste)
         assertTrue(clip.events.tryReceive().isFailure)
     }
 
@@ -274,7 +274,7 @@ class RemoteDesktopClipTransferTest {
             val gate = CompletableDeferred<ByteArray>()
             load = { gate.await() }
             phone.stamp++
-            val id = index + 1L
+            val id = 2L * index + 1
             assertTrue(share.paste())
             share.noteInput(event)
             session.send(RemoteDesktopViewerToHostControl.Input(event))
@@ -401,7 +401,7 @@ class RemoteDesktopClipTransferTest {
             val source = if (index == 0) png else byteArrayOf(7)
             load = { files.read(codec) { source.inputStream() } }
             assertTrue(share.paste())
-            val id = 1L + index
+            val id = 1L + 2L * index
             val offer = next(ClipFrame.OFFER, id)
             assertEquals(if (index == 0) image else ClipImage("image/jpeg", 2, 1), offer.image())
             clip.write(ClipFrame(ClipFrame.WANT, id).encode())
@@ -473,10 +473,10 @@ class RemoteDesktopClipTransferTest {
     private suspend fun retrySingleFrame() {
         assertTrue(share.paste())
         assertEquals(JsonPrimitive("clipboard.target"), controlMessage()["type"])
-        assertTrue(next(ClipFrame.OFFER, 2).paste)
-        clip.write(ClipFrame(ClipFrame.WANT, 2).encode())
-        assertArrayEquals(png, next(ClipFrame.CONTENT, 2).data)
-        receipt(2, "pasted")
+        assertTrue(next(ClipFrame.OFFER, 3).paste)
+        clip.write(ClipFrame(ClipFrame.WANT, 3).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 3).data)
+        receipt(3, "pasted")
         assertFalse(share.paste())
         assertTrue(clip.events.tryReceive().isFailure)
         assertFalse(video.isClosed)
@@ -534,11 +534,11 @@ class RemoteDesktopClipTransferTest {
         share.loseFocus()
         next(ClipFrame.CANCEL, 1)
         release.complete(Unit)
-        assertEquals(jsonObj("type" to "clipboard.target", "id" to 2), controlMessage())
-        assertFalse(next(ClipFrame.OFFER, 2).paste)
-        clip.write(ClipFrame(ClipFrame.WANT, 1).encode() + ClipFrame(ClipFrame.WANT, 2).encode())
-        assertArrayEquals(png, next(ClipFrame.CONTENT, 2).data)
-        receipt(2, "stored")
+        assertEquals(jsonObj("type" to "clipboard.target", "id" to 3), controlMessage())
+        assertFalse(next(ClipFrame.OFFER, 3).paste)
+        clip.write(ClipFrame(ClipFrame.WANT, 1).encode() + ClipFrame(ClipFrame.WANT, 3).encode())
+        assertArrayEquals(png, next(ClipFrame.CONTENT, 3).data)
+        receipt(3, "stored")
         assertFalse(share.paste())
         assertEquals(1, reads)
         assertEquals(listOf(RemoteDesktopClipboardShare.Notice.IMAGE_STORED), notices)
@@ -660,7 +660,7 @@ class RemoteDesktopClipTransferTest {
         assertTrue(control.events.tryReceive().isFailure)
         load = { png }
         assertTrue(share.paste())
-        val frame = next(ClipFrame.OFFER, 3)
+        val frame = next(ClipFrame.OFFER, 5)
         receipt(frame.id, "large")
         assertEquals(List(2) { RemoteDesktopClipboardShare.Notice.IMAGE_LARGE }, notices)
         clip.write(ClipFrame.offer(12, image, CLIP_MAX_BYTES + 1, false).encode())
@@ -672,7 +672,7 @@ class RemoteDesktopClipTransferTest {
     fun lockedInactiveAndInterruptedTransfersDoNotResume() = exercise {
         for (locked in listOf(true, false)) {
             assertTrue(share.paste())
-            val id = if (locked) 1L else 2L
+            val id = if (locked) 1L else 3L
             next(ClipFrame.OFFER, id)
             if (locked) share.notice("screen_locked") else {
                 active = false

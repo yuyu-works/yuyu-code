@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouse
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseAction
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMouseButton
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhysicalKeys
+import com.anzhiyu.yuyucode.kit.model.StickyModifierState
 import kotlin.math.hypot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -42,6 +43,8 @@ internal class RemoteDesktopInput(
     var touchpadSample = false
     val physicalKeys = RemoteDesktopPhysicalKeys()
     var onReset: () -> Unit = {}
+
+    var pictureTaps: RemoteDesktopTaps? = null
 
     /** Send the lifted tap if still waiting, or end the sequence if it was already counted. */
     var finishPictureTap: (() -> Unit)? = null
@@ -228,6 +231,8 @@ internal class RemoteDesktopInput(
         physicalKeys.reset()
         onReset()
         wait?.cancel()
+        pictureTaps?.forget()
+        pictureTaps = null
         finishPictureTap = null
         clicked = null
         pressing = null
@@ -237,6 +242,11 @@ internal class RemoteDesktopInput(
         held.clear()
         heldClicks.clear()
         mouse.interrupt()
+    }
+
+    fun beforeModifier(current: () -> StickyModifierState): StickyModifierState {
+        finishPictureTap?.invoke()
+        return current()
     }
 
     /** A paste may bypass send(), but still follows earlier input and breaks a click sequence. */

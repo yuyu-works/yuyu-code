@@ -29,7 +29,9 @@ internal fun RemoteDesktopSessionController.externalKeyEvent(
     getSticky: () -> StickyModifierState,
     onPress: (StickyModifierState) -> Unit,
 ): Boolean {
-    val raw = externalKey(event, mac) ?: return false
+    val raw = externalKey(event, mac) {
+        if (clipboardAccess.acceptsInput) screenInput.finishPictureTap?.invoke()
+    } ?: return false
     val keys = screenInput.physicalKeys
     if (event.action == KeyEvent.ACTION_UP) {
         keys.up(event.deviceId, event.keyCode)

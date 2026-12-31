@@ -230,7 +230,7 @@ internal data class RemoteDesktopSessionUiState(
 
     fun changesDisplay(next: List<RemoteDesktopDisplay>, index: Int): Boolean {
         if (index != activeDisplayIndex) return true
-        val previous = activeDisplay ?: return hasCurrentPicture && next.isNotEmpty()
+        val previous = activeDisplay ?: return hasCurrentPicture
         val replacement = next.firstOrNull { it.index == index } ?: return true
         return previous.id >= 0 && replacement.id >= 0 && previous.id != replacement.id
     }
