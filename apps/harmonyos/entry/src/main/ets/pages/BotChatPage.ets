@@ -1507,6 +1507,26 @@ export struct BotChatPage {
     return botStarterSuggestions(bot, this.hostName(), botActiveChannels(bot, this.store.botChannels), this.lang());
   }
 
+  private starterAppends(idx: number): boolean {
+    return idx < 2 && this.isPersonalAssistant();
+  }
+
+  private canTapStarter(idx: number): boolean {
+    if (this.isSendingFirst() || !this.hostConnected() || this.currentBotPaused()) return false;
+    return this.starterAppends(idx) || (this.firstDraft.trim().length === 0 && this.firstTiles.length === 0);
+  }
+
+  private tapStarter(item: BotStarterSuggestion, idx: number): void {
+    if (!this.canTapStarter(idx)) return;
+    if (this.starterAppends(idx)) {
+      if (!this.firstDraft.includes(item.text)) {
+        this.handleFirstDraftChange(joinDraftText(this.firstDraft, `${item.text}\n`));
+      }
+    } else {
+      void this.sendFirstMessage(item.text, `starter:${item.text}`);
+    }
+  }
+
   @Builder
   private NavBar() {
     Row({ space: 8 }) {
@@ -1853,17 +1873,8 @@ export struct BotChatPage {
                 .padding({ left: 13, right: 13, top: 11, bottom: 11 })
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(14)
-                .opacity(!this.isSendingFirst() && this.hostConnected() && !this.currentBotPaused() ? 1 : 0.45)
-                .onClick((): void => {
-                  if (this.isSendingFirst() || !this.hostConnected() || this.currentBotPaused()) return;
-                  if (this.isPersonalAssistant() && idx < 2) {
-                    if (!this.firstDraft.includes(item.text)) {
-                      this.handleFirstDraftChange(joinDraftText(this.firstDraft, `${item.text}\n`));
-                    }
-                  } else {
-                    void this.sendFirstMessage(item.text, `starter:${item.text}`);
-                  }
-                });
+                .opacity(this.canTapStarter(idx) ? 1 : 0.45)
+                .onClick((): void => this.tapStarter(item, idx));
               },
               (item: BotStarterSuggestion): string => item.text,
             );
