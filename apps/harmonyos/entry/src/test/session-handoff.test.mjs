@@ -1082,6 +1082,15 @@ test('#2452: NewSubSessionPage carries requestId via sendOnce, rotates on refusa
     return { app, store, page, created };
   };
 
+  // A covered form must still report success to the route that owns it.
+  {
+    const { page, created } = makeSubPage(req => {
+      if (req.method === 'sessions.create') page.aboutToDisappear();
+    });
+    await page.send();
+    assert.deepEqual(created, ['h1/created-h1']);
+  }
+
   // 1. Disconnect -> reuses requestId, shows maybeArrived, and keeps attachment even if page closes.
   {
     let attempts = 0;

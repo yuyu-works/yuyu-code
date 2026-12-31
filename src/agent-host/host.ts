@@ -5701,7 +5701,8 @@ export class AgentHost {
       listBots: async () => (await this.bots.list({ includeRequests: false })).bots,
       createBot: (draft) => this.bots.create(draft),
       writeBotWorkspaceFiles: (botId, files) => this.bots.importWorkspaceFiles(botId, files),
-      saveBotMemory: (scope, id, draft, by) => this.memory.save(scope, id, draft, by),
+      saveBotMemory: (scope, id, draft, by, at) =>
+        this.memory.save(scope, id, draft, by, undefined, at),
       createRoutine: (draft) => this.routines.create(draft),
       onProgress: (progress) => this.hub.broadcast({ type: 'migration.progress', progress }),
       log: (level, message) => writeLog(level, 'migration', message),

@@ -17942,6 +17942,7 @@ export class BotManager {
       log: (level, message) => this.deps.log(level, message),
       load: () => this.load(),
       save: () => this.saveRuntimeSoon(),
+      flushReplies: () => this.writeRuntime(this.runtimeSnapshot(), true),
       chatOf: (sessionId) => this.findBotChatBySession(sessionId),
       workOf: (sessionId) => this.workRequestOf(sessionId),
       workEmpty: (request) => this.workEmpty(request),

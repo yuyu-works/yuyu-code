@@ -52,6 +52,7 @@ import { formatCount } from '../state/CountWords';
 import { TurnDots } from './TurnDots';
 import type { YuyuStrings } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
+import { boardStatusLabel } from '../yuyu/BoardStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { workbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
 import type { WorkbenchSwarmCopy } from '../theme/WorkbenchSwarmStrings';
@@ -321,6 +322,7 @@ export struct SessionPanelSheet {
   }
 
   private async openTaskOutput(task: BackgroundTask): Promise<void> {
+    if (!this.store.boardWork(this.sessionId).live) return;
     const read = ++this.contentRead;
     this.taskOutputTitle = task.title || task.command || task.id;
     this.taskOutputBusy = true;
@@ -928,7 +930,7 @@ export struct SessionPanelSheet {
 
   @Builder
   private BoardBody() {
-    if (this.taskOutputTitle.length > 0) {
+    if (this.taskOutputTitle.length > 0 && this.store.boardWork(this.sessionId).live) {
       Scroll() {
         Column() {
           if (this.taskOutputBusy) {
@@ -1422,7 +1424,7 @@ struct BoardRows {
     Scroll() {
       Column({ space: 14 }) {
         if (!this.work.live) {
-          Text(this.zh() ? '连接中断，重新连接后会自动刷新看板。' : 'Disconnected. The board will update on reconnect.')
+          Text(boardStatusLabel(this.work.status, this.strings.language, true))
             .fontColor(this.palette.ink3);
         } else if (this.unlisted().length > 0) {
           Text(this.unlisted()).fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink2);

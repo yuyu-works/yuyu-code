@@ -3,6 +3,7 @@ import { WalletStrip } from './yuyu-balances'
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useId,
   useLayoutEffect,
@@ -152,7 +153,7 @@ import {
   useQuotaAccount,
   type QuotaAccount,
 } from './quota-windows'
-import { usePlanQuota, type PlanQuotaState } from './use-plan-quota'
+import { sameReading, usePlanQuota, type PlanQuotaState } from './use-plan-quota'
 import { SubscriptionEdits } from './use-subscription-edit'
 import { UsageNames, useUsageNames, useUsageName, usageList } from './yuyu-names'
 import { AgentFilterControl } from './yuyu-picker'
@@ -238,6 +239,15 @@ export default function UsagePage() {
   )
 }
 
+// Hosts return their complete account lists on every range. Keep the references while
+// the lists match so a new range does not rebuild or sort all subscription cards.
+function useAccountList<T>(value: T): T {
+  const [last, setLast] = useState(value)
+  if (sameReading(last, value)) return last
+  setLast(value)
+  return value
+}
+
 function Page() {
   const { t } = useTranslation('usage')
   const { useUsageStore: useStatusStore, useSettingsStore } = useHostScope()
@@ -248,7 +258,8 @@ function Page() {
   const effectiveFromComputer = fromComputer || settingsFromComputer
 
   const view = useUsageStore((s) => s.view)
-  const page = useUsageStore((s) => s.page)
+  const page = useUsageStore((s) => s.page ?? s.preview)
+  const preview = useUsageStore((s) => s.preview !== null)
   const error = useUsageStore((s) => s.error)
   const rangeKind = useUsageStore((s) => s.filters.range.kind)
   const narrowed = useUsageStore(
@@ -281,12 +292,13 @@ function Page() {
   const hasPage = page !== null
   // Both tabs share a single read pass. Only the initial tab sets its starting priorities.
   const [initialView] = useState(view)
-  const source = usePlanQuota(page?.used ?? NO_USED, initialView)
-  const agents = page?.summary.agents ?? NO_AGENTS
+  const byHost = useAccountList(page?.used ?? NO_USED)
+  const source = usePlanQuota(byHost, initialView)
+  const agents = useAccountList(page?.summary.agents ?? NO_AGENTS)
   const { quota, hidden, toggleNames, name } = useUsageNames(source, agents)
   const board = useBoard(quota)
   const wallets = useWallets(quota)
-  const account = useQuotaAccount(quota, page?.used ?? NO_USED)
+  const account = useQuotaAccount(quota, byHost)
   useFollowQuotaWindow(account)
   useFollowAccountPlaces(account)
   const places = useUsageStore((s) => s.accountChip?.places)
@@ -297,9 +309,11 @@ function Page() {
   )
   const waiting = useWaiting(page) && !away
 
+  const daily = page?.summary.days
+  const starts = page?.starts
   const allDays = useMemo(
-    () => (page ? dayTotals(page.summary, page.starts, 'all') : NO_TOTALS),
-    [page],
+    () => (daily && starts ? dayTotals({ days: daily }, starts, 'all') : NO_TOTALS),
+    [daily, starts],
   )
   const used = useMemo(
     () => new Set(allDays.filter((d) => d.total > 0).map((d) => d.day)),
@@ -419,19 +433,20 @@ function Page() {
       ? ({ '--corner-controls': `${cornerControlsWidth}px` } as CSSProperties)
       : undefined
 
+  const { showSlot } = board
+  const openSlot = useCallback(
+    (slot: number) => {
+      showSlot(slot)
+      switchView('quota')
+    },
+    [showSlot, switchView],
+  )
   const overview = wallets.only ? (
     wallets.all.length ? (
       <WalletStrip data={wallets} />
     ) : null
   ) : (
-    <StatisticsPlans
-      items={board.top}
-      now={quota.now}
-      onSlot={(slot) => {
-        board.showSlot(slot)
-        switchView('quota')
-      }}
-    />
+    <StatisticsPlans items={board.top} now={quota.now} onSlot={openSlot} />
   )
   let panelBody: ReactNode
   if (view === 'quota') {
@@ -566,7 +581,7 @@ function Page() {
                     data-away={away || undefined}
                   >
                     <MetricPicker />
-                    <CurrencySwitch page={page} />
+                    <CurrencySwitch page={shownPage} />
                     <RangeChoice page={page} used={used} />
                     {account && account.ranges.length > 0 && <WindowPicker account={account} />}
                     <span className="k-u-bar__end">
@@ -575,7 +590,11 @@ function Page() {
                           {rangeText(page.range.from, page.range.to)}
                         </span>
                       )}
-                      <ExportMenu page={shownPage} waiting={waiting} hidden={hidden} />
+                      <ExportMenu
+                        page={preview ? null : shownPage}
+                        waiting={waiting}
+                        hidden={hidden}
+                      />
                     </span>
                   </div>
                   {account && <WindowNote account={account} now={quota.now} />}
@@ -1241,7 +1260,7 @@ function ExportMenu({
     page.filters.scope !== filters.scope ||
     page.filters.model !== filters.model ||
     page.filters.project !== filters.project
-  const disabled = stale || waiting
+  const disabled = stale || waiting || page.missing.length > 0
 
   const hostLabel = useMemo(() => {
     if (hosts.length === 0) return hostName(null)
@@ -1678,6 +1697,7 @@ function Body({
   const trendLegend = useUsageStore((s) => s.ui.trendLegend)
   const breakdownGrouping = useUsageStore((s) => s.ui.breakdownGrouping)
   const breakdownExpanded = useUsageStore((s) => s.ui.breakdownExpanded)
+  const preview = useUsageStore((s) => s.preview !== null)
   const { starts, range } = page
   const kind = metricKind(metric, scope)
   const { currencies, currency } = useCurrencies(page)
@@ -1695,6 +1715,8 @@ function Body({
     () => (inOne ? daysIn(everyDay, currency, !several) : everyDay),
     [inOne, everyDay, currency, several],
   )
+  // A model or token breakdown never reads the thousands of project prices.
+  const showProjects = breakdownGrouping === 'project' || breakdownGrouping === 'agent'
   const summary = useMemo(() => {
     const rows = <T extends TokenParts>(of: T[]) =>
       inOne ? of.map((row) => partsIn(row, currency, !several)) : of
@@ -1703,10 +1725,10 @@ function Body({
     return {
       ...page.summary,
       models: rows(models),
-      projects: rows(projects),
+      projects: showProjects ? rows(projects) : projects,
       clock: rows(clock ?? NO_HOURS),
     }
-  }, [inOne, page.summary, currency, several])
+  }, [inOne, page.summary, currency, several, showProjects])
   const everyHour = useMemo<HourTotals | null>(
     () =>
       page.hours && {
@@ -1750,20 +1772,33 @@ function Body({
   const shownDays = wholeDays(range)
 
   return (
-    <div className="k-u__body" aria-busy={waiting || undefined} data-busy={waiting || undefined}>
-      {account && account.sharedWith.length > 0 && <SharedNote account={account} />}
-      <MemoFigureCards
-        page={page}
-        days={everyCounted}
-        hours={everyHour}
-        begun={begun}
-        agent={agent}
-        scope={scope}
-        currencies={currencies}
-        onCurrency={handleCurrency}
-        metric={metric}
-        onMetricChange={handleMetricChange}
-      />
+    <RangeGrid
+      generation={page.generation}
+      waiting={waiting}
+      figures={
+        <>
+          {account && account.sharedWith.length > 0 && <SharedNote account={account} />}
+          <MemoFigureCards
+            page={page}
+            days={everyCounted}
+            hours={everyHour}
+            begun={begun}
+            agent={agent}
+            scope={scope}
+            currencies={currencies}
+            onCurrency={handleCurrency}
+            metric={metric}
+            onMetricChange={handleMetricChange}
+          />
+        </>
+      }
+      footer={
+        <>
+          <CardSlot slot="usage.card" card="k-u-card" />
+          <Footnote page={page} agent={agent} parts={everyFact.parts} />
+        </>
+      }
+    >
       <MemoTrendCard
         className="k-u-span-8"
         unit={main.unit}
@@ -1779,27 +1814,31 @@ function Body({
         legend={trendLegend}
         onLegendChange={handleTrendLegendChange}
       />
-      <MemoBreakdownCard
-        color={chart.color}
-        className="k-u-span-4"
-        summary={summary}
-        facts={facts}
-        agent={agent}
-        metric={metric}
-        scope={scope}
-        kind={kind}
-        currency={shown}
-        currencies={currencies}
-        grouping={breakdownGrouping}
-        onGroupingChange={handleBreakdownGroupingChange}
-        expanded={breakdownExpanded}
-        onExpandedChange={handleBreakdownExpandedChange}
-        selectedModel={selectedModel}
-        selectedProject={selectedProject}
-        onDrillModel={handleDrillModel}
-        onDrillProject={handleDrillProject}
-        onDrillAgent={handleDrillAgent}
-      />
+      {preview ? (
+        <div aria-busy className="k-u-card k-u-span-4 k-u-bones" />
+      ) : (
+        <MemoBreakdownCard
+          color={chart.color}
+          className="k-u-span-4"
+          summary={summary}
+          facts={facts}
+          agent={agent}
+          metric={metric}
+          scope={scope}
+          kind={kind}
+          currency={shown}
+          currencies={currencies}
+          grouping={breakdownGrouping}
+          onGroupingChange={handleBreakdownGroupingChange}
+          expanded={breakdownExpanded}
+          onExpandedChange={handleBreakdownExpandedChange}
+          selectedModel={selectedModel}
+          selectedProject={selectedProject}
+          onDrillModel={handleDrillModel}
+          onDrillProject={handleDrillProject}
+          onDrillAgent={handleDrillAgent}
+        />
+      )}
       <MemoActivity
         className="k-u-span-8"
         days={days}
@@ -1808,18 +1847,52 @@ function Body({
         scope={scope}
         currency={shown}
       />
-      <MemoTimeOfDay
-        className="k-u-span-4"
-        page={page}
-        clock={summary.clock}
-        agent={agent}
-        metric={metric}
-        scope={scope}
-        currency={shown}
-        rangeLabel={rangeText(shownDays.from, shownDays.to)}
-      />
-      <CardSlot slot="usage.card" card="k-u-card" />
-      <Footnote page={page} agent={agent} parts={everyFact.parts} />
+      {preview ? (
+        <div aria-busy className="k-u-card k-u-span-4 k-u-bones" />
+      ) : (
+        <MemoTimeOfDay
+          className="k-u-span-4"
+          page={page}
+          clock={summary.clock}
+          agent={agent}
+          metric={metric}
+          scope={scope}
+          currency={shown}
+          rangeLabel={rangeText(shownDays.from, shownDays.to)}
+        />
+      )}
+    </RangeGrid>
+  )
+}
+
+// Keep the toolbar and totals urgent. React can interrupt the expensive charts for another
+// click. Hide the preceding chart values during that work without remounting the heatmap.
+function RangeGrid({
+  generation,
+  waiting,
+  figures,
+  children,
+  footer,
+}: {
+  generation: number
+  waiting: boolean
+  figures: ReactNode
+  children: ReactNode
+  footer: ReactNode
+}) {
+  const next = useMemo(() => ({ generation, children }), [generation, children])
+  const drawn = useDeferredValue(next)
+  const switching = drawn.generation !== generation
+  return (
+    <div
+      className="k-u__body"
+      aria-busy={waiting || switching || undefined}
+      data-busy={waiting || undefined}
+      data-switching={switching || undefined}
+    >
+      {figures}
+      {switching ? drawn.children : children}
+      {footer}
     </div>
   )
 }
