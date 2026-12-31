@@ -2364,6 +2364,8 @@ export class RemoteDesktopHostService {
         )
         return
       case 'clipboard.target':
+        if (!this.pluginState.displays.some((d) => d.index === viewer.displayIndex))
+          return viewer.clip?.blur()
         return viewer.clip?.aim(parsed.id)
       case 'clipboard': {
         if (viewer.mode !== 'control' || !viewer.clipboard || this.screenLock.locked) return
@@ -2889,6 +2891,8 @@ export class RemoteDesktopHostService {
     const id = display?.id
     const known = id !== undefined && Number.isSafeInteger(id) && id >= 0
     const switched = index !== viewer.displayIndex
+    // The no-display notice is debounced, paste safety is immediate.
+    if (!display) viewer.clip?.blur()
     const removed = displays.length > 0 && !display
     if (
       switched ||

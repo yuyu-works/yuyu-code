@@ -31,7 +31,12 @@ export interface RemoteDesktopOwnClipboard {
   /** OS change number, or null when automatic replacement cannot be checked. */
   sequence?(): Promise<number | null>
   readImage?(): Promise<Uint8Array | 'large' | null>
-  writeImage?(bytes: Uint8Array, signal?: AbortSignal, expected?: number | null): Promise<void>
+  writeImage?(
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+    expected?: number | null,
+    committed?: () => void,
+  ): Promise<void>
   /**
    * Rejects when the clipboard does not get the text. A write that waits for its turn, or for
    * another program, gives up once `signal` is aborted.

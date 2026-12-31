@@ -73,7 +73,7 @@ export function ownClipboard(
             if (blob === null || blob === 'large') return blob
             return blob.size > MAX_IMAGE_BYTES ? 'large' : imageBytes(blob)
           },
-          writeImage: (bytes, signal, expected) =>
+          writeImage: (bytes, signal, expected, committed) =>
             writeInOrder(clipboard, async () => {
               if (signal?.aborted) return
               const info = imageInfo(bytes)
@@ -89,6 +89,7 @@ export function ownClipboard(
                   'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }),
                 }),
               ])
+              committed?.()
             }),
         }
       : {}
@@ -262,32 +263,35 @@ export class ClipboardShare {
             throw new Error('Clipboard changed')
           if (!offer.current()) return
           const writes = ++this.writes
-          const writing = this.clipboard.writeImage!(bytes, offer.signal, offer.stamp)
+          let written: Promise<number | null> | undefined
+          const writing = this.clipboard.writeImage!(bytes, offer.signal, offer.stamp, () => {
+            // Record a committed write even when cancellation beats its reply.
+            this.known = { kind: 'none' }
+            this.board = written = this.sequence()
+          })
           this.writing = writing
           try {
             await writing
           } finally {
             if (this.writing === writing) this.writing = null
           }
-          if (!offer.current()) return
-          this.known = { kind: 'none' }
-          const stamp = await (this.board = this.sequence())
-          if (!offer.current()) return
-          if (stamp !== null) {
-            const own = (this.ownImage = { stamp, key: fingerprint(bytes) })
-            // The system may have encoded the same pixels differently.
-            void this.clipboard.readImage!()
-              .then(async (image) => {
-                if (
-                  image instanceof Uint8Array &&
-                  this.ownImage === own &&
-                  this.writes === writes &&
-                  (await this.sequence()) === stamp
-                )
-                  own.key = fingerprint(image)
-              })
-              .catch(() => {})
-          }
+          if (!written) return
+          const stamp = await written
+          if (stamp === null || (await this.sequence()) !== stamp)
+            throw new Error('Clipboard changed')
+          const own = (this.ownImage = { stamp, key: fingerprint(bytes) })
+          // The system may have encoded the same pixels differently.
+          void this.clipboard.readImage!()
+            .then(async (image) => {
+              if (
+                image instanceof Uint8Array &&
+                this.ownImage === own &&
+                this.writes === writes &&
+                (await this.sequence()) === stamp
+              )
+                own.key = fingerprint(image)
+            })
+            .catch(() => {})
           const current = () =>
             offer.current() &&
             target?.id === offer.id &&
@@ -387,8 +391,9 @@ export class ClipboardShare {
     if (!peer || (!mayCopy(event) && !(peer.clip?.() && screenshot(event, this.platform, pressed))))
       return
     this.stopLooking()
+    const clip = peer.clip?.()
     this.looks = LOOKS_AFTER_MS.map((ms) =>
-      setTimeout(() => void this.look(peer, true), ms).unref(),
+      setTimeout(() => void this.look(peer, true, clip), ms).unref(),
     )
   }
 
@@ -435,7 +440,7 @@ export class ClipboardShare {
   /** Waits until nothing is being written and no app is to paste. */
   private async free(): Promise<void> {
     for (;;) {
-      if (this.writing) await this.writing
+      if (this.writing) await this.writing.catch(() => {})
       const left = this.pasteUntil - Date.now()
       if (left <= 0) return
       await new Promise((resolve) => setTimeout(resolve, left))
@@ -451,11 +456,12 @@ export class ClipboardShare {
     return this.clipboard.sequence?.().catch(() => null) ?? null
   }
 
-  private async look(peer: ClipboardPeer, send: boolean): Promise<void> {
+  private async look(peer: ClipboardPeer, send: boolean, atInput?: HostClip): Promise<void> {
     if (send) await this.initial
     await this.free()
     if (this.peer !== peer) return
-    const clip = send ? peer.clip?.() : undefined
+    // A lane that opened after this input has no baseline for this copy.
+    const clip = atInput && peer.clip?.() === atInput ? atInput : undefined
     const writes = this.writes
     const turn = ++this.reads
     const valid = () =>

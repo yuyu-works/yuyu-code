@@ -65,6 +65,43 @@ describe('ClipboardShare', () => {
     await vi.advanceTimersByTimeAsync(1700)
     expect(send).toHaveBeenCalledExactlyOnceWith(clipboardParts(0, 'after')[0])
   })
+  it('keeps the scheduled text copy if the image lane opens before its first probe', async () => {
+    const board = new FakeClipboard()
+    const send = vi.fn()
+    const share = new ClipboardShare(
+      {
+        ...board,
+        sequence: async () => 1,
+        readImage: async () => null,
+        writeImage: async () => {},
+      },
+      vi.fn(),
+    )
+    const viewer = {
+      viewerId: 'v',
+      clipboard: true,
+      mode: 'control',
+      caller: { via: 'direct' },
+      dataLaneControl: { id: 1 },
+      dataLaneVideo: { controlId: 1 },
+    } as unknown as Parameters<ClipboardShare['attach']>[0]
+    share.followViewer(viewer, send)
+    await vi.advanceTimersByTimeAsync(0)
+    share.noteInput(COPY)
+    board.held = { kind: 'text', text: 'just copied' }
+    const clip = share.attach(
+      viewer,
+      1,
+      { write: async () => {}, close() {} },
+      () => {},
+      () => true,
+      async () => {},
+    )
+    clip.start()
+    await vi.advanceTimersByTimeAsync(1600)
+    expect(send).toHaveBeenCalledExactlyOnceWith(viewer, clipboardParts(0, 'just copied')[0])
+    clip.close()
+  })
   it('does not probe for screenshots without an image stream', async () => {
     const { clipboard, share } = await setUp()
     for (const code of ['KeyS', 'Digit3', 'Digit4', 'PrintScreen']) {

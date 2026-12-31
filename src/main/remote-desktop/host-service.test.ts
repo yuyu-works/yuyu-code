@@ -8589,6 +8589,27 @@ describe('input and cursor copies across the desktop bridge', () => {
     await s.client.pasteImage(new Blob([sample()]))
     await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
   })
+  it('stores without pasting when the last display disappears before the offer', async () => {
+    const s = await setup()
+    const hold = await holdChunk(s, 1)
+    const paste = () => s.client.pasteImage(new Blob([sample()]))
+    await paste()
+    await hold.stopped
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    s.capture.emitControl({ type: 'displays.changed', activeDisplayIndex: 0, displays: [] })
+    hold.resume()
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    await paste()
+    await vi.waitFor(() => expect(s.images).toHaveLength(2))
+    expect(pasteKeys(s)).toHaveLength(0)
+    s.capture.emitControl({
+      type: 'displays.changed',
+      activeDisplayIndex: 0,
+      displays: TEST_DISPLAYS,
+    })
+    await paste()
+    await vi.waitFor(() => expect(pasteKeys(s)).toHaveLength(1))
+  })
   it.each([down.event, { kind: 'key', action: 'down', code: 'ControlLeft' } as const])(
     'replaces a repeat after the target changed via $kind',
     async (event) => {
@@ -8775,6 +8796,39 @@ describe('input and cursor copies across the desktop bridge', () => {
     s.held.image = sample()
     s.viewer.write(key)
     await vi.waitFor(() => expect(s.received).toHaveLength(1))
+  })
+  it('does not echo an already committed image if cancellation beats native completion', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const finish = Promise.withResolvers<void>()
+    s.held.afterImage = () => finish.promise
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    s.viewer.write({ type: 'clipboard.cancel' })
+    expect(await s.viewer.readUp(1000)).toBe(true)
+    finish.resolve()
+    await s.service['clipboard']!.enqueue(async () => {})
+    s.viewer.write(down)
+    s.viewer.write(up)
+    await new Promise((resolve) => setTimeout(resolve, 450))
+    expect(s.received).toHaveLength(0)
+    expect(pasteKeys(s)).toHaveLength(0)
+  })
+  it('keeps a new copy made after the system commit and before its reply', async () => {
+    const s = await setup()
+    await vi.waitFor(() => expect(s.client.connected).toBe(true))
+    const finish = Promise.withResolvers<void>()
+    s.held.afterImage = () => finish.promise
+    await s.client.pasteImage(new Blob([sample()]))
+    await vi.waitFor(() => expect(s.images).toHaveLength(1))
+    const other = sample()
+    other[39] = 77
+    s.held.image = other
+    finish.resolve()
+    await s.service['clipboard']!.enqueue(async () => {})
+    expect(pasteKeys(s)).toHaveLength(0)
+    s.viewer.write(key)
+    await vi.waitFor(() => expect(s.received).toEqual([other]))
   })
   it('preserves a host copy between request and last chunk', async () => {
     const s = await setup()
@@ -9061,6 +9115,7 @@ describe('input and cursor copies across the desktop bridge', () => {
       sequence: ReturnType<typeof vi.fn<() => Promise<number>>>
       read: ReturnType<typeof vi.fn<() => Promise<{ kind: 'none' }>>>
 
+      afterImage?: () => Promise<void>
       beforeImage?: () => Promise<void>
       last?: string
       reencode?: boolean
@@ -9096,12 +9151,14 @@ describe('input and cursor copies across the desktop bridge', () => {
         read: held.read,
         sequence: held.sequence,
         readImage: held.readImage,
-        writeImage: async (bytes) => {
+        writeImage: async (bytes, _signal, _stamp, committed) => {
           if (held.beforeImage) await held.beforeImage()
           held.last = 'image'
           held.image = bytes.slice()
           if (held.reencode) held.image[39] = 201
           images.push(bytes)
+          committed?.()
+          if (held.afterImage) await held.afterImage()
         },
         write: async (text) => {
           writing.resolve()
