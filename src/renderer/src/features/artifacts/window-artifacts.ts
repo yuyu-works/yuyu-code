@@ -41,15 +41,15 @@ export function useWindowArtifacts(): WindowArtifacts {
     if (away && hostId !== null) {
       return { list: kept ?? [], deleted: [], away: true, read: kept !== undefined }
     }
+    const on = (a: ArtifactSummary): boolean => artifactHost(a.id) === hostId
     if (hostId !== null) {
       return {
-        list: remote?.list ?? null,
-        deleted: remote?.deleted ?? null,
+        list: remote?.list.filter(on) ?? null,
+        deleted: remote?.deleted.filter(on) ?? null,
         away: false,
         read: !!remote,
       }
     }
-    const on = (a: ArtifactSummary): boolean => artifactHost(a.id) === hostId
     return {
       list: list ? list.filter(on) : null,
       deleted: deleted ? deleted.filter(on) : null,
