@@ -104,6 +104,15 @@ extension AppModel {
     open(.team(TeamRoute(team: team, page: .devices)))
   }
 
+  func openTeamInput(_ text: String) -> Bool {
+    switch HostedTeamGate.input(text, enabled: teamInstancesEnabled, sample: isSample) {
+    case .approval: teams.flow = .approve(TeamApproval(code: text, teams: teams))
+    case .invite: openInvite(text)
+    case nil: return false
+    }
+    return true
+  }
+
   /// Starts with an invite. A link only fills it in.
   func openInvite(_ text: String = "") { teams.flow = .invite(TeamInvite(text, app: self)) }
 
