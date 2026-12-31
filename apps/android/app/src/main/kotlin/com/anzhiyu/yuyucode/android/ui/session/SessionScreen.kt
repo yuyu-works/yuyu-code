@@ -281,7 +281,6 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.botPrompt
 import com.anzhiyu.yuyucode.kit.model.WorkflowHostCapabilities
-import com.anzhiyu.yuyucode.kit.model.WorkflowInterruptionKind
 import com.anzhiyu.yuyucode.kit.model.workflowForStepSession
 import com.anzhiyu.yuyucode.kit.model.resolveSessionInterruptedBanner
 import com.anzhiyu.yuyucode.kit.model.resolveWorkflowTaskInterruption
@@ -481,7 +480,6 @@ fun SessionScreen(
             ref = summary?.task,
         )
     }
-    val dismissedStoppedWorkflows by app.stoppedWorkflowBanners.dismissedKeys.collectAsState()
     val owningTaskTracker = remember(host.id, owningWorkflowTask?.id) {
         OwningWorkflowTaskViewTracker(fetchTask = { id -> host.client.task(id) })
     }
@@ -770,12 +768,13 @@ fun SessionScreen(
 
     // 分组后的对话时间线与本地兜底大纲（按用户轮次增量复用，避免流式期间全表重建）
     val timelineGrouper = remember(sessionRef) { IncrementalTimelineGrouper() }
-    val timelineGroupResult = remember(displayEntries, sessionState.suggestions, sessionState.turnRunState) {
+    val timelineGroupResult = remember(displayEntries, sessionState.suggestions, sessionState.turnRunState, hostState.tasks) {
         Traces.section(Traces.BUILD_ROWS) {
             timelineGrouper.group(
                 entries = displayEntries,
                 suggestions = sessionState.suggestions,
                 lastTurnRunState = sessionState.turnRunState,
+                tasks = hostState.tasks,
             )
         }
     }
@@ -1067,7 +1066,7 @@ fun SessionScreen(
             sessionId = sessionRef.sessionId,
             query = q,
             isOnline = isOnline,
-            loadedEntries = sessionModel.state.value.entries,
+            loadedEntries = sessionModel.state.value.entries.filterNot { it is ThreadEntry.Notice && it.entry.backgroundEnded == true },
         )
         val ids = outcome.matchIds
         findUsingLocalFallback = outcome.usingLocalFallback
@@ -1089,7 +1088,9 @@ fun SessionScreen(
     LaunchedEffect(scrollStateKey, sessionState.findOpen, sessionState.findQuery, sessionState.entries.size, findUsingLocalFallback) {
         val q = sessionState.findQuery.trim()
         if (!findUsingLocalFallback || !sessionState.findOpen || q.isEmpty()) return@LaunchedEffect
-        val localIds = sessionState.entries.filter { entryMatchesQuery(it, q) }.map { it.id }
+        val localIds = sessionState.entries.filter {
+            (it !is ThreadEntry.Notice || it.entry.backgroundEnded != true) && entryMatchesQuery(it, q)
+        }.map { it.id }
         findMatchIndex = resolveLocalFindRefreshIndex(
             previousMatchIds = findMatchIds,
             previousMatchIndex = findMatchIndex,
@@ -2645,11 +2646,7 @@ fun SessionScreen(
                 ) {
                     // Workflow interruption / stopped recovery card (states stopped step + Continue + Open step session)
                     val wfInterruption = workflowInterruption
-                    val isStoppedBannerDismissed = wfInterruption != null &&
-                        wfInterruption.kind == WorkflowInterruptionKind.CANCELLED &&
-                        com.anzhiyu.yuyucode.android.app.StoppedWorkflowBannerStore.key(host.id, wfInterruption.taskId) in dismissedStoppedWorkflows
                     if (wfInterruption != null &&
-                        !isStoppedBannerDismissed &&
                         openFailure == null &&
                         !isArchived &&
                         !isSubagent &&
@@ -2716,11 +2713,6 @@ fun SessionScreen(
                             },
                             onOpenTask = {
                                 onNavigate(AppRoute.Task(TaskRef(host.id, wfInterruption.taskId)))
-                            },
-                            onDismiss = if (wfInterruption.kind == WorkflowInterruptionKind.CANCELLED) {
-                                { app.stoppedWorkflowBanners.dismiss(host.id, wfInterruption.taskId) }
-                            } else {
-                                null
                             },
                         )
                     }

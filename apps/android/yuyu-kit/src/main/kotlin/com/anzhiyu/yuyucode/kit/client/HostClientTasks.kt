@@ -181,8 +181,11 @@ suspend fun HostClient.continueInterruptedWorkflow(
             hostVersion = hostVersion,
             localeKey = localeKey,
             unsupportedMethods = unsupportedMethods,
+            allowStopped = action == WorkflowContinueAction.RETRIGGER_STEP,
         )
         val unchanged = freshInterruption != null &&
+            freshInterruption.taskId == interruption.taskId &&
+            freshInterruption.continueAction == action &&
             freshInterruption.kind == interruption.kind &&
             freshInterruption.stepId == interruption.stepId &&
             freshInterruption.roundId == interruption.roundId

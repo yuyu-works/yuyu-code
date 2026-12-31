@@ -153,9 +153,7 @@ private fun workflowInterruptionDetail(
             CircuitBreakerKind.MAX_ROUNDS -> YuyuStrings.t("Paused by global round limit")
             CircuitBreakerKind.UNKNOWN, null -> YuyuStrings.t("Task paused by circuit breaker")
         }
-        WorkflowInterruptionKind.CANCELLED,
-        WorkflowInterruptionKind.STOPPED_ROUND,
-        -> null
+        WorkflowInterruptionKind.CANCELLED, WorkflowInterruptionKind.STOPPED_ROUND -> null
     }
 }
 
@@ -174,13 +172,10 @@ private fun workflowContinueButtonLabel(interruption: WorkflowTaskInterruption, 
 }
 
 /**
- * Recovery card shown inside a step session when a workflow task stopped mid-way. Names the step
- * where it stopped and offers host-gated "Continue" and "Open this step’s session" actions. The
- * workflow's own page says and offers the same in its first card.
- *
- * When [onDismiss] is provided (only in a session for a user-stopped `CANCELLED` workflow), a
- * close button lets the user put the card away; stuck/blocked/limit-paused workflows always stay
- * visible without a close button.
+ * Recovery card shown inside an origin or step session when a running workflow task stopped
+ * mid-way (stuck, blocked, merge conflict, circuit breaker, or stopped round). Names the step
+ * where it stopped and offers host-gated "Continue", "Open this step’s session", and
+ * "Stop workflow" actions.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -196,27 +191,24 @@ internal fun WorkflowInterruptedCard(
     onContinue: () -> Unit,
     onOpenStepSession: () -> Unit,
     onOpenTask: (() -> Unit)? = null,
+    onStopWorkflow: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val isCancelled = interruption.kind == WorkflowInterruptionKind.CANCELLED
     val isErrorKind = interruption.kind == WorkflowInterruptionKind.STUCK ||
         interruption.kind == WorkflowInterruptionKind.END_MERGE
     val accentColor = when {
         isErrorKind -> colors.dangerStrong
-        isCancelled ||
-            interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
+        interruption.kind == WorkflowInterruptionKind.STOPPED_ROUND ||
             interruption.kind == WorkflowInterruptionKind.CIRCUIT_BREAKER -> colors.warning
         else -> colors.att
     }
     val borderColor = when {
         isErrorKind -> colors.dangerBorder
-        isCancelled -> colors.lineStrong
         else -> colors.attRing
     }
     val title = when (interruption.kind) {
-        WorkflowInterruptionKind.CANCELLED -> YuyuStrings.t("Workflow stopped")
         WorkflowInterruptionKind.CIRCUIT_BREAKER -> YuyuStrings.t("Task paused by circuit breaker")
         else -> YuyuStrings.t("Workflow interrupted")
     }
@@ -232,6 +224,7 @@ internal fun WorkflowInterruptedCard(
         !interruption.stepSessionId.isNullOrBlank() &&
         interruption.stepSessionId != currentSessionId
     val showOpenTaskButton = showTaskLink && onOpenTask != null && !showStepSessionButton
+    val showStopButton = onStopWorkflow != null && isOnline
     val dismissLabel = YuyuStrings.t("Dismiss")
 
     Surface(
@@ -337,7 +330,7 @@ internal fun WorkflowInterruptedCard(
                 )
             }
 
-            if (canContinue || showStepSessionButton || showOpenTaskButton) {
+            if (canContinue || showStepSessionButton || showOpenTaskButton || showStopButton) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -374,6 +367,17 @@ internal fun WorkflowInterruptedCard(
                             enabled = !busy,
                             maxLines = Int.MAX_VALUE,
                             onClick = { onOpenTask?.invoke() },
+                        )
+                    }
+                    if (showStopButton) {
+                        YuyuButton(
+                            text = YuyuStrings.t("Stop workflow"),
+                            icon = YuyuIcon.StopCircle,
+                            style = YuyuButtonStyle.Subtle,
+                            compact = true,
+                            enabled = !busy,
+                            maxLines = Int.MAX_VALUE,
+                            onClick = { onStopWorkflow?.invoke() },
                         )
                     }
                 }

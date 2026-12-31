@@ -1188,6 +1188,7 @@ fun BotChatScreen(
         sessionState?.suggestions,
         sessionState?.turnRunState,
         isPersonalAgent,
+        hostState.tasks,
     ) {
         if (sessionState == null) {
             emptyList()
@@ -1196,6 +1197,7 @@ fun BotChatScreen(
                 entries = if (isPersonalAgent) withoutHandOuts(sessionState.entries) else sessionState.entries,
                 suggestions = sessionState.suggestions,
                 lastTurnRunState = sessionState.turnRunState,
+                tasks = hostState.tasks,
             )
         }
     }
@@ -1444,7 +1446,7 @@ fun BotChatScreen(
             sessionId = activeSid,
             query = q,
             isOnline = isOnline,
-            loadedEntries = searchableEntries,
+            loadedEntries = searchableEntries.filterNot { it is ThreadEntry.Notice && it.entry.backgroundEnded == true },
         )
         val ids = outcome.matchIds
         findUsingLocalFallback = outcome.usingLocalFallback
@@ -1474,7 +1476,9 @@ fun BotChatScreen(
         val q = state.findQuery.trim()
         if (!findUsingLocalFallback || !state.findOpen || q.isEmpty()) return@LaunchedEffect
         val searchableEntries = if (isPersonalAgent) withoutHandOuts(state.entries) else state.entries
-        val localIds = searchableEntries.filter { entryMatchesQuery(it, q) }.map { it.id }
+        val localIds = searchableEntries.filter {
+            (it !is ThreadEntry.Notice || it.entry.backgroundEnded != true) && entryMatchesQuery(it, q)
+        }.map { it.id }
         findMatchIndex = resolveLocalFindRefreshIndex(
             previousMatchIds = findMatchIds,
             previousMatchIndex = findMatchIndex,

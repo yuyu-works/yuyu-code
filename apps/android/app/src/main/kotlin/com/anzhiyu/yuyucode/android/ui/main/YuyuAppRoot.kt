@@ -185,6 +185,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.RequestSheetHost
 import com.anzhiyu.yuyucode.android.ui.requests.RequestStoreObserver
 import com.anzhiyu.yuyucode.android.ui.requests.rememberGlobalWaitingEntries
 import com.anzhiyu.yuyucode.android.ui.search.SearchScreen
+import com.anzhiyu.yuyucode.android.ui.session.LocalReturnToOriginSession
 import com.anzhiyu.yuyucode.android.ui.session.LocalSessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionScreen
@@ -371,6 +372,23 @@ fun YuyuAppRoot(
         }
     }
 
+    val returnToOriginSession: (SessionRef) -> Unit = remember(app, backStacks) {
+        { originRef: SessionRef ->
+            app.setComputerMenuOpen(false)
+            val sec = app.state.value.section
+            val stack = backStacks[sec].orEmpty()
+            val target = AppRoute.Session(originRef)
+            val existingIdx = stack.indexOfLast { it == target }
+            val next = when {
+                existingIdx >= 0 -> stack.subList(0, existingIdx + 1)
+                stack.isNotEmpty() -> stack.dropLast(1) + target
+                else -> listOf(target)
+            }
+            backStacks[sec] = next
+            app.updateActiveNavigationSnapshot(backStacks.toMap())
+        }
+    }
+
     var tabletRequestBarVisible by remember { mutableStateOf(false) }
 
     // Handle contextual external navigation stacks planned by ExternalNavigationPlanner.
@@ -487,6 +505,7 @@ fun YuyuAppRoot(
         LocalDustCoordinator provides dustCoordinator,
         LocalSessionActionBridge provides sessionActionBridge,
         LocalArtifactHosts provides ui.hosts,
+        LocalReturnToOriginSession provides returnToOriginSession,
     ) {
     Box(
         modifier = Modifier
