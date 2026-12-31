@@ -59,7 +59,7 @@ export class DesktopShortcutSettings {
   private readonly failed: (kind: string) => void;
   private readonly sameHost: () => boolean;
   private readonly writerKey: string;
-  // A returning viewer waits for writes accepted by its predecessor on this connection.
+  // A write already sent can outlive a network change. Only its completion crosses generations.
   private static readonly writers = new Map<string, Promise<void>>();
   private unsubscribe?: () => void;
   private closed = false;
@@ -79,7 +79,7 @@ export class DesktopShortcutSettings {
     this.pairing = store.hostPairingKey(hostId);
     this.connection = store.hostConnectionGeneration(hostId);
     this.key = desktopShortcutKey(currentHostStorageScope(), hostId, this.os);
-    this.writerKey = JSON.stringify([this.key, this.owner, this.pairing, this.connection]);
+    this.writerKey = JSON.stringify([this.key, this.owner, this.pairing]);
     this.sameHost = sameHost;
     this.changed = changed;
     this.failed = failed;

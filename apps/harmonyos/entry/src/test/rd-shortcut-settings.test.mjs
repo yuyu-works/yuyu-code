@@ -67,6 +67,7 @@ function phone(t, host, { id = 'h1', disk = new Map(), scope = 'official', pairi
     await device.beforeSend;
     if (!canSend(false, true)) throw new Error('Disconnected');
     device.writes.push({ params, mode });
+    await device.apply;
     if (device.denyWrite) return reject();
     Object.assign(host.settings.remoteDesktop.shortcuts, params.patch.remoteDesktop.shortcuts);
     const snapshot = structuredClone(host.settings);
@@ -382,22 +383,27 @@ test('edits wait for a successful read on this opening even after a previous suc
   assert.equal(desktopShortcutStrings('zh-CN').notSaved, '没存上，再试一次');
 });
 
+function useDirectDesktop(store) {
+  const link = new kit.HostLink({}, {}, {});
+  Object.assign(link, {
+    host: { id: 'h1', name: 'Mac', platform: 'darwin', addresses: [] }, key: {},
+    welcomed: true, compareSoon() {},
+    connection: { isDirect: true, failure: null, carriesBytes: true, networkChanged() {}, probe() {},
+      welcomeFeatures: [kit.DATA_LANE_FEATURE] },
+  });
+  const binding = link.desktopConnection('h1', () => {}, () => assert.fail('the direct lane stays open'));
+  binding.options.selected('direct');
+  store.connections.set('h1', link);
+  store.foreground = false;
+  return binding;
+}
+
 for (const duringRead of [true, false]) {
   test(`a direct desktop resubscribes to shortcut settings after a network change (reading: ${duringRead})`, async t => {
     const host = computer({ mac: list('copy') });
     const device = phone(t, host);
     const { store, DesktopShortcutSettings } = device;
-    const link = new kit.HostLink({}, {}, {});
-    Object.assign(link, {
-      host: { id: 'h1', name: 'Mac', platform: 'darwin', addresses: [] }, key: {},
-      welcomed: true, compareSoon() {},
-      connection: { isDirect: true, failure: null, carriesBytes: true, networkChanged() {}, probe() {},
-        welcomeFeatures: [kit.DATA_LANE_FEATURE] },
-    });
-    const binding = link.desktopConnection('h1', () => {}, () => assert.fail('the direct lane stays open'));
-    binding.options.selected('direct');
-    store.connections.set('h1', link);
-    store.foreground = false;
+    const binding = useDirectDesktop(store);
     const { DesktopStage } = load('pages/RemoteDesktopPage.ets', { ...kit, DesktopShortcutSettings });
     const stage = Object.assign(Object.create(DesktopStage.struct.prototype), {
       store, hostId: 'h1', visible: true, foreground: true, security: {}, choices: binding,
@@ -501,4 +507,45 @@ for (const denied of [true, false]) {
     assert.deepEqual(view.items, list('search'));
     assert.equal(device.writes.length, 1);
   });
+}
+
+for (const denied of [false, true]) {
+  for (const networkFirst of [true, false]) {
+    test(`a direct viewer waits across network generations, denied=${denied}, network first=${networkFirst}`, async t => {
+      const host = computer({ mac: list('copy') });
+      const device = phone(t, host);
+      const binding = useDirectDesktop(device.store);
+      const first = await device.open();
+      const delayed = gate(t);
+      device.apply = delayed.promise;
+      device.denyWrite = denied;
+      first.settings.update(list('save'));
+      await setImmediate();
+      assert.equal(device.writes.length, 1);
+      first.settings.close();
+      if (!networkFirst) {
+        delayed.resolve();
+        await setImmediate();
+      }
+      device.store.networkChanged(false);
+      assert.equal(binding.allowed(), true);
+      assert.equal(first.settings.sameConnection(), false);
+      const next = await device.open();
+      if (networkFirst) {
+        next.settings.start();
+        await setImmediate();
+        assert.deepEqual(device.requests, ['settings.get', 'settings.update']);
+        assert.equal(next.settings.ready, false);
+        next.settings.update(list('paste'));
+        delayed.resolve();
+        await setImmediate();
+      }
+      assert.equal(next.settings.ready, true);
+      assert.deepEqual(next.items, list(denied ? 'copy' : 'save'));
+      assert.deepEqual(device.requests, ['settings.get', 'settings.update', 'settings.get']);
+      assert.deepEqual(first.errors, []);
+      assert.deepEqual(next.errors, []);
+      assert.equal(device.writes.length, 1);
+    });
+  }
 }
