@@ -149,6 +149,30 @@ struct TeamLeavingTests {
     #expect(await s.phone.start().team?.id == s.world.id)
   }
 
+  @Test(arguments: [10, 300])
+  func previewTransitCountsTowardExpiry(_ delay: Int) async throws {
+    let s = try Setting()
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await s.world.fetch(request)
+      if request.url?.lastPathComponent == "preview" { s.world.pass(TimeInterval(delay)) }
+      return answer
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    _ = try await s.phone.look(sync)
+    s.resetRequests()
+    if delay == 300 {
+      await #expect(throws: TeamLeaveError.changed) { try await sync.reviewLeave(s.world.id) }
+    } else {
+      let review = try await sync.reviewLeave(s.world.id)
+      s.world.pass(TimeInterval(300 - delay))
+      await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+    }
+    #expect(s.world.now.asked == ["POST /\(s.world.id)/leave/preview"])
+    #expect(await s.phone.start().team?.id == s.world.id)
+  }
+
   @Test func expiryCancellationAndReplacementRequireNewConsent() async throws {
     let s = try Setting()
     let sync = try await s.open()
@@ -265,8 +289,11 @@ struct TeamLeavingTests {
     let sync = try await s.open()
     let team = s.world.id
     let keys = try s.phone.keys
-    let replies: [TeamWorld.Answer] = [.refusal(404, "not_found"), .page(404), .nothing, .refusal(503, "unavailable")]
-    for reply in replies {
+    let replies: [(TeamWorld.Answer, TeamLeaveError)] = [
+      (.refusal(404, "not_found"), .unsupported), (.page(404), .unsupported),
+      (.nothing, .unavailable), (.refusal(503, "unavailable"), .unavailable),
+    ]
+    for (reply, previewError) in replies {
       s.resetRequests()
       let route = confirming ? "/leave/confirm" : "/leave/preview"
       s.world.change { $0.once[route] = reply }
@@ -275,12 +302,29 @@ struct TeamLeavingTests {
         await #expect(throws: TeamLeaveError.unavailable) { try await sync.leave(review) }
         await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
       } else {
-        await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(team) }
+        await #expect(throws: previewError) { try await sync.reviewLeave(team) }
       }
       let sent = ["POST /\(team)/leave/preview"] + (confirming ? ["POST /\(team)/leave/confirm"] : [])
       #expect(s.world.now.asked == sent + ["GET "])
       #expect(try s.phone.keys == keys)
       #expect(await s.phone.start().team?.projects.count == 2)
+    }
+  }
+
+  @Test func aMissingPreviewAloneDoesNotIdentifyAnOlderServer() async throws {
+    let s = try Setting()
+    let sync = try await s.open()
+    let keys = try s.phone.keys
+    let replies: [TeamWorld.Answer] = [.json(200, ["teams": []]), .nothing, .refusal(503, "unavailable")]
+    for reply in replies {
+      s.resetRequests()
+      s.world.change {
+        $0.once["/leave/preview"] = .refusal(404, "not_found")
+        $0.once["teams"] = reply
+      }
+      await #expect(throws: TeamLeaveError.unavailable) { try await sync.reviewLeave(s.world.id) }
+      #expect(s.world.now.asked == ["POST /\(s.world.id)/leave/preview", "GET "])
+      #expect(try s.phone.keys == keys)
     }
   }
 
@@ -328,13 +372,14 @@ struct TeamLeavingTests {
     time.date = { Date(timeIntervalSince1970: 0) }
     let window = TeamRequestWindow()
     let first = TeamRequestBudget(window: window, time: time, owner: nil)
-    first.deferLeave(retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
+    first.deferRequests(for: TeamServer.leaveOperation(world.id), retryAfter: "Thu, 01 Jan 1970 00:00:30 GMT")
     first.stop()
     let next = TeamRequestBudget(window: window, time: time, owner: nil)
     world.pass(29)
-    #expect(!next.canLeave)
+    #expect(!next.canLeave(world.id))
+    #expect(next.canLeave(TeamWorld.id(999)))
     world.pass(1)
-    #expect(next.canLeave)
+    #expect(next.canLeave(world.id))
   }
 
   @Test(arguments: [false, true])

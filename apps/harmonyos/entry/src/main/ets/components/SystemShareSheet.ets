@@ -428,8 +428,13 @@ export struct SystemShareSheet {
     return bot !== undefined && this.store.isPersonalBot(bot);
   }
 
+  private submissionWarning(): string {
+    if (this.submitError) return this.submitError;
+    return this.saved(this.shownPayloadId)?.reviewHandoff ? this.copy().shareQueueUncertainHint : '';
+  }
+
   private canSubmitNow(): boolean {
-    if (!this.hasPersonalAgentMode()) return false;
+    if (!this.hasPersonalAgentMode() || this.saved(this.shownPayloadId)?.reviewHandoff) return false;
     if (this.loading || this.submitting || this.payload === null || this.payload.items.length === 0) {
       return false;
     }
@@ -454,7 +459,7 @@ export struct SystemShareSheet {
       return 380;
     }
     const buttons = 8 + 46 + Math.max(16, this.bottomInset + 12);
-    const warning = this.submitError.length > 0 ? this.errorHeight : 0;
+    const warning = this.submissionWarning().length > 0 ? this.errorHeight : 0;
     const avail = this.outerHeight - this.topInset - this.chromeHeight - buttons - warning - 40;
     return Math.max(0, Math.min(440, avail));
   }
@@ -1256,10 +1261,10 @@ export struct SystemShareSheet {
         .scrollBar(BarState.Off);
 
         if (!this.loading && this.store.hosts.length > 0 && this.payload !== null && this.payload.items.length > 0) {
-          if (this.submitError.length > 0) {
+          if (this.submissionWarning().length > 0) {
             Row({ space: 7 }) {
               YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
-              Text(this.submitError)
+              Text(this.submissionWarning())
                 .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                 .fontColor(this.palette.danger)
                 .layoutWeight(1);

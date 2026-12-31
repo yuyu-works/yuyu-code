@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -243,6 +245,159 @@ class AccountTransitionPreservationTest {
     }
 
     @Test
+    fun companyRelayListAppliesToOwnProbesFromPairedComputers() = runBlocking {
+        val own = OwnRelayEndpoint(url = "https://relay.corp.example")
+        val probes = CopyOnWriteArrayList<String>()
+        val permitted = AtomicBoolean(false)
+        val service = RelayRegionService(
+            accessToken = { null },
+            exchangeRelayToken = { error("unused") },
+            allowsOwnRelay = { permitted.get() },
+            pinger = {
+                probes.add(it.origin)
+                20
+            },
+        )
+        try {
+            service.setForeground(true)
+            service.hostOwnRelay("computer", RelayOwnMessage(own, hostRtt = 5))
+            assertTrue(probes.isEmpty())
+            permitted.set(true)
+            service.measureAll()
+            assertEquals(listOf(own.url), probes)
+            permitted.set(false)
+            service.measureAll()
+            assertEquals(listOf(own.url), probes)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun companyPolicyCanWithdrawOwnRelayWhileSocketOpens() = runBlocking {
+        val origin = "https://relay.corp.example"
+        val socket = MemoryRelaySocket(MemoryTransport.pair().first)
+        var permitted = true
+        var sent = 0
+        val access = RemoteChannel.RelayAccess(
+            token = { error("No token for an own relay") },
+            allowsOwnRelay = { it == origin && permitted },
+            open = { _, _ ->
+                object : RelaySocket by socket {
+                    override suspend fun open() { permitted = false }
+                    override fun send(message: RelaySocketMessage) { sent++ }
+                }
+            },
+        )
+        val outcome = access.dial(
+            id = "computer",
+            timeoutMs = 5_000,
+            tokenTimeoutMs = 5_000,
+            plan = { listOf(RelayEndpoint(origin, sendsToken = false)) to RelayRoutingMode.AUTO },
+        )
+        assertEquals(RelayDialResult.Unreachable, outcome.result)
+        assertTrue(socket.closed.get())
+        assertEquals(0, sent)
+    }
+
+    @Test
+    fun anUnrelatedRelayChangeDoesNotRedialTheLanOrAnAllowedRelayDuringHandshake() = runTest {
+        for (direct in listOf(true, false)) {
+            val hostKey = NoiseKeyPair.generate()
+            val relay = "https://a.example.com"
+            val (phone, computer) = MemoryTransport.pair()
+            val allowed = mutableSetOf(relay, "https://b.example.com")
+            var dials = 0
+            val channel = RemoteChannel(
+                host = KnownHost(
+                    "Work", hostKey.publicKey,
+                    addresses = if (direct) listOf(DirectAddress("192.168.1.99", 42420)) else emptyList(),
+                    relay = if (direct) null else HostRelay(Relay.hostId(hostKey.publicKey), emptyList(), own = OwnRelayEndpoint(relay)),
+                    accountId = "owner",
+                ),
+                client = ClientInfo(version = "0.2.17", account = "owner"),
+                deviceKey = { NoiseKeyPair.generate() },
+                dispatcher = StandardTestDispatcher(testScheduler),
+                connect = {
+                    dials++
+                    phone
+                },
+                relay = RemoteChannel.RelayAccess(
+                    token = { null },
+                    allowsOwnRelay = allowed::contains,
+                    open = { _, _ ->
+                        dials++
+                        MemoryRelaySocket(phone)
+                    },
+                ),
+            )
+            try {
+                channel.start()
+                val hs = NoiseHandshake(
+                    pattern = NoisePattern.IK, role = NoiseHandshake.Role.Responder { true }, staticKey = hostKey,
+                )
+                hs.readMessage(computer.receive())
+                allowed.remove("https://b.example.com")
+                channel.relayPolicyChanged()
+                testScheduler.runCurrent()
+                assertEquals(1, dials)
+                assertFalse(phone.isClosed)
+                computer.send(hs.writeMessage())
+                val established = NoiseChannel(hs.split())
+                assertEquals("hello", (established.open(computer.receive()) as NoiseChannel.Message.Json).value.str("type"))
+                sendJson(computer, established, buildWelcomeJson("Work", account = "owner"))
+                channel.connectionState.first { it is ConnectionState.Online }
+                assertEquals(1, dials)
+            } finally {
+                channel.stop()
+                testScheduler.runCurrent()
+            }
+        }
+    }
+
+    @Test
+    fun withdrawingAnOwnRelayClosesItBeforeTheHandshakeReplyOrWelcomeEvenIfRestoredImmediately() = runTest {
+        for (awaitingWelcome in listOf(true, false)) {
+            val hostKey = NoiseKeyPair.generate()
+            val origin = "https://b.example.com"
+            val (phone, computer) = MemoryTransport.pair()
+            val socket = MemoryRelaySocket(phone)
+            var permitted = true
+            val channel = RemoteChannel(
+                host = KnownHost(
+                    "Work", hostKey.publicKey, accountId = "owner",
+                    relay = HostRelay(Relay.hostId(hostKey.publicKey), emptyList(), own = OwnRelayEndpoint(origin)),
+                ),
+                client = ClientInfo(version = "0.2.17", account = "owner"),
+                deviceKey = { NoiseKeyPair.generate() },
+                dispatcher = StandardTestDispatcher(testScheduler),
+                relay = RemoteChannel.RelayAccess(
+                    token = { null }, allowsOwnRelay = { permitted }, open = { _, _ -> socket },
+                ),
+            )
+            try {
+                channel.start()
+                if (awaitingWelcome) {
+                    val established = acceptHostHandshake(computer, hostKey)
+                    val hello = established.open(computer.receive()) as NoiseChannel.Message.Json
+                    assertEquals("hello", hello.value.str("type"))
+                } else {
+                    computer.receive()
+                }
+                permitted = false
+                channel.relayPolicyChanged()
+                permitted = true
+                channel.relayPolicyChanged()
+                assertTrue(socket.closed.get())
+                assertFalse(channel.connectionState.value is ConnectionState.Online)
+            } finally {
+                channel.stop()
+                testScheduler.runCurrent()
+            }
+        }
+    }
+
+    @Test
     fun `RemoteChannel preserves local alias and self-hosted relay across first sign-in and sends live hello account`(): Unit = runBlocking {
         val dir = Files.createTempDirectory("kettu-signin-own-relay").toFile()
         val storeFile = File(dir, "known_hosts.json")
@@ -269,6 +424,7 @@ class AccountTransitionPreservationTest {
             store.save(initialHost)
 
             val activeAccount = AtomicReference<String?>(null)
+            val allowsOwnRelay = AtomicBoolean(true)
             val observedHelloAccounts = CopyOnWriteArrayList<String?>()
             val connectionNumber = AtomicInteger(0)
             val firstServerTransport = CompletableDeferred<MemoryTransport>()
@@ -289,6 +445,7 @@ class AccountTransitionPreservationTest {
                 relay = RemoteChannel.RelayAccess(
                     token = { null },
                     isSignedIn = { activeAccount.get() != null },
+                    allowsOwnRelay = { allowsOwnRelay.get() },
                     open = { url, pin ->
                         assertEquals(ownPin, pin, "Self-hosted relay must retain SPKI pin on every dial")
                         assertTrue(
@@ -393,6 +550,11 @@ class AccountTransitionPreservationTest {
             assertEquals("acct_A", channel.host.accountId)
             assertEquals(ownEndpoint, channel.host.relay?.own)
             assertEquals(listOf(Relay.MAIN), channel.host.relay?.urls)
+
+            // Withdrawing that one origin also closes a connection which has already joined.
+            allowsOwnRelay.set(false)
+            channel.accountChanged()
+            assertTrue(sockets[1].closed.get())
         } finally {
             channelRef.get()?.stop()
             serverJobs.forEach { it.cancel() }

@@ -127,41 +127,35 @@ export class SecureAccountVault implements AccountVault {
 
   static purgeScope(filesDir: string, scopeKey: string): void {
     const clean = scopeKey.trim();
-    if (filesDir.length === 0 || clean.length === 0 || clean === 'official') {
-      return;
-    }
+    if (clean === 'official') return;
+    if (filesDir.length === 0 || !/^inst_[0-9a-f]{24}$/.test(clean)) throw new AccountError('storage');
     const safe = safeScope(clean);
     const sealedPath = `${filesDir}/instances/${safe}/account-v1.sealed`;
-    const tempPath = `${sealedPath}.tmp`;
-    try {
-      if (fileIo.accessSync(sealedPath)) {
-        fileIo.unlinkSync(sealedPath);
+    let incomplete = false;
+    // No recursive removal here. Other files in the server directory can belong to the user.
+    for (const path of [sealedPath, sealedPath + '.tmp']) {
+      try {
+        if (fileIo.accessSync(path)) fileIo.unlinkSync(path);
+      } catch {
+        incomplete = true;
       }
-    } catch {
-      // Best-effort cleanup of scoped vault file.
-    }
-    try {
-      if (fileIo.accessSync(tempPath)) {
-        fileIo.unlinkSync(tempPath);
-      }
-    } catch {
-      // Best-effort cleanup of temp file.
     }
     try {
       const query: asset.AssetMap = new Map();
       query.set(asset.Tag.ALIAS, utf8Encode(`yuyu-inst-account-key-${safe}`));
       asset.removeSync(query);
-    } catch {
-      // Ignore NOT_FOUND or unavailable asset store during removal.
+    } catch (error) {
+      if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) incomplete = true;
     }
     const secrets: SessionSecret[] = ['session', 'signIn'];
     for (let i = 0; i < secrets.length; i++) {
       try {
         new SecureSessionVault(clean).remove(secrets[i]);
       } catch {
-        // Ignore an unavailable asset store during removal.
+        incomplete = true;
       }
     }
+    if (incomplete) throw new AccountError('storage');
   }
 
   read(): string | null {

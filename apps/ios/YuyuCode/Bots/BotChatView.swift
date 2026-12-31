@@ -40,7 +40,7 @@ struct BotChatView: View {
   @State private var selectedWaitingId: String?
   @State private var messageInstead = false
   @State private var firstDraft = ""
-  @State private var firstVoice = VoiceInputController()
+  @State private var firstVoice = VoiceInputController(requiresDraft: true)
   /// Share IDs whose text has already been placed into `firstDraft`.
   @State private var firstAppliedShares: Set<UUID> = []
   /// The chat `firstDraft` and `firstAttachments` were written for, which they are kept under.
@@ -386,10 +386,17 @@ struct BotChatView: View {
       .onChange(of: app.lock.canProcessShares) { _, ready in
         if ready { resumeFirstDraft() }
       }
-      .onChange(of: app.account.signedInId.value) { _, _ in
+      .onChange(of: app.account.account?.profile.id) { _, _ in
         chatsPage = nil
         chatActions = BotChatActions()
         if app.lock.canProcessShares { restoreFirstDraft(for: currentFirstMessageTarget) }
+      }
+      .onChange(of: app.interruptedVoiceRevision) {
+        guard let target = firstDraftTarget, target == currentFirstMessageTarget,
+          app.draftStore.reopenVoice(.session(target.draftKey, on: target.hostId), for: app.account.signedInId.value)
+            != nil
+        else { return }
+        restoreFirstDraft(for: target)
       }
       .onChange(of: host.botsLoadedLive) { _, ready in
         if ready { resumeFirstDraft() }
@@ -549,7 +556,7 @@ struct BotChatView: View {
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
     // A fallback, a changed host or an account reload can also replace the writer.
     firstVoice.leavePage()
-    let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
+    let saved = app.draftStore.draft(target.draftKey, on: target.hostId, opening: true)
     let attachments = DraftAttachments(host: host, kept: true)
     firstWriter?.active = false
     let writer = FirstDraftWriter(target: target, attachments: attachments, initial: saved, app: app, host: host)
@@ -1299,7 +1306,14 @@ struct BotChatView: View {
           writer.save(original)
         }
       })
-    firstVoice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
+    var draft: DraftStore.VoiceDraft?
+    if !writer.showingFirst && !sendingFirst {
+      draft = app.draftStore.voiceDraft(
+        .session(writer.target.draftKey, on: writer.target.hostId), owner: app.account.pairingAccount,
+        text: firstDraft, caret: firstCaret)
+    }
+    firstVoice.start(
+      appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft, recording: recording)
     if firstVoice.recording === recording {
       BotChatChanges.shared.recordings.track(recording) { [weak voice = firstVoice] attempt in
         guard let voice, voice.recording === attempt else { return }
@@ -1499,7 +1513,27 @@ struct BotChatView: View {
         }
       }
       .voiceInput(firstVoice, keyboard: firstKeyboard)
-      .onDisappear { firstVoice.leavePage() }
+      .onAppear {
+        firstVoice.onAutoFinish = { text in
+          let inserted = VoiceTranscriptInsertion.insert(text, into: firstDraft, caretUTF16Offset: firstCaret)
+          // A paused recording has already changed the stored draft. Advance this writer's
+          // comparison value before the next keystroke, without replacing the editor on receipt.
+          if let writer = firstWriter, writer.isCurrent, writer.target == currentFirstMessageTarget,
+            let saved = app.draftStore.reopenVoice(
+              .session(writer.target.draftKey, on: writer.target.hostId), for: app.account.signedInId.value),
+            saved.draft.text == inserted.text
+          {
+            writer.update(saved.draft)
+          }
+          firstDraft = inserted.text
+          firstCaret = inserted.caretUTF16Offset
+          firstMoveCaret = inserted.caretUTF16Offset
+        }
+      }
+      .onDisappear {
+        firstVoice.onAutoFinish = nil
+        firstVoice.leavePage()
+      }
     } row: {
       EmptyView()
     }

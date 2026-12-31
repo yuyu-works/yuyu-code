@@ -119,8 +119,10 @@ class HarmonyAccountCrypto implements AccountCrypto {
 
 type AccountStateObserver = (state: AccountViewState) => void;
 const accountStateObservers: AccountStateObserver[] = [];
+const beforeAccountState: AccountStateObserver[] = [];
 
-export function observeAccountState(observer: AccountStateObserver): void {
+export function observeAccountState(observer: AccountStateObserver, before?: AccountStateObserver): void {
+  if (before && !beforeAccountState.includes(before)) beforeAccountState.push(before);
   if (!accountStateObservers.includes(observer)) {
     accountStateObservers.push(observer);
   }
@@ -151,6 +153,8 @@ export const accountTransport: AccountTransport = new HarmonyAccountTransport();
 export const accountSession: AccountSession = new AccountSession(
   new AccountService(accountTransport), accountVault, new HarmonyAccountCrypto(),
   (state: AccountViewState): void => {
+    // The UI can switch draft owners and dismiss a recording synchronously when this is published.
+    for (const prepare of beforeAccountState) prepare(state);
     AppStorage.setOrCreate<AccountViewState>(ACCOUNT_STATE_KEY, state);
     for (let i = 0; i < accountStateObservers.length; i++) {
       accountStateObservers[i](state);

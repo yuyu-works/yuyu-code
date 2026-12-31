@@ -4041,6 +4041,7 @@ export struct SessionDetailPage {
             onOpenVoiceSettings: this.onOpenVoiceSettings,
             currentSession: (): string => this.store.activeSessionId ?? '',
             currentPrompt: (): string => this.composerText(),
+            keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
             keepVoice: (original: VoiceDraft, text: string): void => this.keepInterruptedVoice(original, text),
             guardVoiceSend: (): () => boolean => {
               const id = this.sessionId;

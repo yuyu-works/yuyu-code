@@ -35,7 +35,7 @@ export type TeamObstacleReason =
   'unreached' | 'sign-in' | 'sign-in-again' | 'cannot-keep' | 'too-many-waiting' | 'too-many-devices' | 'too-often' |
   'restoring' | 'updating' | 'overtaken' | 'gone' | 'paused' | 'differs' | 'not-allowed' | 'needs-lead' | 'changed' |
   'approved-already' | 'checked-elsewhere' | 'check-started' | 'answered-code' | 'check-over' | 'another-team' |
-  'mismatch' | 'refused' | 'team-owner' | 'last-member' | 'last-lead';
+  'mismatch' | 'refused' | 'leave-unsupported' | 'team-owner' | 'last-member' | 'last-lead';
 
 export class TeamObstacle extends Error {
   readonly reason: TeamObstacleReason;

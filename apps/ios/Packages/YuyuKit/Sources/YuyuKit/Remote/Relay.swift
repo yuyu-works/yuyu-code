@@ -548,6 +548,7 @@ public struct HostRelay: Codable, Hashable, Sendable {
 
 /// Why the relay did not reach a host that has one.
 public enum RelayProblem: String, Hashable, Sendable {
+  case companyBlocked = "company_blocked"
   /// Every relay that answered said the host is not signed in to it.
   case hostOffline = "host_offline"
   /// No relay answered, or one refused for a reason of its own, as too many connections.

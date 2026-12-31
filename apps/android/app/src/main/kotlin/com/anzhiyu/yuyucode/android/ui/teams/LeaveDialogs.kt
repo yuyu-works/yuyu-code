@@ -115,7 +115,14 @@ internal fun rememberLeaveButton(
                                 ),
                             )
                             is TeamLeave.Blocked -> if (result.reason == TeamTrouble.UNREACHABLE) {
-                                app.showToast(t("Couldn’t confirm whether you left. Refresh to check your access."))
+                                val hidden = project == null && directory.state.value.teams.none { it.id == view.id }
+                                app.showToast(
+                                    if (hidden) {
+                                        YuyuStrings.t("Couldn’t confirm whether you left. Saved content is hidden until membership is verified.")
+                                    } else {
+                                        t("Couldn’t confirm whether you left. Refresh to check your access.")
+                                    },
+                                )
                             }
                             is TeamLeave.Confirmation -> Unit
                         }
@@ -146,7 +153,7 @@ internal fun rememberLeaveButton(
                             },
                         ),
                     )
-                    add(t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app."))
+                    add(YuyuStrings.t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer."))
                     if (project == null) add(result.projectList(view))
                 }.joinToString("\n\n"),
                 confirm = StepAction(t("Leave and keep code"), isBusy = busy, isEnabled = !busy) { confirm(result) },
@@ -155,9 +162,10 @@ internal fun rememberLeaveButton(
             is TeamLeave.Blocked -> StepDialog(
                 activity = activity,
                 title = action,
-                text = result.message(),
+                text = result.message(wholeTeam = project == null),
                 confirm = StepAction(
-                    t("Try again"),
+                    // A changed scope requires a fresh project review before another confirmation.
+                    if (project == null && result.reason == TeamTrouble.CHANGED) action else t("Try again"),
                     style = YuyuButtonStyle.Primary,
                     isBusy = busy,
                     isEnabled = project != null || result.reason !in setOf(
@@ -192,14 +200,28 @@ private fun TeamLeave.Confirmation.projectList(view: TeamView): String {
             add(empty.joinToString("\n", transform = ::line))
         }
         if (others.isNotEmpty()) {
-            add(t("Projects you’ll leave that will still have members"))
+            add(YuyuStrings.t("These projects will still have members. Counts include you."))
             add(others.joinToString("\n", transform = ::line))
         }
     }.joinToString("\n\n")
 }
 
-private fun TeamLeave.Blocked.message(): String {
+private fun TeamLeave.Blocked.message(wholeTeam: Boolean): String {
     val t = YuyuTeamStrings::t
+    if (wholeTeam) {
+        when {
+            previewUnsupported -> return YuyuStrings.t(
+                "This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.",
+            )
+            scopeUnavailable -> return YuyuStrings.t("The server can’t verify which projects you’d leave. You’re still in the team.")
+            reason == TeamTrouble.CHANGED -> return YuyuStrings.t(
+                "Membership changed or the preview expired. Tap Leave team to review the projects again.",
+            )
+            reason == TeamTrouble.TOO_OFTEN -> return YuyuStrings.t("Too many requests. Wait before reviewing the projects again.")
+            reason == TeamTrouble.SIGN_IN || reason == TeamTrouble.SIGN_IN_AGAIN || reason == TeamTrouble.NOT_ALLOWED ->
+                return YuyuStrings.t("Sign in again or use another approved device to leave.")
+        }
+    }
     return when (reason) {
         TeamTrouble.TEAM_OWNER -> t("You own this team. Transfer ownership to another member or dissolve the team first.")
         TeamTrouble.LAST_LEAD -> (listOf(t("You’re the only lead. Make another member a lead on each affected project first.")) + projects)

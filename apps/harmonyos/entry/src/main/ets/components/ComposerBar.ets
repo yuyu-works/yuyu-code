@@ -13,7 +13,7 @@
 import { VoiceButton, VoiceErrorBanner, VoiceRecordingBar } from './VoiceRecordingBar';
 import { supportsVoiceInput } from '../state/SystemVoiceInput';
 import { VOLCENGINE_SELECTED } from '../state/VoiceVault';
-import type { KeepVoice, VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
+import type { KeepAccountVoice, KeepVoice, VoiceDraft, VoiceIssue } from '../state/VoiceInputController';
 import {
   acceptedSuggestionText,
   activeChoice,
@@ -221,6 +221,8 @@ export struct ComposerBar {
   currentSession: () => string = (): string => this.session.id;
   currentPrompt: () => string = (): string => this.draftText();
   guardVoiceSend?: () => () => boolean;
+  keepAccountVoice?: KeepAccountVoice;
+  voiceRevision?: (id: string) => number;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -1639,6 +1641,7 @@ export struct ComposerBar {
               original: this.voice, target: this.session.id,
               palette: this.palette, language: this.strings.language, editor: this.editor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              keepAccountVoice: this.keepAccountVoice, voiceRevision: this.voiceRevision,
               keepVoice: this.keepVoice, connected: this.online,
               canSendDirectly: this.canSendVoice(), guardSend: this.guardVoiceSend,
               onDirectSend: (text: string): void => this.sendVoice(text),

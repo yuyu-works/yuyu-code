@@ -76,7 +76,7 @@ private struct LeavePreview: Decodable, Sendable, CustomStringConvertible {
 }
 
 public enum TeamLeaveError: Error, Equatable, Sendable {
-  case owner, lastLead([String]), lastMember
+  case owner, lastLead([String]), lastMember, unsupported
   case changed, restoring, paused, signIn, unavailable, storage, scopeUnavailable, rateLimited
   /// The request may have reached the server. Only a fresh membership check can lift the hold.
   case unconfirmed
@@ -167,17 +167,27 @@ extension TeamSync {
     let team = held.place.team
     requests.leaveScope.begin(id)
     do throws(TeamLeaveError) {
-      guard requests.canLeave else { throw .rateLimited }
+      guard requests.canLeave(team) else { throw .rateLimited }
+      // The server issues the token before its response reaches us. Count the round trip
+      // against the five minutes and leave the opaque token untouched.
+      let expires = time.now() + .seconds(300)
       let preview: LeavePreview
       do {
-        preview = try await account.api.send(
+        let retrying = held.saved.resumingDeparture() || !held.saved.parkedDeliveries().isEmpty
+        let api = retrying ? account.api.forOneSync(waitForBudget: false) : account.api
+        preview = try await api.send(
           "POST", "/api/v1/teams/\(team)/leave/preview", body: .object([:]), teamLeave: .preview(id))
       } catch {
         guard canSendLeave, requests.leaveScope.contains(id) else { throw .changed }
-        if error.needsMembershipCheck { _ = await stillIn(team, nil) }
+        if error.needsMembershipCheck, await stillIn(team, nil),
+          case .refused(let refusal) = error, refusal.status == 404
+        {
+          guard canSendLeave, requests.leaveScope.contains(id) else { throw .changed }
+          throw .unsupported
+        }
         throw TeamLeaveError(error, team: held)
       }
-      let expires = time.now() + .seconds(300)
+      guard time.now() < expires else { throw .changed }
       guard !preview.scopeToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         Set(preview.projects.map(\.id)).count == preview.projects.count,
         preview.projects.allSatisfy({
@@ -203,13 +213,38 @@ extension TeamSync {
         _ = try canLeave(review.team, review.project)
         if review.project == nil {
           guard requests.leaveScope.contains(review.id) else { throw .changed }
-          guard requests.canLeave else { throw .rateLimited }
+          guard requests.canLeave(review.team) else { throw .rateLimited }
         }
-        // The deadline applies through quota waits and the final account access check.
-        guard let batch = await requests.reserve(review.project == nil ? 1 : 4, before: review.expires) else {
-          throw .changed
+        // A preview never uploads keys. Only the user's confirmation retries parked slots.
+        let slots = held.saved.parkedDeliveries(in: review.project)
+        let retrying = !slots.isEmpty || held.saved.resumingDeparture(in: review.project)
+        let batch: TeamRequestBudget.Batch
+        if retrying {
+          var covered = Set<TeamDepartureSlot>()
+          do throws(TeamObstacle) {
+            let (_, record) = try await current(review.team, account.api.forOneSync(waitForBudget: false))
+            batch = try await retryParked(
+              slots, held: held, team: record, excluding: [], covered: &covered, leaving: review.project,
+              before: review.expires)
+          } catch {
+            switch error {
+            case .tooOften: throw .rateLimited
+            case .paused, .updating: throw .paused
+            case .signInNeeded, .signInAgain: throw .signIn
+            case .restoring: throw .restoring
+            case .cannotKeep: throw .storage
+            default: throw .unavailable
+            }
+          }
+        } else {
+          // The deadline applies through quota waits and the final account access check.
+          guard let pass = await requests.reserve(review.project == nil ? 1 : 4, before: review.expires) else {
+            throw .changed
+          }
+          batch = pass
         }
         defer { requests.window.release(batch.id) }
+        if retrying { _ = try canLeave(review.team, review.project) }
         guard canSendLeave else { throw .changed }
         var api = account.api
         api.finalPass = batch

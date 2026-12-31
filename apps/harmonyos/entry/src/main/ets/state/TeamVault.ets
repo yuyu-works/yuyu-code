@@ -88,9 +88,10 @@ export class AppTeamFiles implements TeamFiles {
     } finally {
       await fileIo.close(file);
     }
-    await fileIo.rename(temporary, target);
+    await this.move(path + '.tmp', path);
   }
 
+  // Both notice commits and whole-directory isolation must be a single rename on this volume.
   async move(from: string, to: string): Promise<void> {
     await fileIo.rename(this.at(from), this.at(to));
   }

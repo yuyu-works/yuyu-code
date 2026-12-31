@@ -91,6 +91,8 @@ export interface SponsorTarget {
 }
 
 export interface FrameTransport {
+  /** For a company owner relay, recheck its actual route before handing the socket on. */
+  relayCurrent?: () => boolean;
   send(frame: Uint8Array): Promise<void>;
   close(code?: number, reason?: string): void;
   onFrame(handler: (frame: Uint8Array) => void): void;

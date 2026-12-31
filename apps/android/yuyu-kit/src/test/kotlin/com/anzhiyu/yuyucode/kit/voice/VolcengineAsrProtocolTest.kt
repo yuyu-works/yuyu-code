@@ -1,10 +1,16 @@
 package com.anzhiyu.yuyucode.kit.voice
 
 import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
 import com.anzhiyu.yuyucode.kit.account.AccountTest.FakeAccountServer
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import java.io.ByteArrayOutputStream
@@ -13,7 +19,11 @@ import java.nio.ByteBuffer
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -110,6 +120,201 @@ class VolcengineAsrProtocolTest {
     }
 
     @Test
+    fun companySpeechStaysOfflineUntilSignOut() = runBlocking {
+        val store = AccountStore(MemorySecretStore())
+        store.write(AccountStore.Stored(
+            account = SignedInAccount(AccountProfile("employee", ""), "self-hosted", instanceId = "company"),
+            accessToken = "fake-only",
+            accessExpiresAtMs = System.currentTimeMillis() + 600_000L,
+        ))
+        val account = YuyuAccount(
+            service = AccountService(
+                baseUrl = "https://company.example",
+                instanceMode = InstanceMode.SELF_HOSTED,
+                expectedInstanceId = "company",
+                fetcher = AccountHttpFetcher { AccountHttpResponse(200, ByteArray(0)) },
+            ),
+            store = store,
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            instanceKey = "company",
+        )
+        assertTrue(account.status.value is AccountStatus.SignedIn)
+        val server = FakeServer()
+        fun client() = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        val owner = account.voiceSessions.value
+        assertFalse(owner.allowsCloudVoice)
+        val blocked = runCatching { client().start(onPartial = {}, account = owner) }
+        val checked = runCatching { client().test(owner) }
+        assertTrue(checked.exceptionOrNull() is CancellationException)
+        assertTrue(owner.isCurrent)
+        assertEquals(0, server.connections)
+        assertTrue(blocked.exceptionOrNull() is CancellationException)
+        assertTrue(server.frames.isEmpty())
+        account.signOut()
+        assertTrue(account.status.value is AccountStatus.SignedOut)
+        val local = client()
+        local.start(onPartial = {}, account = account.voiceSessions.value)
+        assertEquals(1, server.connections)
+        local.cancel()
+    }
+
+    @Test
+    fun onlyCloudSpeechStopsWhenTheCompanyChangesItsPolicy() = runBlocking {
+        var allowed = true
+        val owner = YuyuAccount.Session(0) { allowed }
+        val server = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        client.start(onPartial = {}, account = owner)
+        allowed = false
+        owner.recheckCloudVoicePolicy()
+        assertTrue(server.cancelled)
+        assertFalse(owner.allowsCloudVoice)
+        assertTrue(owner.isCurrent)
+        allowed = true
+        assertTrue(owner.allowsCloudVoice)
+    }
+
+    @Test
+    fun aPersonalTokenRenewalKeepsRecordingThroughTheNextAudioFrame() = runTest {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val original = checkNotNull(account.accessToken())
+        val owner = account.voiceSessions.value
+        val server = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        val partials = mutableListOf<String>()
+        client.start(onPartial = { partials.add(it) }, account = owner)
+        client.append(ByteArray(6_400))
+        assertEquals(listOf("hello"), partials)
+        assertTrue(checkNotNull(account.accessToken(refused = original)) != original)
+        assertEquals(1, auth.refreshes)
+        assertTrue(account.check() is AccountStatus.SignedIn)
+        assertFalse(server.cancelled)
+        assertTrue(owner.isCurrent && account.voiceSessions.value === owner)
+        client.append(ByteArray(6_400))
+        assertEquals(listOf("hello", "hello world"), partials)
+        assertEquals("Hello, world!", client.finish())
+    }
+
+    @Test
+    fun aPersonalTokenRenewalKeepsTheCredentialEditorAndItsPendingEdit() = runTest {
+        val auth = FakeAccountServer()
+        val vault = MemorySecretStore()
+        val secrets = VoiceInputSecretStore(vault)
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(vault, secrets),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        secrets.save(credentials)
+        val original = checkNotNull(account.accessToken())
+        // VoiceSettingsScreen keys the editor by this flow and commits with the captured session.
+        val keys = mutableListOf<YuyuAccount.Session>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            account.voiceSessions.collect { keys.add(it) }
+        }
+        val editing = keys.single()
+        val pending = checkNotNull(secrets.load()).copy(apiKey = "edited-test-value")
+        assertTrue(checkNotNull(account.accessToken(refused = original)) != original)
+        assertEquals(1, auth.refreshes)
+        auth.profileName = "Updated name"
+        assertTrue(account.check() is AccountStatus.SignedIn)
+        assertTrue(keys.single() === editing && account.voiceSessions.value === editing)
+        assertEquals(credentials, secrets.load())
+        assertEquals(true, account.commitVoiceIfCurrent(editing) {
+            secrets.save(pending)
+            true
+        })
+        assertEquals(pending, secrets.load())
+    }
+
+    @Test
+    fun aProfileChangeStopsSpeechAndTestingEvenWhenTheFirstAccountReturns() = runTest {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val login = account.sessions.value
+        val first = account.voiceSessions.value
+        val original = account.profileIdentities.value
+        for (next in listOf("account-b", "account-a")) {
+            val identity = account.profileIdentities.value
+            val owner = account.voiceSessions.value
+            var stopped = false
+            owner.onEnd { stopped = true }
+            val stream = FakeServer()
+            val check = FakeServer()
+            val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), stream)
+            client.start(onPartial = {}, account = owner)
+            val test = async(start = CoroutineStart.UNDISPATCHED) {
+                VolcengineAsrClient(credentials, VolcenginePolishOptions(), check).test(owner)
+            }
+            account.check()
+            assertFalse(stream.cancelled || check.cancelled)
+            assertTrue(identity === account.profileIdentities.value)
+            assertFalse(stopped)
+            auth.accountId = next
+            account.check()
+            assertEquals(next, account.status.value.accountOrNull?.profile?.id)
+            assertTrue(stream.cancelled && check.cancelled)
+            assertTrue(stopped)
+            assertTrue(runCatching { test.await() }.exceptionOrNull() is CancellationException)
+            assertFalse(owner.allowsCloudVoice)
+            assertNull(account.commitVoiceIfCurrent(owner) { true })
+            assertTrue(account.sessions.value === login && login.isCurrent)
+        }
+        assertTrue(original !== account.profileIdentities.value)
+        assertFalse(first.allowsCloudVoice)
+        assertTrue(account.voiceSessions.value.allowsCloudVoice)
+        assertEquals(true, account.commitVoiceIfCurrent(account.voiceSessions.value) { true })
+    }
+
+    @Test
+    fun switchingServersStopsSpeechAndTestWithoutSigningOut() = runBlocking {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.voiceSessions.value
+        val stream = FakeServer()
+        val check = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), stream)
+        client.start(onPartial = {}, account = owner)
+        client.append(ByteArray(6400))
+        val testing = async(start = CoroutineStart.UNDISPATCHED) {
+            VolcengineAsrClient(credentials, VolcenginePolishOptions(), check).test(owner)
+        }
+        assertEquals(listOf(1, 2), check.frames.map { it.sequence })
+        account.endVoice()
+        assertTrue(stream.cancelled)
+        assertTrue(check.cancelled)
+        assertFalse(owner.isCurrent)
+        assertTrue(account.sessions.value.isCurrent)
+        assertFalse(owner.allowsCloudVoice)
+        assertTrue(account.status.value is AccountStatus.SignedIn)
+        client.append(ByteArray(6400))
+        assertTrue(runCatching { client.finish() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { testing.await() }.exceptionOrNull() is CancellationException)
+        assertEquals(listOf(1, 2), stream.frames.map { it.sequence })
+        assertEquals(listOf(1, 2), check.frames.map { it.sequence })
+    }
+
+    @Test
     fun signOutStopsVoiceStream() = checkVoiceExit(revoked = false)
 
     @Test
@@ -126,7 +331,7 @@ class VolcengineAsrProtocolTest {
         val server = FakeServer()
         val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
         val partials = mutableListOf<String>()
-        client.start(onPartial = { partials.add(it) }, account = account.sessions.value)
+        client.start(onPartial = { partials.add(it) }, account = account.voiceSessions.value)
         client.append(ByteArray(6400))
         assertEquals(listOf(1, 2), server.frames.map { it.sequence })
         if (revoked) {
@@ -258,8 +463,10 @@ class VolcengineAsrProtocolTest {
         private lateinit var upgrade: Request
         var cancelled = false
         var closed = false
+        var connections = 0
 
         override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+            connections++
             upgrade = request
             this.listener = listener
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(101).message("").build()

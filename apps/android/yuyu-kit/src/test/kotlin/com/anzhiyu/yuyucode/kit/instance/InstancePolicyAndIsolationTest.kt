@@ -801,6 +801,9 @@ class InstancePolicyAndIsolationTest {
         assertTrue(damaged.activeInstance.isRecoveryBlocked, "removing another server ended the recovery state")
         assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked, "a restart ended the recovery state")
 
+        assertThrows(IllegalStateException::class.java) { damaged.upsert(alpha) }
+        assertTrue(alpha.key in InstanceRegistryStore(file).currentState.removedKeys)
+        damaged.forgetRemoved(alpha.key)
         damaged.upsert(alpha)
         assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked)
 
@@ -828,6 +831,100 @@ class InstancePolicyAndIsolationTest {
         assertEquals(4_000L, damaged.recordAnswer(alpha.key, answer, nowMs = 4_000L)?.lastVerifiedAtMs)
         assertTrue(damaged.activeInstance.isRecoveryBlocked)
         assertTrue(InstanceRegistryStore(file).activeInstance.isRecoveryBlocked, "a restart ended the recovery state")
+    }
+
+    @Test
+    fun companyRelayWithoutPolicyIsBlocked() = checkCompanyRelayDenied(null)
+
+    @Test
+    fun companyRelayWithoutServerListCannotUseTheDeviceList() =
+        checkCompanyRelayDenied(InstancePolicyDocument.fromJson(Json.parseToJsonElement("""{"policyVersion":1}"""))!!)
+
+    @Test
+    fun companyRelayWithAnEmptyListIsBlocked() =
+        checkCompanyRelayDenied(InstancePolicyDocument(allowedRelayOrigins = emptyList()))
+
+    private fun checkCompanyRelayDenied(document: InstancePolicyDocument?) {
+        val origin = "https://relay.corp.example"
+        val company = companyInstance("https://company.example", "inst-company", "0.1.0", document)
+        for (managed in listOf(null, ManagedInstancePolicy(InstancePolicyDocument(allowedRelayOrigins = listOf(origin))))) {
+            val policy = InstancePolicyEvaluator.evaluate(company, "0.10.0", 1_750_000_000_000L, managed)
+            for (signedIn in listOf(false, true)) {
+                assertEquals(
+                    EgressDecision.Blocked(EgressBlockReason.RELAY_NOT_ALLOWED),
+                    InstanceEgressGuard.check("$origin/v1/hosts", EgressCategory.RELAY, company, policy, signedIn),
+                )
+            }
+            assertEquals(emptySet<String>(), policy.allowedRelayOrigins)
+            assertTrue(policy.canOperate)
+        }
+    }
+
+    @Test
+    fun companyRelayFromAnOldPairingCannotReconnectWithoutAList(@TempDir folder: File) {
+        val records = File(folder, "server_instances.json")
+        val company = companyInstance("https://company.example", "inst-company", "0.1.0")
+        InstanceRegistryStore(records).upsert(company)
+        val restored = checkNotNull(InstanceRegistryStore(records).findByKey(company.key))
+        val policy = InstancePolicyEvaluator.evaluate(restored, "0.10.0", 1_750_000_000_000L)
+        var opened = false
+        val reconnect = InstanceEgressGuard.guardRelaySockets({ restored }, { policy }, { false }) { _, _ ->
+            opened = true
+            error("contacted the old relay")
+        }
+        val failure = assertThrows(InstanceEgressBlockedException::class.java) {
+            reconnect("wss://relay.corp.example/v1/join", null)
+        }
+        assertEquals(EgressBlockReason.RELAY_NOT_ALLOWED, failure.reason)
+        assertFalse(opened)
+    }
+
+    @Test
+    fun companyRelayRequiresServerListAtDiscoveryAndReconnect() {
+        val origin = "https://relay.corp.example:8443"
+        val other = "https://other.corp.example"
+        val discovery = "$origin/v1/hosts"
+        val join = "wss://relay.corp.example:8443/v1/join"
+        val company = companyInstance("https://company.example", "company", "0.1.0")
+        fun policy(list: List<String>?, managed: List<String>? = null) = InstancePolicyEvaluator.evaluate(
+            companyInstance("https://company.example", "company", "0.1.0", InstancePolicyDocument(allowedRelayOrigins = list)),
+            "0.10.0", 1_750_000_000_000L, ManagedInstancePolicy(InstancePolicyDocument(allowedRelayOrigins = managed)),
+        )
+        var current = policy(listOf(origin, other), listOf(origin))
+        var opens = 0
+        var signedIn = true
+        val dial = InstanceEgressGuard.guardRelaySockets({ company }, { current }, { signedIn }) { _, _ ->
+            opens++
+            error("fake socket")
+        }
+        fun allows(url: String) = InstanceEgressGuard.check(url, EgressCategory.RELAY, company, current) is EgressDecision.Allowed
+        assertTrue(allows(discovery))
+        assertFalse(allows(other))
+        assertThrows(IllegalStateException::class.java) { dial(join, null) }
+        assertEquals(1, opens)
+        for (origins in listOf(null, emptyList(), listOf(other))) {
+            current = policy(origins)
+            assertEquals(origins.orEmpty().toSet(), current.allowedRelayOrigins)
+            assertFalse(allows(discovery))
+            assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        }
+        current = policy(null, listOf(origin))
+        assertFalse(allows(discovery))
+        assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        assertEquals(1, opens)
+        // Local pairing also requires the server's permission, even with a device list.
+        signedIn = false
+        assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        assertEquals(1, opens)
+        current = policy(listOf(origin))
+        assertThrows(IllegalStateException::class.java) { dial(join, null) }
+        assertEquals(2, opens)
+        current = policy(emptyList())
+        assertThrows(InstanceEgressBlockedException::class.java) { dial(join, null) }
+        assertEquals(2, opens)
+        val personal = ServerInstance.official()
+        val personalPolicy = InstancePolicyEvaluator.evaluate(personal, "0.10.0", 1_750_000_000_000L)
+        assertTrue(InstanceEgressGuard.check(discovery, EgressCategory.RELAY, personal, personalPolicy) is EgressDecision.Allowed)
     }
 
     @Test

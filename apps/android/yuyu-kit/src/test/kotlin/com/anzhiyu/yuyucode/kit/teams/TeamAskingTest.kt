@@ -370,10 +370,66 @@ class TeamAskingTest {
         assertFalse(view.goesByDigits)
         val id = ask()
         assertTrue(request.canBeScanned)
+        assertFalse(request.followsDecline)
         team.decline(id, by = tang)
         look()
         assertOut(RequestEnd.DECLINED)
         assertDigitsOnly()
+        assertTrue(request.followsDecline)
+        assertNull(phone.app.withdraw(team.id, request.id))
+        ask()
+        assertFalse(request.followsDecline)
+        assertFalse(request.canBeScanned)
+    }
+
+    @Test
+    fun aRateLimitedRetryKeepsTheDeclineAcrossRestart() = runTest {
+        settle()
+        team.decline(ask(), by = lin)
+        look()
+        val declined = view.lastRequest!!
+        assertEquals(RequestEnd.DECLINED, declined.reason)
+        world.instead = { path ->
+            if (path.endsWith("/devices/requests")) {
+                world.instead = { null }
+                TeamWorld.tooMany()
+            } else null
+        }
+        assertEquals(TeamTrouble.TOO_OFTEN, phone.app.ask(team.id))
+        phone.restart()
+        phone.app.load()
+        assertEquals(declined, view.lastRequest)
+        assertNull(view.request)
+        val retry = ask()
+        assertNotEquals(declined.id, retry)
+        assertTrue(request.followsDecline)
+        phone.restart()
+        phone.app.load()
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertNull(codes!!.scan)
+        team.check(retry, laptop)
+        look()
+        assertNull(showDigits(laptop))
+        assertEquals(team.digits(retry, laptop), codes!!.digits)
+        answer(true)
+        team.approve(retry, by = laptop, method = 2)
+        look()
+        assertIn(retry)
+    }
+
+    @Test
+    fun aDeclineWhileReplacingTheRequestAlsoRequiresDigits() = runTest {
+        settle()
+        val first = ask()
+        world.waits = { method, path ->
+            if (method == "DELETE" && path.endsWith("/$first")) team.decline(first, by = tang)
+        }
+        assertNotEquals(first, ask())
+        assertEquals("declined", team.requests.getValue(first).outcome)
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertNull(codes!!.scan)
     }
 
     @Test
@@ -398,6 +454,10 @@ class TeamAskingTest {
         }
         world.instead = { null }
         team.requests.remove(id)
+        look()
+        assertEquals(id, request.id)
+        assertArrayEquals(keys.seed, kept!!.device.seed)
+        world.now += 60_000
         look()
         assertOut(RequestEnd.EXPIRED)
     }
@@ -435,6 +495,9 @@ class TeamAskingTest {
             assertKept()
         }
         world.toNoName = null
+        look()
+        assertKept()
+        world.now += 60_000
         look()
         assertOut(RequestEnd.EXPIRED)
     }
@@ -585,6 +648,86 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `an approval ahead of the records keeps its request through an unknown answer and restart`() = runTest {
+        settle()
+        val id = ask()
+        val seed = kept!!.device.seed
+        team.answerScan(codes!!.scan!!, laptop)
+        team.approve(id, by = laptop, method = 1)
+        val catchUp = team.records.loseFrom(team.records.rows.size - 1)
+        repeat(3) {
+            look()
+            assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+            assertEquals(id, request.id)
+            assertArrayEquals(seed, kept!!.device.seed)
+        }
+        team.requests.getValue(id).outcome = "processing"
+        look()
+        assertEquals(TeamReach.UNREACHABLE, state.reach)
+        assertNull(view.lastRequest)
+        phone.restart()
+        phone.app.load()
+        assertEquals(id, request.id)
+        assertArrayEquals(seed, kept!!.device.seed)
+        team.requests.getValue(id).outcome = "approved"
+        catchUp()
+        look()
+        assertIn(id)
+    }
+
+    @Test
+    fun `an approval seen before restart keeps its seed when the request cannot be found`() = runTest {
+        for ((status, code) in listOf(403 to "forbidden", 404 to "not_found")) {
+            settle()
+            val id = ask()
+            val seed = kept!!.device.seed.copyOf()
+            team.answerScan(codes!!.scan!!, laptop)
+            team.approve(id, by = laptop, method = 1)
+            val catchUp = team.records.loseFrom(team.records.rows.size - 1)
+            look()
+            assertEquals(id, view.request?.id)
+            phone.restart()
+            phone.app.load()
+
+            val mark = world.asked.size
+            world.instead = { path -> if (path.endsWith("/$id")) TeamWorld.refusal(status, code) else null }
+            look()
+            assertTrue(askedSince(mark, "/devices/requests/$id") > 0)
+            assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+            assertNull(view.lastRequest)
+            assertEquals(id, view.request?.id)
+            assertArrayEquals(seed, kept!!.device.seed)
+            assertNull(phone.keys(team))
+
+            phone.restart()
+            phone.app.load()
+            assertEquals(id, kept?.id)
+            assertArrayEquals(seed, kept!!.device.seed)
+            world.instead = { null }
+            catchUp()
+            look()
+            assertIn(id)
+            assertArrayEquals(seed, phone.keys(team)!!.device!!.seed)
+        }
+    }
+
+    @Test
+    fun `a missing request with no approval seen still expires after restart`() = runTest {
+        for ((status, code) in listOf(403 to "forbidden", 404 to "not_found")) {
+            settle()
+            val id = ask()
+            look()
+            phone.restart()
+            phone.app.load()
+            world.instead = { path -> if (path.endsWith("/$id")) TeamWorld.refusal(status, code) else null }
+            look()
+            assertOut(RequestEnd.EXPIRED)
+            assertEquals(id, view.lastRequest?.id)
+            world.instead = { null }
+        }
+    }
+
+    @Test
     fun `an approval waits while its request cannot be read`() = runTest {
         settle()
         val id = ask()
@@ -610,6 +753,11 @@ class TeamAskingTest {
         }
         assertEquals(setOf(id), team.requests.keys)
         world.instead = { null }
+        // The last answer asked this phone to wait a minute before looking again.
+        look()
+        assertEquals(id, request.id)
+        assertArrayEquals(keys.seed, kept!!.device.seed)
+        world.now += 60_000
         look()
         assertIn(id)
     }

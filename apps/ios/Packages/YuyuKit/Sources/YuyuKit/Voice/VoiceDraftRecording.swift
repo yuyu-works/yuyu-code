@@ -56,6 +56,32 @@ public final class VoiceDraftRecording {
   }
 }
 
+/// Where the recognized words go after a pause or a failed finish. A draft belongs to
+/// the original sign-in. Only that same speaker may fall back to a recording's editor.
+public enum VoiceInterruptionRoute: Equatable, Sendable {
+  case originalDraft, editor, recording, notKept
+
+  public static func choose(
+    hasDraft: Bool, saved: Bool, sameSpeaker: Bool, editorIsCurrent: Bool
+  ) -> Self {
+    if hasDraft && saved { return .originalDraft }
+    guard sameSpeaker else { return .notKept }
+    return editorIsCurrent ? .editor : .recording
+  }
+
+  /// Only the automatic insertion callback is eligible here, never the pending Send action.
+  @MainActor
+  public func deliver(
+    _ words: String, to attempt: VoiceDraftRecording?, onAutoFinish: (@MainActor (String) -> Void)?
+  ) {
+    switch self {
+    case .originalDraft, .notKept: attempt?.cancel()
+    case .editor: attempt?.finish(words, using: onAutoFinish)
+    case .recording: attempt?.interrupt(words)
+    }
+  }
+}
+
 /// A sidebar can archive an empty chat without dismissing its visible composer.
 /// Stop only that chat's recording before the archive takes its undo snapshot.
 @MainActor

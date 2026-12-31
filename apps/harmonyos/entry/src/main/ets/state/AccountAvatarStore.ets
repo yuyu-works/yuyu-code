@@ -148,6 +148,11 @@ class AccountAvatarStore {
     return this.diskQueue;
   }
 
+  /** An atomic rename for the previous server can still be running after the switch. */
+  pendingDiskWrites(): Promise<void> {
+    return this.diskQueue;
+  }
+
   onAccountState(state: AccountViewState): void {
     if (state.status === 'loading') return;
     const account = state.status === 'signedIn' ? (state.reading?.account ?? null) : null;

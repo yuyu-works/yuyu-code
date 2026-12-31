@@ -1605,7 +1605,9 @@ class SessionModel(
         persistDraft(_state.value)
     }
 
-    private fun persistDraft(now: SessionUiState) {
+    private fun persistDraft(now: SessionUiState) = host.saveDraft(ref.sessionId, toDraft(now))
+
+    private fun toDraft(now: SessionUiState): SessionDraft {
         val switchAgentId = now.pendingSwitchAgentId?.takeIf { it.isNotBlank() && !now.switched }
         val switchProvider = if (switchAgentId != null) {
             (now.pendingSwitchProvider as? SessionProviderArg.Provider)?.view
@@ -1613,26 +1615,23 @@ class SessionModel(
             null
         }
         val switchProviderOfficial = switchAgentId != null && now.pendingSwitchProvider is SessionProviderArg.Official
-        host.saveDraft(
-            ref.sessionId,
-            SessionDraft(
-                text = now.draft,
-                pasted = now.pasted,
-                annotations = now.annotations,
-                attachments = now.attachments,
-                files = now.pendingFiles,
-                pluginMentions = now.pendingPluginMentions,
-                pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
-                unsent = now.sending.map { it.message.copy(send = it.message.send?.copy(unsure = true)) } +
-                    now.unsent +
-                    sendingNow.values.map { it.copy(send = it.send?.copy(unsure = true)) },
-                pending = now.pendingSend,
-                switchAgentId = switchAgentId,
-                switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
-                switchProvider = switchProvider,
-                switchProviderOfficial = switchProviderOfficial,
-                summarize = now.summarizeBeforeSwitch,
-            ),
+        return SessionDraft(
+            text = now.draft,
+            pasted = now.pasted,
+            annotations = now.annotations,
+            attachments = now.attachments,
+            files = now.pendingFiles,
+            pluginMentions = now.pendingPluginMentions,
+            pages = now.pendingPages.map { DraftPageRef.fromContentRef(it) },
+            unsent = now.sending.map { it.message.copy(send = it.message.send?.copy(unsure = true)) } +
+                now.unsent +
+                sendingNow.values.map { it.copy(send = it.send?.copy(unsure = true)) },
+            pending = now.pendingSend,
+            switchAgentId = switchAgentId,
+            switchOptions = if (switchAgentId != null) now.pendingSwitchOptions else emptyMap(),
+            switchProvider = switchProvider,
+            switchProviderOfficial = switchProviderOfficial,
+            summarize = now.summarizeBeforeSwitch,
         )
     }
 
@@ -1650,6 +1649,15 @@ class SessionModel(
         if (!isScopeActive) return
         editDraft { it.copy(draft = text) }
         maybeAttachEarly(text)
+    }
+
+    /** Keep the words in the original store even after a server switch, without contacting the host. */
+    internal suspend fun saveInterruptedVoice(text: String): Boolean {
+        if (!scope.isActive && host.scopeJob?.isActive == true) return false
+        val before = _state.value
+        if (!host.confirmInterruptedVoice(ref.sessionId, toDraft(before.copy(draft = text)))) return false
+        if (scope.isActive) _state.update { if (it.draft == before.draft) it.copy(draft = text) else it }
+        return true
     }
 
     /** Puts [text] into a composer that holds nothing. False when it holds something, which stays as it is. */

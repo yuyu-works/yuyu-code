@@ -264,6 +264,13 @@ private fun OwnFingerprint(request: RequestView?) {
     }
 }
 
+@Composable
+private fun RetryNote(request: RequestView?) {
+    if (request?.followsDecline == true) {
+        StepRemark(YuyuStrings.t("Your last request was declined. Check the digits this time."))
+    }
+}
+
 /** The user has to begin on a device of their own that is in, where this phone cannot be scanned. */
 @Composable
 private fun StartElsewherePage(place: ErrandPlace, request: RequestView?, hasComputer: Boolean) {
@@ -286,6 +293,7 @@ private fun StartElsewherePage(place: ErrandPlace, request: RequestView?, hasCom
         plain = StepAction(t("Don’t have any of them?")) { place.app.teams.begin(TeamErrand.WithoutDevices(place.view.id)) },
         note = { StepNotes(place.waitingNote(request), timeLeft = request?.expiresAtMs?.let { timeLeft(it, now) }) },
     ) {
+        RetryNote(request)
         WaitingLine(YuyuTeamStrings.tf("Waiting for %@…", t(if (hasComputer) "your computer" else "your other phone")))
         OwnFingerprint(request)
     }
@@ -329,11 +337,12 @@ private fun WaitForSomebodyPage(place: ErrandPlace, request: RequestView?) {
         secondary = notNow(place.app),
         note = { StepNotes(place.waitingNote(request), timeLeft = left) },
     ) {
+        RetryNote(request)
         StepFacts(
             listOfNotNull(
                 StepFact(t("Team"), view.title),
                 StepFact(t("Server"), place.server.nameForTeams),
-                view.joinedBy?.let { StepFact(t("Joined with"), it.label) },
+                view.joinedBy?.takeUnless { request?.followsDecline == true }?.let { StepFact(t("Joined with"), it.label) },
             ),
         )
     }

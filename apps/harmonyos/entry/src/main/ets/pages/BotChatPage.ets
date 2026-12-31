@@ -2019,6 +2019,7 @@ export struct BotChatPage {
               original: this.voice, target: this.chatInView(),
               palette: this.palette, language: this.strings.language, editor: this.firstEditor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              keepAccountVoice: this.store.keepAccountVoice, voiceRevision: this.store.voiceRevision,
               keepVoice: this.keepFirstVoice, connected: this.hostConnected(),
               canSendDirectly: this.canSendFirst(true),
               guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),

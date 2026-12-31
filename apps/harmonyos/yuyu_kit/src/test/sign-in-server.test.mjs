@@ -125,6 +125,56 @@ test('leaves the sign-in there was when another server answers', () => withPhone
   assert.deepEqual(server.sessions.map(({ over }) => over), [null]);
 }));
 
+for (const [what, response, shown] of [
+  ['no server', { named: [] }, 'wrong_server'],
+  ['another server', { named: [OTHER] }, 'wrong_server'],
+  ['a group refusal', { error: 'group_not_allowed' }, 'group_not_allowed'],
+  ['a provider failure', { error: 'provider_failed' }, 'provider_failed'],
+]) {
+  test(`a foreground check keeps the reason an early sign-in came back with ${what}`, () =>
+    withPhone(async ({ clock, server, phone }) => {
+      await phone.signIn();
+      const answer = await phone.openSignIn(response);
+      phone.toBackground();
+      assert.equal(await phone.session.completeSignIn(answer), true);
+      const from = phone.states.length;
+      await phone.toFront();
+      await clock.pass(HOUR);
+      const updates = phone.states.slice(from);
+      assert.ok(updates.some(({ busy }) => busy));
+      assert.ok(server.renewals().length > 0);
+      for (const { status, reading, error } of updates) {
+        assert.deepEqual([status, reading?.account.id, error], ['signedIn', server.accountId, shown]);
+      }
+      assert.equal(server.sessions[0].over, null);
+      const retry = await phone.openSignIn();
+      assert.equal(phone.state.error, '');
+      assert.equal(await phone.session.completeSignIn(retry), true);
+      await phone.toFront();
+      phone.assertQuiet();
+    }));
+}
+
+test('an early sign-in failure stays with its account until sign-out or a server switch', () =>
+  withPhone(async ({ clock, server, phone }) => {
+    await phone.signIn();
+    await phone.signInRefused('provider_failed');
+    phone.isOffline = true;
+    await phone.toFront();
+    assert.equal(phone.state.error, 'provider_failed');
+    phone.isOffline = false;
+    assert.equal(await phone.session.signOut(), true);
+    assert.deepEqual([phone.state.status, phone.state.error], ['signedOut', '']);
+    await phone.signIn();
+    phone.assertQuiet();
+    await phone.signInRefused('group_not_allowed');
+    phone.use(new CompanyServer(clock, '550e8400-e29b-41d4-a716-446655440020', OTHER));
+    assert.deepEqual([phone.state.status, phone.state.error], ['signedOut', '']);
+    phone.use(server);
+    await phone.toFront();
+    phone.assertQuiet();
+  }));
+
 test('an answer to another sign-in is refused as ever, wherever it is from', () => withPhone(async ({ server, phone }) => {
   for (const [, named] of [...MISNAMED, ['', [ORIGIN]]]) {
     const answer = await phone.openSignIn({ named });

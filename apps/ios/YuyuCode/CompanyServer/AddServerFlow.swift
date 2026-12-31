@@ -40,6 +40,7 @@ final class AddServerFlow {
     /// What this device will expect of the server from now on; nil where the system's trust is enough.
     let pin: PinnedCertificate?
     let systemTrusted: Bool
+    let request: CompanyDiscoveryOrder.Request
   }
 
   /// As typed, pasted or scanned.
@@ -162,10 +163,11 @@ final class AddServerFlow {
     ask(from: page) { [self] in
       let began = ContinuousClock.now
       do {
+        let request = app.beginCompanyRead(origin)
         let answer = try await InstanceTransport.probe(
           origin: origin, previousPin: trusted ?? saved?.pinnedCertificate,
           managedLockedSHA256: app.instanceStore.managedConfig?.lockedCertificateSHA256)
-        let next = step(after: answer)
+        let next = step(after: answer, request: request)
         guard isInFront(page) else { return }
         if page.step.says(the: next) {
           // The page stays, so its button is seen to have tried.
@@ -186,7 +188,8 @@ final class AddServerFlow {
     guard asking != page.id else { return }
     do {
       saved = try app.saveCompanyServer(
-        discovery: candidate.discovery, origin: candidate.origin, pinnedCertificate: candidate.pin)
+        discovery: candidate.discovery, origin: candidate.origin, pinnedCertificate: candidate.pin,
+        request: candidate.request)
       signIn(from: page, using: session)
     } catch InstanceStoreError.instanceIdChanged {
       show(.stopped(.replaced), from: page)
@@ -301,7 +304,7 @@ final class AddServerFlow {
     path.wrappedValue = pages
   }
 
-  private func step(after answer: InstanceProbeResult) -> AddServerPage.Step {
+  private func step(after answer: InstanceProbeResult, request: CompanyDiscoveryOrder.Request) -> AddServerPage.Step {
     switch answer {
     case .needsTrust(let certificate, let previous, _): return .certificate(certificate, previous: previous)
     case .needsSystemTrust(let certificate): return .install(certificate)
@@ -316,7 +319,8 @@ final class AddServerFlow {
       if let trouble = CompanyTrouble(policy(of: server)) { return .stopped(trouble) }
       return .review(
         Candidate(
-          origin: origin, discovery: discovery, certificate: certificate, pin: pin, systemTrusted: systemTrusted))
+          origin: origin, discovery: discovery, certificate: certificate, pin: pin, systemTrusted: systemTrusted,
+          request: request))
     }
   }
 

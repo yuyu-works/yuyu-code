@@ -120339,6 +120339,26 @@
           }
         }
       }
+    },
+    "Your company hasn’t allowed this relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司没有允许这个中继"
+          }
+        }
+      }
+    },
+    "Voice input was interrupted, and the recognized text wasn’t kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音输入已中断，识别到的文字没有保留。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

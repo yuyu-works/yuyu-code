@@ -204,6 +204,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
                 allowAfterToken(endpoint) && regions?.availableAfterToken(endpoint, endpoints, comparing) != false
             },
             isCoolingDown = isCoolingDown, allowed = { canUseOfficial }, regions = regions, open = open,
+            allowsOwnRelay = allowsOwnRelay,
             attempted = { origin, attempt -> attempted(origin, attempt, endpoints.any { it.origin == origin && it.sendsToken }) },
         )
         val refused = result is RelayDialResult.Forbidden ||
@@ -286,10 +287,12 @@ object RelayDial {
         tokenTimeoutMs: Long = 15_000L,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
+        allowsOwnRelay: (String) -> Boolean = { true },
         attempted: (origin: String, attempt: RelayAttempt) -> Unit = { _, _ -> },
     ): RelayDialResult = dial(
         relays, id, DialToken(RelayTokenWait(nowMs), tokenTimeoutMs, {}, token), timeoutMs,
         staggerMs, mode, tierStaggerMs, isCoolingDown, { true }, null, open, attempted,
+        allowsOwnRelay = allowsOwnRelay,
     )
 
     internal suspend fun dial(
@@ -306,6 +309,7 @@ object RelayDial {
         open: (String, String?) -> RelaySocket,
         attempted: (String, RelayAttempt) -> Unit,
         expiredResult: RelayDialResult = RelayDialResult.Unreachable,
+        allowsOwnRelay: (String) -> Boolean = { true },
         allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     ): RelayDialResult {
         if (shared.clock.remainingMs(timeoutMs) <= 0) return expiredResult
@@ -353,7 +357,8 @@ object RelayDial {
                 }
 
                 fun permitted(endpoint: RelayEndpoint): Boolean =
-                    !endpoint.sendsToken || (allowed() && regions?.isBarred(endpoint.origin) != true)
+                    if (endpoint.sendsToken) allowed() && regions?.isBarred(endpoint.origin) != true
+                    else allowsOwnRelay(endpoint.origin)
 
                 suspend fun authorized(endpoint: RelayEndpoint): RelayEndpoint? {
                     currentCoroutineContext().ensureActive()

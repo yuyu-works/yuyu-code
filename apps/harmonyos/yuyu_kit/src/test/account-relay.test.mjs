@@ -14,6 +14,7 @@ import {
   AccountError,
   AccountPairing,
   AccountPairingUnreached,
+  OwnRelayAccess,
   AccountService,
   AccountSession,
   buildPreferMessage,
@@ -2358,6 +2359,82 @@ test('Own relay dialing preserves the pin and never requests an official token',
     (err) => err instanceof AccountPairingUnreached && err.failure === 'unreachable',
   );
   assert.equal(badDialed, 0);
+});
+
+test('withdrawals survive a quick account switch, including a dial still waiting to join', async () => {
+  const origin = 'https://relay.corp.test';
+  let account = 'one';
+  const access = new OwnRelayAccess(() => true, () => account);
+  let closed = 0;
+  const held = Promise.withResolvers();
+  let signal;
+  const joining = access.dial({ async dialRelay(_url, _id, _token, _drain, _pin, options) {
+    signal = options.signal;
+    return held.promise;
+  } }, origin, HOST_RELAY_ID);
+  const open = await access.dial({ dialRelay: async () => ({ ...fakeTransport(), close() { closed++; } }) },
+    origin, HOST_RELAY_ID);
+  open.onClose(() => access.refresh());
+  account = 'two';
+  access.refresh();
+  account = 'one';
+  assert.equal(signal.aborted, true);
+  assert.equal(open.relayCurrent(), false);
+  held.resolve({ ...fakeTransport(), close() { closed++; } });
+  await assert.rejects(joining);
+  assert.equal(closed, 2);
+});
+
+test('a close callback cannot reuse a second withdrawn socket or prevent its closure', async () => {
+  let allowed = true;
+  const access = new OwnRelayAccess(() => allowed);
+  const closed = [];
+  const dialer = { dialRelay: async origin => ({ ...fakeTransport(), close() { closed.push(origin); } }) };
+  const first = await access.dial(dialer, 'https://one.corp.test', HOST_RELAY_ID);
+  const second = await access.dial(dialer, 'https://two.corp.test', HOST_RELAY_ID);
+  let validDuringCallback;
+  first.onClose(() => {
+    allowed = true;
+    access.refresh();
+    validDuringCallback = second.relayCurrent();
+    throw new Error('close handler');
+  });
+  allowed = false;
+  access.refresh();
+  assert.equal(validDuringCallback, false);
+  assert.deepEqual(closed, ['https://one.corp.test', 'https://two.corp.test']);
+});
+
+test('company discovery rejects a late join and a relay withdrawn after the comparison digits', async () => {
+  const origin = 'https://relay.corp.test';
+  const f = await discoveryHostFixture();
+  const host = { ...f.accountHost, relays: [origin], relayEndpoints: [{ url: origin, own: true }],
+    own: true, ownRelayOrigin: origin };
+  let allowed = true;
+  const ownRelayAccess = new OwnRelayAccess(() => allowed);
+  let closed = 0;
+  await assert.rejects(dialOwnRelayHost(host, {
+    async dialRelay(_url, _id, _token, _drain, _pin, opts) {
+      allowed = false;
+      assert.equal(opts.canSend(), false);
+      return { ...fakeTransport(), close() { closed++; } };
+    },
+  }, { ownRelayAccess }));
+  assert.equal(closed, 1);
+  allowed = true;
+  const steps = [];
+  const pairing = new AccountPairing(host, f.deviceKey,
+    () => ({ type: 'hello', protocol: { min: 1, max: 4 }, client: { kind: 'harmonyos', version: '1', platform: 'test' } }),
+    signal => dialOwnRelayHost(host, { dialRelay: async () => f.deviceTransport }, { signal, ownRelayAccess }),
+    step => steps.push(step));
+  const running = pairing.run();
+  await until(() => steps.some(step => step.kind === 'compare'));
+  allowed = false;
+  await pairing.confirm(true);
+  await running;
+  assert.equal(steps.at(-1).kind, 'failed');
+  assert.equal(steps.some(step => step.kind === 'added' || step.matched), false);
+  assert.equal(f.received.some(message => message.type === 'pair-confirm'), false);
 });
 
 test('Own relay pairing preserves the self-hosted route without cloud URLs', async () => {

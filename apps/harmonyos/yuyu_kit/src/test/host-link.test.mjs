@@ -6,7 +6,7 @@ import {
   ChannelMessageTooLarge, ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes,
   HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
-  TerminalOutput, Vt100Emulator,
+  OwnRelayAccess, TerminalOutput, Vt100Emulator,
 } from '../main/ets/index.ts';
 import { controls, load, open, textOn } from './ets-page.mjs';
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
@@ -441,6 +441,72 @@ test('desktop options keep negotiated capabilities, restrict owner routes and ca
     await assert.rejects(next.link.request('remoteDesktop.status', {}), /offline/);
   }
   assert.equal(ended, 4);
+});
+
+test('a comparison does not start on a relay withdrawn just after authentication', async t => {
+  const origin = 'https://candidate.corp.test';
+  let allowed = true;
+  const ownRelayAccess = new OwnRelayAccess(() => allowed);
+  const f = await fixture(t, () => ({ features: ['bytes'] }), { ownRelayAccess });
+  f.dialer.dialRelay = f.dialer.dialDirect;
+  const endpoint = { ...f.host, addresses: [], relay: { id: 'a'.repeat(26), urls: [], own: { url: origin } } };
+  const candidate = f.link.makeConnection();
+  t.after(() => candidate.disconnect());
+  await candidate.prepare(endpoint, f.key, candidate.routes(endpoint, false));
+  allowed = false;
+  await assert.rejects(candidate.openTrial());
+  assert.equal(f.rounds[0].closed, false);
+});
+
+test('a relay withdrawn between its welcome and handoff cannot replace a working route', async t => {
+  const origin = 'https://candidate.corp.test';
+  let allowed = true;
+  const ownRelayAccess = new OwnRelayAccess(() => allowed);
+  const f = await fixture(t, () => ({ features: ['bytes'] }), { ownRelayAccess });
+  const original = f.link.connection;
+  f.dialer.dialRelay = f.dialer.dialDirect;
+  const endpoint = { ...f.host, addresses: [], relay: { id: 'a'.repeat(26), urls: [], own: { url: origin } } };
+  const candidate = f.link.makeConnection();
+  await candidate.prepare(endpoint, f.key, candidate.routes(endpoint, false));
+  const prepared = candidate.connectPrepared.bind(candidate);
+  candidate.connectPrepared = async options => {
+    const welcome = await prepared(options);
+    allowed = false;
+    return welcome;
+  };
+  assert.equal(await f.link.move(original, candidate, false), false);
+  assert.equal(f.link.connection, original);
+  assert.equal(f.rounds[0].closed, false);
+  assert.equal(f.rounds[1].closed, true);
+  assert.equal(f.connections.length, 1);
+});
+
+test('a policy change closes the actual owner lane without closing LAN or the other viewer', async t => {
+  const a = 'https://a.corp.test';
+  const b = 'https://b.corp.test';
+  const relay = { id: 'a'.repeat(26), urls: [], owns: [{ url: a }, { url: b }] };
+  const allowed = new Set([a, b]);
+  const ownRelayAccess = new OwnRelayAccess(origin => allowed.has(origin));
+  const f = await fixture(t, () => ({ ...peerWelcome(), relay }), { ownRelayAccess });
+  const socket = f.dialer.dialDirect;
+  f.dialer.dialDirect = async () => { throw new Error('No direct route'); };
+  f.dialer.dialRelay = async () => socket();
+  const desktop = f.link.desktopConnection(f.host.id, () => {}, () => {});
+  const live = f.link.computerLiveConnection(f.host.id, 'r', 's', () => {}, () => {});
+  const lane = await ClientDataLane.dial(desktop.options);
+  assert.equal(lane.route, 'ownRelay');
+  const other = await live.options.dialer.dialRelay(b, relay.id, null);
+  let closed = false;
+  other.onClose(() => { closed = true; });
+  allowed.delete(b);
+  ownRelayAccess.refresh();
+  assert.equal(closed, true);
+  assert.equal(lane.closed, false);
+  allowed.delete(a);
+  ownRelayAccess.refresh();
+  await until(() => lane.closed);
+  assert.equal(f.rounds[0].closed, false);
+  assert.equal(f.link.signal, 'connected');
 });
 
 test('desktop dials a ranked owner with its pin and no token, rechecking policy after the direct race', async t => {

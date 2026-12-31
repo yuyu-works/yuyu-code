@@ -15,7 +15,7 @@ import {
   isCloudRelayGroupAllowed,
   fastestRegions, HostLegRegion, HostRelay, HostRelayRoutePreference, hostOwnRelays, isIpHost, isOwnRelay,
   ListedRegion, localizedRegionName, MAX_FORWARDED_SIGNED_LISTS, normalizeHostRelayRoute,
-  officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
+  officialRelayUrls, parseRelayPreference, ownRelayEndpoint, OwnRelayAccess, OwnRelayEndpoint, parseHttpOrigin, parseRelayInfo,
   parseRelayOwnMessage, parseRelaySponsorsMessage, PathTimes, PREFERRED_REGIONS, ProSponsorPool, REGION_SIGNING_KEYS,
   RelayAttempt, RelayCredentialCheck, availableRelays, parseRelayHistory, relayEvent, RelayEvent, RelayHistory, SavedRelayHistory,
   RelayEndpoint, RelayGroup, RelayMeasureRecord, RelayMeasureScheduler, RelayMeasureTarget, relayMeasureTargetKey, RelayOwnEndpoint,
@@ -270,6 +270,8 @@ class RelayRegionStore {
   officialOnly: boolean = false;
   private officialRelayAllowed: (() => boolean) | null = null;
   private ownRelayAllowed: ((origin: string) => boolean) | null = null;
+  /** Only the active company has a socket registry. Personal connections use the original dialer. */
+  companyRelays?: OwnRelayAccess;
   private readonly rdListeners: Set<() => void> = new Set();
   private readonly rd: RdGrantStore = new RdGrantStore({
     account: (): string => this.rdAccount(),
@@ -1422,6 +1424,14 @@ class RelayRegionStore {
 
   private isOwnRelayOriginPermitted(origin: string): boolean {
     return this.ownRelayAllowed === null || this.ownRelayAllowed(origin);
+  }
+
+  /** An in-flight measurement can have a second HTTP request still to send. */
+  refreshCompanyRelays(): void {
+    this.companyRelays?.refresh();
+    const withdrawn = (target: RelayMeasureTarget): boolean => target.own && !this.isOwnRelayOriginPermitted(target.origin);
+    this.measureScheduler.cancelWhere(withdrawn);
+    this.waitScheduler.cancelWhere(withdrawn);
   }
 
   /** Resets per-host relay registrations and measurements when switching server instances. */

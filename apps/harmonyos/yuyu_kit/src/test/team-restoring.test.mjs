@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { AccountError } from '../main/ets/index.ts';
 import { DAY, HOUR, MINUTE, reply } from './company-server.mjs';
 import { newcomer, newPhone, obstacleOf, Phone } from './team-phone.mjs';
-import { fields, paymentsTeam, person, PHONE } from './team-world.mjs';
+import { fields, paymentsTeam, person, PHONE, TeamWorld } from './team-world.mjs';
 
 /** The phone of somebody in the team, which is approved and has read it. */
 async function approvedPhone(name = 'chen') {
@@ -18,6 +18,135 @@ async function approvedPhone(name = 'chen') {
   await phone.sync.refresh();
   return { ...team, phone };
 }
+
+for (const notice of ['farewell.json', 'leave.json']) {
+  test(`a damaged ${notice} hides the old view until a fresh team and project check`, async () => {
+    const { phone, world, settlement } = await approvedPhone();
+    const { deviceId } = phone.team;
+    const [keyFile] = phone.files.find('/keys');
+    const path = keyFile.replace(/keys$/, notice);
+    const damaged = new TextEncoder().encode('{');
+    phone.files.all.set(path, damaged);
+    await phone.restart();
+    assert.deepEqual([phone.team.approval, phone.content], ['unknown', null]);
+    world.seen.length = 0;
+    const exposed = [];
+    phone.sync.changed = () => {
+      if (phone.team?.content) exposed.push(phone.team.approval);
+    };
+    world.answer = ({ path }) => path.includes(`${settlement.project}/chain/`)
+      ? reply(503, { error: 'unavailable' }) : null;
+    await phone.sync.refresh();
+    assert.deepEqual([exposed, phone.content, phone.safe.keys.size], [[], null, 1]);
+    assert.deepEqual(phone.files.all.get(path), damaged);
+    assert.ok(world.seen.some((request) => request.path.includes(`${settlement.project}/chain/`)));
+    world.answer = null;
+    await phone.sync.refresh();
+    assert.deepEqual([phone.team.approval, phone.team.deviceId, phone.content?.projects.length],
+      ['approved', deviceId, 2]);
+    assert.deepEqual(phone.files.all.get(`${path}.damaged`), damaged);
+    await phone.restart();
+    assert.deepEqual([phone.team.approval, phone.content?.projects.length], ['approved', 2]);
+  });
+}
+
+test('a damaged notice cannot reopen an unlisted project or bypass the current device list', async () => {
+  const { phone, world, settlement, checkout } = await approvedPhone();
+  const [keyFile] = phone.files.find('/keys');
+  const path = keyFile.replace(/keys$/, 'leave.json');
+  phone.files.all.set(path, new TextEncoder().encode('{'));
+  await phone.restart();
+  world.seen.length = 0;
+  world.answer = ({ path }) => path.endsWith('/devices') ? reply(200, { devices: [] }) : null;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.approval, phone.content, phone.safe.keys.size], ['unknown', null, 1]);
+  assert.equal(phone.files.all.has(path), true);
+  world.answer = ({ path }) => path.endsWith('/projects')
+    ? reply(200, { projects: [{ id: checkout.project, code: 'P-2' }] }) : null;
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual(phone.content?.projects.map(({ id }) => id), [checkout.project]);
+  assert.ok(phone.team.heldProjects.includes(settlement.project));
+  assert.equal(world.seen.some(({ method }) => method !== 'GET'), false);
+  await phone.restart();
+  assert.deepEqual(phone.content?.projects.map(({ id }) => id), [checkout.project]);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.equal(phone.content.projects.length, 2);
+});
+
+test('a damaged notice preserves the restore window across a restart', async () => {
+  const { phone, world } = await approvedPhone();
+  const [keys] = phone.files.find('/keys');
+  const path = keys.replace(/keys$/, 'leave.json');
+  const original = new TextEncoder().encode('{');
+  phone.files.all.set(path, original);
+  await phone.restart();
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  await phone.restart();
+  world.answer = null;
+  phone.now += DAY;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content, phone.safe.keys.size, phone.files.all.get(path)], [null, 1, original]);
+  rememberEverybody(world);
+  await phone.sync.refresh();
+  assert.equal(phone.team.approval, 'approved');
+});
+
+test('a damaged notice cannot send pending work while checking eligibility', async () => {
+  const { phone, world } = await approvedPhone();
+  const { marks } = await phone.saved();
+  marks.alarms.push('chain_conflict');
+  await phone.store.writeMarks(world.teamId, marks);
+  const [keys] = phone.files.find('/keys');
+  phone.files.all.set(keys.replace(/keys$/, 'farewell.json'), new TextEncoder().encode('{'));
+  await phone.restart();
+  world.seen.length = 0;
+  world.answer = ({ path }) => path.endsWith('/devices') ? reply(200, { devices: [] }) : null;
+  await phone.sync.refresh();
+  assert.equal(phone.content, null);
+  assert.deepEqual(world.seen.filter(({ method }) => method !== 'GET').map(({ path }) => path), []);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual((await phone.saved()).marks.alarms, ['chain_conflict']);
+});
+
+test('a confirmed removal stays hidden across a locked restart', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  await world.remove(chen);
+  phone.safe.isLocked = true;
+  await assert.rejects(phone.sync.refresh(), /locked/);
+  await phone.restart();
+  assert.deepEqual([phone.content, phone.safe.keys.size], [null, 1]);
+  phone.safe.isLocked = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell?.reason, phone.content, phone.safe.keys.size], ['removed', null, 0]);
+});
+
+test('a damaged departure cannot bring back a team after a verified removal', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  const [keys] = phone.files.find('/keys');
+  phone.files.all.set(keys.replace(/keys$/, 'leave.json'), new TextEncoder().encode('{'));
+  await world.remove(chen);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell?.reason, phone.content, phone.safe.keys.size], ['removed', null, 0]);
+});
+
+test('a confirmed removal hides the team even when key deletion must be retried', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  await world.remove(chen);
+  phone.safe.isLocked = true;
+  await assert.rejects(phone.sync.refresh(), /locked/);
+  assert.equal(phone.files.find('/farewell.json').length, 1);
+  assert.equal(phone.content, null);
+  assert.notEqual(phone.team.approval, 'approved');
+  assert.equal(phone.safe.keys.size, 1);
+  phone.safe.isLocked = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell?.reason, phone.content, phone.safe.keys.size], ['removed', null, 0]);
+});
 
 /** The server goes back to a time before anybody in the team was there, or to now. */
 const forgetEverybody = (world) => { world.isMember = () => false; };
@@ -239,8 +368,12 @@ test('without a clear answer about a restore nobody is taken for removed', async
     () => reply(503, { error: 'restore_replay_mode' }), () => reply(500, { error: 'server_error' }),
   ];
   for (const answer of answers) {
+    // Each case needs a real probe, including those after the default one-minute rate limit.
+    phone.now += MINUTE;
+    world.seen.length = 0;
     world.answer = ({ method }) => (method === 'POST' ? answer() : null);
     await phone.sync.refresh();
+    assert.ok(world.seen.some(({ method, path }) => method === 'POST' && path === '/api/v1/teams'));
     assert.deepEqual([stateOf(phone), phone.content], [[false, 'offline', '', {}, 1], before], String(answer));
   }
   world.answer = ({ method }) => (method === 'POST' ? reply(401, { error: 'invalid_token' }) : null);
@@ -468,7 +601,8 @@ for (const isBack of [true, false]) {
     if (isBack) bringBack();
     world.isRestoring = false;
     await phone.check();
-    assert.deepEqual(endOf(phone), isBack ? ['approved', '', '', false] : ['none', 'over', 'expired', false]);
+    if (isBack) assert.deepEqual(endOf(phone), ['approved', '', '', false]);
+    else assert.deepEqual([shownOf(phone), phone.team.isRestoring], [asking, false]);
   });
 
   test(`a request whose time is up in a backup waits as well, and the approval ${end}`, async () => {
@@ -503,7 +637,7 @@ test('an approval by code waits as well until it is known who read the code', as
   assert.deepEqual([phone.asking, phone.code, world.alarms], [asking, code, []]);
   world.isRestoring = false;
   await phone.sync.refresh();
-  assert.deepEqual([endOf(phone), world.alarms], [['none', 'over', 'expired', false], []]);
+  assert.deepEqual([phone.asking, phone.code, phone.team.approval, world.alarms], [asking, code, 'none', []]);
 });
 
 test('without a clear answer about a restore no request ends', async () => {
@@ -525,7 +659,7 @@ test('without a clear answer about a restore no request ends', async () => {
   }
   world.answer = null;
   await phone.check();
-  assert.equal(phone.asking.end.reason, 'expired');
+  assert.deepEqual(phone.asking, asking);
 });
 
 test('what the user says while the server is asked about a restore counts', async () => {
@@ -633,7 +767,7 @@ test('an open invitation that a restored server does not know counts until the r
       assert.deepEqual([phone.asking, phone.team.isRestoring], [asking, true]);
       world.isRestoring = false;
       await phone.sync.refresh();
-      assert.deepEqual(endOf(phone), ['none', 'over', 'expired', false]);
+      assert.deepEqual([phone.asking, phone.team.isRestoring], [asking, false]);
       continue;
     }
     world.isRestoring = false;
@@ -702,4 +836,34 @@ test('nobody is let into a team that is being restored, or that the server does 
   await phone.approve(device, code);
   await second.sync.refresh();
   assert.equal(second.team.approval, 'approved');
+});
+
+test('a failed first removal notice isolates only that directory through an offline restart', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  const second = await TeamWorld.start(chen);
+  const other = Object.assign(new Phone(second, chen), { files: phone.files, safe: phone.safe });
+  other.start();
+  await other.holds(second.computer);
+  await other.sync.refresh();
+  assert.ok(other.content);
+  assert.equal(phone.content.projects.length, 2);
+  await world.remove(chen);
+  let failed = false;
+  phone.files.fails = step => {
+    if (failed || !step.startsWith('write ') || !step.endsWith('/' + world.teamId + '/farewell.json')) return false;
+    failed = true;
+    return true;
+  };
+  await assert.rejects(phone.sync.refresh(), /no storage/);
+  assert.ok(failed);
+  assert.equal(phone.content, null);
+  assert.ok(phone.files.log.some(step => step.startsWith('move ') && step.endsWith('/' + world.teamId)));
+  world.answer = () => { throw new AccountError('network'); };
+  await phone.restart();
+  const visible = () => phone.sync.teams().filter(row => row.content).map(row => row.teamId);
+  assert.deepEqual(visible(), [second.teamId]);
+  await phone.sync.refresh();
+  assert.deepEqual(visible(), [second.teamId]);
+  assert.equal(phone.safe.keys.size, 1);
+  assert.deepEqual(phone.files.find('/keys').map(path => path.split('/').at(-2)), [second.teamId]);
 });
