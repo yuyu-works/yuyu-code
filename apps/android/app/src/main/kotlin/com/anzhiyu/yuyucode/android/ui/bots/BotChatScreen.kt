@@ -710,8 +710,7 @@ fun BotChatScreen(
     var showQuickDispatch by remember(bot.id) { mutableStateOf(false) }
     var reassignRequest by remember(bot.id) { mutableStateOf<ReassignSheetRequest?>(null) }
     var creatingChat by remember(bot.id) { mutableStateOf(false) }
-    var renamingOpen by remember(bot.id, activeChatId) { mutableStateOf(false) }
-    var renameText by remember(bot.id, activeChatId) { mutableStateOf(currentChat?.title.orEmpty()) }
+    var rename by remember(host, bot.id, activeChatId) { mutableStateOf<BotRename?>(null) }
     var deleteChatConfirm by remember(bot.id, activeChatId) { mutableStateOf(false) }
     var pendingExternalUrl by remember { mutableStateOf<String?>(null) }
     val workflows = if (sessionModel == null || sessionState == null) null else {
@@ -3499,34 +3498,36 @@ fun BotChatScreen(
     }
 
     // Rename chat dialog
-    if (renamingOpen && currentChat != null) {
+    val editing = rename
+    if (editing != null && currentChat != null) {
         AlertDialog(
-            onDismissRequest = { renamingOpen = false },
+            onDismissRequest = { if (!editing.saving) rename = null },
             containerColor = colors.card,
             title = { Text(YuyuStrings.t("Rename chat"), style = YuyuType.navTitle, color = colors.ink) },
             text = {
-                YuyuDialogTextField(
-                    value = renameText,
-                    onValueChange = { renameText = it },
-                    placeholder = YuyuStrings.t("Chat title"),
-                    singleLine = true,
-                )
+                Column {
+                    YuyuDialogTextField(
+                        value = editing.text,
+                        onValueChange = { editing.text = it },
+                        placeholder = YuyuStrings.t("Chat title"),
+                        enabled = !editing.saving,
+                        singleLine = true,
+                    )
+                    editing.error?.let { Text(it, style = YuyuType.facts, color = colors.dangerStrong) }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { renamingOpen = false }) {
+                TextButton(enabled = !editing.saving, onClick = { rename = null }) {
                     Text(YuyuStrings.t("Cancel"), color = colors.ink2)
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = !editing.saving && editing.text.isNotBlank(),
                     onClick = {
-                        val clean = renameText.trim()
-                        renamingOpen = false
-                        if (clean.isNotEmpty()) {
-                            scope.launch {
-                                host.renameBotChat(bot.id, currentChat.id, clean)
-                                    .onFailure { app.showToast(it.message ?: YuyuStrings.t("Rename failed")) }
-                            }
+                        scope.launch {
+                            val saved = editing.save { host.renameBotChat(bot.id, currentChat.id, it) }
+                            if (saved && rename === editing && app.hostById(host.id) === host) rename = null
                         }
                     },
                 ) {
@@ -3651,8 +3652,7 @@ fun BotChatScreen(
             },
             onOpenBotPage = { onNavigate(AppRoute.BotPage(host.id, bot.id)) },
             onRenameCurrent = {
-                renameText = currentChat?.title.orEmpty()
-                renamingOpen = true
+                rename = BotRename(currentChat?.title.orEmpty())
             },
             onSetDefaultCurrent = {
                 val cid = currentChat?.id ?: return@BotChatSwitcherSheet
@@ -5469,6 +5469,27 @@ internal fun botChatProjectsRoute(hostId: String, bot: BotView): AppRoute? =
 internal fun resolveBotChatFindSessionId(bot: BotView, currentChat: BotChat?): String? {
     val raw = currentChat?.sessionId ?: if (bot.chats.isNullOrEmpty()) bot.mainSessionId else null
     return raw?.takeIf { it.isNotBlank() }
+}
+
+internal class BotRename(title: String) {
+    var text by mutableStateOf(title)
+    var saving by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    suspend fun save(write: suspend (String) -> Result<*>): Boolean {
+        if (saving || text.isBlank()) return false
+        saving = true
+        error = null
+        return try {
+            val result = write(text.trim())
+            result.onFailure { error = it.message?.takeIf(String::isNotBlank) ?: YuyuStrings.t("Rename failed") }
+            result.isSuccess
+        } finally {
+            saving = false
+        }
+    }
 }
 
 /** Closes in-session Find on the outgoing Bot chat's [SessionModel] on switch or screen exit. */
