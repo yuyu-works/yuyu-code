@@ -50,7 +50,7 @@ function stream(target, meta) {
   };
 }
 
-async function desktop(t, initialDisplays = [original, beside]) {
+async function desktop(t, initialDisplays = [original, beside], mode = 'control') {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const f = { videos: [], frames: [], draws: [], inputs: [], messages: [], controls: 0, now: 1000 };
   f.tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
@@ -131,7 +131,7 @@ async function desktop(t, initialDisplays = [original, beside]) {
   const viewerId = f.control.meta.viewerId;
   f.send = message => f.control.deliver(encodeRemoteDesktopControlMessage(message));
   f.report = (type, screen, displays) => f.send({
-    type, viewerId, mode: 'control', codec: 'h264', capabilities: ['video.rate'],
+    type, viewerId, mode, codec: 'h264', capabilities: ['video.rate'],
     activeDisplayIndex: screen.index, displays,
   });
   f.status = displays => f.viewer.event({
@@ -146,7 +146,8 @@ async function desktop(t, initialDisplays = [original, beside]) {
   assert.equal(f.state.phase, 'live');
   f.viewer.input(click);
   await setImmediate();
-  assert.deepEqual(f.inputs.splice(0), [click]);
+  assert.equal(f.state.control, mode === 'control');
+  assert.deepEqual(f.inputs.splice(0), mode === 'control' ? [click] : []);
 
   f.blocked = async (missing = false) => {
     f.viewer.input(click);
@@ -305,9 +306,35 @@ async function startMedia(f) {
   assert.deepEqual(f.frames, [1, 2, 3, 4]);
   f.viewer.input(down);
   await setImmediate();
-  assert.deepEqual(f.inputs, [down]);
+  assert.deepEqual(f.inputs, f.state.control ? [down] : []);
   return f.peer;
 }
+
+test('a static media viewer gets one fresh picture after two untimed wake frames', async t => {
+  const f = await desktop(t, [original], 'view');
+  const peer = await startMedia(f);
+  const viewerId = f.control.meta.viewerId;
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.send({ type: 'notice', viewerId, code: 'display_asleep' });
+  const picture = seq => peer.receive({ type: 'picture', data: encodedFrame('key', seq, 0, 0) });
+  picture(5);
+  f.tick(100);
+  picture(6);
+  f.tick(2900);
+  await setImmediate();
+  assert.equal(f.state.control, false);
+  assert.equal(f.state.hasPicture, false);
+  assert.equal(requests(), 0);
+  f.tick(1);
+  await setImmediate();
+  assert.equal(requests(), 1);
+  picture(7);
+  f.draws.at(-1)();
+  assert.equal(f.state.hasPicture, true);
+  assert.equal(f.state.media, true);
+  assert.equal(f.videos.length, 1);
+  assert.equal(f.controls, 1);
+});
 
 for (const [loss, emptyFirst, screen, screens] of [
   ['empty list then notice, same screen', true, original, [original, beside]],

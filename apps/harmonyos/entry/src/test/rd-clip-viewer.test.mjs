@@ -1098,7 +1098,7 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
       return local(f.change, bytes).image(current);
     },
   });
-  const KeyType = { Down: 0, Up: 1 };
+  const KeyType = { Down: 0, Up: 1, CANCEL: 3 };
   const { RemoteDesktopPanel } = load('components/RemoteDesktopPanel.ets', {
     pasteboard, desktopPaste, PasteButtonOnClickResult: { SUCCESS: 1 },
     ...load('yuyu/RemoteDesktopStrings.ets'), showAppToast: text => f.notices.push(text),
@@ -1137,6 +1137,7 @@ function focusActions(f, getData, trackpad = false, platform = 'darwin', videoSi
   });
   return {
     decoded, blur: controls.onBlur[0],
+    cancelKey: code => hardware(code, KeyType.CANCEL),
     external(entry) {
       this.mouse('Move');
       this.keyboard('after');
@@ -1640,6 +1641,36 @@ for (const counts of [false, true]) {
       if (keys) assert.equal(keys.sticky.modeOf('shift'), 'off');
     });
   }
+}
+
+for (const event of ['blur', 'inactive', 'other cancel', 'keyboard']) {
+  test('only cancelling V ends the held paste after ' + event, async t => {
+    clock(t);
+    const f = await desktop(t, { change: 7 });
+    let reads = 0;
+    const ui = focusActions(f, async () => { reads++; return copyData('words'); });
+    const keys = ui.external('canvas');
+    keys.ready();
+    keys.v(true, 'Meta');
+    await tick(t, 410);
+    assert.equal(reads, 1);
+    if (event === 'keyboard') ui.keyboard('after');
+    else if (event === 'other cancel') ui.cancelKey(2017);
+    else ui[event]();
+    keys.v(true, 'Meta');
+    assert.equal(reads, 1, 'repeat while V is still held');
+    // The old target may receive cancellation after focus has moved to the text field.
+    ui.cancelKey(2038);
+    if (event === 'keyboard') keys.ready('canvas');
+    keys.v(true);
+    keys.v(false);
+    await setImmediate();
+    assert.deepEqual(f.messages('input').filter(m => m.event.code === 'KeyV').map(m => m.event.action),
+      ['down', 'up']);
+    keys.v(true, 'Meta');
+    keys.v(false);
+    assert.equal(reads, 2);
+  });
 }
 
 for (const from of ['canvas', 'row']) {

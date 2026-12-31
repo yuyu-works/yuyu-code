@@ -427,8 +427,10 @@ export struct RemoteDesktopCanvas {
   }
 
   private handleHardwareKey(event: KeyEvent): boolean {
-    if (!this.canControl || this.imeOpen || this.gestures.keyboardOpen) return false;
-    if (this.onPasteKey?.(event)) return true;
+    const active = this.canControl && !this.imeOpen && !this.gestures.keyboardOpen;
+    // Key-up or cancellation can still arrive here after focus has moved.
+    if ((active || event.type !== KeyType.Down) && this.onPasteKey?.(event)) return true;
+    if (!active) return false;
     if (event.type !== KeyType.Down && event.type !== KeyType.Up) {
       this.gestures.cancel();
       return false;

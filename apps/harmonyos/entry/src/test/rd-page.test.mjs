@@ -1659,15 +1659,15 @@ test('connection details show an em dash instead of 0 ms when latency has not be
   assert.deepEqual(measured.facts.find(item => item.label === 'Latency'), { label: 'Latency', value: '38 ms' });
 });
 
-test('losing control, focus or image support releases a held paste key', async () => {
+test('explicit release, losing control or losing image support clears a held paste key', async () => {
   const down = { keyCode: 2038, type: 0, metaKey: 1 };
-  for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'blur']) {
+  for (const change of [{ control: false }, { canPasteImage: false }, { screen: 1 }, { phase: 'opening' }, 'release']) {
     const { f, phone } = pastePanel(true);
     const pasteKey = f.see().canvas.onPasteKey;
     assert.equal(pasteKey(down), true);
-    if (change === 'blur') f.stage.release();
+    if (change === 'release') f.stage.release();
     else f.live({ canPasteImage: true, ...change });
-    // The canvas does not forward key-up without control.
+    // The previous target may never receive key-up.
     f.live({ canPasteImage: true });
     assert.equal(pasteKey(down), true);
     assert.equal(phone.reads, 2);

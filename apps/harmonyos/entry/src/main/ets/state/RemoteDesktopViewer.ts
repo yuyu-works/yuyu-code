@@ -12,6 +12,7 @@ import { RemoteDesktopPasteQueue } from './RemoteDesktopPasteQueue';
 import { DesktopClipboardImage } from './DesktopClipboardImage';
 import type { DesktopImageRead } from './DesktopClipboardImage';
 import { DesktopListening } from './DesktopListening';
+import { DesktopCaptureClock, DisplayInterruption } from './DesktopCaptureClock';
 import type { DesktopAudioOutput } from './DesktopListening';
 import { desktopCursorShape } from './RemoteDesktopPointer';
 import type { DesktopView } from './RemoteDesktopGestures';
@@ -171,15 +172,8 @@ export interface DesktopPaste {
 export type DesktopPasteReader = (active: () => boolean) => Promise<DesktopPaste | undefined>;
 export type DesktopClipboardNotice = 'tooLong' | 'writeFailed' | 'readFailed' | 'pasteButton' | 'large' | 'stored' | 'imageFailed';
 
-interface DisplayInterruption {
-  asleep: boolean;
-  receivedUs: number;
-  captureUs?: number;
-  queuedBefore: number;
-  awaitingDraw: boolean;
-}
-
 export interface DesktopOutput {
+  watching?(): boolean;
   media?: DesktopMediaOptions;
   discardPictures?: () => void;
   audio?: DesktopAudioOutput;
@@ -254,7 +248,7 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
   };
 }
 
-type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry';
+type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry' | 'capture';
 
 const CLIPBOARD_WRITE_TIMEOUT_MS = 5000;
 
@@ -382,8 +376,7 @@ export class RemoteDesktopViewer {
   private returning = false;
   private missingDisplay = false;
   private interruption?: DisplayInterruption;
-  private captureOffsetUs?: number;
-  private lastCaptureUs = 0;
+  private readonly capture = new DesktopCaptureClock();
   private pictureQueued = false;
   private early: DesktopEvent[] = [];
   private earlyVideo: RemoteDesktopVideoPacket[] = [];
@@ -1022,11 +1015,8 @@ export class RemoteDesktopViewer {
   }
 
   private interruptDisplay(asleep: boolean): void {
-    const receivedUs = this.output.nowMs() * 1000;
-    this.interruption = {
-      asleep, receivedUs, queuedBefore: this.earlyVideo.length, awaitingDraw: false,
-      captureUs: this.captureOffsetUs === undefined ? undefined : receivedUs - this.captureOffsetUs,
-    };
+    this.interruption?.cancelRetry();
+    this.interruption = this.capture.interrupt(asleep, this.output.nowMs(), this.earlyVideo.length);
   }
 
   private waitingForWake(): boolean {
@@ -1045,21 +1035,15 @@ export class RemoteDesktopViewer {
     }
   }
 
-  // Notice and video have separate queues. Estimate the notice time on the capture clock
-  // using the shortest observed delay since the last capture clock restart.
   private watchCapture(captureUs: number): void {
-    const receivedUs = this.output.nowMs() * 1000;
-    const restarted = captureUs > 0 && captureUs < this.lastCaptureUs;
-    if (captureUs > 0) {
-      this.lastCaptureUs = captureUs;
-      const offset = receivedUs - captureUs;
-      this.captureOffsetUs = restarted ? offset : Math.min(this.captureOffsetUs ?? offset, offset);
-    }
+    const now = this.output.nowMs();
     const gap = this.interruption;
+    const fresh = this.capture.watch(captureUs, now, gap);
     if (!gap || gap.awaitingDraw) return;
-    // Only untimed frames can use arrival time as a fallback.
-    const untimed = captureUs === 0 && receivedUs - gap.receivedUs > 3000000;
-    if (gap.captureUs !== undefined && captureUs <= gap.captureUs && !restarted && !untimed) return;
+    if (!fresh) {
+      gap.blocked(now, captureUs === 0, this.legacy ? 1000 : 300, () => this.recoverPicture('capture'));
+      return;
+    }
     if (this.streaming()) this.deadline(15000);
     this.awaitPicture(gap);
     this.publish();
@@ -1132,6 +1116,7 @@ export class RemoteDesktopViewer {
   }
 
   private clearDecodeRetry(): void {
+    this.interruption?.cancelRetry();
     this.pendingRecovery = undefined;
     clearTimeout(this.decodeRetry);
     this.decodeRetry = undefined;
@@ -1153,7 +1138,11 @@ export class RemoteDesktopViewer {
   // A lock and a screen saver can overlap. Keep only the outstanding request
   // for this display, without restarting its first-picture deadline.
   private recoverPicture(reason: PictureRecovery): void {
-    if (!this.canRecover()) return;
+    if (reason === 'capture') {
+      if (this.closed || !this.ready || this.missingDisplay || this.selecting !== undefined ||
+        !this.interruption || this.interruption.awaitingDraw || !this.binding?.allowed() ||
+        this.output.watching?.() === false) return;
+    } else if (!this.canRecover()) return;
     if (reason === 'startup' && (this.streaming() || this.pictureQueued)) return;
     if (this.state.screenLocked || this.screenSaver) {
       this.pendingRecovery = reason;
@@ -1173,12 +1162,21 @@ export class RemoteDesktopViewer {
       this.scheduleStartupRecovery();
       return;
     }
+    if (reason === 'capture' && this.binary) {
+      const wait = this.binary.requestPicture();
+      if (wait > 0) this.interruption?.retry(wait, () => this.recoverPicture('capture'));
+      return;
+    }
     if (reason === 'retry') this.binary?.requestRecovery();
     else this.binary?.decodeFailed();
     if (this.legacy && this.id) {
       const now = this.output.nowMs();
       const wait = this.lastRecovery + 1000 - now;
-      if (wait > 0) return this.retryPicture(wait);
+      if (wait > 0) {
+        if (reason === 'capture') this.interruption?.retry(wait, () => this.recoverPicture('capture'));
+        else this.retryPicture(wait);
+        return;
+      }
       this.lastRecovery = now;
       this.send(this.client!.requestKeyframe(this.id));
     }

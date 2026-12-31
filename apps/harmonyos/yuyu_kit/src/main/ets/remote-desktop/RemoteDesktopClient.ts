@@ -641,12 +641,17 @@ export class RemoteDesktopBinarySession {
   }
 
   requestRecovery(): void {
+    if (!this.gate.waitingForKey) return;
+    const delay = this.requestPicture();
+    if (delay > 0) this.sink.onRecoveryDelay?.(delay);
+  }
+
+  // A fresh picture can be needed even with valid H.264 references.
+  requestPicture(): number {
     const now = this.sink.nowUs() / 1000;
-    if (this.gate.shouldRequestKeyframe(now)) {
-      this.enqueue({ type: 'video.requestKeyframe' });
-    } else if (this.gate.waitingForKey) {
-      this.sink.onRecoveryDelay?.(this.gate.requestDelayMs(now));
-    }
+    if (!this.gate.shouldRequestKeyframe(now, true)) return this.gate.requestDelayMs(now);
+    this.enqueue({ type: 'video.requestKeyframe' });
+    return 0;
   }
 
   decoderDrained(): void {

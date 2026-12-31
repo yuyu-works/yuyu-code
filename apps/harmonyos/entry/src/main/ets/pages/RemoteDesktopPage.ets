@@ -367,6 +367,7 @@ struct DesktopStage {
     const hostId = this.hostId;
     const output: DesktopOutput = {
       network: desktopNetwork(),
+      watching: (): boolean => this.visible && this.foreground && !this.security.locked && this.desktopOutput === output,
       discardPictures: (): void => this.video.discardPictures(),
       media: {
         create: (receive: (event: DesktopMediaEvent) => void): DesktopMediaPeer =>
@@ -539,7 +540,7 @@ struct DesktopStage {
     else if (this.inactive) {
       // The recording bar distinguishes a microphone permission dialog from an interruption.
       if (this.preview !== null || this.voiceError) this.closeVoice();
-      this.release(true);
+      this.releaseHardware(true);
     } else if (this.visible && (this.paused || this.info.previousNode) && this.resumeTimer === -1) {
       // EntryAbility publishes foreground before the relay store and security state are ready.
       this.resumeTimer = setTimeout((): void => {
@@ -601,8 +602,13 @@ struct DesktopStage {
     this.stickyRevision++;
   }
 
-  private release(lostFocus: boolean = false): void {
+  private release(): void {
     this.handledV = undefined;
+    this.releaseHardware(false);
+  }
+
+  // Blur and cancellation of another key release remote keys, but V can still be held locally.
+  private releaseHardware(lostFocus: boolean): void {
     this.clearModifiers();
     this.viewer?.release(lostFocus);
   }
@@ -1478,7 +1484,7 @@ struct DesktopStage {
             if (this.info.canPasteImage) this.viewer?.pendingTap();
           },
           onPasteKey: (event: KeyEvent): boolean => this.pasteKey(event),
-          onRelease: (lostFocus: boolean): void => this.release(lostFocus),
+          onRelease: (lostFocus: boolean): void => this.releaseHardware(lostFocus),
           onKeyboardFocus: (): void => {
             if (this.handledV !== undefined) this.handledV = true;
             this.clearModifiers();

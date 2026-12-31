@@ -32,6 +32,7 @@ function fixture(t, route = 'direct', version = '1.1.1', choices = new DesktopCh
   f.viewer = new RemoteDesktopViewer({
     async writeClipboard(text) { f.writes.push(text); await f.write?.(text); },
     clipboardNotice(notice) { f.notices.push(notice); },
+    watching: () => f.watching !== false,
     network: 'vpn', log: line => f.logs.push(line),
     update(state) { f.state = state; f.states.push(state); },
     cursor(...args) { f.cursors.push(args); },
@@ -636,8 +637,8 @@ async function binary(t, choices, modern = false, hostAnswers, route = 'p2p', no
   assert.equal(f.state.route, route);
   f.control = (type, data = {}) => streams.get('rd/control')(
     encodeRemoteDesktopControlMessage({ type, viewerId: f.id, ...data }));
-  f.video = (seq, index = 0, kind = 'jpeg') =>
-    streams.get('rd/video')(encodeRemoteDesktopVideoFrame(frame(seq, index, kind)));
+  f.video = (seq, index = 0, kind = 'jpeg', timestampUs = seq * 1000) =>
+    streams.get('rd/video')(encodeRemoteDesktopVideoFrame({ ...frame(seq, index, kind), timestampUs }));
   f.ready = () => f.control('session.ready', { mode: 'control', activeDisplayIndex: 0, displays });
   return f;
 }
@@ -921,7 +922,129 @@ test('sleep retires pending paste and wheel input even across a late draw', asyn
   assert.deepEqual(f.sent('input'), [{ viewerId, event: wheel }]);
 });
 
+test('stale timed replies cannot turn wake recovery into polling', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.ready();
+  f.video(1);
+  f.presented();
+  tick(500);
+  f.control('notice', { code: 'display_asleep' });
+  f.video(100);
+  tick(300);
+  assert.equal(requests(), 1);
+  f.video(101);
+  tick(1000);
+  assert.equal(requests(), 1);
+  // A later untimed reply still needs one request after arrival time becomes usable.
+  f.video(102, 0, 'jpeg', 0);
+  tick(1700);
+  assert.equal(requests(), 1);
+  tick(1);
+  assert.equal(requests(), 2);
+  f.video(103, 0, 'jpeg', 0);
+  f.presented();
+  assert.equal(f.state.hasPicture, true);
+});
+
+test('a wake refresh respects a later key request and keeps H.264 references', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await binary(t);
+  const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+  const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+  f.ready();
+  f.video(1);
+  f.presented();
+  f.control('notice', { code: 'display_asleep' });
+  f.video(2, 0, 'jpeg', 0);
+  tick(2900);
+  f.video(3, 0, 'delta'); // Missing configuration asks for a key immediately.
+  f.video(4, 0, 'config');
+  f.video(5, 0, 'key', 0);
+  await setImmediate();
+  assert.equal(requests(), 1);
+  tick(101);
+  tick(198);
+  await setImmediate();
+  assert.equal(requests(), 1);
+  tick(1);
+  await setImmediate();
+  assert.equal(requests(), 2);
+  f.video(6, 0, 'delta', 0);
+  f.presented();
+  assert.equal(f.packets.at(-1).seq, 6);
+  assert.equal(f.state.hasPicture, true);
+});
+
+for (const end of ['fresh', 'replaced', 'removed', 'paused', 'hidden', 'revoked', 'asleep again']) {
+  test('a queued wake picture request expires when ' + end, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = await binary(t);
+    const notice = code => f.control('notice', { code });
+    const requests = () => f.messages.filter(m => m.type === 'video.requestKeyframe').length;
+    f.control('session.ready', { mode: 'view', activeDisplayIndex: 0, displays: [{ index: 0, id: 10 }] });
+    f.video(1);
+    f.presented();
+    notice('display_asleep');
+    f.video(2, 0, 'jpeg', 0);
+    if (end === 'fresh') f.video(3);
+    if (end === 'replaced') f.control('displays.changed', { activeDisplayIndex: 0, displays: [{ index: 0, id: 11 }] });
+    if (end === 'removed') notice('no_active_display');
+    if (end === 'paused') f.viewer.close('paused');
+    if (end === 'hidden') f.watching = false;
+    if (end === 'revoked') f.binding.allowed = () => false;
+    if (end === 'asleep again') notice('display_asleep');
+    await setImmediate();
+    const before = requests();
+    f.now += 3500;
+    t.mock.timers.tick(3500);
+    await setImmediate();
+    assert.equal(requests(), before);
+  });
+}
+
 for (const lane of [false, true]) {
+  test('a static view requests one picture after two untimed wake frames on ' + (lane ? 'binary' : 'legacy'), async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = lane ? await binary(t) : fixture(t);
+    if (lane) f.control('session.ready', { ...opened, viewerId: f.id, mode: 'view' });
+    else {
+      f.answers.open = () => ({ ...opened, mode: 'view' });
+      await f.start();
+    }
+    const tick = ms => { f.now += ms; t.mock.timers.tick(ms); };
+    const requests = () => lane ? f.messages.filter(m => m.type === 'video.requestKeyframe').length :
+      f.sent('requestKeyframe').length;
+    const untimed = seq => lane ? f.video(seq, 0, 'jpeg', 0) :
+      f.emit('frame', { ...frame(seq), timestampUs: 0, data: Uint8Array.of(seq) });
+    if (lane) f.video(1);
+    else f.frame(1);
+    f.presented();
+    tick(50);
+    if (lane) f.control('notice', { code: 'display_asleep' });
+    else f.emit('notice', { code: 'display_asleep' });
+    untimed(2);
+    tick(100);
+    untimed(3);
+    assert.deepEqual(f.packets.map(p => p.seq), [1]);
+    assert.equal(f.state.hasPicture, false);
+    tick(2900);
+    await setImmediate();
+    assert.equal(requests(), 0);
+    tick(1);
+    await setImmediate();
+    assert.equal(requests(), 1);
+    tick(4000);
+    assert.equal(requests(), 1);
+    untimed(4);
+    f.presented();
+    assert.deepEqual(f.packets.map(p => p.seq), [1, 4]);
+    assert.equal(f.state.hasPicture, true);
+    assert.equal(f.state.control, false);
+  });
+
   test('delayed pre-sleep pictures cannot enable clicks on ' + (lane ? 'binary' : 'legacy'), async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const f = lane ? await binary(t) : fixture(t);
