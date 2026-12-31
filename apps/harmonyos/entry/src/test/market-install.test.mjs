@@ -147,6 +147,86 @@ test('one verification covers selected computers and cancellation preserves the 
   assert.deepEqual(installed, [['A', 'A1'], ['B', 'B2']]);
 });
 
+test('folder workflows select YAML on the paired computer and add only the chosen file', async () => {
+  const { load, controls, textOn } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', {
+    ...market, ...kit, ...load('theme/MarketplaceStrings.ets', kit), scaledFont: n => n, MONO_FONT_FAMILY: 'mono',
+  });
+  const { store } = setup();
+  const added = [];
+  const reads = [];
+  let names = ['b.YML', 'a.yaml', 'other.txt', '../outside.yml'];
+  const folder = 'C:\\flows';
+  store.requestHost = async (host, method, params, _, current) => {
+    assert.equal(host, 'A');
+    assert.ok(current());
+    if (method === 'paths.complete') {
+      assert.equal(params.path, folder + '\\');
+      return { folder, entries: [...names.map(name => ({ name, kind: 'file' })), { name: 'dir.yml', kind: 'folder' }] };
+    }
+    assert.equal(method, 'fs.read');
+    assert.equal(params.asText, true);
+    reads.push(params.path);
+    return { kind: 'text', path: params.path, text: 'format: 2\n' };
+  };
+  store.showToast = () => {};
+  store.addWorkflowFile = async (host, name, text, current) => {
+    assert.ok(current());
+    added.push([host, name, text]);
+    return { name: 'Flow' };
+  };
+  const make = () => Object.assign(new MarketplaceAddFolderSheet.struct(), {
+    hostId: 'A', folderPath: folder, store, windows: true, strings: { language: 'en' }, palette: {},
+  });
+  const page = make();
+  controls(page).find(c => c.label.includes('Workflows')).press();
+  await page.handleContinue();
+  assert.match(textOn(page), /a.yaml.*b.YML/);
+  assert.doesNotMatch(textOn(page), /outside.yml|dir.yml/);
+  assert.deepEqual(reads, []);
+  controls(page).find(c => c.label.includes('b.YML')).press();
+  await Promise.all([page.handleContinue(), page.handleContinue()]);
+  assert.deepEqual(added, [['A', 'b.YML', 'format: 2\n']]);
+  assert.deepEqual(reads, [folder + '\\b.YML']);
+  names = ['other.yaml', 'workflow.yaml'];
+  const preferred = Object.assign(make(), { kind: 'workflow' });
+  await preferred.handleContinue();
+  assert.match(textOn(preferred), /workflow.yaml/);
+  assert.doesNotMatch(textOn(preferred), /other.yaml/);
+  await preferred.handleContinue();
+  assert.equal(added[1][1], 'workflow.yaml');
+});
+
+test('folder workflows reject unreadable content and changes of computer during a direct read', async () => {
+  const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
+  const kit = await import('../../../yuyu_kit/src/main/ets/index.ts');
+  const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', { ...market, ...kit });
+  for (const kind of ['binary', 'too-large', 'switched', 'closed', 'locked']) {
+    let current = true;
+    const added = [];
+    const page = Object.assign(new MarketplaceAddFolderSheet.struct(), {
+      hostId: 'A', folderPath: '/test/flow.yaml', kind: 'workflow', strings: { language: 'zh-CN' },
+      store: {
+        hostWriteGuard: () => () => current,
+        addWorkflowFile: async () => added.push(true),
+        requestHost: async (_, method, params) => {
+          assert.equal(method, 'fs.read');
+          if (kind === 'switched') page.hostId = 'B';
+          if (kind === 'closed') page.aboutToDisappear();
+          if (kind === 'locked') current = false;
+          return { kind, path: params.path, text: 'truncated' };
+        },
+      },
+    });
+    await page.handleContinue();
+    await page.handleContinue();
+    assert.deepEqual(added, []);
+    if (kind === 'too-large' || kind === 'binary') assert.match(page.errorText, /过大|无法读取/);
+    else assert.equal(page.errorText, '');
+  }
+});
+
 test('a cancelled folder installation keeps its exact plan for another tap', async () => {
   const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const { MarketplaceAddFolderSheet } = load('components/MarketplaceAddSheets.ets', market);

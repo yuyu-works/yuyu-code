@@ -6075,11 +6075,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return res.workflowEntry;
   }
 
-  async addWorkflowFile(hostId: string, fileName: string, text: string): Promise<WorkflowEntry> {
+  async addWorkflowFile(hostId: string, fileName: string, text: string, current?: () => boolean): Promise<WorkflowEntry> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.addWorkflowFile(fileName, text));
+    const res = await client.call(client.wire.addWorkflowFile(fileName, text), undefined, current,
+      current ? 'noReplay' : undefined);
     if (res.workflowEntry === undefined) throw new Error('Missing workflow');
+    if (current && !current()) return res.workflowEntry;
     this.upsertWorkflowLocal(res.workflowEntry);
     return res.workflowEntry;
   }
