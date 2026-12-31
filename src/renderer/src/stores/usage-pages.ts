@@ -134,7 +134,6 @@ export class UsagePages {
     today: number,
     firstDay: number,
     current: UsagePage | null,
-    allowOtherRange = false,
   ): UsagePage | null {
     const entries = [...this.entries.values()].reverse()
     const candidates = [
@@ -142,7 +141,6 @@ export class UsagePages {
       ...entries.filter((entry) => !entry.idle).map((entry) => entry.page),
       ...entries.filter((entry) => entry.idle).map((entry) => entry.page),
     ]
-    let fallback: UsagePage | null = null
     for (const page of candidates) {
       if (
         !page ||
@@ -155,14 +153,8 @@ export class UsagePages {
       )
         continue
       if (equal(page.filters.range, filters.range)) return page
-      if (
-        allowOtherRange &&
-        filters.range.kind !== 'window' &&
-        page.filters.range.kind !== 'window'
-      )
-        fallback ??= page
     }
-    return fallback
+    return null
   }
 
   private trim(): void {

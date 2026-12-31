@@ -653,7 +653,7 @@ function holdsTile({ filters }: UsagePage): boolean {
   return filters.model === null && filters.project === null
 }
 
-/** A single offline host keeps its last actual range when the requested one was never read. */
+/** Only the selected range can supply breakdowns. The tile has its own date span. */
 function offlinePage(
   host: string | null,
   filters: UsageFilters,
@@ -661,7 +661,7 @@ function offlinePage(
   firstDay: number,
   current: UsagePage | null,
 ): UsagePage | null {
-  const last = keptPages.lastFor(host, filters, today, firstDay, current, true)
+  const last = keptPages.lastFor(host, filters, today, firstDay, current)
   if (!last || last.key === usageKey([host])) return last
   const { summaries, hours, sameTime } = last.byHost
   const only = (map: HostSummaries['summaries']) =>

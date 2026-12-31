@@ -697,7 +697,7 @@ describe('usage changes across computers', () => {
     expect(useUsageStore.getState().loading).toBe(false)
     setUsageFilters({ range: { kind: '30' } })
     await vi.advanceTimersByTimeAsync(0)
-    expect(useUsageStore.getState().page?.filters.range.kind).toBe('7')
+    expect(useUsageStore.getState().page).toBeNull()
     expect(useUsageStore.getState().tile).toEqual(tile)
     expect(reads('usage.summary')).toEqual([])
     used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 89 }])
@@ -705,6 +705,39 @@ describe('usage changes across computers', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(useUsageStore.getState().page?.filters.range.kind).toBe('30')
     expect(useUsageStore.getState().tile?.todayTokens).toBe(89)
+  })
+
+  it('keeps the selected custom dates without substituting offline seven-day details', async () => {
+    const today = dayOf(Date.now())
+    used.set('remote', [{ at: Date.now(), agentId: 'codex', tokens: 71 }])
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    setOffline(true)
+    useUsageStore.setState({ hostFilter: 'this' })
+    const range = {
+      kind: 'custom',
+      from: today - 30 * 24 * HOUR,
+      to: today - 28 * 24 * HOUR,
+    } as const
+    setUsageFilters({ range })
+    await vi.advanceTimersByTimeAsync(0)
+    hostAt.mockClear()
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await vi.advanceTimersByTimeAsync(0)
+    const state = useUsageStore.getState()
+    expect(state.filters.range).toEqual(range)
+    expect(state.page?.filters.range).toBeUndefined()
+    expect(state.preview).toBeNull()
+    expect(state.loading).toBe(false)
+    expect(state.tile?.todayTokens).toBe(71)
+    setOffline(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads('usage.summary')).toEqual(['remote'])
+    expect(useUsageStore.getState().page?.range).toEqual({
+      from: range.from,
+      to: range.to + 24 * HOUR,
+    })
+    expect(useUsageStore.getState().page?.summary.models).toEqual([])
   })
 
   it('adds the offline reading to fresh answers only for matching ranges', async () => {
