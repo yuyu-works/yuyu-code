@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.model.BotChannelIdentity
 import com.anzhiyu.yuyucode.kit.model.BotChannelMode
 import com.anzhiyu.yuyucode.kit.model.BotChannelView
 import com.anzhiyu.yuyucode.kit.model.BotView
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue

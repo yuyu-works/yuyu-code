@@ -2994,7 +2994,6 @@ fun BotAddResourceSheet(
     }
 }
 
-
 internal fun botSettingsChannelSubtitle(
     channel: BotChannelView,
     botId: String,
