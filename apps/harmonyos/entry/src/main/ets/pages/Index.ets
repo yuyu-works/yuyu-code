@@ -397,8 +397,15 @@ interface SettingsPosition {
   scroll: SettingsScroll<YouSubPage>;
 }
 
+interface PendingChild {
+  owner: string;
+  visit?: number;
+  id: string;
+}
+
 interface NavRoute extends ReportRoute {
   childVisit?: number;
+  pendingChild?: PendingChild;
   settingsPosition?: SettingsPosition;
   computerPanel?: ComputerPanel;
   computerSection?: 'network';
@@ -2383,7 +2390,11 @@ struct Index {
     return (id: string, visit?: number): void => {
       // Returning to a covered route may mount a new form with its own draft.
       if (visit !== route.childVisit) return;
-      if (owner !== this.shellKey() || this.security.locked || securityLock.isLocked) return;
+      if (owner !== this.shellKey()) return;
+      if (this.security.locked || securityLock.isLocked) {
+        route.pendingChild = { owner, visit, id };
+        return;
+      }
       this.sessionCreated(route, id);
     };
   }
@@ -3064,6 +3075,16 @@ struct Index {
     if (this.security.locked) this.shareInbox = [];
     this.syncActiveMainTab();
     this.teamFlows?.update();
+    if (!this.security.locked && !securityLock.isLocked) {
+      for (const route of this.navStack) {
+        const pending = route.pendingChild;
+        if (!pending) continue;
+        route.pendingChild = undefined;
+        if (pending.owner === this.shellKey() && pending.visit === route.childVisit) {
+          this.sessionCreated(route, pending.id);
+        }
+      }
+    }
     if (!this.security.locked) {
       this.consumePairingLink();
       this.consumeDeepLink();
