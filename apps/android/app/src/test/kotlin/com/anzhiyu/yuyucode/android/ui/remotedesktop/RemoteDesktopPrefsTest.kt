@@ -177,11 +177,51 @@ class RemoteDesktopPrefsTest {
     }
 
     @Test
+    fun aLocalPairingKeepsItsOwnQualityAcrossSignInAndSignOut() = runTest {
+        val saved = mutableMapOf<String, Any?>()
+        var writes = 0
+        fun visit(
+            account: String?, choose: RemoteDesktopQuality? = null,
+            host: String = "studio", server: String = "official",
+        ): RemoteDesktopQuality? {
+            val prefs = RemoteDesktopPrefs(desktopTestSettings(saved) { writes++ }, false)
+            val owner = DesktopOwner(account, Any(), host)
+            val h = createHarness(
+                place = RemoteDesktopReturn(owner) { testScheduler.currentTime },
+                qualityChoice = prefs.qualityChoice(server, owner) { true },
+            )
+            try {
+                h.controller.start()
+                runCurrent()
+                val stream = requireNotNull(h.transport).openedSessions.single()
+                bringToLive(stream, RemoteDesktopRouteKind.DIRECT)
+                assertEquals(stream.openParams.quality, h.controller.uiState.value.quality)
+                if (choose != null) h.controller.setQuality(choose)
+                return stream.openParams.quality
+            } finally {
+                h.tearDown()
+            }
+        }
+        assertNull(visit(null, RemoteDesktopQuality.CRISP))
+        assertEquals(RemoteDesktopQuality.CRISP, visit(null))
+        assertNull(visit(null, host = "home"))
+        assertNull(visit(null, server = "other"))
+        assertNull(visit("signed-out", RemoteDesktopQuality.AUTO))
+        assertEquals(RemoteDesktopQuality.CRISP, visit(null))
+        assertEquals(RemoteDesktopQuality.AUTO, visit("signed-out"))
+        assertNull(visit("alice", RemoteDesktopQuality.NATIVE, host = "home"))
+        assertNull(visit(null, host = "home"))
+        assertEquals(3, writes)
+    }
+
+    @Test
     fun missingIdentityAndInvalidOrUnwritablePreferencesDoNotForceAuto() = runTest {
         val saved = mutableMapOf<String, Any?>()
         val owner = DesktopOwner("a", Any(), "one")
         val prefs = RemoteDesktopPrefs(settings(saved), false)
-        prefs.qualityChoice("official", owner.copy(account = null)) { true }.save(RemoteDesktopQuality.AUTO)
+        prefs.qualityChoice("official", owner.copy(account = "")) { true }.save(RemoteDesktopQuality.AUTO)
+        prefs.qualityChoice("", owner.copy(account = null)) { true }.save(RemoteDesktopQuality.AUTO)
+        prefs.qualityChoice("official", owner.copy(account = null, host = "")) { true }.save(RemoteDesktopQuality.AUTO)
         assertTrue(saved.isEmpty())
         val choice = prefs.qualityChoice("official", owner) { true }
         choice.save(RemoteDesktopQuality.NATIVE)

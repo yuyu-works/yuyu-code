@@ -989,8 +989,13 @@ internal class DesktopQualityChoice(
     private val isCurrent: () -> Boolean,
 ) {
     val current get() = isCurrent()
-    private val key = owner.account?.takeIf { it.isNotBlank() && server.isNotBlank() && owner.host.isNotBlank() }
-        ?.let { "quality:$server:$it:${owner.host}" }
+    // Keep local pairings outside the account namespace, even if an account ID is "signed-out".
+    private val key = when {
+        server.isBlank() || owner.host.isBlank() -> null
+        owner.account == null -> "quality-signed-out:$server:${owner.host}"
+        owner.account.isBlank() -> null
+        else -> "quality:$server:${owner.account}:${owner.host}"
+    }
 
     fun read(): RemoteDesktopQuality? {
         if (key == null || !current) return null
