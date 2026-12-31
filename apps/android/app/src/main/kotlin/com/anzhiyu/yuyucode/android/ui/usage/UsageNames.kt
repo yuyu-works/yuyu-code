@@ -1,0 +1,80 @@
+package com.anzhiyu.yuyucode.android.ui.usage
+
+import androidx.compose.runtime.*
+import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
+import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
+import com.anzhiyu.yuyucode.kit.model.listedAgents
+import android.content.SharedPreferences
+import com.anzhiyu.yuyucode.android.app.HostModel
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+internal fun usageHarness(id: String) = when (id.substringBefore('~')) {
+    "codex" -> "Codex"
+    "claude-code", "claude" -> "Claude Code"
+    "gemini" -> "Gemini CLI"
+    "antigravity" -> "Antigravity"
+    "opencode" -> "OpenCode"
+    "pi" -> "Pi"
+    else -> words("Agent", "智能体")
+}
+
+internal class UsageAliases(
+    val byKey: Map<String, String>,
+    val byId: Map<String, String>,
+) {
+    fun mask(card: PlanCardItem): PlanCardItem {
+        val alias = byKey[card.cardKey] ?: byId[card.agentId] ?: usageHarness(card.harness)
+        return card.copy(
+            title = if (card.isProvider && '@' !in card.title) card.title else alias,
+            subtitle = null, listAccountLabel = if (card.isProvider) alias else null,
+            hosts = card.hosts.map { it.copy(agentName = alias, harnessName = null) },
+        )
+    }
+}
+
+private data class UsageIdentity(val key: String, val id: String, val name: String)
+
+// Slots are never recycled. Persist only opaque identity and family digests, even for retired accounts.
+@Composable
+internal fun usageAliases(prefs: SharedPreferences, hosts: List<HostModel>, history: List<String>): UsageAliases {
+    val language = LocalLanguageVersion.current
+    val known = hosts.flatMap { host ->
+        val agents by key(host) { host.state.collectSliceAsState { it.agents } }
+        remember(agents, language) {
+            agents.listedAgents().map { agent ->
+                val family = agent.harnessName?.trim()?.takeIf { it.isNotEmpty() && '@' !in it }
+                    ?: usageHarness(agent.harnessId ?: agent.id)
+                UsageIdentity(agent.planKey(host.id), agent.id, family)
+            }
+        }
+    }
+    val result = remember(known, history, language) {
+        val saved = prefs.getString("usageAccountNumbers", null)
+        val slots = saved?.let { runCatching { Json.decodeFromString<Map<String, Map<String, Int>>>(it) }.getOrNull() }
+            .orEmpty().mapValues { it.value.toMutableMap() }.toMutableMap()
+        val ids = known.mapTo(hashSetOf()) { it.id }
+        val all = known + history.sorted().filterNot { it in ids }.map {
+            UsageIdentity(planRouteKey("history/$it"), it, usageHarness(it))
+        }
+        val unique = all.distinctBy { it.key }
+        val totals = unique.groupingBy { it.name }.eachCount()
+        val families = unique.map { it.name }.distinct().associateWith { planRouteKey(it) }
+        val last = slots.mapValues { it.value.values.maxOrNull() ?: 0 }.toMutableMap()
+        var changed = false
+        val names = unique.associate { identity ->
+            val group = families.getValue(identity.name)
+            val number = slots.getOrPut(group) { mutableMapOf() }.getOrPut(identity.key) {
+                changed = true
+                ((last[group] ?: 0) + 1).also { last[group] = it }
+            }
+            identity.key to if (totals[identity.name] == 1) identity.name else "${identity.name} $number"
+        }
+        val aliases = UsageAliases(names, all.associate { it.id to names.getValue(it.key) })
+        aliases to if (changed) Json.encodeToString(slots) else null
+    }
+    LaunchedEffect(result.second) {
+        result.second?.let { prefs.edit().putString("usageAccountNumbers", it).apply() }
+    }
+    return result.first
+}

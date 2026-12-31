@@ -327,6 +327,12 @@ fun UsageTabScreen(
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
 
+    val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
+    var hidden by remember { mutableStateOf(prefs.getBoolean("usageHideAccountNames", false)) }
+    val toggle = {
+        hidden = !hidden
+        prefs.edit().putBoolean("usageHideAccountNames", hidden).apply()
+    }
     val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
     var selectedAgentFilter by remember(usageCache, pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
     var selectedScope by remember(usageCache) { mutableStateOf(usageCache.keptScope) }
@@ -400,8 +406,10 @@ fun UsageTabScreen(
     val pinnedAccount = if (pinnedAgent != null) hostStatesKey.singleOrNull()?.agents?.singleOrNull {
         it.id == pinnedAgent && it.planKey(effectiveHostId.orEmpty()) == accountPlanKey
     } else null
-    val planCards = remember(targetHosts, hostStatesKey, pinnedAgent, accountPlanKey) {
+    val aliases = usageAliases(prefs, appState.hosts, pageState.pageSnapshot?.summary?.agents.orEmpty())
+    val planCards = remember(targetHosts, hostStatesKey, pinnedAgent, accountPlanKey, hidden, aliases) {
         buildPlanCards(targetHosts).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
+            .let { if (hidden) it.map(aliases::mask) else it }
     }
     val anyOnline = targetHosts.any { it.isOnline }
 
@@ -501,7 +509,8 @@ fun UsageTabScreen(
     val seriesAgents = remember(trendSeries, agentOrder) {
         UsageCalendar.series(trendSeries.bars, agentOrder)
     }
-    val agentNameMap = remember(hostStatesKey, langVersion) {
+    val agentNameMap = remember(hostStatesKey, langVersion, hidden, aliases, agentOrder) {
+        if (hidden) return@remember agentOrder.associateWith { aliases.byId[it] ?: usageHarness(it) }
         buildMap {
             put("", YuyuStrings.t("All agents"))
             for (h in targetHosts) {
@@ -590,7 +599,6 @@ fun UsageTabScreen(
     val reportTopBarScrolled = if (onBack == null) LocalTopBarScrollReporter.current else null
     val topBarRefresh = if (onBack == null) LocalUsageTopBarRefreshState.current else null
     val isPrimaryPhoneTab = onBack == null && topBarRefresh != null
-    val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
     var quota by rememberSaveable(initialQuota, pinnedAgent, fromSubscription) {
         mutableStateOf(initialQuota ?: when {
             fromSubscription -> true
@@ -599,11 +607,6 @@ fun UsageTabScreen(
         })
     }
     LaunchedEffect(quota) { prefs.edit().putBoolean("quota", quota).apply() }
-    var hidden by remember { mutableStateOf(prefs.getBoolean("usageHideAccountNames", false)) }
-    val toggle = {
-        hidden = !hidden
-        prefs.edit().putBoolean("usageHideAccountNames", hidden).apply()
-    }
     val statsList = rememberLazyListState()
     val quotaList = rememberLazyListState()
     val listState = if (quota) quotaList else statsList
@@ -734,7 +737,7 @@ fun UsageTabScreen(
                     UsageRangeBar(usageRange, { usageRange = it }, { showCustomRangeSheet = true })
                 }
                 item(key = "usage_host_status") {
-                    UsageHostStatus(targetHosts, pageState, readClock)
+                    UsageHostStatus(targetHosts, pageState, readClock, hidden)
                 }
                 if (quota) {
                 // 1. Plan limits section (with Used / Left switch and last-read timestamp)
@@ -804,7 +807,7 @@ fun UsageTabScreen(
                                 YuyuIconView(YuyuIcon.AlertCircle, size = 16.dp, tint = colors.dangerStrong)
                                 SelectionContainer(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = loadError.orEmpty(),
+                                        text = if (hidden) words("Could not read usage", "没读到用量") else loadError.orEmpty(),
                                         style = YuyuType.facts,
                                         color = colors.danger,
                                     )
@@ -1041,12 +1044,12 @@ fun UsageTabScreen(
 // ============================================================================
 
 @Composable
-private fun UsageHostStatus(hosts: List<HostModel>, pageState: UsagePageUiState, readClock: UsageReadClock) {
+private fun UsageHostStatus(hosts: List<HostModel>, pageState: UsagePageUiState, readClock: UsageReadClock, hidden: Boolean) {
     val colors = Palette.colors
     Column(Modifier.padding(horizontal = 20.dp)) {
         hosts.forEach { host ->
             val pending = host.id in pageState.readingHosts
-            val error = pageState.hostErrors[host.id]
+            val error = pageState.hostErrors[host.id]?.let { if (hidden) words("Could not read usage", "没读到用量") else it }
             if (host.isOnline && !pending && error == null) return@forEach
             val hState by host.state.collectAsState()
             val read = pageState.cachedAt[host.id]?.let { readClock.lastRead(it, offline = !host.isOnline) }
@@ -3238,7 +3241,12 @@ fun PlanLimitsDetailScreen(
     // 实时监听所有主机状态，以便跨主机账号归并与刷新即时生效
     val allHosts = appState.hosts.ifEmpty { listOf(host) }
     val hostSnapshots = allHosts.map { it.state.collectAsState().value }
-    val cards = remember(allHosts, hostSnapshots) { buildPlanCards(allHosts) }
+    val prefs = remember(app) { app.context.getSharedPreferences("usage", 0) }
+    val hidden = prefs.getBoolean("usageHideAccountNames", false)
+    val aliases = usageAliases(prefs, allHosts, emptyList())
+    val cards = remember(allHosts, hostSnapshots, hidden, aliases) {
+        buildPlanCards(allHosts).let { if (hidden) it.map(aliases::mask) else it }
+    }
     val card = remember(cards, cardKey, host.id) {
         if (subscriptionPlansEnabled) return@remember cards.singleOrNull {
             it.cardKey == cardKey && it.hosts.any { ref -> ref.hostId == host.id }
@@ -4503,7 +4511,7 @@ private fun ResetCreditsSheet(
                                     }
                                 }.onFailure { err ->
                                     haptics.reject()
-                                    feedback = err.message ?: trU(isZh, "Request failed", "请求失败")
+                                    feedback = err.message?.takeUnless { host.app?.context?.getSharedPreferences("usage", 0)?.getBoolean("usageHideAccountNames", false) == true } ?: trU(isZh, "Request failed", "请求失败")
                                 }
                             } finally {
                                 spending = false
