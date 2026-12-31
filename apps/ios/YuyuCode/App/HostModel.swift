@@ -766,10 +766,8 @@ final class HostModel: Identifiable {
   }
 
   /// Deletes the pictures that only sessions the computer deleted since it was heard used.
-  private func forgetPictures(
-    ofSessionsDeletedSince before: [String: SessionSummary], explicitlyRemoved: Set<String> = []
-  ) {
-    let missingFromList = cache.deletedSessions(since: before).subtracting(explicitlyRemoved)
+  private func forgetPictures(of deleted: Set<String>, explicitlyRemoved: Set<String>) {
+    let missingFromList = deleted.subtracting(explicitlyRemoved)
     genUiDrafts.removeSessions(missingFromList, hostId: id)
     client.pictures.forget(sessions: missingFromList)
     client.pictures.forget(sessions: explicitlyRemoved)
@@ -3418,8 +3416,10 @@ final class HostModel: Identifiable {
       note([.sessions: sync.failure == nil ? .whole : .part], of: [.sessions])
     }
     let removed = sync.explicitlyRemovedSessionIds
+    let deleted = removed.union(cache.deletedSessions(since: before))
+    if !deleted.isEmpty { deletedSessions.formUnion(deleted) }
     discardDrafts(of: removed)
-    forgetPictures(ofSessionsDeletedSince: before, explicitlyRemoved: removed)
+    forgetPictures(of: deleted, explicitlyRemoved: removed)
     if sync.runState {
       reportsRunState = true
     } else if sync.delta?.full != false {

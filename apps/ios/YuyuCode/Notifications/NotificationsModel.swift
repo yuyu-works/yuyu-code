@@ -857,11 +857,14 @@ final class NotificationsModel {
 
   /// Match the paired computer as well as the message or batch confirmed by the host.
   func clearMessageNotifications(hostId: String, matching read: InboxReadNotifications) async {
-    guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
+    guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId,
+      let paired = host(signedAs: signingId)
+    else { return }
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let delivered = await center.deliveredNotifications()
-    guard let app, host(signedAs: signingId)?.id == hostId else { return }
+    guard let app, paired.id == hostId, host(signedAs: signingId) === paired else { return }
+    let read = app.agentInbox.deferRoutinesUntilListed(read, hostId: hostId)
     let ids = delivered.compactMap { notification -> String? in
       guard let notice = Self.notice(of: notification.request.content, opener: opener),
         read.includes(notice, signingId: signingId, deliveredAt: notification.date),

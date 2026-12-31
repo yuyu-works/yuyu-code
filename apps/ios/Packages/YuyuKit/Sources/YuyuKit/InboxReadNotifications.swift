@@ -128,7 +128,7 @@ extension AgentInboxReducerState {
   }
 
   /// Only confirmed actions enter the queue. Numbered alerts can be settled immediately.
-  mutating func deferRoutinesUntilListed(_ read: InboxReadNotifications, hostId: String) -> InboxReadNotifications {
+  public mutating func deferRoutinesUntilListed(_ read: InboxReadNotifications, hostId: String) -> InboxReadNotifications {
     guard !loadedHosts.contains(hostId), !read.routineThrough.isEmpty else { return read }
     readsBeforeFirstList[hostId, default: [:]].merge(read.routineThrough, uniquingKeysWith: max)
     var immediate = read

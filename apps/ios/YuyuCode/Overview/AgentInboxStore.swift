@@ -191,6 +191,12 @@ final class AgentInboxStore {
     state.beginFullReload(hostId: host.id)
   }
 
+  /// A full reload can start while Notification Center is reading delivered alerts.
+  func deferRoutinesUntilListed(_ read: InboxReadNotifications, hostId: String) -> InboxReadNotifications {
+    if state.loadedHosts.contains(hostId) { return read }
+    return state.deferRoutinesUntilListed(read, hostId: hostId)
+  }
+
   /// A quiet resume can reconnect without a full reload.
   func refreshDeferredReads(on host: HostModel) {
     guard state.hasDeferredReads(hostId: host.id) else { return }
