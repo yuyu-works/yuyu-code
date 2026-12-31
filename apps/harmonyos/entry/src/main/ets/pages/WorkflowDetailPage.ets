@@ -53,6 +53,10 @@ import {
 } from '../theme/WorkflowStrings';
 import {
   brokenWorkflowChangedText,
+  brokenWorkflowFileGone,
+  brokenWorkflowOnComputerText,
+  hasBrokenWorkflowIdentity,
+  hostRemovesBrokenWorkflowFileSafely,
   brokenWorkflowRemoveUnconfirmedText,
   brokenWorkflowTargetFromEntry,
   canRemoveBrokenWorkflowEntry,
@@ -123,6 +127,7 @@ export struct WorkflowDetailPage {
   private loadSeq: number = 0;
   private loadInFlight: boolean = false;
   private removeGuard?: () => boolean;
+  private removeOwner?: () => boolean;
   private pendingBrokenTarget?: BrokenWorkflowTarget;
 
   aboutToAppear(): void {
@@ -391,9 +396,17 @@ export struct WorkflowDetailPage {
       : formatRelativeTimestamp(ms, this.lang);
   }
 
+  private needsComputer(e: WorkflowEntry): boolean {
+    return e.source !== 'official' && e.source !== 'unknown' && e.origin?.kind !== 'unknown' &&
+      !brokenWorkflowFileGone(e.problems) &&
+      (!hasBrokenWorkflowIdentity(e.file, e.hash) ||
+        !hostRemovesBrokenWorkflowFileSafely(this.store.hostById(this.hostId)?.version));
+  }
+
   private canRemove(): boolean {
     const e = this.entry();
-    if (this.closed || e === undefined || !this.hostOnline()) return false;
+    if (this.closed || e === undefined || !this.hostOnline() || e.hostId !== this.hostId || e.id !== this.workflowId ||
+      e.source === 'unknown' || e.origin?.kind === 'unknown') return false;
     if (isBrokenWorkflowEntry(e)) {
       return !this.removeUnsupported &&
         canRemoveBrokenWorkflowEntry(e, this.store.hostById(this.hostId)?.version) &&
@@ -404,6 +417,7 @@ export struct WorkflowDetailPage {
 
   private cancelRemove(): void {
     this.removeGuard = undefined;
+    this.removeOwner = undefined;
     this.pendingBrokenTarget = undefined;
     this.confirmRemove = false;
   }
@@ -418,8 +432,7 @@ export struct WorkflowDetailPage {
     const e = this.entry();
     if (this.removing || e === undefined || !this.canRemove()) return;
     if (!isBrokenWorkflowEntry(e)) {
-      this.removeGuard = undefined;
-      this.pendingBrokenTarget = undefined;
+      this.cancelRemove();
       this.confirmRemove = true;
       return;
     }
@@ -433,8 +446,11 @@ export struct WorkflowDetailPage {
     } catch {
       return;
     }
-    this.removeGuard = (): boolean => this.hostId === host && this.entry() === e && this.canRemove() &&
+    // A successful write can replace the list entry before the reply arrives.
+    const owner = (): boolean => !this.closed && this.hostId === host && this.workflowId === target.id &&
       guard() && this.store.hostPairingKey(host) === pairing;
+    this.removeOwner = owner;
+    this.removeGuard = (): boolean => owner() && this.entry() === e && this.canRemove();
     if (!this.removeGuard()) {
       this.cancelRemove();
       return;
@@ -607,14 +623,15 @@ export struct WorkflowDetailPage {
 
   private async handleRemove(): Promise<void> {
     const e = this.entry();
-    if (e === undefined || this.removing || !this.canRemove()) {
+    if (!this.confirmRemove || e === undefined || this.removing || !this.canRemove()) {
       this.cancelRemove();
       return;
     }
-    if (isBrokenWorkflowEntry(e)) {
+    if (this.pendingBrokenTarget !== undefined || isBrokenWorkflowEntry(e)) {
       const current = this.removeGuard;
+      const owner = this.removeOwner;
       const target = this.pendingBrokenTarget;
-      if (!this.confirmRemove || current === undefined || target === undefined || !current()) {
+      if (!owner || !current || !target || !current()) {
         this.cancelRemove();
         return;
       }
@@ -627,11 +644,14 @@ export struct WorkflowDetailPage {
           target,
           current,
           (): string | undefined => this.store.hostById(this.hostId)?.version,
-          (): void => { void this.store.refreshWorkflows(this.hostId); },
+          (): void => { if (owner()) void this.store.refreshWorkflows(target.hostId); },
         );
-        if (this.closed) return;
+        if (!owner()) return;
         if (result.outcome === 'removed') {
           this.onBack();
+        } else if (result.outcome === 'remaining') {
+          this.wfFile = undefined;
+          await this.loadFile();
         } else if (result.outcome === 'changed') {
           if (result.latestFile !== undefined) {
             this.wfFile = result.latestFile;
@@ -642,13 +662,12 @@ export struct WorkflowDetailPage {
           this.store.showToast(message, '', undefined, 'alert');
         } else if (result.outcome === 'unsupported') {
           this.removeUnsupported = true;
-          this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
+          this.errorText = brokenWorkflowOnComputerText(this.lang);
         } else if (result.outcome === 'failed') {
           this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
         }
       } finally {
-        this.removeGuard = undefined;
-        this.pendingBrokenTarget = undefined;
+        this.cancelRemove();
         this.removing = false;
       }
       return;
@@ -1105,6 +1124,9 @@ export struct WorkflowDetailPage {
                   .fontSize(12.5)
                   .fontColor(this.palette.danger)
                   .padding({ left: 4 });
+                if (this.needsComputer(this.entry()!)) {
+                  Text(brokenWorkflowOnComputerText(this.lang)).fontSize(13).fontColor(this.palette.ink2);
+                }
               }
 
               ForEach(

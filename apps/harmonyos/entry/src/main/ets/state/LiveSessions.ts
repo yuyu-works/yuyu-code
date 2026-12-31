@@ -577,6 +577,7 @@ export interface LiveSessionUpdate {
   workflowRefresh?: WorkflowRefresh;
   workflowSettings?: WorkflowSettings;
   workflowsChanged?: boolean;
+  workflowRemaining?: boolean;
   branchList?: BranchList;
   sessionOutputs?: SessionOutputs;
   artifactComments?: ArtifactCommentThread[];
@@ -2945,6 +2946,9 @@ export class LiveSessions {
   }
   removeWorkflow(workflowId: string): LiveSessionRequest {
     return this.request('workflows.remove', { workflowId: identifier(workflowId) });
+  }
+  removeBrokenWorkflow(workflowId: string, file: string, hash: string): LiveSessionRequest {
+    return this.request('workflows.removeBroken', { workflowId: identifier(workflowId), file, hash });
   }
   pinWorkflowStep(workflowId: string, stepId: string, pick: StepPick | null): LiveSessionRequest {
     return this.request('workflows.pin', {
@@ -5959,6 +5963,10 @@ export class LiveSessions {
     if (request.method === 'workflows.update') {
       const workflowRefresh = parseWorkflowRefresh(result, this.hostId);
       return workflowRefresh !== undefined ? { workflowRefresh, workflowEntry: workflowRefresh.entry } : {};
+    }
+    if (request.method === 'workflows.removeBroken') {
+      const remaining = optionalObject(result)?.remaining;
+      return typeof remaining === 'boolean' ? { workflowRemaining: remaining } : {};
     }
     if (request.method === 'workflows.remove') {
       return { workflowsChanged: true };

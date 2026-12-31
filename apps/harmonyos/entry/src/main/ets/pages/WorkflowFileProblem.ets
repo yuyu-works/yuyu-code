@@ -5,6 +5,9 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import {
   brokenWorkflowChangedText,
+  brokenWorkflowFileGone,
+  brokenWorkflowOnComputerText,
+  hasBrokenWorkflowIdentity,
   brokenWorkflowRemoveUnconfirmedText,
   brokenWorkflowTargetFromRow,
   hostRemovesBrokenWorkflowFileSafely,
@@ -49,15 +52,18 @@ export struct WorkflowFileProblem {
     }).join('\n');
   }
 
+  private needsComputer(row?: UnreadableWorkflow): boolean {
+    return row !== undefined && row.source !== 'unknown' && row.source !== 'official' &&
+      !brokenWorkflowFileGone(row.fileProblems) &&
+      (!hasBrokenWorkflowIdentity(row.filePath, row.hash) ||
+        !hostRemovesBrokenWorkflowFileSafely(this.store.hostById(this.hostId)?.version));
+  }
+
   private canRemove(row?: UnreadableWorkflow): boolean {
-    if (!row?.removable || !row.id) return false;
-    if (row.fileProblems?.some((problem: WorkflowProblem): boolean =>
-      problem.hostMessage?.key === 'workflowFile.fileGone')) {
-      return false;
-    }
-    return !this.closed && !this.unsupported &&
-      this.store.isHostConnected(this.hostId) &&
+    if (!row?.removable || !row.id || brokenWorkflowFileGone(row.fileProblems)) return false;
+    return !this.closed && !this.unsupported && hasBrokenWorkflowIdentity(row.filePath, row.hash) &&
       hostRemovesBrokenWorkflowFileSafely(this.store.hostById(this.hostId)?.version) &&
+      this.store.isHostConnected(this.hostId) &&
       !this.store.workflowFor(this.hostId, row.id) &&
       !this.store.unreadableWorkflows.some((other: UnreadableWorkflow): boolean =>
         other.hostId === row.hostId && other.id === row.id && other.index !== row.index);
@@ -112,16 +118,16 @@ export struct WorkflowFileProblem {
         target,
         current,
         (): string | undefined => this.store.hostById(this.hostId)?.version,
-        (): void => { void this.store.refreshWorkflows(this.hostId); },
+        (): void => { void this.store.refreshWorkflows(target.hostId); },
       );
-      if (this.closed) return;
+      if (this.closed || this.hostId !== target.hostId) return;
       if (result.outcome === 'changed') {
         const message = brokenWorkflowChangedText(this.lang);
         this.notice = message;
         this.store.showToast(message, '', undefined, 'alert');
       } else if (result.outcome === 'unsupported') {
         this.unsupported = true;
-        this.notice = brokenWorkflowRemoveUnconfirmedText(this.lang);
+        this.notice = brokenWorkflowOnComputerText(this.lang);
       } else if (result.outcome === 'failed') {
         this.notice = brokenWorkflowRemoveUnconfirmedText(this.lang);
       }
@@ -164,6 +170,8 @@ export struct WorkflowFileProblem {
       }
       if (this.notice) {
         Text(this.notice).fontSize(13).fontColor(this.palette.danger);
+      } else if (this.needsComputer(this.row())) {
+        Text(brokenWorkflowOnComputerText(this.lang)).fontSize(13).fontColor(this.palette.ink2);
       }
     }
     .alignItems(HorizontalAlign.Start).width('100%').padding(13)

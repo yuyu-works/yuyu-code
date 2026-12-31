@@ -730,7 +730,7 @@ function brokenWorkflowRaw(overrides = {}) {
     source: 'user',
     name: 'draft',
     approval: 'pending',
-    hash: 'broken-hash-1',
+    hash: 'a'.repeat(64),
     file: '/repo/workflows/draft.yaml',
     pins: {},
     workflow: null,
@@ -797,9 +797,11 @@ function openMarketplaceBrokenWorkflow(options = {}) {
       refreshes.push({ req, current, mode });
       return client.wire.receive({ type: 'response', id: req.id, result: [nextReadRaw] });
     }
-    if (req.method === 'workflows.remove') {
+    if (req.method === 'workflows.remove' || req.method === 'workflows.removeBroken') {
       removes.push({ req, current, mode });
-      return client.wire.receive({ type: 'response', id: req.id, result: null });
+      const result = req.method === 'workflows.remove' ? null :
+        (options.remove ? options.remove() : { remaining: false });
+      return client.wire.receive({ type: 'response', id: req.id, result });
     }
     return client.wire.receive({ type: 'response', id: req.id, result: null });
   };
@@ -856,6 +858,7 @@ test('entering a broken workflow from the Marketplace on an older computer hides
     const shown = String(textOn(app.page));
     assert.match(shown, /This workflow couldn’t be read\./, String(version));
     assert.match(shown, /line 4: Missing step name/, String(version));
+    assert.match(shown, /on that computer/, String(version));
     assert.equal(app.buttons('Remove').length, 0, String(version));
 
     // Direct confirmation or removal attempts are also rejected without sending workflows.remove.
@@ -879,6 +882,8 @@ test('entering a broken workflow from the Marketplace on an older computer hides
   await settle();
   assert.equal(valid.reads.length, 1);
   assert.equal(valid.removes.length, 1);
+  assert.equal(valid.removes[0].req.method, 'workflows.remove');
+  assert.deepEqual(valid.removes[0].req.params, { workflowId: 'draft' });
   assert.equal(valid.backed(), 1);
 });
 
@@ -899,7 +904,7 @@ test('removing a broken workflow from detail re-reads first and stops on changes
     } else if (scenario === 'replaced_file') {
       app.setNextReadRaw(brokenWorkflowRaw({ file: '/repo/workflows/draft.yml' }));
     } else if (scenario === 'changed_hash') {
-      app.setNextReadRaw(brokenWorkflowRaw({ hash: 'broken-hash-2' }));
+      app.setNextReadRaw(brokenWorkflowRaw({ hash: 'b'.repeat(64) }));
     } else if (scenario === 'changed_problems') {
       app.setNextReadRaw(brokenWorkflowRaw({ problems: [{ at: 'line 7', message: 'Another issue' }] }));
     } else if (scenario === 'file_gone') {
@@ -926,7 +931,10 @@ test('removing a broken workflow from detail re-reads first and stops on changes
     assert.equal(app.reads.length, 2, scenario);
     if (scenario === 'unchanged') {
       assert.equal(app.removes.length, 1, scenario);
-      assert.equal(app.removes[0].req.method, 'workflows.remove');
+      assert.equal(app.removes[0].req.method, 'workflows.removeBroken');
+      assert.deepEqual(app.removes[0].req.params, {
+        workflowId: 'draft', file: brokenWorkflowRaw().file, hash: brokenWorkflowRaw().hash,
+      });
       assert.equal(app.removes[0].mode, 'noReplay');
       assert.equal(app.backed(), 1, scenario);
     } else {
@@ -941,5 +949,107 @@ test('removing a broken workflow from detail re-reads first and stops on changes
         assert.match(String(textOn(app.page)), /Removal not confirmed/, scenario);
       }
     }
+  }
+});
+
+test('a broken confirmation cannot turn into whole removal after repair or switching computers', async () => {
+  for (const change of ['repair', 'switch']) {
+    const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.20' });
+    await app.page.loadFile();
+    app.buttons('Remove')[0].press();
+    const confirm = app.buttons('Remove').at(-1);
+    if (change === 'repair') {
+      app.setNextReadRaw(validWorkflowRaw());
+      await app.page.loadFile();
+    } else {
+      app.page.hostId = 'h2';
+    }
+    confirm.press();
+    await settle();
+    assert.equal(app.removes.length, 0, change);
+    assert.equal(app.backed(), 0, change);
+  }
+});
+
+test('a surviving copy is loaded in place even when its list update arrives before the receipt', async () => {
+  const app = openMarketplaceBrokenWorkflow({
+    hostVersion: '0.2.20',
+    remove() {
+      app.setNextReadRaw(validWorkflowRaw());
+      app.store.setWorkflowList('h1', [{ ...validWorkflowRaw(), hostId: 'h1' }], []);
+      return { remaining: true };
+    },
+  });
+  await app.page.loadFile();
+  app.buttons('Remove')[0].press();
+  app.buttons('Remove').at(-1).press();
+  await settle();
+  assert.equal(app.backed(), 0);
+  assert.equal(app.removes.length, 1);
+  assert.equal(app.refreshes.length, 1);
+  assert.equal(app.page.entry().workflow?.name, 'Draft');
+  assert.equal(app.page.entry().file, validWorkflowRaw().file);
+});
+
+test('lost or malformed replies, conflict and an old host never fall back to whole removal', async () => {
+  let attempt = 0;
+  const app = openMarketplaceBrokenWorkflow({
+    hostVersion: '0.2.20',
+    remove() {
+      attempt++;
+      if (attempt === 1) throw new Error('Reply lost');
+      if (attempt === 2) return { remaining: 'false' };
+      throw new HostCallError(attempt === 3 ? 'conflict' : 'unknown_method', 'Rejected');
+    },
+  });
+  await app.page.loadFile();
+  for (const message of [/Removal not confirmed/, /Removal not confirmed/, /file has changed/, /on that computer/]) {
+    app.buttons('Remove')[0].press();
+    app.buttons('Remove').at(-1).press();
+    await settle();
+    assert.equal(app.backed(), 0);
+    assert.match(String(textOn(app.page)), message);
+  }
+  assert.equal(app.buttons('Remove').length, 0);
+  assert.equal(app.removes.length, 4);
+  for (const { req, mode } of app.removes) {
+    assert.equal(req.method, 'workflows.removeBroken');
+    assert.equal(req.params.hash, brokenWorkflowRaw().hash);
+    assert.equal(mode, 'noReplay');
+  }
+});
+
+test('missing identity, missing files and plugin workflows never offer file deletion', async () => {
+  for (const raw of [
+    brokenWorkflowRaw({ file: '' }), brokenWorkflowRaw({ hash: '' }),
+    brokenWorkflowRaw({ problems: [{ at: '', code: 'workflowFile.fileGone', message: 'gone' }] }),
+    brokenWorkflowRaw({ source: 'plugin', origin: { kind: 'plugin' } }),
+    validWorkflowRaw({ source: 'plugin', origin: { kind: 'plugin' } }),
+  ]) {
+    const app = openMarketplaceBrokenWorkflow({ hostVersion: '0.2.20', initialRaw: raw });
+    await app.page.loadFile();
+    assert.equal(app.buttons('Remove').length, 0);
+    assert.equal(app.removes.length, 0);
+    if (!raw.file || !raw.hash) assert.match(String(textOn(app.page)), /on that computer/);
+  }
+});
+
+test('a receipt for the previous computer cannot close or refresh the current page', async () => {
+  for (const remaining of [true, false]) {
+    const app = openMarketplaceBrokenWorkflow({
+      hostVersion: '0.2.20',
+      remove() {
+        app.page.hostId = 'h2';
+        return { remaining };
+      },
+    });
+    await app.page.loadFile();
+    app.buttons('Remove')[0].press();
+    app.buttons('Remove').at(-1).press();
+    await settle();
+    assert.equal(app.removes.length, 1);
+    assert.equal(app.backed(), 0);
+    assert.equal(app.refreshes.length, 0);
+    assert.equal(app.reads.length, 2);
   }
 });
