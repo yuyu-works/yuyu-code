@@ -33,10 +33,6 @@ import { i18n } from '@renderer/lib/i18n'
 import type { OptionValues } from '@renderer/stores/agent-options'
 import { matchesText } from './model'
 
-export function brokenWorkflowFile(entry: WireWorkflowEntry) {
-  return entry.workflow === null ? { file: entry.file, hash: entry.hash } : null
-}
-
 /**
  * Whether a workflow can start tasks, and if not, what stands in the way, the most pressing first: a
  * file that does not read, an approval it waits for, or problems found in it.

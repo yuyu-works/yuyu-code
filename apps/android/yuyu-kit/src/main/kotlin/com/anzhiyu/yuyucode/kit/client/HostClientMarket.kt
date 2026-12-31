@@ -18,11 +18,14 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
+import com.anzhiyu.yuyucode.kit.core.HostEvent
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.AgentOwnPlugins
 import com.anzhiyu.yuyucode.kit.model.BuiltinSkillsResult
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
+import com.anzhiyu.yuyucode.kit.model.isHostVersionKnownOlderThan
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
 import com.anzhiyu.yuyucode.kit.model.CommandsAndRolesResult
 import com.anzhiyu.yuyucode.kit.model.CommunityDirectory
@@ -127,11 +130,19 @@ private fun marketSettings(settings: JsonObject?, method: String): MarketSetting
             "Host $method response is missing marketplace",
             reason = HostRpcException.REASON_MALFORMED_RESPONSE,
         )
-    val versions = settings["mcpKeyTargetVersions"]?.takeUnless { it is JsonNull }?.let {
+    fun versions(key: String) = settings[key]?.takeUnless { it is JsonNull }?.let {
         ModelJson.decodeFromJsonElement<Map<String, String>>(it)
     }.orEmpty()
-    return ModelJson.decodeFromJsonElement<MarketSettings>(el).copy(mcpKeyTargetVersions = versions)
+    return ModelJson.decodeFromJsonElement<MarketSettings>(el).copy(
+        mcpKeyTargetVersions = versions("mcpKeyTargetVersions"),
+        mcpServerRevisions = versions("mcpServerRevisions"),
+    )
 }
+
+fun HostEvent.changedMarketSettings(): MarketSettings? = runCatching {
+    val part = (payload as? JsonObject)?.get("settings") as? JsonObject
+    marketSettings(part, "settings.changed")
+}.getOrNull()
 
 suspend fun HostClient.marketplace(): MarketSettings =
     marketSettings(channel.request("settings.get") as? JsonObject, "settings.get")
@@ -151,6 +162,54 @@ suspend fun HostClient.editMarketServers(
     remove: List<String> = emptyList(),
     isCurrent: () -> Boolean = { true },
 ): MarketSettings = editMarketplace("mcp", ModelJson.encodeToJsonElement(put).jsonArray, remove, isCurrent)
+
+/** A switch changes one field on the current installation. Never retry a conditional write as a list. */
+suspend fun HostClient.editExistingMarketServer(
+    shown: MarketServer,
+    updated: MarketServer,
+    isCurrent: () -> Boolean = { true },
+    onRefresh: (MarketSettings) -> Unit,
+): MarketSettings {
+    require(shown.id == updated.id)
+    if (!shown.id.startsWith("local-mcpb:")) {
+        return editMarketServers(put = listOf(updated), isCurrent = isCurrent)
+    }
+    fun checkPage() {
+        if (!isCurrent()) throw CancellationException()
+    }
+    checkPage()
+    val latest = marketplace()
+    checkPage()
+    val current = latest.mcp.firstOrNull { it.id == shown.id }
+    val expected = latest.mcpServerRevisions[shown.id]
+    fun changed(): Nothing {
+        onRefresh(latest)
+        val message = if (HostMessage.showsChinese()) "请先核对电脑上这个服务器的最新设置，再试一次。"
+            else "Review the current server settings on the computer and try again."
+        throw HostRpcException("conflict", message)
+    }
+    if (current == null || expected.isNullOrEmpty()) changed()
+    val next = when {
+        updated == shown.copy(on = updated.on) -> current.copy(on = updated.on)
+        updated == shown.copy(terminal = updated.terminal) -> current.copy(terminal = updated.terminal)
+        current == shown -> updated
+        else -> changed()
+    }
+    if (next == current) return latest
+    currentCoroutineContext().ensureActive()
+    return try {
+        updateMarketplace(buildJsonObject {
+            put("mcpExpectedRevision", expected)
+            put("mcpEdit", buildJsonObject { put("put", ModelJson.encodeToJsonElement(listOf(next))) })
+        }).also { checkPage() }
+    } catch (error: HostRpcException) {
+        checkPage()
+        val fresh = runCatching { marketplace() }.getOrNull()
+        checkPage()
+        if (fresh != null) onRefresh(fresh)
+        throw error
+    }
+}
 
 suspend fun HostClient.editMarketSkills(
     put: List<MarketSkill> = emptyList(),
@@ -451,6 +510,12 @@ suspend fun HostClient.reportCommunity(id: String, message: String) {
 
 suspend fun HostClient.bundlePrepare(id: String): BundlePlan =
     call("market.bundlePrepare", buildJsonObject { put("id", id) })
+
+/** Known old releases can stage files but cannot register the resulting server. */
+suspend fun HostClient.bundlePrepareLocal(path: String, hostVersion: String?): BundlePlan? {
+    if (isHostVersionKnownOlderThan(hostVersion, "0.2.20")) return null
+    return bundlePrepareLocal(path)
+}
 
 /** Stages and validates a local `.mcpb` bundle file on the host without running it. */
 suspend fun HostClient.bundlePrepareLocal(path: String): BundlePlan =

@@ -9,8 +9,9 @@ import { settledVersion, type BatchUpdateOutcome } from '@shared/marketplace-upd
 import { WORKFLOW_FILE_BYTES, type WireWorkflowEntry } from '@shared/workflow'
 import { toast } from '@renderer/components/ui/toast'
 import { downloadToastActions } from '@renderer/features/settings/proxy-action'
-import { errorCode, errorMessage } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { requestWorkflowRemoval, type WorkflowRemoval } from '@renderer/lib/workflow-removal'
 import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { otherHosts, resolveHostLabel, useHostsStore } from '@renderer/stores/hosts'
 import { busyKey, setBusy } from '@renderer/stores/marketplace'
@@ -360,29 +361,20 @@ export async function duplicateWorkflow(
   }
 }
 
-export async function removeBrokenWorkflow(
-  scope: HostScope,
-  workflowId: string,
-  broken: Pick<WireWorkflowEntry, 'file' | 'hash'>,
-): Promise<boolean> {
+export function retryWorkflows(scope: HostScope): Promise<void> {
+  return useWorkflowsStore.getState().load(scope.hostId)
+}
+
+export async function removeWorkflow(scope: HostScope, target: WorkflowRemoval) {
   try {
-    const { file, hash } = broken
-    if (!file || !hash) throw new Error(tm('workflow.remove.unreadable'))
-    const { remaining } = await scope.request('workflows.removeBroken', { workflowId, file, hash })
-    return remaining
-  } catch (error) {
-    if (errorCode(error) === 'unknown_method') {
-      throw new Error(tm('workflow.remove.update'), { cause: error })
-    }
-    throw error
+    const result = await requestWorkflowRemoval(scope.request, target)
+    if (result === 'unsupported') throw new Error(tm('workflow.remove.unsupported'))
+    if (result === 'unidentified') throw new Error(tm('workflow.remove.unidentified'))
+    return result
   } finally {
     await retryWorkflows(scope)
     void scope.useMarketplaceStore.getState().loadCommunityInstalled(true)
   }
-}
-
-export function retryWorkflows(scope: HostScope): Promise<void> {
-  return useWorkflowsStore.getState().load(scope.hostId)
 }
 
 /** Asks for a workflow file through the page's own file picker; null when the user closes it. */

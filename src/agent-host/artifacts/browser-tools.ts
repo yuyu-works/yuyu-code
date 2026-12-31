@@ -77,7 +77,7 @@ export interface BrowserAccessDeps {
   fullAccess(sessionId: string): boolean
   tabScope?(sessionId: string): 'once' | 'session' | 'ask'
   /** Whether Kettu's shared gate lets the session upload local files without a card (Full access). */
-  uploadDirect?(sessionId: string): boolean
+  uploadDirect?(sessionId: string): boolean | Promise<boolean>
   /** Asks the user in the thread whether the agent may use their tab. */
   ask(sessionId: string, tab: { id: string; title: string }): Promise<SurfaceAccessAnswer>
   /** 在会话流中发起交互审批卡，确认是否允许首次跨 Profile 切换至指定外部浏览器目标。 */
@@ -1389,7 +1389,7 @@ export class BrowserTools {
     upload: BrowserUploadApprovalRequest,
   ): Promise<SurfaceAccessAnswer | 'waiting'> {
     const access = this.deps.access
-    if (access?.uploadDirect?.(sessionId)) {
+    if (access && (await access.uploadDirect?.(sessionId))) {
       access.used(sessionId, upload.site)
       return 'allow'
     }

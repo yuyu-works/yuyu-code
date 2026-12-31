@@ -1,14 +1,27 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MarketListing } from '@shared/market-publish'
 import type { HostStatus } from '@shared/remote/hosts'
-import type { Workflow } from '@shared/workflow'
+import type { WireWorkflowEntry, Workflow } from '@shared/workflow'
 import { workflowYamlMinKettuVersion } from '@shared/workflow-parallel'
+import { Toaster } from '@renderer/components/ui/toast'
+import { ComputerRail } from '@renderer/features/marketplace/computer-rail'
+import {
+  MarketplaceScopeContext,
+  useResolvedMarketplaceScope,
+} from '@renderer/features/marketplace/multi-host'
+import { workflowListingKey } from '@renderer/features/marketplace/computer-things'
+import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { ListedFlowPage } from '@renderer/features/marketplace/market-listing-flow'
-import { removeBrokenWorkflow } from '@renderer/features/marketplace/workflow-actions'
+import { removeWorkflow } from '@renderer/features/marketplace/workflow-actions'
 import { applyLanguage } from '@renderer/lib/i18n'
-import { HostScopeContext, LOCAL_SCOPE, type HostScope } from '@renderer/stores/host-scope'
+import {
+  scopeOfHost,
+  HostScopeContext,
+  LOCAL_SCOPE,
+  type HostScope,
+} from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
 import { seedStores, settle } from './fixtures'
@@ -118,11 +131,13 @@ it('refreshes without falling back to a whole uninstall on an older host', async
   const request = vi.mocked(scope.request)
   request.mockRejectedValue(Object.assign(new Error('unsupported'), { code: 'unknown_method' }))
   const broken = { file: '/flows/pair.yaml', hash: 'a'.repeat(64) }
-  await expect(removeBrokenWorkflow(scope, 'pair', broken)).rejects.toThrow()
+  await expect(removeWorkflow(scope, { workflowId: 'pair', broken })).rejects.toThrow()
   expect(request.mock.calls).toEqual([
     ['workflows.removeBroken', { workflowId: 'pair', ...broken }],
   ])
-  await expect(removeBrokenWorkflow(scope, 'pair', { ...broken, hash: '' })).rejects.toThrow()
+  await expect(
+    removeWorkflow(scope, { workflowId: 'pair', broken: { ...broken, hash: '' } }),
+  ).rejects.toThrow()
   expect(request).toHaveBeenCalledOnce()
   expect(load).toHaveBeenCalledTimes(2)
   expect(load).toHaveBeenCalledWith('studio')
@@ -227,5 +242,121 @@ describe.each([
       expect(screen.getByRole('button', { name: installLabel })).toBeTruthy()
       expect(screen.queryByRole('button', { name: updateLabel })).toBeNull()
     })
+  },
+)
+
+it.each(['remaining', 'unsupported', 'missing', 'changed source', 'repaired'])(
+  'chooses the current workflow in the computer rail before confirming (%s)',
+  async (scenario) => {
+    applyLanguage('en')
+    seedStores()
+    const id = 'host-rail'
+    const key = workflowListingKey('flow')
+    const scope = scopeOfHost(id)
+    useHostsStore.setState({
+      status: {
+        self: { name: 'This Mac', platform: 'darwin', version: '0.2.20', model: 'Mac' },
+        hosts: [makeHost(id, 'Other Mac', '0.2.17')],
+        plainTextKey: false,
+        keyFailed: false,
+      },
+    })
+    const first: WireWorkflowEntry = {
+      id: 'flow',
+      name: 'flow',
+      workflow: null,
+      source: 'community',
+      file: '/flows/flow.yaml',
+      hash: 'a'.repeat(64),
+      problems: [],
+      approval: 'changed',
+      origin: {
+        kind: 'community',
+        listingId: 'flow',
+        handle: 'owner',
+        slug: 'flow',
+        version: '1.0.0',
+        official: false,
+      },
+      pins: {},
+      addedAt: null,
+    }
+    const second = { ...first, file: '/flows/flow.yml', hash: 'b'.repeat(64) }
+    const readable = { ...first, workflow: { ...PARALLEL_WORKFLOW, name: 'flow' } }
+    const library = (...entries: WireWorkflowEntry[]) => {
+      useWorkflowsStore.setState({
+        byHost: {
+          '': { entries: [readable], settings: null, loaded: true, error: null },
+          [id]: { entries, settings: null, loaded: true, error: null },
+        },
+      })
+    }
+    library(scenario === 'unsupported' ? readable : first)
+    vi.spyOn(useWorkflowsStore.getState(), 'load').mockImplementation(async (host) => {
+      if (host === id && scenario === 'remaining') library(second)
+    })
+    const request = vi.spyOn(scope, 'request')
+    if (scenario === 'unsupported') request.mockRejectedValue({ code: 'unknown_method' })
+    else if (scenario === 'repaired') request.mockRejectedValue(new Error('File changed'))
+    else request.mockResolvedValue({ remaining: true })
+    function Rail() {
+      const value = useResolvedMarketplaceScope(null)
+      return (
+        <MarketplaceScopeContext value={value}>
+          <ComputerRail
+            itemKey={key}
+            facts={{}}
+            installedKey={(host) => (host === id ? key : null)}
+            isBusy={() => false}
+            onInstall={vi.fn()}
+            onManage={vi.fn()}
+          />
+        </MarketplaceScopeContext>
+      )
+    }
+    render(
+      <TooltipProvider>
+        <Rail />
+        <Toaster />
+      </TooltipProvider>,
+    )
+    await settle()
+    const open = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'More for Other Mac' }))
+      fireEvent.click(await screen.findByText('Delete from Other Mac'))
+      await settle()
+    }
+    const confirm = async (entry: WireWorkflowEntry) => {
+      const dialog = within(queryProtectedOverlayLayers('[role="dialog"]')[0] as HTMLElement)
+      expect(dialog.getByText(/Only the damaged file/).textContent).toContain(entry.file)
+      if (scenario === 'repaired') act(() => library(readable))
+      fireEvent.click(dialog.getByRole('button', { name: 'Delete' }))
+      await settle()
+      expect(request).toHaveBeenLastCalledWith('workflows.removeBroken', {
+        workflowId: entry.id,
+        file: entry.file,
+        hash: entry.hash,
+      })
+    }
+    act(() => {
+      if (scenario === 'missing') library({ ...first, id: 'other' })
+      if (scenario === 'changed source') library({ ...first, origin: null, source: 'file' })
+      if (scenario === 'unsupported') library(first)
+    })
+    await open()
+    if (scenario === 'missing' || scenario === 'changed source') {
+      expect(queryProtectedOverlayLayers('[role="dialog"]')).toHaveLength(0)
+      expect(request).not.toHaveBeenCalled()
+      return
+    }
+    await confirm(first)
+    if (scenario === 'remaining') {
+      await open()
+      await confirm(second)
+    }
+    if (scenario === 'unsupported')
+      expect(await screen.findByText(/Update Yuyu Code on that computer/)).toBeTruthy()
+    if (scenario === 'repaired') expect(await screen.findByText(/File changed/)).toBeTruthy()
+    expect(request).toHaveBeenCalledTimes(scenario === 'remaining' ? 2 : 1)
   },
 )

@@ -1651,3 +1651,323 @@ describe('sendOnce in-flight deduplication', () => {
     expect(isSendInFlight(sendOnceKey('bot-handoff', null, 'bot-1', payload))).toBe(false)
   })
 })
+
+describe('sendOnce retry receipt checking', () => {
+  it('starts a second receipt check round when an identical retry times out after the first round exhausted', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const ids: string[] = []
+    const againFlags: boolean[] = []
+    let draft = 'Explain this diff'
+    let revision = 1
+    const makeClear = (expectedRev: number) =>
+      vi.fn(() => {
+        if (revision !== expectedRev) return
+        draft = ''
+        revision += 1
+      })
+
+    const send = (requestId: string, again: boolean) => {
+      ids.push(requestId)
+      againFlags.push(again)
+      return Promise.reject(TIMEOUT)
+    }
+
+    const firstClear = makeClear(revision)
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: null,
+        scope: 's1',
+        sent: [draft, revision],
+        send,
+        onArrived: firstClear,
+      }),
+    ).rejects.toBe(TIMEOUT)
+
+    // Exhaust the local receipt check window (4 checks over 17s).
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(asked).toHaveLength(4)
+    expect(draft).toBe('Explain this diff')
+    expect(firstClear).not.toHaveBeenCalled()
+
+    // Retrying the exact same draft after round 1 finished reuses the requestId and starts round 2.
+    const secondClear = makeClear(revision)
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: null,
+        scope: 's1',
+        sent: [draft, revision],
+        send,
+        onArrived: secondClear,
+      }),
+    ).rejects.toBe(TIMEOUT)
+
+    expect(ids).toEqual([ids[0], ids[0]])
+    expect(againFlags).toEqual([false, true])
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toHaveLength(5)
+    expect(asked[4]).toBe(ids[0])
+
+    // Host later confirms receipt during round 2 -> clears the unchanged draft.
+    arrived.add(ids[0]!)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(draft).toBe('')
+    expect(firstClear).toHaveBeenCalledTimes(1)
+    expect(secondClear).toHaveBeenCalledTimes(1)
+
+    // Confirm no extra polling happens after confirmation and a new send gets a fresh id.
+    const askedAfterConfirm = asked.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(asked).toHaveLength(askedAfterConfirm)
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: null,
+        scope: 's1',
+        sent: ['Explain this diff', 1],
+        send: (requestId, again) => {
+          ids.push(requestId)
+          againFlags.push(again)
+          return Promise.resolve({ itemId: null })
+        },
+      }),
+    ).resolves.toEqual({ itemId: null })
+    expect(ids[2]).not.toBe(ids[0])
+    expect(againFlags[2]).toBe(false)
+  })
+
+  it('restarts receipt checks on a remote host after the full 30-minute check budget runs out', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const ids: string[] = []
+    let draft = 'Check preview'
+    const clear = vi.fn(() => {
+      draft = ''
+    })
+
+    const send = (requestId: string) => {
+      ids.push(requestId)
+      return Promise.reject(TIMEOUT)
+    }
+
+    await expect(
+      sendOnce({
+        place: 'preview-chat',
+        hostId: 'other',
+        scope: 's1',
+        sent: [draft, 1],
+        send,
+        onArrived: clear,
+      }),
+    ).rejects.toBe(TIMEOUT)
+
+    await vi.advanceTimersByTimeAsync(40 * 60_000)
+    const firstRoundPolls = asked.length
+    expect(firstRoundPolls).toBe(35)
+    expect(clear).not.toHaveBeenCalled()
+
+    await expect(
+      sendOnce({
+        place: 'preview-chat',
+        hostId: 'other',
+        scope: 's1',
+        sent: [draft, 1],
+        send,
+        onArrived: clear,
+      }),
+    ).rejects.toBe(TIMEOUT)
+    expect(ids[1]).toBe(ids[0])
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked.length).toBe(firstRoundPolls + 1)
+    expect(clear).not.toHaveBeenCalled()
+
+    arrived.add(ids[0]!)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(asked.length).toBe(firstRoundPolls + 2)
+    expect(clear).toHaveBeenCalledTimes(1)
+    expect(draft).toBe('')
+  })
+
+  it('merges callbacks without concurrent polling when retried mid-check, and preserves edited drafts', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const ids: string[] = []
+    const onFirst = vi.fn()
+    const onSecond = vi.fn()
+    const send = (requestId: string) => {
+      ids.push(requestId)
+      return Promise.reject(TIMEOUT)
+    }
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's1',
+        sent: ['Check this', 1],
+        send,
+        onArrived: onFirst,
+      }),
+    ).rejects.toBe(TIMEOUT)
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toHaveLength(1)
+
+    // Retry before round 1 finishes: must reuse the active poll instead of starting a second loop.
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's1',
+        sent: ['Check this', 1],
+        send,
+        onArrived: onSecond,
+      }),
+    ).rejects.toBe(TIMEOUT)
+
+    expect(ids[1]).toBe(ids[0])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toHaveLength(1)
+
+    // Advancing to the next scheduled wait (2_000ms total) triggers only one poll.
+    arrived.add(ids[0]!)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toHaveLength(2)
+    expect(onFirst).toHaveBeenCalledTimes(1)
+    expect(onSecond).toHaveBeenCalledTimes(1)
+
+    // If the user edited the draft before an earlier send confirms, the new text stays intact.
+    let draft = 'Old question'
+    let revision = 1
+    const oldIds: string[] = []
+    const clearOld = () => {
+      if (revision !== 1) return
+      draft = ''
+    }
+    await expect(
+      sendOnce({
+        place: 'preview-chat',
+        hostId: 'other',
+        scope: 's2',
+        sent: [draft, revision],
+        send: (requestId) => {
+          oldIds.push(requestId)
+          return Promise.reject(TIMEOUT)
+        },
+        onArrived: clearOld,
+      }),
+    ).rejects.toBe(TIMEOUT)
+
+    draft = 'New question typed by user'
+    revision = 2
+    arrived.add(oldIds[0]!)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(draft).toBe('New question typed by user')
+  })
+
+  it('does not poll on definite failure and stops checking on definite delivery without resending', async () => {
+    const { sendOnce } = await import('@renderer/lib/send-once')
+    const definiteError = Object.assign(new Error('Invalid request'), { code: 'invalid_params' })
+    const onArrivedFail = vi.fn()
+    const sendFail = vi.fn(() => Promise.reject(definiteError))
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's1',
+        sent: ['Bad payload', 1],
+        send: sendFail,
+        onArrived: onArrivedFail,
+      }),
+    ).rejects.toBe(definiteError)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(asked).toHaveLength(0)
+    expect(sendFail).toHaveBeenCalledTimes(1)
+    expect(onArrivedFail).not.toHaveBeenCalled()
+
+    // Definite delivery on retry reuses requestId, clears pending entry, stops polling, and does not resend.
+    const deliveryIds: string[] = []
+    const onArrivedRetry = vi.fn()
+    let attempt = 0
+    const sendThenDeliver = vi.fn((requestId: string) => {
+      deliveryIds.push(requestId)
+      attempt += 1
+      return attempt === 1 ? Promise.reject(TIMEOUT) : Promise.resolve({ itemId: 'ok' })
+    })
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's2',
+        sent: ['Retry delivers', 1],
+        send: sendThenDeliver,
+        onArrived: onArrivedRetry,
+      }),
+    ).rejects.toBe(TIMEOUT)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(asked).toHaveLength(1)
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's2',
+        sent: ['Retry delivers', 1],
+        send: sendThenDeliver,
+        onArrived: onArrivedRetry,
+      }),
+    ).resolves.toEqual({ itemId: 'ok' })
+    expect(deliveryIds).toEqual([deliveryIds[0], deliveryIds[0]])
+    expect(sendThenDeliver).toHaveBeenCalledTimes(2)
+
+    arrived.add(deliveryIds[0]!)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(asked).toHaveLength(1)
+    expect(onArrivedRetry).not.toHaveBeenCalled()
+    expect(sendThenDeliver).toHaveBeenCalledTimes(2)
+
+    // Definite failure on a retry after a prior timeout clears the pending entry and stops polling.
+    const failAfterTimeoutIds: string[] = []
+    let step = 0
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's3',
+        sent: ['Later rejected', 1],
+        send: (requestId) => {
+          failAfterTimeoutIds.push(requestId)
+          step += 1
+          return Promise.reject(step === 1 ? TIMEOUT : definiteError)
+        },
+        onArrived: onArrivedFail,
+      }),
+    ).rejects.toBe(TIMEOUT)
+    await vi.advanceTimersByTimeAsync(1_000)
+    const askedBeforeDefinite = asked.length
+
+    await expect(
+      sendOnce({
+        place: 'diff-ask',
+        hostId: 'other',
+        scope: 's3',
+        sent: ['Later rejected', 1],
+        send: (requestId) => {
+          failAfterTimeoutIds.push(requestId)
+          step += 1
+          return Promise.reject(definiteError)
+        },
+        onArrived: onArrivedFail,
+      }),
+    ).rejects.toBe(definiteError)
+    expect(failAfterTimeoutIds[1]).toBe(failAfterTimeoutIds[0])
+    arrived.add(failAfterTimeoutIds[0]!)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(asked).toHaveLength(askedBeforeDefinite)
+    expect(onArrivedFail).not.toHaveBeenCalled()
+  })
+})

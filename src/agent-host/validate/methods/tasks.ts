@@ -144,10 +144,9 @@ export function tasksValidators(
     'workflows.remove': (params) => ({ workflowId: workflowId(fields(params)) }),
     'workflows.removeBroken': (params) => {
       const o = fields(params)
-      const file = string(o, 'file', 32768)
       const hash = string(o, 'hash', 64)
-      if (!file.trim() || !WORKFLOW_HASH.test(hash)) throw invalidParams('Expected a file and hash')
-      return { workflowId: workflowId(o), file, hash }
+      if (!WORKFLOW_HASH.test(hash)) throw invalidParams('hash must be a SHA-256 in hex')
+      return { workflowId: workflowId(o), file: absolutePath(o, 'file', platform), hash }
     },
     'workflows.pin': (params) => {
       const o = fields(params)

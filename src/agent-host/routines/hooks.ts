@@ -89,6 +89,8 @@ export interface RoutineSessionStart {
   registerProject?: boolean
   /** The Bot the run works for, so it gets the Bot's memory and grants. */
   bot?: BotSessionRef
+  /** A remote deletion may take ownership after creation has started. */
+  keepSavedOnAbort?(): boolean
   /** Aborted if the routine run is cancelled, timed out, or deleted before its first prompt runs. */
   signal?: AbortSignal
 }
@@ -107,8 +109,8 @@ export interface RoutineSessions {
   delete(sessionId: string, routineAccessRevoked?: boolean, guard?: RunRemoval): Promise<void>
   /** Tracks use throughout the checks, deletion and any conversion to a user session. */
   beginRemoval?(sessionId: string): RunRemoval
-  /** Protect all runs before a synchronized deletion reads its first page. */
-  beginRoutineRemoval?(routineId: string): () => void
+  watchRemovals?(routineId: string): (succeeded: boolean) => void
+  cancelRemovals?(): void
   /** Stops a run with all it started, and leaves what the user queued in it. */
   stop?(sessionId: string): Promise<void>
   /**

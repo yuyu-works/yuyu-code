@@ -698,6 +698,8 @@ export class WorkflowLibrary {
         ) {
           throw new HostError('conflict', t('workflow.changedSinceDelete'))
         }
+        const store = this.deps.file
+        if (store.readOnly || store.unread) throw new Error(t('workflow.pinsWriteFailed'))
         await this.deleteConfirmedFile(shown)
         const remaining = (await this.matchingFilesStrict(workflowId)).length > 0
         if (!remaining) {
@@ -713,6 +715,9 @@ export class WorkflowLibrary {
             delete pick.permissionMode
           }
           this.save()
+          if (store.flushWritten) {
+            if (!(await store.flushWritten())) throw new Error(t('workflow.pinsWriteFailed'))
+          } else await store.flush()
         }
         return { remaining }
       } finally {
@@ -796,8 +801,11 @@ export class WorkflowLibrary {
         await rm(file, { force: true })
       }
     }
-    await this.clearRemovedWorkflow(workflowId)
-    this.deps.changed?.()
+    try {
+      await this.clearRemovedWorkflow(workflowId)
+    } finally {
+      this.deps.changed?.()
+    }
   }
 
   private async clearRemovedWorkflow(workflowId: string): Promise<void> {

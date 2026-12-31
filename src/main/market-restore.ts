@@ -1,6 +1,7 @@
+import { isLocalBundleId } from '@shared/market-server-id'
 import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectRevision } from '@shared/mcp-server-edit'
-import type { SettingsPatch } from '@shared/settings'
+import type { ListEdit, SettingsPatch } from '@shared/settings'
 import type { MarketKeyVersions } from './market-key-version'
 
 export interface RestoreOptions {
@@ -11,7 +12,13 @@ export interface RestoreOptions {
 type Patch = NonNullable<SettingsPatch['marketplace']>
 
 export function restoreId(patch: Patch): string | undefined {
-  return patch.mcpExpectedRevision ? patch.mcpEdit?.put?.[0]?.id : undefined
+  if (!patch.mcpExpectedRevision) return undefined
+  const entry = patch.mcpEdit?.put?.[0]
+  // Local command edits use the same revision check, without requesting a sign-in rollback.
+  if (entry?.source === 'manual' && entry.spec.type === 'stdio' && isLocalBundleId(entry.id)) {
+    return undefined
+  }
+  return entry?.id
 }
 
 /** Bind a restore to one put. A whole-list replacement must never supply its own baseline. */
@@ -38,4 +45,31 @@ export function canRestoreServer(
   if (!server) return false
   const revision = versions ? versions.revision(server) : mcpProjectRevision(server)
   return revision === patch.mcpExpectedRevision
+}
+
+/**
+ * A local bundle install uses registry on the wire, including whole lists from iOS 0.2.14-17.
+ * Settings and explicit edits use manual. Neither a spec change nor its absence signals intent.
+ */
+export function serverEdit(
+  current: readonly MarketServer[],
+  edit: ListEdit<MarketServer> | MarketServer[],
+): ListEdit<MarketServer> {
+  const install = (server: MarketServer): boolean =>
+    server.source === 'registry' && isLocalBundleId(server.id)
+  if (Array.isArray(edit)) {
+    // Older clients copied the other rows from their last read to install a single bundle.
+    const installs = edit.filter(install)
+    edit = installs.length ? { put: installs } : { remove: current.map((s) => s.id), put: edit }
+  }
+  const next = structuredClone(edit)
+  if (!next.put) return next
+  next.put = next.put.map((entry) => {
+    if (!install(entry)) return entry
+    const previous = current.find((item) => item.id === entry.id)
+    if (!previous) return { ...entry, source: 'manual' }
+    const { title, version, spec } = entry
+    return { ...previous, title, version, spec }
+  })
+  return next
 }

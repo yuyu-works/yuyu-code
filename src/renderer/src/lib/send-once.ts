@@ -70,22 +70,31 @@ const MAX_KEPT = 200
 interface KeptSend {
   pending: PendingSend
   onArrived: Set<() => void>
-  checking: boolean
+  checking: symbol | null
 }
 
 /** The sends without an answer, by what was sent and where from. */
 const kept = new Map<string, KeptSend>()
 
-function checkReceipt(key: string, hostId: string | null, entry: KeptSend): void {
-  if (entry.checking) return
-  entry.checking = true
-  const current = () => kept.get(key) === entry
-  void askWhetherSent(hostId, entry.pending, current).then((arrived) => {
-    entry.checking = false
-    if (!arrived || !current()) return
-    kept.delete(key)
-    for (const notify of entry.onArrived) notify()
-  })
+function startReceiptCheck(hostId: string | null, key: string, keptEntry: KeptSend): void {
+  if (keptEntry.checking !== null) return
+  const check = Symbol('send-once-check')
+  keptEntry.checking = check
+  void askWhetherSent(
+    hostId,
+    keptEntry.pending,
+    () => kept.get(key) === keptEntry && keptEntry.checking === check,
+  ).then(
+    (arrived) => {
+      if (keptEntry.checking === check) keptEntry.checking = null
+      if (!arrived || kept.get(key) !== keptEntry) return
+      kept.delete(key)
+      for (const notify of keptEntry.onArrived) notify()
+    },
+    () => {
+      if (keptEntry.checking === check) keptEntry.checking = null
+    },
+  )
 }
 
 /** A file question can outlive the busy turn that determined where it went. */
@@ -200,14 +209,16 @@ export function sendOnce<T>(options: {
         if (kept.get(key)?.pending === pending) kept.delete(key)
         throw error
       }
-      let current = kept.get(key)
-      if (current?.pending !== pending) {
-        current = { pending, onArrived: new Set(), checking: false }
-        kept.set(key, current)
+      const current = kept.get(key)
+      if (current?.pending === pending) {
+        for (const notify of onArrived) current.onArrived.add(notify)
+        startReceiptCheck(hostId, key, current)
+      } else {
+        const keptEntry: KeptSend = { pending, onArrived: new Set(onArrived), checking: null }
+        kept.set(key, keptEntry)
         if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value!)
+        startReceiptCheck(hostId, key, keptEntry)
       }
-      for (const notify of onArrived) current.onArrived.add(notify)
-      checkReceipt(key, hostId, current)
       throw error
     } finally {
       if (inFlight.get(key) === entry) {

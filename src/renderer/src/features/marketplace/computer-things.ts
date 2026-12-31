@@ -23,7 +23,7 @@ import {
   type InstalledYuyuPlugin,
   type PluginSource,
 } from '@shared/plugins'
-import { LEGACY_OFFICIAL } from '@shared/workflow'
+import { LEGACY_OFFICIAL, type WireWorkflowEntry } from '@shared/workflow'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { LOCAL_SCOPE } from '@renderer/stores/host-scope'
@@ -41,7 +41,7 @@ import { nativePluginItemKey, useNativePlugins } from './native-plugin-hooks'
 import { programDown } from './plugin-model'
 import { kettuPluginSubject, serverSubject, skillSubject, workflowSubject } from './tile-art'
 import type { TileSubject } from './tile-art'
-import { brokenWorkflowFile, listingOrigin, workflowState } from './workflow-model'
+import { listingOrigin, workflowState } from './workflow-model'
 
 const tm = i18n.getFixedT(null, 'marketplace')
 
@@ -53,8 +53,8 @@ export type ThingSource =
       kind: 'workflow'
       listingId: string | null
       entryId: string
-      broken: ReturnType<typeof brokenWorkflowFile>
       removable: boolean
+      workflowSource: WireWorkflowEntry['source']
     }
   | { kind: 'plugin'; plugin: InstalledYuyuPlugin; source: PluginSource }
   | { kind: 'native'; id: NativePluginId }
@@ -298,7 +298,7 @@ function readHost(
         kind: 'workflow',
         listingId: origin?.listingId ?? null,
         entryId: entry.id,
-        broken: brokenWorkflowFile(entry),
+        workflowSource: entry.source,
         removable: entry.source !== LEGACY_OFFICIAL && entry.origin?.kind !== 'plugin',
       },
       page: origin

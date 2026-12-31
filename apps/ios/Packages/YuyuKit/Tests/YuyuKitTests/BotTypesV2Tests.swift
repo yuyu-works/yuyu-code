@@ -144,6 +144,35 @@ struct BotTypesV2Tests {
     #expect(conflictWritten.contains(unknownSshLevel))
   }
 
+  @Test func refreshesGroupCeilingFromChannelAndOwnerAccess() throws {
+    struct Sample: Decodable {
+      let name: String
+      let bot: BotView
+      let readOnly: Bool
+    }
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: "g", kind: .channel, level: .full, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    var direct = group
+    direct.channel?.direct = true
+    let choices = ["default", "bypassPermissions"].map { ConfigOption.Choice(value: $0, name: $0) }
+    let samples = try JSONDecoder().decode([Sample].self, from: resource("bot-chat-ceilings"))
+    #expect(samples.count == 6)
+    for sample in samples {
+      let bot = sample.bot
+      let ceiling = bot.chatCeiling(for: group)
+      #expect(ceiling == (sample.readOnly ? BotGrantLevel.read : .full))
+      #expect(bot.effectiveChatLevel(for: group) == ceiling)
+      #expect(bot.chatCeiling(for: direct) == .full)
+      #expect(bot.chatCeiling(for: BotChat(id: "u", kind: .user)) == .full)
+      #expect(BotPermissionMode.isAllowed(agentId: bot.agentId, mode: "bypassPermissions", ceiling: ceiling) == !sample.readOnly)
+      let shown = BotPermissionMode.resolveEmptyMode(
+        agentId: bot.agentId, bot: bot, chat: group, choices: choices, explicitMode: "bypassPermissions",
+        agentStartMode: nil, fallbackValue: "bypassPermissions")
+      #expect(shown == (sample.readOnly ? "default" : "bypassPermissions"))
+      #expect(bot.binding(for: key)?.maxLevel == .full)
+    }
+  }
+
   @Test func computesChatLevelsCeilingsAndIdleEligibility() throws {
     let bot = BotView(
       id: "b1", name: "Dev", handle: "dev",
