@@ -19,17 +19,19 @@ napi_value Error(napi_env env, const char* message)
     return nullptr;
 }
 
-VideoDecoder* Receiver(napi_env env, napi_callback_info info, size_t count = 0, napi_value* args = nullptr)
+VideoDecoder* Receiver(napi_env env, napi_callback_info info, size_t count = 0, napi_value* args = nullptr,
+    size_t* actual = nullptr)
 {
     napi_value self;
     size_t argc = count;
     void* ptr = nullptr;
     bool tagged = false;
-    if (napi_get_cb_info(env, info, &argc, args, &self, nullptr) != napi_ok || argc != count ||
+    if (napi_get_cb_info(env, info, &argc, args, &self, nullptr) != napi_ok || (!actual && argc != count) ||
         napi_check_object_type_tag(env, self, &VideoTag, &tagged) != napi_ok || !tagged ||
         napi_unwrap(env, self, &ptr) != napi_ok) {
         return nullptr;
     }
+    if (actual) *actual = argc;
     return static_cast<VideoDecoder*>(ptr);
 }
 
@@ -41,13 +43,15 @@ bool Integer(napi_env env, napi_value value, double limit, double& result)
 
 napi_value Submit(napi_env env, napi_callback_info info)
 {
-    napi_value args[5];
-    auto* decoder = Receiver(env, info, 5, args);
-    double kind, width, height, timestamp;
+    napi_value args[6]{};
+    size_t argc = 0;
+    auto* decoder = Receiver(env, info, std::size(args), args, &argc);
+    double kind, width, height, timestamp, seq = 0;
     napi_typedarray_type type;
     size_t size;
     void* data;
-    if (!decoder || !Integer(env, args[0], 3, kind) || kind == 0 ||
+    if (!decoder || (argc != 5 && argc != 6) || !Integer(env, args[0], 3, kind) || kind == 0 ||
+        (argc == 6 && !Integer(env, args[5], UINT32_MAX, seq)) ||
         !Integer(env, args[1], 8192, width) || !Integer(env, args[2], 8192, height) ||
         width * height > 16777216 || !Integer(env, args[3], 9007199254740991.0, timestamp) ||
         napi_get_typedarray_info(env, args[4], &type, &size, &data, nullptr, nullptr) != napi_ok ||
@@ -59,7 +63,7 @@ napi_value Submit(napi_env env, napi_callback_info info)
     const auto* bytes = static_cast<const uint8_t*>(data);
     bool accepted = decoder->Submit({static_cast<FrameKind>(static_cast<int>(kind)),
         static_cast<int>(width), static_cast<int>(height), static_cast<int64_t>(timestamp),
-        {bytes, bytes + size}});
+        {bytes, bytes + size}, argc == 6 ? std::optional<uint32_t>(static_cast<uint32_t>(seq)) : std::nullopt});
     napi_value result;
     napi_get_boolean(env, accepted, &result);
     return result;
@@ -81,6 +85,10 @@ napi_value Poll(napi_env env, napi_callback_info info)
     number("height", status.height);
     number("rendered", status.rendered);
     number("completed", status.completed);
+    if (status.decodedSeq) {
+        number("decodedSeq", *status.decodedSeq);
+        number("decodeMs", status.decodeMs);
+    }
     napi_get_boolean(env, status.needsKeyframe, &value);
     napi_set_named_property(env, result, "needsKeyframe", value);
     napi_get_boolean(env, status.unavailable, &value);

@@ -122,7 +122,11 @@ test('the route reports RTP only while media supplies pictures, then returns to 
   sink.onMedia(true);
   assert.equal(f.stage.info.media, true);
   assert.equal(f.stage.route(), 'RTP');
+  const samples = t.mock.method(kit.RemoteDesktopBinarySession.prototype, 'decoded');
+  f.stage.video.onDecoded(15, 6);
+  assert.deepEqual(samples.mock.calls[0].arguments, [15, 6]);
   sink.onMedia(false);
+  assert.equal(f.stage.video.onDecoded, undefined);
   assert.equal(f.stage.info.media, false);
   assert.equal(f.stage.route(), direct);
 });

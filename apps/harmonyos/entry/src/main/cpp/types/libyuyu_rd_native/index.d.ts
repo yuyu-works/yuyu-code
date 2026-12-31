@@ -4,12 +4,14 @@ export interface DecoderStatus {
   height: number;
   rendered: number;
   completed: number;
+  decodedSeq?: number;
+  decodeMs?: number;
   needsKeyframe: boolean;
   unavailable: boolean;
 }
 
 export interface VideoDecoder {
-  submit(kind: number, width: number, height: number, timestampUs: number, payload: Uint8Array): boolean;
+  submit(kind: number, width: number, height: number, timestampUs: number, payload: Uint8Array, seq?: number): boolean;
   poll(): DecoderStatus;
   close(): void;
 }

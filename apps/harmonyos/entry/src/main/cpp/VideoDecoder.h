@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace yuyu::rd {
@@ -15,6 +16,7 @@ struct Packet {
     int height;
     int64_t timestampUs;
     std::vector<uint8_t> payload;
+    std::optional<uint32_t> sampleSeq;
 };
 
 struct DecoderStatus {
@@ -23,6 +25,8 @@ struct DecoderStatus {
     int height = 0;
     uint32_t rendered = 0;
     uint32_t completed = 0;
+    std::optional<uint32_t> decodedSeq;
+    uint32_t decodeMs = 0;
     bool needsKeyframe = false;
     bool unavailable = false;
 };

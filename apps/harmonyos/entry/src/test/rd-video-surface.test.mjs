@@ -52,6 +52,28 @@ function harness() {
   return { video, status, events, tick: () => poll?.() };
 }
 
+test('media decode samples follow rendered pictures and never repeat on idle polls', () => {
+  const { video, status, tick } = harness();
+  const reports = [];
+  video.onSurfaceCreated('5');
+  video.onDecoded = (seq, ms) => reports.push([seq, ms]);
+  video.submit(packet('config'));
+  video.submit({ ...packet('key'), seq: 0 });
+  status.decodedSeq = 0;
+  status.decodeMs = 7;
+  tick();
+  delete status.decodeMs;
+  delete status.decodedSeq;
+  tick();
+  assert.deepEqual(reports, [[0, 7]]);
+  video.onDecoded = undefined;
+  status.decodedSeq = 2;
+  status.decodeMs = 19;
+  tick();
+  assert.equal(reports.length, 1);
+  video.close();
+});
+
 test('wait for a surface, replay config after detach and ignore stale destruction', () => {
   const { video, events, tick } = harness();
   video.submit(packet('config'));

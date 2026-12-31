@@ -316,6 +316,10 @@ struct DesktopStage {
           this.cursorShape = 'arrow';
         }
         if (state.phase !== 'live') this.answerSwitch?.(false);
+        if (this.info.media !== state.media) {
+          this.video.onDecoded = state.media ?
+            (seq: number, ms: number): void => this.viewer?.decoded(seq, ms) : undefined;
+        }
         this.info = state;
         if (state.phase === 'live' && !this.streamed) {
           this.streamed = true;
@@ -349,6 +353,7 @@ struct DesktopStage {
     }
     this.video.onResolutionLimit = (): void => viewer.close('resolution');
     this.video.onDecodeFailed = (): void => viewer.decodeFailed();
+    this.video.onDecoded = undefined;
     this.video.onDecoderDrained = (): void => viewer.drained();
     this.video.onVideoSizeChanged = (width: number, height: number): void => {
       this.videoSize = { width, height };

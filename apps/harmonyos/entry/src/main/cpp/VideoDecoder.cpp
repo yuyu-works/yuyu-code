@@ -68,6 +68,15 @@ struct VideoDecoder::State {
     int64_t pts = 0;
     size_t outstanding = 0;
     Clock::time_point outputDeadline{};
+    // Use the decoder's existing completion count. Only one timed picture
+    // can be outstanding and only the media viewer requests these samples.
+    struct Sample {
+        uint32_t seq;
+        size_t remaining;
+        Clock::time_point start;
+    };
+    std::optional<Sample> sample;
+    Clock::time_point nextSample{};
 
     const DecoderInput input;
 
@@ -98,6 +107,7 @@ struct VideoDecoder::State {
             codec = nullptr;
         }
         outstanding = 0;
+        sample.reset();
     }
 
     bool Start(const char* name, bool lowLatency)
@@ -182,6 +192,14 @@ struct VideoDecoder::State {
         std::lock_guard lock(mutex);
         ++status.rendered;
         status.completed += completed;
+        if (sample && completed >= sample->remaining) {
+            const auto now = Clock::now();
+            status.decodedSeq = sample->seq;
+            status.decodeMs = static_cast<uint32_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - sample->start).count());
+            nextSample = now + 500ms;
+            sample.reset();
+        } else if (sample) sample->remaining -= completed;
         return true;
     }
 
@@ -251,8 +269,10 @@ struct VideoDecoder::State {
             status.width = width;
             status.height = height;
         }
+        const auto start = packet.sampleSeq && !sample ? Clock::now() : Clock::time_point{};
         if (!Send(&packet)) return false;
         if (++outstanding == 1) outputDeadline = Clock::now() + kOutputTimeout;
+        if (packet.sampleSeq && !sample && start >= nextSample) sample = Sample{*packet.sampleSeq, outstanding, start};
         return true;
     }
 
@@ -366,6 +386,7 @@ DecoderStatus VideoDecoder::Poll()
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
     DecoderStatus snapshot = s.status;
+    s.status.decodedSeq.reset();
     snapshot.depth = s.queue.size();
     s.status.needsKeyframe = false;
     return snapshot;
