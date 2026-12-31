@@ -639,7 +639,9 @@ it.each([
       notice('screen_locked', 0)
       expect(store.getState().byKey[key]?.locked).toBe('pictured')
       if (surface !== 'pane')
-        expect(screen.getByText(zh ? '对方电脑已锁屏' : 'The other computer is locked')).toBeTruthy()
+        expect(
+          screen.getByText(zh ? '对方电脑已锁屏' : 'The other computer is locked'),
+        ).toBeTruthy()
       expect(screen.queryByText(legacy)).toBeNull()
 
       act(() => sessions.reconnectRemoteDesktopSession('studio', 'Studio'))
