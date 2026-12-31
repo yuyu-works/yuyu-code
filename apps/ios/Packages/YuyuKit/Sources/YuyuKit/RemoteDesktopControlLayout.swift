@@ -40,6 +40,7 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
   public let toolbarContent: CGRect
   /// The screen clear of the cutouts, toolbar and any space set aside above a shortcut row.
   public let free: CGRect
+  public let covers: RemoteDesktopViewport.Covers
   public let leftKey: CGPoint
   public let rightKey: CGPoint
   public let middleKey: CGPoint
@@ -112,17 +113,17 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
     let picture = Self.picture(of: video, in: size, clearOf: covers)
     var strip: CGRect?
     if showsShortcuts && eligible && !panelOpen {
-      let current = Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
       let height = max(44, shortcutHeight)
       switch form {
       case .upright:
         let row = CGRect(x: safe.left + 8, y: toolbar.minY - 10 - height, width: free.width - 16, height: height)
         let room = (showsLatency ? Self.touch : 0) + (showsMouseKeys ? Self.wheel.height + 12 : 0)
-        if row.width >= 44, row.minY >= safe.top + room, viewport.scale == 1 || current.maxY <= row.minY {
+        if row.width >= 44, row.minY >= safe.top + room {
           strip = row
         }
       case .sideways:
         // Only use black to the left of the actual picture, even when zoomed or panned.
+        let current = Self.picture(of: video, in: size, clearOf: covers, viewport: viewport)
         let left = cutoutOnRight ? min(safe.left, 8) : safe.left
         let firstButton = min(middle - 48, toolbar.minX - 88) - Self.keyArea / 2
         let space = min(current.minX, showsMouseKeys ? firstButton : toolbar.minX) - left
@@ -135,10 +136,9 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
         // Even a narrow tablet window gets room to scroll beside the four toolbar buttons.
         let row = CGRect(
           x: safe.left + 8, y: toolbar.midY - height / 2, width: toolbar.minX - safe.left - 16, height: height)
-        if row.minY > safe.top, viewport.scale == 1 || current.maxY <= row.minY { strip = row }
+        if row.minY > safe.top { strip = row }
       }
     }
-    self.shortcuts = strip
     self.toolbar = toolbar
     self.toolbarContent = toolbarContent
 
@@ -205,6 +205,16 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
       free.size.height = max(0, end - free.minY)
     }
     self.free = free
+    // Fit once with the row in place. Zoom can hide it without moving the
+    // mouse controls or changing the picture under the fingers mid-pinch.
+    let fitted = Self.covers(of: size, around: free, shrinksVideo: form == .roomy || (form == .upright && strip != nil))
+    self.covers = fitted
+    if strip != nil, form != .sideways, viewport.scale > 1,
+      Self.picture(of: video, in: size, clearOf: fitted, viewport: viewport).height > free.height
+    {
+      strip = nil
+    }
+    self.shortcuts = strip
 
     // The delay goes into the black at the top left. A wide tablet has black beside the toolbar. A phone
     // held sideways has none that is wide enough for most computers, so there it is in the toolbar.
@@ -233,10 +243,6 @@ public struct RemoteDesktopControlLayout: Equatable, Sendable {
   /// The square a finger may hit around a mouse button.
   public static func area(around center: CGPoint) -> CGRect {
     CGRect(x: center.x - keyArea / 2, y: center.y - keyArea / 2, width: keyArea, height: keyArea)
-  }
-
-  public var covers: RemoteDesktopViewport.Covers {
-    Self.covers(of: size, around: free, shrinksVideo: form == .roomy || (form == .upright && shortcuts != nil))
   }
 
   /// Where the picture is as it is zoomed.

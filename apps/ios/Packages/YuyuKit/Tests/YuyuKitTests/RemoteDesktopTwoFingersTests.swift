@@ -567,6 +567,51 @@ import Testing
     }
   }
 
+  @Test(arguments: [true, false], [true, false])
+  func shortcutRowKeepsThePinchAnchor(isTrackpad: Bool, enabled: Bool) throws {
+    for portrait in [false, true] {
+      var h = Harness(isTrackpad: isTrackpad)
+      let video = portrait ? CGSize(width: 1080, height: 1920) : CGSize(width: 1920, height: 1080)
+      h.context.videoSize = .init(width: video.width, height: video.height)
+      h.context.containerSize = .init(width: 375, height: 667)
+      let center = Point(x: 187.5, y: 333.5)
+      func target() throws -> Point {
+        try #require(h.context.viewport.normalizedPoint(
+          for: center, videoSize: h.context.videoSize, containerSize: h.context.containerSize, clampToBounds: false))
+      }
+      func relayout() -> Bool {
+        let layout = RemoteDesktopControlLayout(
+          size: CGSize(width: 375, height: 667), safe: .init(), video: video, cutoutOnRight: false,
+          showsLatency: true, showsShortcuts: enabled, viewport: h.context.viewport)
+        h.context.viewport.covers = layout.covers
+        return layout.shortcuts != nil
+      }
+      var visible = relayout()
+      #expect(visible == enabled)
+      var changes = 0
+      var last = try target()
+      h.down(Harness.pair(x: center.x, y: center.y, span: 100))
+      let steps = Array(101...210)
+      for percent in steps + Array((99...209).reversed()) {
+        h.wait(0.01)
+        h.move(Harness.pair(x: center.x, y: center.y, span: 110 * Double(percent) / 100))
+        let before = try target()
+        let shown = relayout()
+        if visible != shown { changes += 1 }
+        visible = shown
+        let after = try target()
+        #expect(abs(before.y - after.y) < 0.000001)
+        #expect(abs(last.y - after.y) < 0.01)
+        #expect(abs(after.x - 0.5) < 0.000001)
+        if !enabled && !portrait { #expect(abs(after.y - 0.5) < 0.000001) }
+        last = after
+      }
+      h.up()
+      #expect(changes == (enabled ? 2 : 0))
+      #expect(visible == enabled && h.wheels.isEmpty)
+    }
+  }
+
   @Test(arguments: [true, false])
   func pinchContinuesWhenTheShortcutStripRelayouts(isTrackpad: Bool) {
     for landscape in [false, true] {
