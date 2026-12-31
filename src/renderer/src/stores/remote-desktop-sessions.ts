@@ -192,6 +192,8 @@ function commitSnapshot(
   const reset = switched || replaced || restored || invalidated
   // A static screen's only frame can beat the change report, even during the first wait.
   const changedDisplay = entry.snapshot.viewerId !== null && (patch.displays || patch.viewerId)
+  if (reset || (patch.phase && patch.phase !== 'live' && patch.phase !== 'paused'))
+    patch.resumingPreview = false
   if (reset) {
     clearPictureRetry(entry)
     entry.lastKeyframeReqAt = -Infinity
@@ -534,8 +536,7 @@ function scheduleConnectTimeout(entry: ManagedSession, epoch: number): void {
 function scheduleFirstFrameWatchdog(entry: ManagedSession, epoch: number): void {
   clearWatchdogs(entry)
   const trigger = (): void => {
-    if (entry.connectEpoch !== epoch) return
-    if (entry.snapshot.phase !== 'live' || entry.snapshot.hasFirstFrame) return
+    if (entry.connectEpoch !== epoch || entry.snapshot.hasFirstFrame) return
     if (entry.snapshot.resumingPreview) commitSnapshot(entry, { resumingPreview: false })
     recoverDisplay(entry, false)
   }
@@ -1399,11 +1400,7 @@ function getOrCreateEntry(hostId: string | null, hostName: string): ManagedSessi
   return entry
 }
 
-/**
- * Attaches a mounted `RemoteDesktopViewer` canvas sink to `hostId`.
- * Resumes an existing suspended keep-alive session instantly without re-establishing the transport,
- * or opens a new connection when none is active.
- */
+/** Attach a canvas, reusing the live or paused connection when possible. */
 export function attachRemoteDesktopViewer(
   hostId: string | null,
   hostName: string,
@@ -1428,11 +1425,15 @@ export function attachRemoteDesktopViewer(
   entry.pendingIntent = false
   clearIdleTimer(entry)
   const phase = entry.snapshot.phase
-  // Borrow the picture in either direction without renegotiating access.
+  // A floating viewer borrows the connection. Restoring the page must respect its own choice.
   if (small) {
     const paused = entry.documentHidden
     entry.documentHidden = false
     commitSnapshot(entry, { hasFirstFrame: false })
+    if (!sink.small && !options?.initialMode && entry.snapshot.watchOnly) {
+      entry.access.attach(entry.snapshot)
+      applyHandoff(entry)
+    }
     if (phase === 'live') {
       if (paused) sendPause(entry, false)
       requestFreshKeyframe(entry, true)
@@ -1463,18 +1464,14 @@ export function attachRemoteDesktopViewer(
   if (reuse && isRemoteDesktopSessionAlive(phase) && entry.connectEpoch > 0) {
     const selection = entry.access.attach(entry.snapshot, options)
     const resume = phase === 'paused'
+    const { hasFirstFrame, lastFrameDataUrl, resumingPreview } = entry.snapshot
+    const preview = resume && !!lastFrameDataUrl && (hasFirstFrame || resumingPreview)
     commitSnapshot(
       entry,
       {
         attached: true,
         ...selection,
-        ...(changed
-          ? {
-              hasFirstFrame: false,
-              resumingPreview:
-                resume && !!entry.snapshot.lastFrameDataUrl && entry.snapshot.hasFirstFrame,
-            }
-          : {}),
+        ...(changed ? { hasFirstFrame: false, resumingPreview: preview } : {}),
         heldFrame: false,
         ...(resume ? { phase: 'live' as const, pausedAt: null, pauseExpiresAt: null } : {}),
       },
@@ -1512,8 +1509,10 @@ function watchLive(entry: ManagedSession): void {
   }
   applyHandoff(entry)
   startPingLoop(entry)
+  const { hasFirstFrame, resumingPreview } = entry.snapshot
   if (entry.documentHidden) sendPause(entry, true)
-  else if (!entry.snapshot.hasFirstFrame) scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
+  else if (!hasFirstFrame && !(resumingPreview && entry.watchdogTimers.length))
+    scheduleFirstFrameWatchdog(entry, entry.connectEpoch)
 }
 
 export function connectRemoteDesktopSession(
@@ -1530,12 +1529,7 @@ export function connectRemoteDesktopSession(
   startConnection(entry, { bypassP2pBackoff: options?.bypassP2pBackoff })
 }
 
-/**
- * Detaches a `RemoteDesktopViewer` on unmount.
- * Live sessions transition into zero-bandwidth background keep-alive (`video.pause: true`) with an
- * automatic idle disconnect timeout; half-open connects are cleanly cancelled.
- * When `expectedSink` is supplied, detaching an older replaced view is a safe no-op.
- */
+/** Pause a live connection until idle expiry or cancel a pending one. Ignore replaced sinks. */
 export function detachRemoteDesktopViewer(
   hostId: string | null,
   thumbnailDataUrl?: string | null,
@@ -1562,13 +1556,20 @@ export function detachRemoteDesktopViewer(
   if (phase === 'live') {
     releaseEntryInputs(entry)
     clearPing(entry)
-    clearWatchdogs(entry)
+    // The same poster keeps its original deadlines, even across a second pause.
+    const resumingPreview =
+      entry.snapshot.resumingPreview &&
+      entry.watchdogTimers.length > 0 &&
+      lastFrameDataUrl === entry.snapshot.lastFrameDataUrl
+    if (resumingPreview) clearPictureRetry(entry)
+    else clearWatchdogs(entry)
     sendPause(entry, true)
     const now = transport.now()
     const expiresAt = now + transport.idleSuspendMs
     commitSnapshot(entry, {
       attached: false,
       phase: 'paused',
+      resumingPreview,
       pausedAt: now,
       pauseExpiresAt: expiresAt,
       fps: 0,
