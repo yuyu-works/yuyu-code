@@ -628,6 +628,55 @@ it('only sends the fields edited since the previous draft save as changes', asyn
   )
 })
 
+it.each(['after read', 'before read', 'replaced'] as const)(
+  'checks the saved project attempt when reopening during the first write (%s)',
+  async (mode) => {
+    const read = Promise.withResolvers<null>()
+    const write = Promise.withResolvers<void>()
+    let saved: TeamFormFields | null = null
+    const formDraft = vi.fn(async ({ values }: TeamFormRequest) => {
+      if (!values) return saved ?? read.promise
+      await write.promise
+      return (saved = values)
+    })
+    const createProject = vi.fn().mockResolvedValue({ ok: false, code: 'network' })
+    const open = async () => {
+      const view = await openPage({ formDraft, createProject }, null)
+      view.rerender(
+        <TooltipProvider>
+          <TeamProjectPage teamId="team" projectId={null} />
+        </TooltipProvider>,
+      )
+      await settle()
+      return view
+    }
+    if (mode !== 'before read') read.resolve(null)
+    const first = await open()
+    fireEvent.change(first.getByLabelText('Project name'), { target: { value: 'Studio' } })
+    first.unmount()
+    const second = await open()
+    read.resolve(null)
+    await settle()
+    const attemptId = formDraft.mock.calls.find(([call]) => call.values)?.[0].values?.attemptId
+    expect(attemptId).toEqual(expect.any(String))
+    write.resolve()
+    await settle()
+    if (mode === 'replaced') saved = { name: 'New draft', attemptId: 'different' }
+    fireEvent.click(second.getByRole('switch', { name: 'Project recovery code' }))
+    fireEvent.click(second.getByRole('button', { name: 'Create project' }))
+    await settle()
+    if (mode === 'replaced') {
+      expect(createProject).not.toHaveBeenCalled()
+      expect(second.getByDisplayValue('New draft')).toBeTruthy()
+      expect(second.getByRole('alert').textContent).toMatch(/reopen/i)
+    } else {
+      expect(createProject).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Studio', attemptId }),
+      )
+    }
+  },
+)
+
 it('reads a reopened form only after its previous save has settled', async () => {
   const write = Promise.withResolvers<null>()
   let saved: TeamFormFields | null = null

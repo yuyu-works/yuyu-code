@@ -312,10 +312,11 @@ function Project({
       setBusy('create-project')
       setError(null)
       try {
-        if (!(await draft.flush())) return
+        const attemptId = await draft.projectAttempt()
+        if (!attemptId) return
         const res = await api.createProject({
           teamId,
-          attemptId: draft.values.attemptId,
+          attemptId,
           name: projName.trim(),
           ...(projDesc.trim() ? { description: projDesc.trim() } : {}),
           enableProjectRecovery: enableRecovery,

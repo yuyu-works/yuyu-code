@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { OFFICIAL_INSTANCE_ID, type InstancesSnapshot } from '@shared/instances'
-import type { TeamFormRequest, TeamsSnapshot } from '@shared/teams'
+import type { TeamFormFields, TeamFormRequest, TeamsSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import TeamCreatePage from '@renderer/features/team/team-create-page'
 import TeamDevicesPage from '@renderer/features/team/team-devices-page'
@@ -118,9 +118,11 @@ it.each([
     seedStores()
     const open = vi.spyOn(view, 'openTeamProject').mockImplementation(() => {})
     const attemptId = '5e5d3a09-ded3-489d-906e-7f12f80d8054'
-    const formDraft = vi.fn(
-      async ({ values }: TeamFormRequest) => values ?? { name: 'Studio', attemptId },
-    )
+    let saved: TeamFormFields = { name: 'Studio', attemptId }
+    const formDraft = vi.fn(async ({ values }: TeamFormRequest) => {
+      if (values) saved = values
+      return saved
+    })
     const createProject = vi.fn().mockResolvedValue({
       ok: true,
       data: { projectId: 'first', previous: true, unusedCode },

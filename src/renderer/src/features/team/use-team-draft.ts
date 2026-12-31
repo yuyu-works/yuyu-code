@@ -5,7 +5,14 @@ import { isWeb } from '@renderer/lib/platform'
 
 type Edit = { initial: TeamFormFields; edits: Partial<TeamFormFields> }
 type Issue =
-  'failed' | 'skipped' | 'review' | 'refresh' | 'readFailed' | 'deleteFailed' | TeamFormFields
+  | 'failed'
+  | 'skipped'
+  | 'review'
+  | 'refresh'
+  | 'readFailed'
+  | 'deleteFailed'
+  | 'projectReopen'
+  | TeamFormFields
 type Listener = {
   loaded: (fields: TeamFormFields | null) => void
   issue: (value: Issue | null) => void
@@ -44,6 +51,10 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
   let reading: Promise<TeamFormFields | null> | undefined
   let loaded: TeamFormFields | null | undefined
   let confirmed: TeamFormFields | null = null
+  // A remount can happen between the initial empty read and the first write.
+  // Keep the original project attempt even if that read finishes after remount.
+  const initialFields = () =>
+    loaded ?? (scope.form === 'project' ? (confirmed ?? lastEdit?.initial ?? null) : null)
   let writing: Promise<boolean> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: Edit | undefined
@@ -60,12 +71,12 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
         if (reading !== result) return
         loaded = value
         confirmed = value
-        listener?.loaded(value)
+        listener?.loaded(initialFields())
       },
       () => {
         if (reading !== result) return
         reading = undefined
-        listener?.loaded(null)
+        listener?.loaded(initialFields())
         notify('failed')
       },
     )
@@ -173,7 +184,7 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
       listener = next
       if (lastEdit) next.replace(lastEdit.initial, lastEdit.edits)
       next.issue(issue)
-      if (loaded !== undefined) next.loaded(loaded)
+      if (loaded !== undefined) next.loaded(initialFields())
       else void read()
       return () => {
         listener = undefined
@@ -203,6 +214,22 @@ function createEditor(key: string, request: NonNullable<TeamsApi['formDraft']>) 
       if (keep && edit) {
         listener?.replace(fields, local)
         change(fields, local)
+      }
+    },
+    async projectAttempt(shown?: string) {
+      const start = revision
+      if (!(await flush()) || start !== revision || !listener) return
+      const id = confirmed?.attemptId
+      try {
+        const latest = await request(scope)
+        if (start !== revision || !listener) return
+        // Another window may already have created the project and removed the file.
+        // Only the manager can recognize that receipt for this confirmed attempt.
+        if (id && id === shown && (!latest || latest.attemptId === id)) return id
+        if (latest) replace(latest)
+        notify('projectReopen')
+      } catch {
+        notify('projectReopen')
       }
     },
     async check(values: TeamFormFields, id: string) {
@@ -297,7 +324,7 @@ export function useTeamDraft(scope: TeamFormScope | null, initial: TeamFormField
       editor?.change(saved ?? initial, next)
     },
     retry: () => editor?.retry(),
-    flush: () => editor?.flush() ?? Promise.resolve(true),
+    projectAttempt: () => editor?.projectAttempt(values.attemptId),
     resolve: (fields: TeamFormFields, keep: boolean) => editor?.resolve(fields, keep),
     check: (id: string) => editor?.check(values, id) ?? Promise.resolve(false),
     discard: () => editor?.discard(values),
