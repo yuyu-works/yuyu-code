@@ -425,11 +425,17 @@ struct UsageView: View {
   #if DEBUG
     /// Sets the gallery's page up as a frame shows it, once its computers have answered.
     private func stage() async {
-      guard let stage = UsageGallery.stage else { return }
-      if stage.hasPrefix("stats") { part = .stats }
+      guard UsageGallery.isOn else { return }
+      let stage = UsageGallery.stage ?? (UsageGallery.scene == "two-currencies" ? "stats-cost" : "quota")
+      part = stage.hasPrefix("stats") || stage == "two-currencies" ? .stats : .quota
       try? await Task.sleep(for: .seconds(2))
       switch stage {
       case "stats-dates": datesShown = true
+      case "stats-cache": model.measure = .cache
+      case "stats-cost", "two-currencies": model.measure = .cost
+      case "stats-accounts": pickingAccount = true
+      case "find": filter = FleetFilter(searching: true)
+      case "used": filter.kind = "used"
       case "estimated", "stopped", "stats-account", "agent-date", "agent-stopped":
         guard UsageGallery.page == "usage-dates", let mac = app.host("gallery-macbook") else { return }
         let id = stage == "stopped" || stage == "agent-stopped" ? "claude-code~work" : "claude-code"
