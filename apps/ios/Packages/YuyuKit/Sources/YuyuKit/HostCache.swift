@@ -429,6 +429,12 @@ public struct HostCache: Sendable {
     needsSessionsBaselineSync = false
   }
 
+  /// A welcome can replace the connection without a new connected state. Its list must
+  /// never replay events buffered by reads from the previous connection.
+  public mutating func botListWelcome() {
+    sinceAsked[.bots] = nil
+  }
+
   /// The `list` is about to be asked for, before any event of the request or connection is applied.
   /// Pass `reset: false` when joining an overlapping read (such as `refreshBots` alongside
   /// `readLists`) so the existing event buffer stays intact until every in-flight read settles.

@@ -497,6 +497,47 @@ private func reply(_ delta: SessionListDelta) -> HostListsReply {
     #expect(cache.botRequests.isEmpty)
   }
 
+  @Test func welcomeDiscardsOldBotEventsBeforeTheNewListAndLateReply() throws {
+    let key = "plugin:tg:bot"
+    let group = BotChat(id: "g", kind: .channel, channel: BotChatChannel(channelKey: key, chatId: "g"))
+    let current = BotView(
+      id: "b", name: "Dev", handle: "dev",
+      channels: [key: .init(enabled: true, maxLevel: .full, access: ["owner": "act"])], chats: [group])
+    var old = current
+    old.channels?[key]?.access = ["owner": "ask"]
+    var cache = HostCache()
+    let previous = cache.listAsked(.bots, reset: false)
+    cache.apply(.botChanged(old))
+    #expect(old.chatCeiling(for: group) == .read)
+
+    // A quiet welcome starts a new read while the previous one is still waiting.
+    cache.botListWelcome()
+    let next = cache.listAsked(.bots, reset: false)
+    cache.load(bots: BotList(bots: [current], requests: []))
+    #expect(cache.bots["b"]?.chatCeiling(for: group) == .full)
+    #expect(previous != next)
+    // HostModel rejects the late list and only releases its old token.
+    if cache.isPendingList(.bots, epoch: previous) {
+      cache.load(bots: BotList(bots: [old], requests: []))
+    } else {
+      cache.listFailed(.bots, epoch: previous)
+    }
+    let shown = try #require(cache.bots["b"])
+    #expect(shown.effectiveChatLevel(for: shown.chat(id: group.id)) == current.effectiveChatLevel(for: group))
+
+    // Reads within one welcome must still share changes made after the first request.
+    let first = cache.listAsked(.bots, reset: false)
+    cache.apply(.botChanged(old))
+    let joined = cache.listAsked(.bots, reset: false)
+    #expect(first == joined)
+    cache.listFailed(.bots, epoch: previous)
+    for _ in 0..<2 {
+      cache.load(bots: BotList(bots: [current], requests: []))
+      #expect(cache.bots["b"]?.effectiveChatLevel(for: group) == .read)
+    }
+    #expect(!cache.isPendingList(.bots, epoch: joined))
+  }
+
   /// Overlapping `bots.list` reads (e.g. `readLists` + `refreshBots`) keep the buffer until every
   /// in-flight read finishes, so a removal after the first answer is not undone by the older second.
   @Test func overlappingBotReadsKeepRemovalsUntilAllInFlightReadsFinish() {

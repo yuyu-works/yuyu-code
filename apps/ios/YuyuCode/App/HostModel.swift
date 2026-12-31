@@ -2752,6 +2752,7 @@ final class HostModel: Identifiable {
     case .features(let features):
       // Quiet resumes and route changes deliver a welcome without a connection state change.
       welcomeGeneration += 1
+      cache.botListWelcome()
       hasLiveBotsSync = false
       botListFailed = false
       if app?.host(id) === self { app?.agentInbox.cancelMarkAllRead(hostId: id) }
@@ -3546,7 +3547,7 @@ final class HostModel: Identifiable {
     var botsConnection = welcomeGeneration
     var botsAskedAt = cache.botChatsTaken
     let tasksAskEpoch = cache.listAsked(.tasks, reset: !inPlace)
-    var botsAskEpoch = cache.listAsked(.bots, reset: !inPlace)
+    var botsAskEpoch = cache.listAsked(.bots, reset: false)
     var tasksAnswered = false
     var botsAnswered = false
     defer {
