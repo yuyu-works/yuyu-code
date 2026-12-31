@@ -382,6 +382,7 @@ data class HostProviderBalance(
     val limit: Double? = null,
     val unlimited: Boolean? = null,
     val accountId: String? = null,
+    val scope: String? = null,
 )
 
 @Serializable

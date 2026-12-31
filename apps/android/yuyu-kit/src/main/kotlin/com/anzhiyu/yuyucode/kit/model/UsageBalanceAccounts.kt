@@ -38,15 +38,15 @@ private data class BalanceAccount(
     val knownWallet: Boolean,
 )
 
-private fun BalanceSource.account(): BalanceAccount {
+private fun BalanceSource.account(scope: String? = provider.balance?.scope): BalanceAccount {
     val suffix = provider.key.last4?.takeIf { it.isNotBlank() }
     val service = provider.presetId?.takeIf { it.isNotBlank() }?.let { "preset:$it" }
         ?: provider.endpoints.primaryHost?.lowercase()?.let { "host:$it" }
-    val wallet = provider.balance?.accountId?.trim()?.takeIf { it.isNotEmpty() }
+    val wallet = provider.balance?.accountId?.trim()?.takeIf { it.isNotEmpty() && scope != "key" }
     val currency = (provider.balance?.currency ?: provider.currency)?.trim()?.uppercase()
     val identity = when {
         wallet != null -> "wallet:$wallet"
-        suffix != null -> "copy:$suffix"
+        suffix != null -> "copy:$suffix:${scope.orEmpty()}"
         else -> "single:$key"
     }
     return BalanceAccount(service ?: "single:$key", currency, identity, wallet != null)
@@ -63,8 +63,27 @@ private val readingOrder = compareBy<BalanceSource> {
     balance != null && balance.error.isNullOrEmpty()
 }.thenBy { it.provider.balance?.fetchedAt ?: Double.NEGATIVE_INFINITY }.thenBy { it.online }
 
+// Older computers omit scope. Only borrow it from an unambiguous copy of the same key.
+private fun resolveScopes(sources: List<BalanceSource>): List<Pair<BalanceAccount, BalanceSource>> {
+    fun copyKey(source: BalanceSource): Triple<String, String?, String>? {
+        val suffix = source.provider.key.last4?.takeIf { it.isNotBlank() } ?: return null
+        val account = source.account()
+        return Triple(account.service, account.currency, suffix)
+    }
+    val scopes = sources.groupBy(::copyKey).mapValues { (_, copies) ->
+        copies.mapNotNull { it.provider.balance?.scope }.distinct().singleOrNull()
+    }
+    return sources.map { source ->
+        val balance = source.provider.balance
+        val scope = balance?.scope ?: copyKey(source)?.let { scopes[it] }
+        val resolved = if (scope == null || balance == null || balance.scope != null) source
+            else source.copy(provider = source.provider.copy(balance = balance.copy(scope = scope)))
+        resolved.account(scope) to resolved
+    }
+}
+
 fun usageBalances(sources: List<BalanceSource>): UsageBalances {
-    val remote = sources.filterNot { it.provider.isLocal }.map { it.account() to it }
+    val remote = resolveScopes(sources.filterNot { it.provider.isLocal })
     val accounts = remote.groupBy({ it.first }, { it.second })
     val unique = accounts.mapValues { (_, copies) -> copies.maxWith(readingOrder).reading }
     val wallets = mutableMapOf<Pair<String, String?>, MutableSet<BalanceAccount>>()

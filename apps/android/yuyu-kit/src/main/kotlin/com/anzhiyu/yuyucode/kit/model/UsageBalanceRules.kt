@@ -35,10 +35,13 @@ fun usageMoney(local: Boolean, reader: String?, balance: HostProviderBalance?): 
     if (balance.unlimited == true) return UsageMoney("unlimited")
     if (amount == null) return UsageMoney("unknown")
     val limit = balance.limit
-    if (limit != null && limit.isFinite() && limit > 0) {
+    if (balance.scope != "account" && limit != null && limit.isFinite() && limit > 0) {
         val percent = ((limit - amount).coerceIn(0.0, limit) / limit * 100).roundToInt()
         val tone = if (amount <= 0) "bad" else if (percent >= 80) "warn" else "ok"
         return UsageMoney("quota", left = amount, limit = limit, currency = balance.currency, percent = percent, tone = tone)
+    }
+    if (balance.scope == "key") {
+        return UsageMoney("quota", left = amount, currency = balance.currency, tone = if (amount <= 0) "bad" else "ok")
     }
     return UsageMoney(if (amount <= 0) "out" else "amount", amount, balance.currency)
 }
@@ -92,7 +95,7 @@ internal fun balancePage(providers: Map<String, UsageMoney>, readings: List<Usag
             .sortedBy { currencyRank(it.currency) }
     }
     val cash = sums(false)
-    val quotas = sums(true)
+    val quotas = if (entries.any { it.value.amount != null }) emptyList() else sums(true)
     val title = when {
         out + key > 0 -> BalanceTitle("need", failed, out + key, out, key)
         cash.isNotEmpty() -> BalanceTitle("sum", failed, sums = cash)
