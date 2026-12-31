@@ -95,7 +95,7 @@ export struct WelcomeView {
   @State stageWidth: number = 360;
   @State viewportHeight: number = 840;
   @State bubbleWidth: number = 120;
-  @State stepStack: WelcomeStageStep[] = ['welcome'];
+  @State @Watch('stepChanged') stepStack: WelcomeStageStep[] = ['welcome'];
   @State chosenWay: WelcomeWay | '' = '';
   @State pairingInput: string = '';
   @State pairingError: string = '';
@@ -176,6 +176,18 @@ export struct WelcomeView {
 
   private ts(base: number): number {
     return scaledFont(base, this.store.textSizeIndex);
+  }
+
+  private onComputers: boolean = false;
+
+  private stepChanged(): void {
+    const computers = this.currentStep() === 'computers';
+    if (this.onComputers === computers) return;
+    this.onComputers = computers;
+    if (computers && this.account.status === 'signedIn' && this.devices.status === 'unavailable' &&
+      this.devices.owner && this.devices.owner === this.account.reading?.account.id) {
+      void this.store.refreshDevices();
+    }
   }
 
   private pushStep(next: WelcomeStageStep): void {
