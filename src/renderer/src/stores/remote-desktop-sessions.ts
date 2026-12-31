@@ -52,7 +52,7 @@ import {
   type RemoteDesktopVideoPacket,
   type RemoteDesktopViewerError,
 } from '@shared/remote-desktop'
-import { shortcutEvents, type ShortcutKey } from '@shared/remote-desktop-shortcuts'
+import { createShortcutSender, forgetShortcutFrame } from './remote-desktop-shortcut-input'
 import { RemoteDesktopComeback, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
 import { writesElsewhere, type RemoteDesktopOwnClipboard } from '@shared/remote-desktop-clipboard'
 import { ViewerClipboard } from '@shared/remote-desktop-viewer-clipboard'
@@ -242,6 +242,7 @@ function commitSnapshot(
     const cursor = patch.mode === 'view' ? entry.pointer.watched() : undefined
     patch.cursor = cursor ?? { x: 0.5, y: 0.5, visible: false, shape: 'arrow' }
   }
+  if (patch.hasFirstFrame === false || patch.attached === false) patch.shortcutFrame = false
   entry.snapshot = { ...entry.snapshot, ...patch }
   if (reset && (wasPainted || restored || changedDisplay)) recoverDisplay(entry)
   else if (options?.confirmingSelection) recoverDisplay(entry, false)
@@ -639,6 +640,7 @@ function recordFrameMetrics(
   if (
     !metrics &&
     entry.snapshot.hasFirstFrame &&
+    entry.snapshot.shortcutFrame &&
     !entry.snapshot.heldFrame &&
     !awake &&
     !pictured &&
@@ -647,6 +649,7 @@ function recordFrameMetrics(
     return
   commitSnapshot(entry, {
     hasFirstFrame: true,
+    shortcutFrame: !entry.documentHidden,
     heldFrame: false,
     lastFrameDataUrl: null,
     ...(awake || entry.snapshot.notice?.code === 'display_waiting' ? { notice: null } : {}),
@@ -1441,6 +1444,8 @@ export function attachRemoteDesktopViewer(
   options?: RemoteDesktopAttachOptions,
 ): void {
   const entry = getOrCreateEntry(hostId, hostName)
+  const replaced = entry.sink !== sink
+  if (replaced) forgetShortcutFrame(entry)
   entry.sink = sink
   entry.pendingIntent = false
   clearIdleTimer(entry)
@@ -1472,6 +1477,7 @@ export function attachRemoteDesktopViewer(
       entry,
       {
         attached: true,
+        ...(replaced && { shortcutFrame: false }),
         ...(options?.handover ? { watchOnly: options.watchOnly } : {}),
         heldFrame: false,
         ...(resume ? { phase: 'live' as const, pausedAt: null, pauseExpiresAt: null } : {}),
@@ -1729,6 +1735,10 @@ export function toggleRemoteDesktopPrivacy(hostId: string | null): void {
 export function setRemoteDesktopDocumentHidden(hostId: string | null, hidden: boolean): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  if (entry.documentHidden !== hidden) {
+    forgetShortcutFrame(entry)
+    commitSnapshot(entry, { shortcutFrame: false })
+  }
   entry.documentHidden = hidden
   // Somebody looks again: the next try need not wait for its turn.
   if (!hidden && entry.returnTimer !== null) startConnection(entry, { automatic: true })
@@ -1783,17 +1793,7 @@ export function attachRemoteDesktopWheel(
   }
 }
 
-export function sendRemoteDesktopShortcut(hostId: string | null, key: ShortcutKey): void {
-  const entry = controlled(hostId)
-  if (!entry) return
-  entry.wheel?.finish()
-  for (const event of shortcutEvents(key)) {
-    sendRemoteDesktopInput(
-      hostId,
-      key.modifiers.includes('ctrl') ? { ...event, literal: true } : event,
-    )
-  }
-}
+export const sendRemoteDesktopShortcut = createShortcutSender(controlled, sendRemoteDesktopInput)
 
 export function sendRemoteDesktopInput(
   hostId: string | null,

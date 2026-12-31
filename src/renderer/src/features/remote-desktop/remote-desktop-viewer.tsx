@@ -104,7 +104,7 @@ import { ViewerCursor } from './watched-cursor'
 import { ReadOnlyTag } from './read-only-tag'
 import { useRemotePointer } from './remote-pointer'
 import { formatRemoteDesktopViewerError, p2pReasonCopyKey } from './viewer-error'
-import { ShortcutEditor } from './shortcut-editor'
+import { ShortcutEditor, ShortcutFailure } from './shortcut-editor'
 import { ShortcutMenuItems } from './shortcut-menu'
 import { useShortcutSettings } from './shortcut-settings'
 import { ShortcutAccess } from './shortcut-access'
@@ -116,7 +116,7 @@ import './remote-desktop-viewer.css'
 export interface RemoteDesktopViewerProps {
   hostId: string | null
   hostPlatform?: Platform
-  screenShortcuts?: ScreenWindowApi['screen']['shortcuts']
+  screenShortcuts?: Pick<ScreenWindowApi['screen'], 'shortcuts' | 'shortcutAccount'>
   /** The computer's name, in the bar and the messages. */
   name: string
   /** How the computer is reached, until the connection says. */
@@ -283,6 +283,7 @@ export function RemoteDesktopViewer({
     hostId,
     hostPlatform,
     screenShortcuts,
+    editing,
   )
   const [switching, setSwitching] = useState(false)
   const [paintedSessionKey, setPaintedSessionKey] = useState<string | null>(null)
@@ -471,6 +472,7 @@ export function RemoteDesktopViewer({
   // Attach to (or start) the global keep-alive session on mount; suspend on unmount.
   useEffect(() => {
     hasDrawnLiveFrameRef.current = false
+    setPaintedSessionKey(null)
     const canvas = canvasRef.current
     const captureThumbnail = (): string | null =>
       hasDrawnLiveFrameRef.current ? captureCanvasThumbnail(canvas) : null
@@ -1015,16 +1017,27 @@ export function RemoteDesktopViewer({
     shortcutFocus.current = null
     return target === 'screen' ? imeRef.current : target !== 'editor'
   }
-  const sendShortcut = canCompose
-    ? (key: ShortcutKey) => sendRemoteDesktopShortcut(hostId, key)
-    : undefined
+  const shortcutOS = shortcuts.os
+  const literal = session?.capabilities?.includes('input.literal') === true
+  const sendShortcut =
+    canCompose &&
+    session?.shortcutFrame &&
+    paintedSessionKey === sessionKey &&
+    notice?.code !== 'permission_lost' &&
+    shortcutOS
+      ? (key: ShortcutKey) => sendRemoteDesktopShortcut(hostId, key, shortcutOS)
+      : undefined
   const shortcutItems = (
     <ShortcutMenuItems
       settings={shortcuts}
       host={displayName}
       canCapture={phase === 'live' && mode === 'control'}
       capture={captureShortcuts}
-      toggle={handleToggleCaptureShortcuts}
+      literal={literal}
+      toggle={() => {
+        shortcutFocus.current = 'screen'
+        handleToggleCaptureShortcuts()
+      }}
       send={
         sendShortcut &&
         ((key) => {
@@ -1054,7 +1067,9 @@ export function RemoteDesktopViewer({
       <ProtectedPortalContext value={fullscreen.active ? pageNode : null}>
         {editing && (
           <ShortcutEditor
+            key={shortcuts.scope}
             settings={shortcuts}
+            literal={literal}
             send={sendShortcut}
             close={() => setEditing(false)}
             finalFocus={imeRef}
@@ -1505,6 +1520,7 @@ export function RemoteDesktopViewer({
           </AlertDialog>
         )}
         <div className="k-rd-banners">
+          {!editing && <ShortcutFailure settings={shortcuts} />}
           {privacyControl?.warning && (
             <div className="k-rd-banner" data-tone="warning" role="status">
               <span className="k-rd-banner__lead">

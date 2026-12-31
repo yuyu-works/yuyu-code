@@ -10,11 +10,13 @@ import {
   type WebContents,
 } from 'electron'
 import type { IpcInvokeChannel, IpcInvokeResult, IpcSendContract } from '@shared/ipc'
+import type { AccountStatus } from '@shared/account'
 import type { Locale } from '@shared/locale'
 import type { HostSettingsPart } from '@shared/remote/host-admin'
 import { readRemoteDesktopShortcuts, shortcutOS } from '@shared/remote-desktop-shortcuts'
 import type { HostSessions } from '../host-sessions'
 import {
+  shortcutAccountId,
   parseScreenHandover,
   parseScreenLastFrameDataUrl,
   parseScreenWindowError,
@@ -30,6 +32,30 @@ import { loadRenderer, rendererPage } from '../renderer'
 import { createScreenWindow, currentWindow } from '../window'
 
 const log = createLogger('screen-window')
+
+// What the page of a window that shows a computer's screen may call: the look and the language, the
+// connection to a computer, and its own window.
+export const SCREEN_CHANNELS: ReadonlySet<string> = new Set<string>([
+  'settings:get',
+  'themes:get',
+  'themes:read-css',
+  'themes:read-components',
+  'remote-desktop:open-viewer',
+  'remote-desktop:read-clipboard',
+  'remote-desktop:write-clipboard',
+  'remote-desktop:system-keys',
+  'remote-desktop:open-accessibility',
+  'screen-window:target',
+  'screen-window:shortcuts',
+  'screen-window:shortcut-account',
+  'screen-window:needs-consent',
+  'screen-window:taken',
+  'screen-window:failed',
+  'screen-window:last-frame',
+  'screen-window:give-back',
+  'screen-window:hand-back-marked',
+  'screen-window:close-own',
+])
 
 const DEFAULT_SIZE = { width: 1280, height: 800 }
 const MIN_SIZE = { width: 480, height: 320 }
@@ -279,6 +305,7 @@ export function registerScreenWindowIpc(
   on: ScreenIpcOn,
   screenWindows: ScreenWindows,
   hosts: Pick<HostSessions, 'call'>,
+  status: () => AccountStatus,
 ): void {
   handle('screen-windows:list', 0, () => screenWindows.list())
   handle('screen-window:hand-back', 4, (_, host, request, token, cancel) => {
@@ -293,6 +320,10 @@ export function registerScreenWindowIpc(
     if (id) screenWindows.handBackMarked(event.sender, id)
   })
   handle('screen-window:target', 0, ({ event }) => screenWindows.targetOf(event.sender))
+  handle('screen-window:shortcut-account', 0, ({ event }) => {
+    if (!screenWindows.targetOf(event.sender)) throw new Error('No screen target')
+    return shortcutAccountId(status())
+  })
   handle('screen-window:shortcuts', 1, async ({ event }, items) => {
     const target = screenWindows.targetOf(event.sender)
     if (!target?.platform) throw new Error('No screen target')

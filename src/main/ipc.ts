@@ -230,7 +230,11 @@ import {
   validateSettingsPatch,
 } from './settings-schema'
 import { registerPageClipboardIpc } from './remote-desktop/clipboard'
-import { registerScreenWindowIpc, type ScreenWindows } from './remote-desktop/screen-windows'
+import {
+  registerScreenWindowIpc,
+  SCREEN_CHANNELS,
+  type ScreenWindows,
+} from './remote-desktop/screen-windows'
 import { launchSystemKeys, SystemKeyCapture } from './remote-desktop/system-keys'
 import { createLocalOwnerGuard, registerDeviceKeyIpc } from './device-key-approval'
 import type { HostPairingListener, RemoteHost } from './remote-host'
@@ -495,29 +499,6 @@ const PANEL_CHANNELS = new Set<string>([
   'tray:save-widgets',
   'tray:limits-due',
   'tray:host-agents',
-])
-
-// What the page of a window that shows a computer's screen may call: the look and the language, the
-// connection to a computer, and its own window.
-const SCREEN_CHANNELS = new Set<string>([
-  'settings:get',
-  'themes:get',
-  'themes:read-css',
-  'themes:read-components',
-  'remote-desktop:open-viewer',
-  'remote-desktop:read-clipboard',
-  'remote-desktop:write-clipboard',
-  'remote-desktop:system-keys',
-  'remote-desktop:open-accessibility',
-  'screen-window:target',
-  'screen-window:shortcuts',
-  'screen-window:needs-consent',
-  'screen-window:taken',
-  'screen-window:failed',
-  'screen-window:last-frame',
-  'screen-window:give-back',
-  'screen-window:hand-back-marked',
-  'screen-window:close-own',
 ])
 
 /** The panel is told by its window, since a page can change its URL with history.pushState. */
@@ -3254,7 +3235,10 @@ export function registerIpcHandlers({
   handle('remote-desktop:open-accessibility', 0, () =>
     requestMacPermission({ permission: 'accessibility', both: false }),
   )
-  registerScreenWindowIpc(handle, on, screenWindows, hostSessions)
+  registerScreenWindowIpc(handle, on, screenWindows, hostSessions, () => {
+    const value = account.status()
+    return hosted?.status(value) ?? value
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)

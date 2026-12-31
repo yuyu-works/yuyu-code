@@ -41,14 +41,17 @@ export function viewerCapabilities(
   capabilities: string[],
   sink?: DataLaneOutputSink | null,
   privacy = false,
+  literal = false,
 ): string[] {
   const offered = capabilities.filter(
     (name) =>
       name !== REMOTE_DESKTOP_PRIVACY_CAPABILITY &&
       name !== 'screen.cover' &&
+      name !== 'input.literal' &&
       (name !== 'video.rate' || sink?.media),
   )
   if (sink && privacy) offered.push(REMOTE_DESKTOP_PRIVACY_CAPABILITY)
+  if (literal) offered.push('input.literal')
   return offered
 }
 

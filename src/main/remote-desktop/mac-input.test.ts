@@ -61,20 +61,23 @@ function mac(): {
 }
 
 describe('MacInput', () => {
-  it('keeps an explicit input-source shortcut literal without changing physical Ctrl mapping', async () => {
-    const { input, send } = mac()
-    await input.send(start(true))
-    const events = shortcutEvents({ code: 'Space', modifiers: ['ctrl'] }).map((event) =>
-      sanitizeRemoteDesktopInputEvent({ ...event, literal: true })!,
-    )
-    expect(await send(...events)).toEqual([
-      'ControlLeft down ctrl',
-      'Space down ctrl',
-      'Space up ctrl',
-      'ControlLeft up',
-    ])
-    expect(await send(key('KeyC', 'press', 'ctrl'))).toEqual(['KeyC press meta', 'MetaLeft up'])
-  })
+  it.each(['Space', 'KeyW'])(
+    'keeps Ctrl+%s literal without changing physical Ctrl mapping',
+    async (code) => {
+      const { input, send } = mac()
+      await input.send(start(true))
+      const events = shortcutEvents({ code, modifiers: ['ctrl'] }).map((event) =>
+        sanitizeRemoteDesktopInputEvent({ ...event, literal: true })!,
+      )
+      expect(await send(...events)).toEqual([
+        'ControlLeft down ctrl',
+        code + ' down ctrl',
+        code + ' up ctrl',
+        'ControlLeft up',
+      ])
+      expect(await send(key('KeyC', 'press', 'ctrl'))).toEqual(['KeyC press meta', 'MetaLeft up'])
+    },
+  )
 
   it('releases side buttons and ends an unfinished zoom exactly once on departure', async () => {
     const { input, send, got } = mac()

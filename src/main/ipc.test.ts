@@ -1192,6 +1192,7 @@ describe('mayUse', () => {
       'remote-desktop:open-accessibility',
       'screen-window:target',
       'screen-window:shortcuts',
+      'screen-window:shortcut-account',
       'screen-window:needs-consent',
       'screen-window:taken',
       'screen-window:failed',
@@ -1204,6 +1205,7 @@ describe('mayUse', () => {
     }
     for (const channel of [
       'settings:update',
+      'account:status',
       'agent-host:connect',
       'host-sessions:connect',
       'hosts:status',

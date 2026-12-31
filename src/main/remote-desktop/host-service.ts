@@ -2260,6 +2260,7 @@ export class RemoteDesktopHostService {
           this.pluginState.capabilities,
           sink,
           this.privacy.cover.supported,
+          this.platform === 'darwin',
         ),
         clipboard: targetViewer.clipboard && this.sharesClipboard(),
       })
@@ -2722,7 +2723,12 @@ export class RemoteDesktopHostService {
       width: viewer.width,
       height: viewer.height,
       activeController: this.activeControllerInfo(),
-      capabilities: viewerCapabilities(this.pluginState.capabilities),
+      capabilities: viewerCapabilities(
+        this.pluginState.capabilities,
+        null,
+        false,
+        this.platform === 'darwin',
+      ),
     }
   }
 
@@ -2942,6 +2948,7 @@ export class RemoteDesktopHostService {
               this.pluginState.capabilities,
               viewer.dataLaneControl,
               this.privacy.cover.supported,
+              this.platform === 'darwin',
             ),
             clipboard: viewer.clipboard && this.sharesClipboard(),
           })

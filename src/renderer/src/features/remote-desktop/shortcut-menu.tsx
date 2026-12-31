@@ -17,6 +17,7 @@ import {
   DropdownMenuShortcut,
 } from '@renderer/components/ui/dropdown-menu'
 import { Skeleton } from '@renderer/components/ui/skeleton'
+import { needsLiteralControl } from '@renderer/stores/remote-desktop-shortcut-input'
 import type { useShortcutSettings } from './shortcut-settings'
 
 export function shortcutText(
@@ -33,6 +34,7 @@ export function shortcutText(
 export function ShortcutMenuItems({
   settings,
   host,
+  literal,
   canCapture,
   capture,
   toggle,
@@ -41,6 +43,7 @@ export function ShortcutMenuItems({
 }: {
   settings: ReturnType<typeof useShortcutSettings>
   host: string
+  literal: boolean
   canCapture: boolean
   capture: boolean
   toggle(): void
@@ -68,8 +71,14 @@ export function ShortcutMenuItems({
         {os && items ? (
           items.map((item) => {
             const { name, key, symbol } = shortcutText(item, os, t)
+            const blocked = !literal && needsLiteralControl(os, key)
             return (
-              <DropdownMenuItem key={item.id} disabled={!send} onClick={() => send?.(key)}>
+              <DropdownMenuItem
+                key={item.id}
+                disabled={!send || blocked}
+                className={blocked ? 'flex-wrap gap-y-0.5' : undefined}
+                onClick={() => !blocked && send?.(key)}
+              >
                 <span className="min-w-0 truncate" title={name ?? symbol}>
                   {name ?? symbol}
                 </span>
@@ -77,6 +86,11 @@ export function ShortcutMenuItems({
                   <DropdownMenuShortcut className="max-w-2/3 shrink-0 pl-0 text-right break-all">
                     {symbol}
                   </DropdownMenuShortcut>
+                )}
+                {blocked && (
+                  <span className="w-full text-small whitespace-normal">
+                    {t('shortcuts.oldControl')}
+                  </span>
                 )}
               </DropdownMenuItem>
             )

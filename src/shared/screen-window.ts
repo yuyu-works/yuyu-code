@@ -1,6 +1,7 @@
 // A computer's screen in a window of its own, beside the app's main window. The window connects for
 // itself and takes the control over, so the main window lets go only once the new one shows it.
 
+import type { AccountStatus } from './account'
 import type { Locale } from './locale'
 import type { Platform } from './platform'
 import {
@@ -16,6 +17,15 @@ import type { ClipboardText } from './remote-desktop-clipboard'
 import type { RemoteDesktopShortcut, RemoteDesktopShortcuts } from './remote-desktop-shortcuts'
 import type { SettingsFile } from './settings'
 import type { ThemesState } from './themes'
+
+// An unknown account must not share the signed-out user's device-local shortcuts.
+export function shortcutAccountId(status: AccountStatus | null | undefined) {
+  return status?.state === 'signed-in'
+    ? status.account.id
+    : status?.state === 'signed-out'
+      ? null
+      : undefined
+}
 
 /** What a window needs to go on where another one is. */
 export interface ScreenHandover {
@@ -96,6 +106,7 @@ export interface ScreenWindowInvokes {
   }
   /** What the calling window, one that shows a computer's screen, is to show. */
   'screen-window:target': { args: []; result: ScreenHandover | null }
+  'screen-window:shortcut-account': { args: []; result: string | null | undefined }
   'screen-window:shortcuts': {
     args: [items: RemoteDesktopShortcut[] | undefined]
     result: RemoteDesktopShortcuts | undefined
@@ -155,6 +166,7 @@ export interface ScreenWindowApi {
   screen: {
     target(): Promise<ScreenHandover | null>
     /** Reads or replaces only the list for the computer bound to this window. */
+    shortcutAccount(): Promise<string | null | undefined>
     shortcuts(items?: RemoteDesktopShortcut[]): Promise<RemoteDesktopShortcuts | undefined>
     /** Says that the window is connected and keeps the main window's read-only state current. */
     taken(watchOnly?: ScreenHandover['watchOnly']): void

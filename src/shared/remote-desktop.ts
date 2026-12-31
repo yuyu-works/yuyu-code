@@ -111,12 +111,13 @@ export const REMOTE_DESKTOP_MAX_CLICKS = 9
 /** Takes `clicks` on a `mouseButton` event. */
 export const REMOTE_DESKTOP_CLICKS_CAPABILITY = 'input.clicks'
 /**
- * What this host passes on to a plugin that names it in `rd.ready`. A viewer sends nothing named
- * here before the host has answered with it. Never rename or drop an entry.
+ * What the host or its plugin supports. Only the Mac host can confirm literal Ctrl handling.
+ * A viewer waits for the host to name each capability. Never rename or drop an entry.
  */
 export const REMOTE_DESKTOP_CAPABILITIES = [
   REMOTE_DESKTOP_CLICKS_CAPABILITY,
   'input.sideButtons',
+  'input.literal',
   'input.zoom',
   'cursor.image',
   'video.rate',

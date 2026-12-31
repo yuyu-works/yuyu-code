@@ -2194,7 +2194,7 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
           viewerId: string
           capabilities: string[]
         }
-        expect(control.capabilities).toEqual(capabilities)
+        expect(control.capabilities).toEqual([...capabilities, 'input.literal'])
         const { viewerId } = control
         const events = [
           { kind: 'mouseButton', button: 'back', action: 'down' },
@@ -3246,7 +3246,7 @@ describe('Remote Desktop Data Lane', () => {
     ).toBe(true)
     // A viewer on the data lane has no open result and learns them here.
     expect(receivedControls.find((m) => m.type === 'session.ready')).toMatchObject({
-      capabilities: ['input.clicks', 'cursor.image'],
+      capabilities: ['input.clicks', 'cursor.image', 'input.literal'],
     })
     expect(receivedControls.some((m) => m.type === 'session.pong' && m.id === 7)).toBe(true)
     expect(
@@ -8075,7 +8075,7 @@ describe('media controls on the video port', () => {
         const ready = control.sent[1]
         if (ready?.type !== 'lane.data') throw new Error('Missing session.ready')
         expect(new RemoteDesktopControlDecoder().push(ready.data)).toMatchObject({
-          messages: [{ capabilities: [] }],
+          messages: [{ capabilities: ['input.literal'] }],
         })
       } finally {
         await service.dispose()

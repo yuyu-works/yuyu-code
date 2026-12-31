@@ -40,6 +40,8 @@ export interface RemoteDesktopSessionSnapshot {
   activeController: RemoteDesktopControllerInfo | null
   agentOperator: RemoteDesktopAgentOperator | null
   hasFirstFrame: boolean
+  /** A live draw on this attachment, independent of the session's cached picture. */
+  shortcutFrame?: boolean
   /** The canvas still shows the last picture of a connection that broke. */
   heldFrame: boolean
   cursorIncluded: boolean
@@ -104,6 +106,7 @@ export function createEmptySnapshot(
     activeController: null,
     agentOperator: null,
     hasFirstFrame: false,
+    shortcutFrame: false,
     heldFrame: false,
     cursorIncluded: true,
     cursor: { x: 0.5, y: 0.5, visible: false, shape: 'arrow' },

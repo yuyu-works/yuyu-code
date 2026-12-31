@@ -28,11 +28,14 @@
     "remove": "去掉{{name}}",
     "reorder": "调整{{name}}的位置",
     "record": "录下快捷键",
+    "oldControl": "这台电脑的版本旧，发不了带 ⌃ 的组合",
+    "recorded": "已录好 {{keys}}",
+    "recording": "正在录制 {{keys}}",
+    "saveNamed": "没能保存对「{{name}}」的改动。",
     "recordHint": "要是这台电脑截走了快捷键，可以用下面的按键拼出来。",
     "limit": "最多能加 {{count}} 个快捷键。",
     "local": "对方电脑版本较旧，改动只保存在这台设备上。",
-    "loadError": "没能读取快捷键。",
-    "saveError": "没能保存快捷键。"
+    "loadError": "没能读取快捷键。"
   },
   "entry": {
     "open": "打开远程桌面",

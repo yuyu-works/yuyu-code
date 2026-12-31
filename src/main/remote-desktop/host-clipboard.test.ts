@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
+import { shortcutEvents } from '@shared/remote-desktop-shortcuts'
 import type { PortChannel } from '@shared/port-channel'
 import {
   DEFAULT_REMOTE_DESKTOP_SETTINGS,
@@ -144,6 +145,22 @@ const ENTER = { kind: 'key', code: 'Enter', action: 'press' } as const
 const pasteOf = (text: string) => clipboardParts(0, text, true)[0]!
 
 describe('the clipboard of a computer under control', () => {
+  it('announces literal modifier handling in both Mac ready messages', async () => {
+    const { service, ready, send, inputs } = await connect()
+    try {
+      expect(ready).toMatchObject([
+        { capabilities: ['input.literal'] },
+        { capabilities: ['input.literal'] },
+      ])
+      const events = ['Space', 'KeyW']
+        .flatMap((code) => shortcutEvents({ code, modifiers: ['ctrl'] }))
+        .map((event) => ({ ...event, literal: true as const }))
+      for (const event of events) send({ type: 'input', event })
+      await vi.waitFor(() => expect(inputs()).toEqual(events))
+    } finally {
+      await service.dispose()
+    }
+  })
   it('discards partial pastes across a display switch', async () => {
     const s = await connect()
     try {
