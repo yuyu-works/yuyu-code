@@ -100,6 +100,8 @@ jobs:
       - name: Test media recovery and RTP transport
         working-directory: apps/harmonyos/entry/src
         run: |
+          c++ -std=c++17 -Wall -Wextra -Werror test/cpp/MediaQueueTest.cpp -o "$RUNNER_TEMP/MediaQueueTest"
+          timeout 10s "$RUNNER_TEMP/MediaQueueTest"
           for name in MediaReceiver MediaTrack; do
             c++ -std=c++17 -Wall -Wextra -Werror -pthread -I main/cpp main/cpp/MediaReceiver.cpp main/cpp/MediaTrack.cpp "test/cpp/${name}Test.cpp" -o "$RUNNER_TEMP/$name"
             timeout 10s "$RUNNER_TEMP/$name"

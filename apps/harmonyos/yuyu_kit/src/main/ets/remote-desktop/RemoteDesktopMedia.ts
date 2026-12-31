@@ -13,6 +13,7 @@ interface MediaSink {
   cursor(message: DesktopEvent): void;
   show(packet: RemoteDesktopVideoPacket): void;
   changed(active: boolean): void;
+  overflow(): void;
 }
 
 const RETRIES = [30000, 60000, 120000, 300000];
@@ -147,7 +148,13 @@ export class RemoteDesktopMedia {
         const cursor = this.cursors.copy(bytes);
         if (cursor) this.sink.cursor(cursor);
       },
-      back: () => this.back(),
+      back: overflow => {
+        this.back();
+        if (overflow && !this.closed) {
+          this.display.replaceVideo();
+          this.sink.overflow();
+        }
+      },
     });
     this.line = line;
     void line.connect(this.lane, this.viewerId, this.options);
@@ -184,6 +191,11 @@ export class RemoteDesktopMedia {
     this.cancel?.();
     this.cancel = undefined;
     this.line?.close();
+  }
+
+  replaceVideo(): void {
+    this.reset();
+    this.display.replaceVideo();
   }
 
   close(): void {

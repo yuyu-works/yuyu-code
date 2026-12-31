@@ -74,6 +74,23 @@ test('media decode samples follow rendered pictures and never repeat on idle pol
   video.close();
 });
 
+test('media overflow clears queued decoder work and keeps the last surface', () => {
+  const { video, tick, events } = harness();
+  video.onSurfaceCreated('5');
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  tick();
+  const shown = events.length;
+  video.submit(packet('delta'));
+  video.discardPictures();
+  assert.deepEqual(events.slice(shown), ['submit 3', 'close 5']);
+  assert.equal(video.decoderQueueDepth(), 0);
+  video.submit(packet('config'));
+  video.submit(packet('key'));
+  assert.deepEqual(events.slice(-3), ['open 5', 'submit 1', 'submit 2']);
+  video.close();
+});
+
 test('wait for a surface, replay config after detach and ignore stale destruction', () => {
   const { video, events, tick } = harness();
   video.submit(packet('config'));

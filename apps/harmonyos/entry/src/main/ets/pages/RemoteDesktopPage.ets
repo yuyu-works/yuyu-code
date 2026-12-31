@@ -278,6 +278,7 @@ struct DesktopStage {
     this.cursorShape = 'arrow';
     const output: DesktopOutput = {
       network: desktopNetwork(),
+      discardPictures: (): void => this.video.discardPictures(),
       media: {
         create: (receive: (event: DesktopMediaEvent) => void): DesktopMediaPeer =>
           createMediaPeer(relayRegions.stunServers(), receive),

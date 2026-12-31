@@ -83,6 +83,7 @@ async function pair(t, options = {}) {
           codec: options.codec ?? 'h264', capabilities: options.capabilities ?? ['video.rate'],
         }));
       } else if (open.target.channel === 'rd/video') {
+        options.beforeVideoAck?.(open, reliable);
         reliable = accept();
       } else if (options.refuse) reject({ code: 'busy', message: 'Busy' });
       else {
@@ -95,6 +96,8 @@ async function pair(t, options = {}) {
   viewer.supportsMedia = options.supported ?? true;
   const session = await RemoteDesktopBinarySession.attach(viewer, { mode: 'control', quality: options.quality ?? 'auto' }, {
     media: { clock, create, metered: () => options.metered === true },
+    quality: options.readQuality,
+    discardPictures: options.discardPictures,
     nowUs: () => now * 1000, decoderQueueDepth: () => 0, pluginVersion: '1.2.0',
     onControl(e) { received.push(e); }, onVideo(p) { frames.push(p.seq); },
     onMedia(active) { changes.push(active); }, onClose(error) { closed.push(error); },
@@ -130,7 +133,7 @@ async function pair(t, options = {}) {
     return peer;
   }
   return { session, opens, sent, received, frames, closed, peers, changes, viewer, control, reliable,
-    signals, get media() { return media; }, first, probes, start, advance, tasks };
+    signals, get video() { return reliable; }, get media() { return media; }, first, probes, start, advance, tasks };
 }
 
 test('old data welcome, relays, JPEG, no rate control and a fast path keep the original video', async t => {
@@ -166,6 +169,78 @@ test('only metered auto uses the cap, and a new lane reads the network again', a
       assert.ok(!('maxBitrateBps' in control.meta));
     }
   }
+});
+
+test('replacing video survives a host close before its ACK and preserves held keys and control', async t => {
+  const p = await pair(t, { metered: true, beforeVideoAck: (_, old) => { if (old) void old.cancel(); } });
+  await p.first();
+  const down = { kind: 'key', code: 'ShiftLeft', action: 'down' };
+  await p.session.input(down);
+  await p.session.setQuality('crisp');
+  await settle();
+  assert.equal(p.session.closed, false);
+  assert.deepEqual(p.closed, []);
+  assert.equal(p.control.closed, false);
+  assert.equal(p.viewer.activeCount, 2);
+  assert.equal(p.opens.length, 3);
+  assert.equal(p.opens[2].target.channel, 'rd/video');
+  assert.equal(p.opens[2].meta.viewerId, p.session.viewerId);
+  assert.ok(!('maxBitrateBps' in p.opens[2].meta));
+  assert.equal(p.sent.some(e => e.type === 'input.releaseAll'), false);
+  assert.deepEqual(p.session.keys.pressedCodes(), ['ShiftLeft']);
+  await p.video.write(video('config', 3));
+  await p.video.write(video('key', 4));
+  assert.deepEqual(p.frames, [1, 2, 3, 4]);
+});
+
+test('an obsolete metered or quality snapshot is replaced before admitting any early video', async t => {
+  for (const change of ['cost', 'quality']) {
+    let quality = 'auto';
+    let count = 0;
+    const options = {
+      readQuality: () => quality, metered: true,
+      beforeVideoAck() {
+        if (++count > 1) return;
+        if (change === 'cost') options.metered = false;
+        else quality = 'native';
+      },
+    };
+    const p = await pair(t, options);
+    assert.equal(count, 2);
+    assert.equal(p.opens[1].meta.maxBitrateBps, 4000000);
+    assert.ok(!('maxBitrateBps' in p.opens[2].meta));
+    assert.equal(p.viewer.activeCount, 2);
+    assert.equal(p.control.closed, false);
+    if (change === 'quality') assert.ok(p.sent.some(e => e.type === 'session.setQuality' && e.quality === 'native'));
+  }
+});
+
+test('quality chosen while connecting overrides the initial request', async t => {
+  const p = await pair(t, { readQuality: () => 'native', metered: true });
+  assert.equal(p.opens[0].meta.quality, 'native');
+  assert.ok(!('maxBitrateBps' in p.opens[1].meta));
+});
+
+test('a native picture backlog retires the track and requires reliable config plus key without losing input', async t => {
+  let drops = 0;
+  const p = await pair(t, { discardPictures() { drops++; } });
+  const peer = await p.start();
+  peer.receive({ type: 'picture', data: video('key', 3) });
+  peer.receive({ type: 'failed', text: 'overflow' });
+  await settle();
+  assert.equal(drops, 1);
+  assert.equal(peer.closed, 1);
+  assert.equal(p.viewer.activeCount, 2);
+  peer.receive({ type: 'picture', data: video('key', 100) });
+  await p.reliable.write(video('delta', 4));
+  await p.reliable.write(video('key', 5));
+  assert.deepEqual(p.frames, [1, 2, 3]);
+  await p.session.input({ kind: 'key', code: 'KeyA', action: 'down' });
+  assert.equal(p.sent.at(-1).type, 'input');
+  await p.reliable.write(video('config', 6));
+  await p.reliable.write(video('key', 7));
+  assert.deepEqual(p.frames, [1, 2, 3, 6, 7]);
+  assert.deepEqual(p.closed, []);
 });
 
 test('three correlated probes, including timeouts, open one authorized media stream without delaying video', async t => {

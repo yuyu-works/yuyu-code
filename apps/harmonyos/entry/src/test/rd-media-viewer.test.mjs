@@ -20,7 +20,7 @@ function desktop(t, cost = 'free') {
   const reconnect = new DesktopReconnect(() => true, () => choices.reopen(), () => {}, () => 1234);
   t.mock.method(kit.ClientDataLane, 'dial', async (options, request) => {
     options.onStage('direct');
-    const line = {};
+    const line = { videos: [] };
     line.phone = new kit.StreamMux({
       role: 'initiator', transport: { async send(frame) { line.host.receive(frame); } },
     });
@@ -36,6 +36,7 @@ function desktop(t, cost = 'free') {
           assert.equal(open.target.channel, 'rd/video');
           line.meta = open.meta;
           line.video = accept();
+          line.videos.push(line.video);
         }
       },
     });
@@ -156,19 +157,27 @@ test('background closes the viewer, foreground opens video first and rechecks th
 
 test('a metered quality switch replaces video only when its bitrate ceiling changes', async t => {
   const f = desktop(t, 'metered');
-  const automatic = await f.picture();
-  f.stage.viewer.setQuality('native');
-  assert.equal(automatic.phone.activeCount, 0);
-  const manual = await f.picture();
-  assert.ok(!('maxBitrateBps' in manual.meta));
-  f.stage.viewer.setQuality('crisp');
-  assert.equal(f.lines.length, 2);
-  assert.equal(manual.phone.activeCount, 2);
-  f.stage.viewer.setQuality('auto');
-  assert.equal(manual.phone.activeCount, 0);
-  const next = await f.picture();
-  assert.equal(next.meta.maxBitrateBps, 4000000);
-  assert.equal(f.lines.length, 3);
+  const line = await f.picture();
+  const control = line.control;
+  const viewer = f.stage.viewer;
+  f.stage.ime = true;
+  viewer.setQuality('native');
+  await setImmediate();
+  assert.equal(line.videos.length, 2);
+  assert.ok(!('maxBitrateBps' in line.meta));
+  viewer.setQuality('crisp');
+  await setImmediate();
+  assert.equal(line.videos.length, 2);
+  viewer.setQuality('auto');
+  await setImmediate();
+  assert.equal(line.meta.maxBitrateBps, 4000000);
+  assert.equal(line.videos.length, 3);
+  assert.equal(line.phone.activeCount, 2);
+  assert.equal(f.lines.length, 1);
+  assert.equal(f.stage.viewer, viewer);
+  assert.equal(line.control, control);
+  assert.equal(control.closed, false);
+  assert.equal(f.stage.ime, true);
 });
 
 test('app lock closes both streams and requires explicit reopening, manual qualities remain uncapped', async t => {
@@ -177,7 +186,7 @@ test('app lock closes both streams and requires explicit reopening, manual quali
   assert.equal(line.meta.maxBitrateBps, 4000000);
   for (const quality of ['crisp', 'native']) {
     f.stage.viewer.setQuality(quality);
-    if (line.phone.closed) line = await f.picture();
+    await setImmediate();
     f.sink().onMedia(true);
     const count = f.lines.length;
     f.visibility(true, true);

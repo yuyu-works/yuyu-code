@@ -34,7 +34,7 @@ interface Listener {
   opened(): void;
   side(data: Uint8Array): void;
   picture(data: Uint8Array): void;
-  back(): void;
+  back(overflow: boolean): void;
 }
 
 const REASONS = ['failed', 'closed', 'silent', 'stuck'];
@@ -121,7 +121,7 @@ export class DesktopMediaLine {
     if (this.ended) return;
     try {
       if (event.type === 'failed') {
-        this.finish(REASONS.includes(event.text) ? event.text : 'failed');
+        this.finish(REASONS.includes(event.text) ? event.text : 'failed', event.text === 'overflow');
       } else if (event.type === 'offer' && !this.described) {
         const count = inlineCandidates(event.text);
         if (count === null || count > MAX_P2P_CANDIDATES) return this.finish('failed');
@@ -165,7 +165,7 @@ export class DesktopMediaLine {
     this.finish('closed');
   }
 
-  private finish(reason?: string): void {
+  private finish(reason?: string, overflow = false): void {
     if (this.ended) return;
     this.ended = true;
     this.stopTimeout?.();
@@ -174,7 +174,7 @@ export class DesktopMediaLine {
       this.peer?.close();
     } catch { /* The native peer may already be gone. */ }
     if (this.stream && !this.stream.closed) void this.retire(this.stream, reason);
-    this.events.back();
+    this.events.back(overflow);
   }
 
   private async retire(stream: MuxStream, reason?: string): Promise<void> {

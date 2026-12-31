@@ -1,5 +1,6 @@
 #include "Peer.h"
 #include "PeerIce.h"
+#include "MediaQueue.h"
 #include "MediaTrack.h"
 
 #include <rtc/rtc.h>
@@ -10,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -92,13 +94,8 @@ void DeleteChannel(int dc)
     rtcDeleteDataChannel(dc);
 }
 
-struct Event {
-    std::string type;
-    int id;
-    std::string text{};
-    std::string mid{};
-    std::vector<uint8_t> data{};
-};
+using Event = MediaQueue::Event;
+char mediaWake;
 
 napi_value String(napi_env env, const std::string& s)
 {
@@ -226,6 +223,7 @@ public:
                 return false;
             }
             track_ = track;
+            mediaQueue_.emplace();
             media_ = std::make_shared<MediaTrack>(init.ssrc, random(),
                 [track](const std::vector<uint8_t>& bytes) {
                     return rtcSendMessage(track, reinterpret_cast<const char*>(bytes.data()),
@@ -289,6 +287,7 @@ public:
             if (media_) {
                 Forget(track_);
                 media_->Stop();
+                mediaQueue_.reset();
             }
             Teardown::Enqueue([pc = id, channels = std::move(channels_), track = track_, media = std::move(media_)] {
                 if (media) {
@@ -322,6 +321,27 @@ private:
                 it->second = true;
             }
         }
+        if (media_) {
+            // Pass only a wakeup token. Keep the media events here so
+            // overload can retire all waiting frames before the next callback.
+            napi_status status = napi_ok;
+            const bool scheduled = mediaQueue_->Post(std::move(event), [&] {
+                status = napi_call_threadsafe_function(events_, &mediaWake, napi_tsfn_nonblocking);
+                if (status == napi_ok) return MediaQueue::Wake::Scheduled;
+                if (status == napi_queue_full || status == napi_generic_failure) return MediaQueue::Wake::Retry;
+                return MediaQueue::Wake::Closed;
+            });
+            if (mediaQueue_->Failed()) {
+                failed_ = true;
+                media_->Stop();
+            }
+            if (!scheduled) {
+                if (status == napi_closing) events_ = nullptr;
+                lock.unlock();
+                Stop();
+            }
+            return;
+        }
         // Reserve the last notification for failure. Dropping one encrypted
         // frame while continuing the channel would desynchronize both ends.
         if (queued_ >= 512 || bytes_ + event.data.size() > 8 * 1024 * 1024)
@@ -353,18 +373,26 @@ private:
 
     static void Dispatch(napi_env env, napi_value callback, void* context, void* data)
     {
-        std::unique_ptr<Event> event(static_cast<Event*>(data));
-        if (!env || !callback || !event) return;
+        std::unique_ptr<Event> pending(data == &mediaWake ? nullptr : static_cast<Event*>(data));
+        if (!env || !callback || !data) return;
         auto& peer = **static_cast<Owner*>(context);
+        std::optional<Event> mediaEvent;
+        auto* event = pending ? pending.get() : &mediaEvent.emplace();
         {
             std::lock_guard lock(peer.mutex_);
-            --peer.queued_;
-            peer.bytes_ -= event->data.size();
             if (peer.stopped_) return;
+            if (pending) {
+                --peer.queued_;
+                peer.bytes_ -= event->data.size();
+            } else if (!peer.mediaQueue_ || !peer.mediaQueue_->Take(*event)) return;
         }
+        auto fail = [&] {
+            if (!pending && event->type != "failed") peer.Post({"failed", peer.id, "failed"});
+            else peer.Stop();
+        };
         napi_value value, receiver;
         if (napi_create_object(env, &value) != napi_ok || napi_get_undefined(env, &receiver) != napi_ok) {
-            peer.Stop();
+            fail();
             return;
         }
         napi_set_named_property(env, value, "id", Number(env, event->id));
@@ -380,30 +408,39 @@ private:
                 auto frame = std::make_unique<std::vector<uint8_t>>(std::move(event->data));
                 auto release = [](napi_env, void*, void* hint) { delete static_cast<std::vector<uint8_t>*>(hint); };
                 if (napi_create_external_arraybuffer(env, frame->data(), size, release, frame.get(), &buffer) != napi_ok) {
-                    peer.Stop();
+                    fail();
                     return;
                 }
                 frame.release();
             } else {
                 if (napi_create_arraybuffer(env, size, &target, &buffer) != napi_ok || !target) {
-                    peer.Stop();
+                    fail();
                     return;
                 }
                 std::memcpy(target, event->data.data(), size);
             }
             if (napi_create_typedarray(env, napi_uint8_array, size, buffer, 0, &array) != napi_ok) {
-                peer.Stop();
+                fail();
                 return;
             }
-            napi_set_named_property(env, value, "data", array);
+            if (napi_set_named_property(env, value, "data", array) != napi_ok && !pending) {
+                fail();
+                return;
+            }
         }
-        if (napi_call_function(env, receiver, callback, 1, &value, nullptr) != napi_ok) peer.Stop();
+        if (!pending && event->type != "failed") {
+            // The worker may have retired this generation during array creation.
+            std::lock_guard lock(peer.mutex_);
+            if (peer.stopped_ || peer.failed_) return;
+        }
+        if (napi_call_function(env, receiver, callback, 1, &value, nullptr) != napi_ok) fail();
     }
 
     std::mutex mutex_;
     std::map<int, bool> channels_;
     int track_ = -1;
     std::shared_ptr<MediaTrack> media_;
+    std::optional<MediaQueue> mediaQueue_;
     napi_threadsafe_function events_ = nullptr;
     size_t queued_ = 0;
     size_t bytes_ = 0;

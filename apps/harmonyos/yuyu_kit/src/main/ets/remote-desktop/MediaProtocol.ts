@@ -156,6 +156,12 @@ export class MediaDisplay {
     if (this.current === 'media') this.current = undefined;
   }
 
+  replaceVideo(): void {
+    this.config = undefined;
+    this.current = undefined;
+    this.last = undefined;
+  }
+
   close(): void {
     this.closed = true;
     this.config = undefined;

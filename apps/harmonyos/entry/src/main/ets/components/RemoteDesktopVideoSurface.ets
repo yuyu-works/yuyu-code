@@ -76,6 +76,12 @@ export class RemoteDesktopVideoController extends XComponentController {
     if (!this.closed) this.onDecoderDrained?.();
   }
 
+  // Discard queued compressed pictures without clearing the rendered surface.
+  discardPictures(): void {
+    this.config = undefined;
+    this.stopDecoder();
+  }
+
   holdPicture(): void {
     this.holding = true;
     this.firstFrame = undefined;

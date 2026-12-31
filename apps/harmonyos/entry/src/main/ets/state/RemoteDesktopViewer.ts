@@ -156,6 +156,7 @@ interface DisplaySleep {
 
 export interface DesktopOutput {
   media?: DesktopMediaOptions;
+  discardPictures?: () => void;
   audio?: DesktopAudioOutput;
   writeClipboard(text: string): Promise<void>;
   clipboardNotice(notice: DesktopClipboardNotice): void;
@@ -498,6 +499,8 @@ export class RemoteDesktopViewer {
         const session = await client.open(options, params, {
           onControl: e => this.control(e), onVideo: packet => this.video(packet),
           media: this.output.media,
+          discardPictures: () => this.output.discardPictures?.(),
+          quality: () => choices.quality,
           onMedia: active => {
             if (this.closed || this.state.media === active) return;
             this.state.media = active;
@@ -709,8 +712,9 @@ export class RemoteDesktopViewer {
         (!screens.length || screens.includes(requested));
       this.state.screens = screens.length ? screens : Array.from(this.displays.keys());
       if (!this.state.screens.includes(e.activeDisplayIndex)) this.state.screens.push(e.activeDisplayIndex);
-      // Either report can confirm the selection. An empty list does not prove an unplug.
-      if (pending) {
+      if (this.binary?.waitingForDisplay) {
+        this.waitForReport(e.activeDisplayIndex);
+      } else if (pending) {
         this.waitForReport(requested);
       } else {
         // An index-only confirmation still refers to the last known monitor at that index.
@@ -1327,14 +1331,11 @@ export class RemoteDesktopViewer {
   }
 
   setQuality(quality: RemoteDesktopQuality): void {
-    if (this.closed || !this.ready) return;
+    if (this.closed) return;
     this.choices.quality = quality;
     this.state.quality = quality;
     this.publish();
-    if (this.binary?.needsNewVideo(quality)) {
-      this.choices.reopen?.();
-      if (this.closed) return;
-    }
+    if (!this.ready) return;
     if (this.binary) this.send(this.binary.setQuality(quality));
     else if (this.legacy) this.send(this.client!.setQuality(this.id, quality));
   }
@@ -1361,6 +1362,12 @@ export class RemoteDesktopViewer {
 
   private displayStatus(rows: DesktopEvent[]): void {
     const screens = this.listDisplays(rows);
+    this.binary?.displayStatus(rows);
+    if (this.binary?.waitingForDisplay) {
+      this.waitForReport(this.selecting ?? this.state.screen);
+      this.publish();
+      return;
+    }
     if (!screens.length) return;
     if (this.rollingBack) {
       this.restoreDisplay();
@@ -1382,7 +1389,6 @@ export class RemoteDesktopViewer {
       return;
     }
     if (this.selecting !== undefined) return;
-    this.binary?.displayStatus(rows);
     if (this.display.replaced(rows)) {
       this.displayRevision++;
       this.release();
