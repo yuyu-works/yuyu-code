@@ -4,7 +4,7 @@ package com.anzhiyu.yuyucode.kit.model
 private val NOTICE_ENDS = mapOf(
     "uipi_cleared" to setOf("uipi_blocked"),
     "screen_saver_cleared" to setOf("screen_saver_view_only", "screen_saver_protected", "screen_saver_active"),
-    "screen_unlocked" to setOf("screen_locked"),
+    "screen_unlocked" to setOf("screen_locked", "display_asleep"),
     "display_ready" to setOf("display_waiting", "display_asleep", "no_active_display", "capture_failed"),
 )
 

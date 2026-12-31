@@ -338,9 +338,9 @@ internal fun TestScope.bringToLive(
     runCurrent()
 }
 
-internal fun TestScope.notify(h: ControllerHarness, code: String, message: String = "") {
+internal fun TestScope.notify(h: ControllerHarness, code: String, message: String = "", afterSeq: Long? = null) {
     h.transport!!.openedSessions.last().emit(
-        RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code = code, message = message)),
+        RemoteDesktopBinaryInbound.Control(RemoteDesktopHostToViewerControl.Notice(code, message, afterSeq)),
     )
     runCurrent()
 }

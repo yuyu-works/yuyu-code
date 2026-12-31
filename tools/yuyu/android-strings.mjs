@@ -782,6 +782,7 @@ function brandTable(source) {
     ["Can't run", '无法运行'],
     ['The turn failed', '本轮对话失败'],
     ['Wake', '唤醒'],
+    ['%@ is locked', '%@ 已锁屏'],
     ['The display is asleep. Tap Wake to continue.', '显示器睡着了，点「唤醒」就能接着看。'],
     [
       'The display is asleep. The picture returns when it wakes.',

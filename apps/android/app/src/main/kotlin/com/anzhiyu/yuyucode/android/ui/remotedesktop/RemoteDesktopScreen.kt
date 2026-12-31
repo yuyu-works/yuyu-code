@@ -1733,7 +1733,12 @@ internal sealed interface RemoteDesktopFailure {
     }
 }
 
-internal fun localizedNoticeMessage(code: String, hostName: String, canWake: Boolean = false): String = when (code) {
+internal fun localizedNoticeMessage(
+    code: String,
+    hostName: String,
+    canWake: Boolean = false,
+    showsLockScreen: Boolean = false,
+): String = when (code) {
     "screen_saver_view_only" -> YuyuStrings.tf(
         "The screen saver on %@ is on. This phone only watches, so Kettu leaves it on. The picture appears by itself when it ends.",
         hostName,
@@ -1746,7 +1751,8 @@ internal fun localizedNoticeMessage(code: String, hostName: String, canWake: Boo
         "The screen saver on %@ is on and Kettu couldn’t close it. The picture appears by itself when it ends.",
         hostName,
     )
-    "screen_locked" -> YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", hostName)
+    "screen_locked" -> if (showsLockScreen) YuyuStrings.tf("%@ is locked", hostName)
+        else YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", hostName)
     "uipi_blocked" -> YuyuStrings.t(
         "Windows blocked input to an elevated administrator window. Interact with it on the computer directly.",
     )

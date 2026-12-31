@@ -28,18 +28,26 @@ internal data class RemoteDesktopHostWait(
 ) {
     val active: Boolean get() = display != null || locked || screenSaver
 
-    fun after(code: String): RemoteDesktopHostWait = when (code) {
+    fun after(code: String, afterSeq: Long?): RemoteDesktopHostWait = when (code) {
         "display_asleep", "no_active_display", "capture_failed" -> copy(display = code)
         "display_ready", "permission_lost" -> copy(display = null)
-        "screen_locked" -> copy(locked = true, display = display.takeUnless { it == "capture_failed" })
-        "screen_unlocked" -> copy(locked = false)
+        // Hosts with a capture boundary repeat display_asleep if the lock screen is still asleep.
+        "screen_locked" -> copy(
+            locked = true,
+            display = display.takeUnless { it == "capture_failed" || (it == "display_asleep" && afterSeq != null) },
+        )
+        "screen_unlocked" -> copy(locked = false, display = display.takeUnless { it == "display_asleep" })
         "screen_saver_view_only", "screen_saver_protected", "screen_saver_active" -> copy(screenSaver = true)
         "screen_saver_cleared" -> copy(screenSaver = false)
         else -> this
     }
 }
 
-internal enum class DisplayWake { IDLE, REQUESTED, TIMED_OUT }
+internal enum class DisplayWake {
+    IDLE, REQUESTED, TIMED_OUT, MOUSE_RETRY;
+    val pending: Boolean get() = this == REQUESTED || this == MOUSE_RETRY
+    val showRetry: Boolean get() = this == TIMED_OUT || this == MOUSE_RETRY
+}
 
 /**
  * UI snapshot of a live or connecting Remote Desktop session, covering binary Data Lane streams,
@@ -152,17 +160,22 @@ internal data class RemoteDesktopSessionUiState(
         else remoteDesktopNoticeEffect(shown = noticeCode, code = code, message = message, hasPicture = hasCurrentPicture)
 
     /** With what the computer says now, or without what it says is over. */
-    fun withNotice(code: String, effect: RemoteDesktopNoticeEffect, hostName: String): RemoteDesktopSessionUiState {
-        val wait = hostWait.after(code)
-        val next = if (wait == hostWait) this else copy(
+    fun withNotice(
+        code: String,
+        effect: RemoteDesktopNoticeEffect,
+        hostName: String,
+        afterSeq: Long? = null,
+    ): RemoteDesktopSessionUiState {
+        val wait = hostWait.after(code, afterSeq)
+        val next = if (wait == hostWait && code != "display_ready") this else copy(
             hostWait = wait,
-            wake = if (wait.display == "display_asleep") wake else DisplayWake.IDLE,
+            wake = if (code == "screen_locked" || wait.display == "display_asleep") wake else DisplayWake.IDLE,
         )
         return when (effect) {
             RemoteDesktopNoticeEffect.SHOW, RemoteDesktopNoticeEffect.SHOW_BRIEFLY ->
                 next.copy(
                     noticeCode = code,
-                    noticeMessage = localizedNoticeMessage(code, hostName),
+                    noticeMessage = localizedNoticeMessage(code, hostName, showsLockScreen = afterSeq != null),
                     hasRenderedVideo = next.hasRenderedVideo && code != "screen_locked" && code != "capture_failed",
                     fallbackBitmap = next.fallbackBitmap.takeUnless { code == "screen_locked" },
                 )
@@ -223,7 +236,7 @@ internal data class RemoteDesktopSessionUiState(
         get() = waitingForPicture && (noticeCode != "screen_locked" || pictureNotice != null)
 
     val showPictureRetry: Boolean
-        get() = showPictureCard && (pictureNotice != "display_asleep" || wake == DisplayWake.TIMED_OUT)
+        get() = showPictureCard && (pictureNotice != "display_asleep" || wake.showRetry)
 
     val waitingForLockPicture: Boolean
         get() = waitingForPicture && hostWait.locked && pictureNotice == null && activeDisplayIndex >= 0
@@ -253,7 +266,7 @@ internal data class RemoteDesktopSessionUiState(
     fun canWake(localTouchLocked: Boolean): Boolean =
         viewerId != null && mode == RemoteDesktopMode.CONTROL && !localTouchLocked &&
             (activeController == null || activeController.viewerId == viewerId) &&
-            hostWait.display == "display_asleep" && wake != DisplayWake.REQUESTED
+            hostWait.display == "display_asleep" && !wake.pending
 
     val hasOtherDisplay: Boolean get() = displays.any { it.index != activeDisplayIndex }
     val singleOtherDisplay: RemoteDesktopDisplay? get() = displays.singleOrNull { it.index != activeDisplayIndex }

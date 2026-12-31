@@ -1,10 +1,12 @@
 package com.anzhiyu.yuyucode.android.ui.remotedesktop
 
+import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopBinaryInbound
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopFrameKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopInputEvent
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopKeyAction
+import com.anzhiyu.yuyucode.kit.model.RemoteDesktopMode
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopRouteKind
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopViewerToHostControl
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,16 +22,157 @@ import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RemoteDesktopPictureWaitTest {
-    private fun TestScope.live(check: (ControllerHarness, FakeBinarySession) -> Unit) {
+    private fun TestScope.live(
+        mode: RemoteDesktopMode = RemoteDesktopMode.CONTROL,
+        sideDisplay: Boolean = false,
+        check: (ControllerHarness, FakeBinarySession) -> Unit,
+    ) {
         val h = createHarness()
         try {
             h.controller.start()
             runCurrent()
             val session = requireNotNull(h.transport).openedSessions.single()
-            bringToLive(session, RemoteDesktopRouteKind.DIRECT)
+            val ready = sampleSessionReady(session.viewerId, mode)
+            bringToLive(session, RemoteDesktopRouteKind.DIRECT, ready = if (sideDisplay) ready.withSideDisplay() else ready)
             check(h, session)
         } finally {
             h.tearDown()
+        }
+    }
+
+    private fun FakeBinarySession.requests() =
+        sentMessages.count { it === RemoteDesktopViewerToHostControl.VideoRequestKeyframe }
+
+    @Test
+    fun wakingToASequencedLockRequestsItsPictureAndUnlockGetsAFreshDeadline() = runTest {
+        live { h, session ->
+            val state = h.controller.uiState
+            notify(h, "display_asleep")
+            notify(h, "screen_locked", afterSeq = 7L)
+            notify(h, "display_asleep")
+            assertTrue(state.value.canWake(false))
+            h.controller.wakeDisplay(false)
+            val before = session.requests()
+            notify(h, "screen_locked", afterSeq = 9L)
+            assertNull(state.value.pictureNotice)
+            assertFalse(state.value.showPictureCard)
+            assertTrue(state.value.waitingForLockPicture)
+            assertEquals(YuyuStrings.tf("%@ is locked", "Studio"), state.value.bannerMessage)
+            assertEquals(before + 1, session.requests())
+
+            advanceTimeBy(10_000)
+            val locked = session.requests()
+            assertEquals(before + 3, locked)
+            notify(h, "screen_unlocked")
+            assertFalse(state.value.hostWait.active)
+            assertNull(state.value.bannerMessage)
+            assertTrue(state.value.showPictureRetry)
+            assertEquals(locked + 1, session.requests())
+            for ((gap, count) in listOf(1_500L to 2, 2_500L to 3)) {
+                advanceTimeBy(gap)
+                assertEquals(locked + count - 1, session.requests())
+                runCurrent()
+                assertEquals(locked + count, session.requests())
+                assertTrue(state.value.showPictureRetry)
+            }
+            advanceTimeBy(11_000)
+            assertTrue(state.value.showPictureRetry)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout), state.value.phase)
+        }
+    }
+
+    @Test
+    fun aLockImmediatelyFollowedBySleepKeepsTheOriginalWakeDeadline() = runTest {
+        live { h, session ->
+            val state = h.controller.uiState
+            notify(h, "display_asleep")
+            h.controller.wakeDisplay(false)
+            advanceTimeBy(2_000)
+            notify(h, "screen_locked", afterSeq = 0L)
+            assertTrue(state.value.waitingForLockPicture)
+            notify(h, "display_asleep")
+            assertFalse(h.controller.isFirstFrameWatchdogActive)
+            assertFalse(state.value.canWake(false))
+            advanceTimeBy(2_999)
+            runCurrent()
+            h.controller.wakeDisplay(false)
+            assertEquals(1, session.sentMessages.count { it is RemoteDesktopViewerToHostControl.Input })
+            assertFalse(state.value.showPictureRetry)
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(state.value.canWake(false))
+            assertTrue(state.value.showPictureRetry)
+        }
+    }
+
+    @Test
+    fun anOldHostUnlockLetsAViewerRetryEvenWhenSleepWasTheLastBanner() = runTest {
+        for (sleepLast in listOf(false, true)) live(mode = RemoteDesktopMode.VIEW) { h, session ->
+            val state = h.controller.uiState
+            if (!sleepLast) notify(h, "display_asleep")
+            notify(h, "screen_locked")
+            assertEquals(
+                YuyuStrings.tf("%@ is locked. Unlock it at the computer itself.", "Studio"),
+                state.value.bannerMessage,
+            )
+            if (sleepLast) notify(h, "display_asleep")
+            assertEquals("display_asleep", state.value.pictureNotice)
+            assertFalse(state.value.canWake(false))
+            assertFalse(state.value.showPictureRetry)
+            val before = session.requests()
+            notify(h, "screen_unlocked")
+            assertNull(state.value.pictureNotice)
+            assertNull(state.value.bannerMessage)
+            assertTrue(state.value.showPictureRetry)
+            assertEquals(before + 1, session.requests())
+        }
+    }
+
+    @Test
+    fun switchingDisplaysDropsThePreviousPermissionWarningAndTimesOutNormally() = runTest {
+        live(sideDisplay = true) { h, session ->
+            val state = h.controller.uiState
+            renderVideo(session)
+            notify(h, "permission_lost")
+            assertEquals("permission_lost", state.value.noticeCode)
+            val before = session.requests()
+            h.controller.selectDisplay(1)
+            assertEquals(1, state.value.activeDisplayIndex)
+            assertNull(state.value.noticeCode)
+            assertNull(state.value.noticeMessage)
+            assertNull(state.value.pictureNotice)
+            assertTrue(state.value.needsFirstFrame)
+            advanceTimeBy(4_000)
+            runCurrent()
+            assertEquals(before + 2, session.requests())
+            advanceTimeBy(11_000)
+            runCurrent()
+            assertEquals(RemoteDesktopSessionUiState.Phase.Failed(RemoteDesktopFailure.FirstFrameTimeout), state.value.phase)
+        }
+    }
+
+    @Test
+    fun mouseWakeAfterTimeoutKeepsRetryVisibleAndThrottlesFurtherMovement() = runTest {
+        live { h, session ->
+            val state = h.controller.uiState
+            val move = RemoteDesktopInputEvent.MouseMove(0.25, 0.5)
+            notify(h, "display_asleep")
+            h.controller.wakeDisplay(false)
+            advanceTimeBy(5_000)
+            runCurrent()
+            assertTrue(state.value.showPictureRetry)
+            h.controller.wakeDisplay(false, move)
+            h.controller.wakeDisplay(false, move)
+            assertTrue(state.value.showPictureRetry)
+            assertFalse(state.value.canWake(false))
+            val inputs = session.sentMessages.filterIsInstance<RemoteDesktopViewerToHostControl.Input>()
+            assertEquals(listOf(RemoteDesktopInputEvent.Key("ShiftLeft"), move), inputs.map { it.event })
+            advanceTimeBy(5_000)
+            runCurrent()
+            assertTrue(state.value.canWake(false))
+            h.controller.wakeDisplay(false)
+            assertFalse(state.value.showPictureRetry)
         }
     }
 

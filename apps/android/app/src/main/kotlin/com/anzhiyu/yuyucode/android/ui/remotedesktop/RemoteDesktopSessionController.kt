@@ -529,13 +529,14 @@ internal class RemoteDesktopSessionController(
     fun wakeDisplay(localTouchLocked: Boolean, movement: RemoteDesktopInputEvent.MouseMove? = null) {
         if (stopped || pausedByLifecycle || !clipboardAccess.acceptsInput || binarySession?.pendingMode == RemoteDesktopMode.VIEW) return
         if (!_uiState.value.canWake(localTouchLocked)) return
-        _uiState.update { it.copy(wake = DisplayWake.REQUESTED) }
+        val mouseRetry = movement != null && _uiState.value.wake == DisplayWake.TIMED_OUT
+        _uiState.update { it.copy(wake = if (mouseRetry) DisplayWake.MOUSE_RETRY else DisplayWake.REQUESTED) }
         dispatchSingleInput(movement ?: RemoteDesktopInputEvent.Key("ShiftLeft"))
         wakeJob?.cancel()
         wakeJob = scope.launch {
             delay(5_000L)
             _uiState.update {
-                if (it.wake == DisplayWake.REQUESTED) it.copy(wake = DisplayWake.TIMED_OUT) else it
+                if (it.wake.pending) it.copy(wake = DisplayWake.TIMED_OUT) else it
             }
         }
     }
@@ -631,6 +632,8 @@ internal class RemoteDesktopSessionController(
                 displays = displays,
                 activeDisplayIndex = displayIndex,
                 wake = if (displayIndex == cur.activeDisplayIndex) cur.wake else DisplayWake.IDLE,
+                noticeCode = cur.noticeCode.takeUnless { it == "permission_lost" },
+                noticeMessage = cur.noticeMessage.takeUnless { cur.noticeCode == "permission_lost" },
                 hasRenderedVideo = false,
                 fallbackBitmap = null,
                 videoWidth = target?.width?.takeIf { it > 0 } ?: cur.videoWidth,
@@ -794,7 +797,7 @@ internal class RemoteDesktopSessionController(
         if (code == "display_asleep" && before.hostWait.display == code) return
         if (code == "capture_failed") releaseHeldInputs()
         val effect = before.noticeEffect(code, message)
-        _uiState.update { it.withNotice(code, effect, host.state.value.name) }
+        _uiState.update { it.withNotice(code, effect, host.state.value.name, afterSeq) }
         val after = _uiState.value
         if (code == "screen_locked") {
             captures.locked(afterSeq)
